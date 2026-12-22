@@ -15,6 +15,7 @@ import {
 } from "~/components/shared/tabs";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
+import { readStorage, writeStorage } from "~/utils/browser-storage";
 import { parseSequentialId } from "~/utils/sequential-id";
 import { tw } from "~/utils/tw";
 import { CameraSelector } from "./camera-selector";
@@ -143,6 +144,18 @@ type CodeScannerProps = {
 
 type Mode = "camera" | "scanner";
 
+/** Where the last mode the user picked is kept, per browser. */
+const SCANNER_MODE_STORAGE_KEY = "shelf.scannerMode";
+
+/**
+ * The mode the user last picked on this browser, if any. A handheld with a
+ * built-in scanner picks Scanner once and keeps it on every scan page.
+ */
+function readSavedMode(): Mode | null {
+  const saved = readStorage(SCANNER_MODE_STORAGE_KEY);
+  return saved === "camera" || saved === "scanner" ? saved : null;
+}
+
 export const CodeScanner = ({
   onCodeDetectionSuccess,
   backButtonText = "Back",
@@ -176,13 +189,16 @@ export const CodeScanner = ({
     savedCameraId ?? null
   );
 
+  // A forced mode wins, then the user's last pick, then the width default:
+  // Scanner on wide screens, Camera on phones.
   const [mode, setMode] = useState<Mode>(
-    forceMode || (isMd ? "scanner" : "camera")
+    () => forceMode || readSavedMode() || (isMd ? "scanner" : "camera")
   );
 
   const handleModeChange = (mode: Mode) => {
     // Don't allow mode changes if forceMode is set
     if (forceMode) return;
+    writeStorage(SCANNER_MODE_STORAGE_KEY, mode);
 
     if (mode === "camera") {
       setIsLoading(true);
@@ -235,12 +251,13 @@ export const CodeScanner = ({
     >
       <div className="relative size-full overflow-hidden">
         {!forceMode && (
-          <div className="absolute inset-x-0 top-0 z-30 flex w-full items-center justify-between bg-white px-4 py-2 text-gray-900">
+          <div className="absolute inset-x-0 top-0 z-30 flex w-full items-center justify-between gap-2 bg-white px-4 py-2 text-gray-900">
             <div
               className={tw(
-                "flex items-center gap-2",
-                // Full width on mobile when actionSwitcher is present
-                actionSwitcher && !isMd && "w-full justify-between"
+                "flex min-w-0 items-center gap-2",
+                // Fills the row on mobile when actionSwitcher is present,
+                // leaving room for the mode switch on the right
+                actionSwitcher && !isMd && "flex-1 justify-between"
               )}
             >
               {!hideBackButtonText && (
@@ -273,29 +290,42 @@ export const CodeScanner = ({
               </div>
             </div>
 
-            {/* We only show option to switch to scanner on big screens and when not forced to a specific mode */}
-            {isMd && !forceMode && (
-              <div>
-                <Tabs
-                  value={mode}
-                  onValueChange={(mode) => handleModeChange(mode as Mode)}
-                >
-                  <TabsList>
-                    <TabsTrigger value="scanner" disabled={isLoading || paused}>
-                      <ScanQrCode className="mr-2 size-5" /> Scanner
-                    </TabsTrigger>
-                    <TabsTrigger value="camera" disabled={isLoading || paused}>
-                      <CameraIcon className="mr-2 size-5" /> Camera
-                    </TabsTrigger>
-                  </TabsList>
-                  {/* Empty TabsContent elements required for ARIA compliance.
+            {/* The mode switch shows at every width: a phone or a rugged
+                handheld with a scanner (keyboard input) needs Scanner mode
+                too. Below md the tabs show only their icons to fit the row;
+                the label stays for screen readers. */}
+            <div className="shrink-0">
+              <Tabs
+                value={mode}
+                onValueChange={(mode) => handleModeChange(mode as Mode)}
+              >
+                <TabsList>
+                  <TabsTrigger
+                    value="scanner"
+                    disabled={isLoading || paused}
+                    title="Scanner"
+                    className="min-w-0 px-2 md:min-w-[100px] md:px-2.5"
+                  >
+                    <ScanQrCode className="size-5 md:mr-2" />
+                    <span className="sr-only md:not-sr-only">Scanner</span>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="camera"
+                    disabled={isLoading || paused}
+                    title="Camera"
+                    className="min-w-0 px-2 md:min-w-[100px] md:px-2.5"
+                  >
+                    <CameraIcon className="size-5 md:mr-2" />
+                    <span className="sr-only md:not-sr-only">Camera</span>
+                  </TabsTrigger>
+                </TabsList>
+                {/* Empty TabsContent elements required for ARIA compliance.
                       The aria-controls attribute on tab triggers must reference valid DOM IDs.
                       Actual scanner/camera UI is rendered separately below based on mode state. */}
-                  <TabsContent value="scanner" className="hidden" />
-                  <TabsContent value="camera" className="hidden" />
-                </Tabs>
-              </div>
-            )}
+                <TabsContent value="scanner" className="hidden" />
+                <TabsContent value="camera" className="hidden" />
+              </Tabs>
+            </div>
           </div>
         )}
 
