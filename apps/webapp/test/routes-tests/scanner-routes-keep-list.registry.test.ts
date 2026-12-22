@@ -320,3 +320,37 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /const heldCount =[\s\S]*?mergeAuditCounts\(\{\s*\[prompt\.assetId\][\s\S]*?resendSaved\(prompt\.assetId, heldCount\)/
   );
 });
+
+/**
+ * A row removed while its save is on its way: the drawer holds the removal
+ * and the route sends it once the save has answered saved, through the same
+ * removal fetcher. When the hook holds it and what it does with the answer
+ * is tested in use-audit-scan-persistence.test.ts; this pins the wiring.
+ */
+it("the audit scanner holds a removal until the row's save has answered", () => {
+  const drawer = readFileSync(
+    path.resolve(__dirname, "../../app/components/audit/audit-drawer.tsx"),
+    "utf8"
+  );
+  const route = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.scan.tsx"
+    ),
+    "utf8"
+  );
+  expect(drawer).toMatch(
+    /if \(!holdRemovalWhileSaving\?\.\(scannedItem\.data\.id\)\) \{\s*void removeScanFetcher\.submit\(/
+  );
+  expect(drawer).toMatch(
+    /useFetcher\(\{\s*key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,\s*\}\)/
+  );
+  expect(route).toMatch(
+    /useFetcher\(\{\s*key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,\s*\}\)/
+  );
+  expect(route).toMatch(/onHeldRemovalReady: handleHeldRemovalReady/);
+  expect(route).toMatch(/holdRemovalWhileSaving=\{holdRemovalWhileSaving\}/);
+  expect(route).toMatch(
+    /formData\.append\("intent", "remove-scan"\);[\s\S]*?void removeScanFetcher\.submit\(formData/
+  );
+});

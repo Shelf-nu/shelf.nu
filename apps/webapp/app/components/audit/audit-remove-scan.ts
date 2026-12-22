@@ -15,6 +15,14 @@ import type { AuditCount, ScanListItems } from "~/atoms/qr-scanner";
 import { hasUnsavedCounts, isWaitingForCount } from "./audit-count-flow";
 
 /**
+ * The key of the fetcher that removes audit scans. The drawer sends removals
+ * through it, and the scan route sends a removal held while its row's save
+ * was on its way through the same one, so every removal holds completion and
+ * reports a refusal the same way.
+ */
+export const AUDIT_SCAN_REMOVAL_FETCHER_KEY = "audit-scan-removal";
+
+/**
  * The server's message for a refused removal.
  *
  * Only the error's value counts: a success is answered with `error: null`, so

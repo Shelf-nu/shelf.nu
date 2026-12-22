@@ -38,6 +38,7 @@ import {
   renderAuditScannedRows,
 } from "~/components/audit/audit-item-row";
 import {
+  AUDIT_SCAN_REMOVAL_FETCHER_KEY,
   refusedRemovalMessage,
   reloadWouldLoseWork,
 } from "~/components/audit/audit-remove-scan";
@@ -116,6 +117,12 @@ type AuditDrawerProps = {
   headerContent?: React.ReactNode;
   portalContainer?: HTMLElement;
   onScanRemoved?: (assetId: string) => void;
+  /**
+   * Asked when a row is removed: true when that row's save is on its way, so
+   * the server removal is held until the save answers (the scan route then
+   * sends it through the same removal fetcher), false to send it now.
+   */
+  holdRemovalWhileSaving?: (assetId: string) => boolean;
   getAdditionalBlockers?: (
     args: AdditionalBlockerFactoryArgs
   ) => BlockerConfig[];
@@ -316,6 +323,7 @@ function AuditDrawerEmptyState({
  * @param props.failingScanNames - Scans whose save is failing and retried.
  * @param props.failingRecountNames - Saved scans whose recount is failing.
  * @param props.onScanRemoved - Called when a scanned item is removed from the list.
+ * @param props.holdRemovalWhileSaving - Holds a removal while the row's save is on its way.
  * @param props.getAdditionalBlockers - Supplies extra "cannot complete" blockers.
  * @param props.emptyStateContent - Overrides the default empty-state render.
  * @returns The audit scan drawer.
@@ -336,6 +344,7 @@ export default function AuditDrawer({
   headerContent,
   portalContainer,
   onScanRemoved,
+  holdRemovalWhileSaving,
   getAdditionalBlockers,
   emptyStateContent,
 }: AuditDrawerProps) {
@@ -384,7 +393,9 @@ export default function AuditDrawer({
   const clearList = useSetAtom(clearScannedItemsAtom);
   const removeItem = useSetAtom(removeScannedItemAtom);
   const removeItemsFromList = useSetAtom(removeMultipleScannedItemsAtom);
-  const removeScanFetcher = useFetcher();
+  const removeScanFetcher = useFetcher({
+    key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,
+  });
   const revalidator = useRevalidator();
   // The Complete Audit dialog's saved result is read fresh when it opens and
   // for scans saved while it is open; completion waits for the latest read.
@@ -574,10 +585,14 @@ export default function AuditDrawer({
         formData.append("qrId", qrId);
 
         removalAuditIdRef.current = auditSession.id;
-        void removeScanFetcher.submit(formData, {
-          method: "post",
-          action: `/audits/${auditSession.id}/scan`,
-        });
+        // A removal sent while the row's save is on its way could reach the
+        // server first and find nothing; it waits for that save instead.
+        if (!holdRemovalWhileSaving?.(scannedItem.data.id)) {
+          void removeScanFetcher.submit(formData, {
+            method: "post",
+            action: `/audits/${auditSession.id}/scan`,
+          });
+        }
 
         onScanRemoved?.(scannedItem.data.id);
 
@@ -602,6 +617,7 @@ export default function AuditDrawer({
       items,
       mergeAuditCounts,
       onScanRemoved,
+      holdRemovalWhileSaving,
       removeItem,
       removeScanFetcher,
     ]

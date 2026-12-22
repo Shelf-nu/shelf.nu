@@ -1520,3 +1520,168 @@ describe("a failing recount of a saved scan", () => {
     }
   });
 });
+
+describe("a row removed while its save is on its way", () => {
+  const scans: ScanListItems = {
+    "qr-a": {
+      data: { id: "asset-a", title: "Camera A" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+
+  /**
+   * Sends asset A's save, then removes its row while the save is on its way,
+   * as the drawer does: it asks the hook whether to hold the removal, then
+   * the route forgets the scan and the row leaves the list.
+   */
+  function removeDuringSave(onScanRefused?: () => void) {
+    const refs = makeRefs();
+    // why: the route sends the held removal; a spy shows when it is asked to.
+    const onHeldRemovalReady = vi.fn();
+    let fetcher = makeFetcher();
+    let scannedItems = scans;
+    const view = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        onHeldRemovalReady,
+        onScanRefused,
+        ...refs,
+      })
+    );
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    fetcher = makeFetcher({ state: "submitting" });
+    view.rerender();
+
+    const held = view.result.current.holdRemovalWhileSaving("asset-a");
+    refs.persistedItemsRef.current.delete("asset-a");
+    refs.pendingPersistsRef.current.delete("asset-a");
+    scannedItems = {};
+    view.rerender();
+
+    return {
+      held,
+      refs,
+      onHeldRemovalReady,
+      answer: (next: FetcherWithComponents<unknown>) => {
+        fetcher = next;
+        view.rerender();
+        return next;
+      },
+      setItems: (next: ScanListItems) => {
+        scannedItems = next;
+      },
+      result: view.result,
+    };
+  }
+
+  it("sends the removal once the save answers saved, and does not count the scan", () => {
+    const { held, refs, onHeldRemovalReady, answer } = removeDuringSave();
+    expect(held).toBe(true);
+    expect(onHeldRemovalReady).not.toHaveBeenCalled();
+
+    const fetcher = answer(
+      makeFetcher({ state: "idle", data: { success: true } })
+    );
+    expect(onHeldRemovalReady).toHaveBeenCalledWith("asset-a", "qr-a");
+    expect(refs.persistedItemsRef.current.has("asset-a")).toBe(false);
+    expect(fetcher.submit).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing and does not retry when the save fails", () => {
+    // why: a retry waits on a timer; fake timers show none is left to fire.
+    vi.useFakeTimers();
+    try {
+      const { held, onHeldRemovalReady, answer, result } = removeDuringSave();
+      expect(held).toBe(true);
+
+      const fetcher = answer(
+        makeFetcher({
+          state: "idle",
+          data: {
+            error: { message: "Failed to record audit scan" },
+            refused: false,
+          },
+        })
+      );
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(onHeldRemovalReady).not.toHaveBeenCalled();
+      expect(fetcher.submit).not.toHaveBeenCalled();
+      expect(result.current.failingAssetIds).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for no count and reports no refusal for the removed row", () => {
+    const onScanRefused = vi.fn();
+    const counted = removeDuringSave();
+    counted.answer(
+      makeFetcher({
+        state: "idle",
+        data: {
+          success: false,
+          status: "count-required",
+          assetId: "asset-a",
+          assetTitle: "Camera A",
+          expectedQuantity: 5,
+          foundQuantity: null,
+          unitOfMeasure: null,
+        },
+      })
+    );
+    expect(counted.refs.onCountRequired).not.toHaveBeenCalled();
+    expect(counted.onHeldRemovalReady).not.toHaveBeenCalled();
+
+    const refused = removeDuringSave(onScanRefused);
+    refused.answer(
+      makeFetcher({
+        state: "idle",
+        data: { error: { message: "Archived" }, refused: true },
+      })
+    );
+    expect(onScanRefused).not.toHaveBeenCalled();
+    expect(refused.result.current.refusedScans).toEqual(new Map());
+  });
+
+  it("sends the removal once: the next scan's answer does not send it again", () => {
+    const { refs, onHeldRemovalReady, answer, setItems } = removeDuringSave();
+    answer(makeFetcher({ state: "idle", data: { success: true } }));
+    expect(onHeldRemovalReady).toHaveBeenCalledTimes(1);
+
+    setItems({
+      "qr-b": {
+        data: { id: "asset-b", title: "Camera B" } as unknown as AssetFromQr,
+        type: "asset",
+      },
+    });
+    const sendsB = answer(makeFetcher());
+    expect(sendsB.submit).toHaveBeenCalledTimes(1);
+    answer(makeFetcher({ state: "idle", data: { success: true } }));
+    expect(refs.persistedItemsRef.current.has("asset-b")).toBe(true);
+    expect(onHeldRemovalReady).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not held when no save is on its way for the row", () => {
+    const refs = makeRefs();
+    let fetcher = makeFetcher();
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: scans,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+      })
+    );
+    fetcher = makeFetcher({ state: "idle", data: { success: true } });
+    rerender();
+    expect(refs.persistedItemsRef.current.has("asset-a")).toBe(true);
+
+    expect(result.current.holdRemovalWhileSaving("asset-a")).toBe(false);
+  });
+});
