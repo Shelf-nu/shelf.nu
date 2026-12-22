@@ -33,37 +33,36 @@ import type { MfaChange } from "./mfa-changed";
 
 const SECURITY_URL = "https://app.shelf.nu/account-details/security";
 const NOTICE =
-  "If this was not you, reset your password right away and contact support.";
+  "Was this not you? Someone else may have access to your account. Reset your password right away, then contact our support team.";
 
 const CASES: Array<{ change: MfaChange; subject: string; sentence: string }> = [
   {
     change: "authenticator-added",
-    subject: "An authenticator app was added to your account",
+    subject: "An authenticator app was added to your Shelf account",
     sentence:
-      "An authenticator app was added to your account as a second step when you sign in.",
+      "When you sign in, we will now ask for a 6-digit code from that app after your password.",
   },
   {
     change: "authenticator-removed",
-    subject: "An authenticator app was removed from your account",
-    sentence: "An authenticator app was removed from your account.",
+    subject: "An authenticator app was removed from your Shelf account",
+    sentence: "Codes from that app can no longer be used to sign in.",
   },
   {
     change: "backup-codes-regenerated",
-    subject: "New backup codes were generated for your account",
-    sentence:
-      "New backup codes were generated for your account. Your old backup codes no longer work.",
+    subject: "New backup codes were created for your Shelf account",
+    sentence: "Your previous backup codes no longer work.",
   },
   {
     change: "backup-code-used",
-    subject: "A backup code was used to sign in to your account",
+    subject: "A backup code was used to sign in to your Shelf account",
     sentence:
-      "Two-factor authentication is now turned off on your account. Set it up again from your security settings.",
+      "To stay protected, set up two-factor authentication again from your security settings.",
   },
   {
     change: "reset-by-support",
-    subject: "Shelf support reset two-factor authentication on your account",
+    subject: "Two-factor authentication was reset on your Shelf account",
     sentence:
-      "Shelf support removed your authenticator apps and backup codes on request.",
+      "Shelf support has reset two-factor authentication on your account.",
   },
 ];
 

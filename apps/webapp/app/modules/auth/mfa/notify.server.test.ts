@@ -62,7 +62,7 @@ describe("sendMfaChangedEmail", () => {
     const payload = mocks.sendEmailAndWait.mock.calls[0][0];
     expect(payload.to).toBe("test@example.com");
     expect(payload.subject).toBe(
-      "An authenticator app was removed from your account"
+      "An authenticator app was removed from your Shelf account"
     );
     expect(payload.html).toContain("Sam");
     expect(payload.text).toContain("Hey Sam,");

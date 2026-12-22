@@ -228,6 +228,9 @@ async function discardAbandonedEnrollments(client: SessionClient) {
   }
 }
 
+/** The account name authenticator apps show next to the codes. */
+const TOTP_ISSUER = "Shelf";
+
 /**
  * Starts adding an authenticator app. The user's abandoned enrollments
  * (unverified TOTP factors) are discarded first, through the user's own
@@ -263,6 +266,9 @@ export async function startEnrollment({
     const { data, error } = await session.client.auth.mfa.enroll({
       factorType: "totp",
       friendlyName,
+      // The name the authenticator app shows for the entry. Without it
+      // Supabase uses the site's host, which reads as an address.
+      issuer: TOTP_ISSUER,
     });
     if (error) throw error;
 

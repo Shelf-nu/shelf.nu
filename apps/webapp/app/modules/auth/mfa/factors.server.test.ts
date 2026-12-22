@@ -402,6 +402,7 @@ describe("startEnrollment", () => {
     expect(supabaseMocks.userMfa.enroll).toHaveBeenCalledWith({
       factorType: "totp",
       friendlyName: "Work phone",
+      issuer: "Shelf",
     });
     expect(getSupabaseForSession).toHaveBeenCalledWith(AUTH_SESSION, {
       clientIp: CLIENT_IP,

@@ -29,40 +29,55 @@ export type MfaChange =
   | "backup-code-used"
   | "reset-by-support";
 
-/** Subject and body paragraph for each change. */
+/**
+ * Subject and body paragraphs for each change. The first paragraph states
+ * what happened; the ones after it say what that means for signing in and
+ * what the reader should do next.
+ */
 export const MFA_CHANGE_COPY: Record<
   MfaChange,
-  { subject: string; paragraph: string }
+  { subject: string; paragraphs: string[] }
 > = {
   "authenticator-added": {
-    subject: "An authenticator app was added to your account",
-    paragraph:
-      "An authenticator app was added to your account as a second step when you sign in.",
+    subject: "An authenticator app was added to your Shelf account",
+    paragraphs: [
+      "An authenticator app was just added to your Shelf account. When you sign in, we will now ask for a 6-digit code from that app after your password.",
+      "If you made this change, there is nothing else to do. Keep your backup codes somewhere safe, such as a password manager: they are your way back in if you lose access to the app.",
+    ],
   },
   "authenticator-removed": {
-    subject: "An authenticator app was removed from your account",
-    paragraph: "An authenticator app was removed from your account.",
+    subject: "An authenticator app was removed from your Shelf account",
+    paragraphs: [
+      "An authenticator app was just removed from your Shelf account. Codes from that app can no longer be used to sign in.",
+      "If it was your only authenticator, two-factor authentication is now off and your account is protected by your password alone. You can turn it back on at any time from your security settings.",
+    ],
   },
   "backup-codes-regenerated": {
-    subject: "New backup codes were generated for your account",
-    paragraph:
-      "New backup codes were generated for your account. Your old backup codes no longer work.",
+    subject: "New backup codes were created for your Shelf account",
+    paragraphs: [
+      "A new set of backup codes was just created for your Shelf account. Your previous backup codes no longer work.",
+      "Store the new codes somewhere safe, such as a password manager. Each code can be used once.",
+    ],
   },
   "backup-code-used": {
-    subject: "A backup code was used to sign in to your account",
-    paragraph:
-      "A backup code was used to sign in to your account. Two-factor authentication is now turned off on your account. Set it up again from your security settings.",
+    subject: "A backup code was used to sign in to your Shelf account",
+    paragraphs: [
+      "A backup code was just used to sign in to your Shelf account. Because of that, two-factor authentication has been turned off: your authenticator apps and remaining backup codes were removed, and you were signed out on all other devices.",
+      "Your account is now protected by your password alone. To stay protected, set up two-factor authentication again from your security settings.",
+    ],
   },
   "reset-by-support": {
-    subject: "Shelf support reset two-factor authentication on your account",
-    paragraph:
-      "Shelf support removed your authenticator apps and backup codes on request.",
+    subject: "Two-factor authentication was reset on your Shelf account",
+    paragraphs: [
+      "Shelf support has reset two-factor authentication on your account. Your authenticator apps and backup codes were removed, and you were signed out on all devices.",
+      "You can sign in with your password and set up two-factor authentication again from your security settings.",
+    ],
   },
 };
 
 /** The warning shown in the yellow box of every copy. */
 const NOT_YOU_NOTICE =
-  "If this was not you, reset your password right away and contact support.";
+  "Someone else may have access to your account. Reset your password right away, then contact our support team.";
 
 /** Props shared by the template and both renderers. */
 type MfaChangedProps = {
@@ -80,7 +95,7 @@ const securityUrl = () => `${SERVER_URL}/account-details/security`;
  * @param props - The greeting name and the change being reported
  */
 function MfaChangedEmailTemplate({ firstName, change }: MfaChangedProps) {
-  const { subject, paragraph } = MFA_CHANGE_COPY[change];
+  const { subject, paragraphs } = MFA_CHANGE_COPY[change];
   return (
     <Html>
       <Head>
@@ -95,7 +110,11 @@ function MfaChangedEmailTemplate({ firstName, change }: MfaChangedProps) {
             Hey{firstName ? ` ${firstName}` : ""},
           </Text>
 
-          <Text style={{ ...styles.p }}>{paragraph}</Text>
+          {paragraphs.map((paragraph) => (
+            <Text key={paragraph} style={{ ...styles.p }}>
+              {paragraph}
+            </Text>
+          ))}
 
           <Button
             href={securityUrl()}
@@ -118,7 +137,7 @@ function MfaChangedEmailTemplate({ firstName, change }: MfaChangedProps) {
               padding: "16px",
             }}
           >
-            <strong>Important:</strong> {NOT_YOU_NOTICE}
+            <strong>Was this not you?</strong> {NOT_YOU_NOTICE}
           </Text>
 
           <Text style={{ marginTop: "24px", ...styles.p }}>The Shelf Team</Text>
@@ -146,11 +165,11 @@ export const mfaChangedEmailHtml = (props: MfaChangedProps) =>
 export const mfaChangedEmailText = ({ firstName, change }: MfaChangedProps) =>
   `Hey${firstName ? ` ${firstName}` : ""},
 
-${MFA_CHANGE_COPY[change].paragraph}
+${MFA_CHANGE_COPY[change].paragraphs.join("\n\n")}
 
 Review your security settings: ${securityUrl()}
 
-Important: ${NOT_YOU_NOTICE}
+Was this not you? ${NOT_YOU_NOTICE}
 
 The Shelf Team
 `;
