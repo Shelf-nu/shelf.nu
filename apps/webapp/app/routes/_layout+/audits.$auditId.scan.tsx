@@ -37,11 +37,11 @@ import {
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
-  duplicateScanNotice,
+  duplicateScanAction,
+  failingScanNames,
   markScansRefused,
   nextFirstCountPrompt,
   refusedRecountMessage,
-  recountPromptFor,
 } from "~/components/audit/audit-count-flow";
 import AuditDrawer from "~/components/audit/audit-drawer";
 import { ErrorContent } from "~/components/errors";
@@ -483,20 +483,21 @@ export default function AuditSessionRoute() {
   );
 
   // Persist scans to database as they are resolved
-  const { refusedScans, resendSaved } = useAuditScanPersistence({
-    auditSession,
-    scannedItems,
-    expectedAssets: expectedItems,
-    scanPersistFetcher,
-    persistedItemsRef,
-    pendingPersistsRef,
-    isRestoringRef,
-    auditCounts,
-    onCountRequired: handleCountRequired,
-    onCountSaved: handleCountSaved,
-    onCountFailed: handleCountFailed,
-    onScanRefused: handleScanRefused,
-  });
+  const { refusedScans, resendSaved, failingAssetIds } =
+    useAuditScanPersistence({
+      auditSession,
+      scannedItems,
+      expectedAssets: expectedItems,
+      scanPersistFetcher,
+      persistedItemsRef,
+      pendingPersistsRef,
+      isRestoringRef,
+      auditCounts,
+      onCountRequired: handleCountRequired,
+      onCountSaved: handleCountSaved,
+      onCountFailed: handleCountFailed,
+      onScanRefused: handleScanRefused,
+    });
 
   /**
    * Ask for a count as soon as a quantity-tracked scan resolves. One dialog at
@@ -621,11 +622,13 @@ export default function AuditSessionRoute() {
   }
 
   /**
-   * Answers a duplicate scan once per event: a row the server refused says
-   * to remove it first, a counted quantity-tracked asset opens its count to
-   * correct it, anything else gets an "Already scanned" toast. Same-code duplicates arrive from `handleCodeDetectionSuccess`; a
-   * second code of an asset already listed (a barcode after its QR) is only
-   * known once it resolves, and arrives through the effect below.
+   * Answers a duplicate scan once per event, as `duplicateScanAction`
+   * decides: a row the server refused says to remove it first, a counted
+   * quantity-tracked asset opens its count to correct it, anything else gets
+   * an "Already scanned" toast. Same-code duplicates arrive from
+   * `handleCodeDetectionSuccess`; a second code of an asset already listed (a
+   * barcode after its QR) is only known once it resolves, and arrives through
+   * the effect below.
    */
   function handleDuplicateScan(duplicate: DuplicateScanInfo | null) {
     if (
@@ -636,39 +639,25 @@ export default function AuditSessionRoute() {
     }
     lastHandledDuplicateTimestampRef.current = duplicate.timestamp;
 
-    const listed = store.get(scannedItemsAtom)[duplicate.qrId];
-    const notice = duplicateScanNotice(listed, duplicate.assetTitle);
-    // A refused row changes nothing until it is removed: say so, and open no
-    // recount (a recount on it would be refused too).
-    if (notice.refused) {
-      showNotification({
-        title: notice.title,
-        message: notice.message,
-        icon: { name: "x", variant: "error" },
-        senderId: null,
-      });
+    const action = duplicateScanAction({
+      listed: store.get(scannedItemsAtom)[duplicate.qrId],
+      qrId: duplicate.qrId,
+      assetTitle: duplicate.assetTitle,
+      auditCounts: store.get(auditCountsAtom),
+      expectedAssetIds,
+      isCountPromptOpen: Boolean(store.get(auditCountPromptAtom)),
+    });
+    if (action.kind === "recount") {
+      setCountPrompt(action.prompt);
       return;
     }
-
-    const duplicateAssetId = listed?.data?.id;
-    const recount = duplicateAssetId
-      ? recountPromptFor({
-          assetId: duplicateAssetId,
-          qrId: duplicate.qrId,
-          assetTitle: duplicate.assetTitle,
-          auditCounts: store.get(auditCountsAtom),
-          expectedAssetIds,
-        })
-      : null;
-    if (recount && !store.get(auditCountPromptAtom)) {
-      setCountPrompt(recount);
-      return;
-    }
-
     showNotification({
-      title: notice.title,
-      message: notice.message,
-      icon: { name: "scan", variant: "gray" },
+      title: action.title,
+      message: action.message,
+      icon:
+        action.kind === "refused"
+          ? { name: "x", variant: "error" }
+          : { name: "scan", variant: "gray" },
       senderId: null,
     });
   }
@@ -701,6 +690,7 @@ export default function AuditSessionRoute() {
         isAuditCompleted={isAuditCompleted(session)}
         savedResult={savedResult}
         pendingScanCount={pendingScanCount}
+        failingScanNames={failingScanNames(scannedItems, failingAssetIds)}
         portalContainer={
           typeof document !== "undefined" ? document.body : undefined
         }

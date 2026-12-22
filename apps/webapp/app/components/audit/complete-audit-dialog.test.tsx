@@ -134,6 +134,25 @@ describe("CompleteAuditDialog", () => {
     );
   });
 
+  it("tells its owner when it opens, so the scanner can refresh the result", () => {
+    mockActionData.mockReturnValue(undefined);
+    // why: the scanner's refresh is a router call; a spy shows the dialog
+    // asks for it when, and only when, it opens.
+    const onOpen = vi.fn();
+    render(
+      <CompleteAuditDialog
+        auditName="ZZ Test Audit"
+        result={RESULT}
+        onOpen={onOpen}
+      />
+    );
+    expect(onOpen).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
   it("holds its trigger with the reason when completion is disabled", () => {
     mockActionData.mockReturnValue(undefined);
     render(

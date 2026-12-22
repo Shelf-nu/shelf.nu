@@ -61,6 +61,11 @@ type CompleteAuditDialogProps = {
    * so.
    */
   result: AuditResult;
+  /**
+   * Called when the dialog opens. The scanner refreshes the audit's result
+   * here, so the summary includes scans saved since the page last loaded it.
+   */
+  onOpen?: () => void;
 };
 
 /**
@@ -79,13 +84,20 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
+  onOpen,
 }: CompleteAuditDialogProps) {
   const [open, setOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formDisabled = useDisabled();
 
   return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) onOpen?.();
+      }}
+    >
       <AlertDialogTrigger asChild>
         <Button
           // A reason shows on hover and focus, so a held button says why.

@@ -24,6 +24,7 @@ import type { AuditSessionInfo, ScanListItems } from "~/atoms/qr-scanner";
 import {
   completeAuditDisabledReason,
   countScansToSave,
+  failingScanNames,
 } from "~/components/audit/audit-count-flow";
 import type {
   AssetFromQr,
@@ -1068,5 +1069,269 @@ describe("a count edited while its save is on its way", () => {
       "Archived audits are read-only.",
       new Map([["pool-1", 3]])
     );
+  });
+});
+
+describe("a scan that keeps failing", () => {
+  const twoScans: ScanListItems = {
+    "qr-a": {
+      data: { id: "asset-a", title: "Camera A" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+    "qr-b": {
+      data: { id: "asset-b", title: "Camera B" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+  const serverError = () =>
+    makeFetcher({
+      state: "idle",
+      data: {
+        error: { message: "Failed to record audit scan" },
+        refused: false,
+      },
+    });
+  /** The asset ids each submit of this fetcher sent, in order. */
+  const sentAssetIds = (fetcher: FetcherWithComponents<unknown>) =>
+    (fetcher.submit as ReturnType<typeof vi.fn>).mock.calls.map(([form]) =>
+      (form as FormData).get("assetId")
+    );
+
+  it("does not hold back the next scan while it waits out its pause", () => {
+    // why: the pause waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+
+      const { rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: twoScans,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      expect(sentAssetIds(fetcher)).toEqual(["asset-a"]);
+
+      // A fails: B is sent at once, while A waits out its pause.
+      fetcher = serverError();
+      rerender();
+      expect(sentAssetIds(fetcher)).toEqual(["asset-b"]);
+
+      // B is saved; A is sent again once its own pause is over.
+      fetcher = makeFetcher({ state: "idle", data: { success: true } });
+      rerender();
+      expect(refs.persistedItemsRef.current.has("asset-b")).toBe(true);
+      expect(fetcher.submit).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(sentAssetIds(fetcher)).toEqual(["asset-a"]);
+
+      // A keeps failing; it is never sent twice at once, and B stays saved.
+      for (let attempt = 0; attempt < 11; attempt++) {
+        fetcher = serverError();
+        rerender();
+        act(() => {
+          vi.advanceTimersByTime(30_000);
+        });
+        expect(sentAssetIds(fetcher)).toEqual(["asset-a"]);
+      }
+      expect(refs.persistedItemsRef.current.has("asset-b")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names itself and the way out in the reason Complete Audit is held, and frees it when removed", () => {
+    // why: the pause waits on a timer; fake timers keep it from firing.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+      let scannedItems = twoScans;
+
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      fetcher = serverError();
+      rerender();
+      fetcher = makeFetcher({ state: "idle", data: { success: true } });
+      rerender();
+
+      const hold = () =>
+        completeAuditDisabledReason({
+          removeRefusal: null,
+          pendingScanCount: countScansToSave(
+            scannedItems,
+            {},
+            refs.persistedItemsRef.current,
+            result.current.refusedScans
+          ),
+          isRemovingScan: false,
+          hasUnsavedCount: false,
+          failingScanNames: failingScanNames(
+            scannedItems,
+            result.current.failingAssetIds
+          ),
+        });
+      expect(hold()).toBe(
+        '"Camera A" could not be saved and is being retried. Remove its row to complete the audit without it.'
+      );
+
+      // Removing the failing row ends its retries and frees Complete Audit.
+      scannedItems = { "qr-b": twoScans["qr-b"] };
+      rerender();
+      expect(result.current.failingAssetIds).toEqual([]);
+      expect(hold()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(fetcher.submit).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the pause after a transient failure", () => {
+  const camera: ScanListItems = {
+    "qr-camera": {
+      data: { id: "camera-1", title: "Camera" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+  const serverError = () =>
+    makeFetcher({
+      state: "idle",
+      data: {
+        error: { message: "Failed to record audit scan" },
+        refused: false,
+      },
+    });
+
+  it("stops doubling at 30 s: the sixth pause in a row is 30 s, not 32 s", () => {
+    // why: the pause waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+      const { rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      // Five failures: pauses of 1, 2, 4, 8 and 16 s.
+      for (const pause of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+        fetcher = serverError();
+        rerender();
+        act(() => {
+          vi.advanceTimersByTime(pause);
+        });
+        expect(fetcher.submit).toHaveBeenCalledTimes(1);
+      }
+      // The sixth pause is capped.
+      fetcher = serverError();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(29_999);
+      });
+      expect(fetcher.submit).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts again at 1 s after the scan is saved", () => {
+    // why: the pause waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      const counts = {
+        "camera-1": {
+          expectedQuantity: 14,
+          foundQuantity: 6,
+          unitOfMeasure: "pcs",
+          unsaved: true,
+        },
+      };
+      let fetcher = makeFetcher();
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+          auditCounts: counts,
+        })
+      );
+      // A failure, then the resend is saved.
+      fetcher = serverError();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      fetcher = makeFetcher({ state: "idle", data: { success: true } });
+      rerender();
+      expect(refs.persistedItemsRef.current.has("camera-1")).toBe(true);
+
+      // A recount of the saved scan fails: its pause is 1 s again, not 2 s.
+      act(() => result.current.resendSaved("camera-1", 6));
+      fetcher = serverError();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves no timer behind when the scanner closes during a pause", () => {
+    // why: the pause waits on a timer; fake timers let the test count them.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+      const { rerender, unmount } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      fetcher = serverError();
+      rerender();
+      expect(vi.getTimerCount()).toBe(1);
+
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(fetcher.submit).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

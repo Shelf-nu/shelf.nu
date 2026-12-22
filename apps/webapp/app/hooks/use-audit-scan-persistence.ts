@@ -107,6 +107,22 @@ export type AuditScanPersistence = {
    * gets that count back, so it is not taken for a refused scan.
    */
   resendSaved: (assetId: string, storedCount: number | null) => void;
+  /**
+   * Assets whose save has failed at least once for a transient reason and is
+   * being retried after a pause. They still hold "Complete audit"; the
+   * drawer says which ones, and that removing a row lets the audit complete.
+   */
+  failingAssetIds: string[];
+};
+
+/** The retry state of one scan whose save failed for a transient reason. */
+type ScanRetry = {
+  /** Transient failures in a row for this scan; sets the next pause. */
+  failures: number;
+  /** True until the pause's timer fires; a paused scan is not sent. */
+  paused: boolean;
+  /** The timer that ends the pause, while it runs. */
+  timer: ReturnType<typeof setTimeout> | null;
 };
 
 /**
@@ -168,33 +184,39 @@ export function useAuditScanPersistence({
     (n: number) => n + 1,
     0
   );
-  // A transient failure (a 5xx, or an answer of no known shape) is retried
-  // after a pause that doubles with each failure in a row, from 1 s to 30 s,
-  // so a server that keeps failing is not sent the same scan in a tight loop
-  // (each attempt takes the audit's session lock). Any success resets it.
-  const transientFailuresRef = useRef(0);
-  const retryAtRef = useRef(0);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleRetry = useCallback(() => {
-    transientFailuresRef.current += 1;
-    const delay = Math.min(
-      RETRY_BASE_MS * 2 ** (transientFailuresRef.current - 1),
-      RETRY_MAX_MS
-    );
-    retryAtRef.current = Date.now() + delay;
-    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    // The timer firing is what ends the pause: a browser timer can fire a
-    // moment before `Date.now()` reaches the deadline, so the gate is cleared
-    // here rather than left to the clock.
-    retryTimerRef.current = setTimeout(() => {
-      retryAtRef.current = 0;
-      retryTimerRef.current = null;
+  // A scan whose save fails for a transient reason (a 5xx, or an answer of
+  // no known shape) waits out its own pause, which doubles with each failure
+  // in a row for that scan, from 1 s to 30 s. Only that scan waits: the next
+  // unsaved scans are sent meanwhile, so one failing row never holds back the
+  // others, and a server that keeps failing is not sent the same scan in a
+  // tight loop (each attempt takes the audit's session lock). A success, a
+  // final refusal or removing the row ends that scan's pause and resets it.
+  const retriesRef = useRef(new Map<string, ScanRetry>());
+  const clearRetry = useCallback((assetId: string) => {
+    const retry = retriesRef.current.get(assetId);
+    if (retry?.timer) clearTimeout(retry.timer);
+    retriesRef.current.delete(assetId);
+  }, []);
+  const scheduleRetry = useCallback((assetId: string) => {
+    const previous = retriesRef.current.get(assetId);
+    if (previous?.timer) clearTimeout(previous.timer);
+    const failures = (previous?.failures ?? 0) + 1;
+    const delay = Math.min(RETRY_BASE_MS * 2 ** (failures - 1), RETRY_MAX_MS);
+    const retry: ScanRetry = { failures, paused: true, timer: null };
+    // The timer firing is what ends the pause, not the clock: a browser
+    // timer can fire a moment before `Date.now()` reaches the deadline.
+    retry.timer = setTimeout(() => {
+      retry.paused = false;
+      retry.timer = null;
       bumpPersistedVersion();
     }, delay);
+    retriesRef.current.set(assetId, retry);
   }, []);
   useEffect(
     () => () => {
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retriesRef.current.forEach((retry) => {
+        if (retry.timer) clearTimeout(retry.timer);
+      });
     },
     []
   );
@@ -228,14 +250,16 @@ export function useAuditScanPersistence({
         resendingSavedRef.current.delete(assetId);
       }
     });
+    // And a failing scan whose row was removed: its pause ends with it, and
+    // the drawer re-renders so it no longer names it as failing.
+    const unlistedRetries = [...retriesRef.current.keys()].filter(
+      (assetId) => !listedAssetIds.has(assetId)
+    );
+    unlistedRetries.forEach(clearRetry);
+    if (unlistedRetries.length > 0) bumpPersistedVersion();
 
     // Only submit when fetcher is idle to avoid aborting in-flight requests
     if (scanPersistFetcher.state !== "idle") {
-      return;
-    }
-
-    // Pausing after a transient failure; the retry timer re-runs this.
-    if (Date.now() < retryAtRef.current) {
       return;
     }
 
@@ -269,11 +293,14 @@ export function useAuditScanPersistence({
 
       const assetId = item.data.id;
 
-      // Skip if already persisted, being persisted, or refused for good
+      // Skip if already persisted, being persisted, refused for good, or
+      // waiting out the pause after a transient failure (its timer re-runs
+      // this effect)
       if (
         persistedItemsRef.current.has(assetId) ||
         pendingPersistsRef.current.has(assetId) ||
-        refusedRef.current.has(assetId)
+        refusedRef.current.has(assetId) ||
+        retriesRef.current.get(assetId)?.paused
       ) {
         continue;
       }
@@ -320,6 +347,7 @@ export function useAuditScanPersistence({
     isRestoringRef,
     auditCounts,
     persistedVersion,
+    clearRetry,
   ]);
 
   /**
@@ -349,12 +377,6 @@ export function useAuditScanPersistence({
         bumpPersistedVersion();
         onCountRequired(data);
       } else if ("success" in data && data.success) {
-        transientFailuresRef.current = 0;
-        retryAtRef.current = 0;
-        if (retryTimerRef.current) {
-          clearTimeout(retryTimerRef.current);
-          retryTimerRef.current = null;
-        }
         const storedCount =
           "foundQuantity" in data ? data.foundQuantity : undefined;
         pendingPersistsRef.current.forEach((_qrId, assetId) => {
@@ -381,6 +403,8 @@ export function useAuditScanPersistence({
           }
           persistedItemsRef.current.add(assetId);
           resendingSavedRef.current.delete(assetId);
+          // Saved: only this scan's pause is reset.
+          clearRetry(assetId);
           if (isCount) {
             onCountSaved(
               assetId,
@@ -412,6 +436,8 @@ export function useAuditScanPersistence({
           const heldCounts = new Map<string, number | null>();
           const refusedScans: string[] = [];
           pendingPersistsRef.current.forEach((_qrId, assetId) => {
+            // A final answer ends the scan's pause.
+            clearRetry(assetId);
             if (resendingSavedRef.current.has(assetId)) {
               heldCounts.set(
                 assetId,
@@ -434,14 +460,20 @@ export function useAuditScanPersistence({
         }
         // Clear pending: a transient failure is retried after a pause, a
         // refused scan is not retried.
-        if (!isFinalRefusal) scheduleRetry();
+        if (!isFinalRefusal) {
+          pendingPersistsRef.current.forEach((_qrId, assetId) =>
+            scheduleRetry(assetId)
+          );
+        }
         pendingPersistsRef.current.clear();
         sentCountsRef.current.clear();
         bumpPersistedVersion();
       } else {
         // An answer of no known shape: treat it as transient, so the scan is
         // sent again after a pause.
-        scheduleRetry();
+        pendingPersistsRef.current.forEach((_qrId, assetId) =>
+          scheduleRetry(assetId)
+        );
         pendingPersistsRef.current.clear();
         sentCountsRef.current.clear();
         bumpPersistedVersion();
@@ -457,6 +489,7 @@ export function useAuditScanPersistence({
     onCountFailed,
     onScanRefused,
     scheduleRetry,
+    clearRetry,
   ]);
 
   const resendSaved = useCallback(
@@ -468,5 +501,10 @@ export function useAuditScanPersistence({
     [persistedItemsRef]
   );
 
-  return { refusedScans: refusedRef.current, resendSaved };
+  // Scans whose save has failed for a transient reason and is being retried.
+  const failingAssetIds = [...retriesRef.current.keys()].filter(
+    (assetId) => !persistedItemsRef.current.has(assetId)
+  );
+
+  return { refusedScans: refusedRef.current, resendSaved, failingAssetIds };
 }

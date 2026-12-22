@@ -205,26 +205,38 @@ export function hasUnsavedCounts(
  * dialog shows the saved result, so completing before these land would
  * confirm totals without them.
  *
- * A refused removal comes first: it needs a reload, not a wait.
+ * A refused removal comes first: it needs a reload, not a wait. Then a scan
+ * whose save keeps failing: it is retried, but may never land, so the reason
+ * names it and the way out (removing its row).
  *
  * @param args.removeRefusal - the server's message for a refused removal
  * @param args.pendingScanCount - scans not saved yet (see `countScansToSave`)
  * @param args.isRemovingScan - a scan removal is in flight
  * @param args.hasUnsavedCount - an entered count is not saved yet
+ * @param args.failingScanNames - the assets whose save has failed and is
+ *   being retried, by name
  */
 export function completeAuditDisabledReason({
   removeRefusal,
   pendingScanCount,
   isRemovingScan,
   hasUnsavedCount,
+  failingScanNames = [],
 }: {
   removeRefusal: string | null;
   pendingScanCount: number;
   isRemovingScan: boolean;
   hasUnsavedCount: boolean;
+  failingScanNames?: readonly string[];
 }): string | null {
   if (removeRefusal !== null) {
     return `The server refused to remove a scan: ${removeRefusal} Reload to see the audit as it is before you complete it.`;
+  }
+  if (failingScanNames.length === 1) {
+    return `"${failingScanNames[0]}" could not be saved and is being retried. Remove its row to complete the audit without it.`;
+  }
+  if (failingScanNames.length > 1) {
+    return `${failingScanNames.length} scans could not be saved and are being retried. Remove their rows to complete the audit without them.`;
   }
   if (pendingScanCount > 0) {
     return pendingScanCount === 1
@@ -383,5 +395,85 @@ export function duplicateScanNotice(
     title: "Already scanned",
     message: `Asset "${assetTitle}" has already been scanned`,
     refused: false,
+  };
+}
+
+/**
+ * The names of the listed scans whose save is failing and being retried,
+ * for the reason "Complete audit" is held.
+ *
+ * @param scannedItems - the scanned list, keyed by code
+ * @param failingAssetIds - assets whose save failed and is being retried
+ */
+export function failingScanNames(
+  scannedItems: ScanListItems,
+  failingAssetIds: readonly string[]
+): string[] {
+  return scansOnList(scannedItems).flatMap(({ assetId }) => {
+    if (!failingAssetIds.includes(assetId)) return [];
+    const item = Object.values(scannedItems).find(
+      (entry) => entry?.data?.id === assetId
+    );
+    const title = (item?.data as { title?: string } | undefined)?.title;
+    return [title || "A scan"];
+  });
+}
+
+/** What the scanner does about a code already on the list. */
+export type DuplicateScanAction =
+  | { kind: "refused"; title: string; message: string }
+  | { kind: "recount"; prompt: AuditCountPrompt }
+  | { kind: "alreadyScanned"; title: string; message: string };
+
+/**
+ * Decides what a duplicate scan does. A row the server refused for good says
+ * to remove it first, and never opens a recount: its count entry is kept
+ * (cleared to no count), so a recount prompt would otherwise open on it. A
+ * counted quantity-tracked asset opens its count to correct it, unless a
+ * count prompt is already open. Anything else is "Already scanned".
+ *
+ * @param args.listed - the row already on the list for that code
+ * @param args.qrId - the code of that row
+ * @param args.assetTitle - the asset's title, for the messages
+ * @param args.auditCounts - the counts by asset id
+ * @param args.expectedAssetIds - assets on the audit's list
+ * @param args.isCountPromptOpen - a count prompt is already showing
+ */
+export function duplicateScanAction({
+  listed,
+  qrId,
+  assetTitle,
+  auditCounts,
+  expectedAssetIds,
+  isCountPromptOpen,
+}: {
+  listed: ScanListItem | undefined;
+  qrId: string;
+  assetTitle: string;
+  auditCounts: Record<string, AuditCount>;
+  expectedAssetIds: ReadonlySet<string>;
+  isCountPromptOpen: boolean;
+}): DuplicateScanAction {
+  const notice = duplicateScanNotice(listed, assetTitle);
+  if (notice.refused) {
+    return { kind: "refused", title: notice.title, message: notice.message };
+  }
+  const assetId = listed?.data?.id;
+  const prompt = assetId
+    ? recountPromptFor({
+        assetId,
+        qrId,
+        assetTitle,
+        auditCounts,
+        expectedAssetIds,
+      })
+    : null;
+  if (prompt && !isCountPromptOpen) {
+    return { kind: "recount", prompt };
+  }
+  return {
+    kind: "alreadyScanned",
+    title: notice.title,
+    message: notice.message,
   };
 }

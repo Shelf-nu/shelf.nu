@@ -17,7 +17,7 @@ import {
   getAuditResult,
 } from "~/modules/audit/service.server";
 import { db } from "~/database/db.server";
-import { loader } from "~/routes/_layout+/audits.$auditId";
+import { loader, shouldRevalidate } from "~/routes/_layout+/audits.$auditId";
 import { requirePermission } from "~/utils/roles.server";
 
 // @vitest-environment node
@@ -196,4 +196,47 @@ describe("audits.$auditId loader, assignment roster", () => {
       expect(db.teamMember.findMany).not.toHaveBeenCalled();
     }
   );
+});
+
+describe("audit layout shouldRevalidate", () => {
+  const scan = new URL("http://localhost/audits/audit-1/scan");
+  const overview = new URL("http://localhost/audits/audit-1/overview");
+  const args = (over: Partial<Parameters<typeof shouldRevalidate>[0]>) =>
+    ({
+      currentUrl: scan,
+      nextUrl: scan,
+      defaultShouldRevalidate: true,
+      ...over,
+    }) as Parameters<typeof shouldRevalidate>[0];
+
+  it("skips the full read after a scan is saved from the scanner", () => {
+    expect(
+      shouldRevalidate(args({ formAction: "/api/audits/record-scan" }))
+    ).toBe(false);
+  });
+
+  it("reads again when the scanner is left, so the overview is current", () => {
+    expect(
+      shouldRevalidate(
+        args({ nextUrl: overview, defaultShouldRevalidate: false })
+      )
+    ).toBe(true);
+  });
+
+  it("keeps the default for everything else, a removal included", () => {
+    expect(
+      shouldRevalidate(
+        args({ formAction: "/audits/audit-1/scan?intent=remove-scan" })
+      )
+    ).toBe(true);
+    expect(
+      shouldRevalidate(
+        args({
+          currentUrl: overview,
+          nextUrl: overview,
+          defaultShouldRevalidate: false,
+        })
+      )
+    ).toBe(false);
+  });
 });

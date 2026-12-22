@@ -41,6 +41,7 @@ import {
   updateAuditSession,
   addAssetsToAudit,
   removeAssetFromAudit,
+  AUDIT_LOCK_BULK_TRANSACTION_OPTIONS,
   AUDIT_LOCK_TRANSACTION_OPTIONS,
   removeAssetsFromAudit,
   getAuditsForOrganization,
@@ -1028,10 +1029,11 @@ describe("audit service", () => {
       expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
         mockDb.auditAsset.createMany.mock.invocationCallOrder[0]
       );
-      // Waiting for that lock counts toward the chunk's timeout.
+      // Waiting for that lock counts toward the chunk's timeout; web only, it
+      // keeps the longer wait for a pooled connection.
       expect(mockDb.$transaction).toHaveBeenCalledWith(
         expect.any(Function),
-        AUDIT_LOCK_TRANSACTION_OPTIONS
+        AUDIT_LOCK_BULK_TRANSACTION_OPTIONS
       );
     });
 
@@ -1654,10 +1656,11 @@ describe("audit service", () => {
         mockDb
       );
 
-      // It takes the session lock, so it gets the lock-waiting budget.
+      // It takes the session lock, so it gets the lock-waiting budget; web
+      // only, it keeps the longer wait for a pooled connection.
       expect(mockDb.$transaction).toHaveBeenCalledWith(
         expect.any(Function),
-        AUDIT_LOCK_TRANSACTION_OPTIONS
+        AUDIT_LOCK_BULK_TRANSACTION_OPTIONS
       );
     });
 
@@ -6585,6 +6588,12 @@ describe("completeAuditSession, result", () => {
     // Longer than Prisma's 5 s default, and over before the companion's 20 s
     // request timeout (REQUEST_TIMEOUT_MS), so the phone's single retry never
     // queues behind its own first attempt.
+    // The two web-only bulk writers wait as long as main did for a pooled
+    // connection, with the shared timeout.
+    expect(AUDIT_LOCK_BULK_TRANSACTION_OPTIONS).toEqual({
+      maxWait: 6_000,
+      timeout: AUDIT_LOCK_TRANSACTION_OPTIONS.timeout,
+    });
     expect(AUDIT_LOCK_TRANSACTION_OPTIONS.timeout).toBeGreaterThan(5_000);
     expect(
       AUDIT_LOCK_TRANSACTION_OPTIONS.maxWait +

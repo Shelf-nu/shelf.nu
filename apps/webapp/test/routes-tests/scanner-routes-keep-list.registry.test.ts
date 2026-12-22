@@ -257,6 +257,9 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(/completeAuditDisabledReason\(\{\s*removeRefusal,/);
   expect(drawer).toMatch(/waitReason !== null;/);
   expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
+  // The saved result is not re-read after each scan, so the Complete Audit
+  // dialog reads it fresh when it opens.
+  expect(drawer).toMatch(/onDialogOpen=\{revalidator\.revalidate\}/);
   // A row with an error was never saved: removing it touches the list only,
   // so the documented retry (remove it, scan again) needs no server answer.
   expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);
@@ -297,8 +300,6 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
-  // Scanning a refused row again says to remove it first.
-  expect(route).toMatch(/duplicateScanNotice\(listed, duplicate\.assetTitle\)/);
   // The count the audit holds is read before the recount is written over
   // it, and handed to the hook, so a refused recount puts it back.
   expect(route).toMatch(

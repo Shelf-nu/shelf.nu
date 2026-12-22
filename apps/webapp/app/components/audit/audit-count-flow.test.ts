@@ -23,7 +23,9 @@ import {
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
+  duplicateScanAction,
   duplicateScanNotice,
+  failingScanNames,
   hasUnsavedCounts,
   isWaitingForCount,
   markScansRefused,
@@ -407,5 +409,105 @@ describe("duplicateScanNotice", () => {
       message: 'Asset "Camera" has already been scanned',
       refused: false,
     });
+  });
+});
+
+describe("duplicateScanAction", () => {
+  const pool = {
+    data: { id: "pool-1", title: "Sandbag" },
+    type: "asset",
+  } as unknown as ScanListItem;
+  const counted = {
+    "pool-1": { expectedQuantity: 14, foundQuantity: 6, unitOfMeasure: "pcs" },
+  };
+  const base = {
+    qrId: "qr-pool",
+    assetTitle: "Sandbag",
+    expectedAssetIds: new Set(["pool-1"]),
+    isCountPromptOpen: false,
+  };
+
+  it("says to remove a refused row and opens no recount, though its count entry is kept", () => {
+    const action = duplicateScanAction({
+      ...base,
+      listed: { ...pool, error: "Not saved: Asset not found" } as ScanListItem,
+      auditCounts: {
+        "pool-1": {
+          expectedQuantity: 14,
+          foundQuantity: null,
+          unitOfMeasure: "pcs",
+        },
+      },
+    });
+    expect(action).toEqual({
+      kind: "refused",
+      title: "Scan not saved",
+      message:
+        'Asset "Sandbag" was not saved (Asset not found). Remove its row, then scan it again.',
+    });
+  });
+
+  it("opens the count of a counted pool to correct it", () => {
+    const action = duplicateScanAction({
+      ...base,
+      listed: pool,
+      auditCounts: counted,
+    });
+    expect(action.kind).toBe("recount");
+  });
+
+  it("says Already scanned when no recount applies", () => {
+    expect(
+      duplicateScanAction({ ...base, listed: pool, auditCounts: {} })
+    ).toEqual({
+      kind: "alreadyScanned",
+      title: "Already scanned",
+      message: 'Asset "Sandbag" has already been scanned',
+    });
+    // Or when a count prompt is already open.
+    expect(
+      duplicateScanAction({
+        ...base,
+        listed: pool,
+        auditCounts: counted,
+        isCountPromptOpen: true,
+      }).kind
+    ).toBe("alreadyScanned");
+  });
+});
+
+describe("the reason a failing scan holds Complete Audit", () => {
+  const items = {
+    "qr-a": { data: { id: "asset-a", title: "Camera A" }, type: "asset" },
+    "qr-b": { data: { id: "asset-b", title: "Camera B" }, type: "asset" },
+  } as unknown as ScanListItems;
+  const idle = {
+    removeRefusal: null,
+    pendingScanCount: 1,
+    isRemovingScan: false,
+    hasUnsavedCount: false,
+  };
+
+  it("names one failing scan and the way out", () => {
+    expect(
+      completeAuditDisabledReason({
+        ...idle,
+        failingScanNames: failingScanNames(items, ["asset-a"]),
+      })
+    ).toBe(
+      '"Camera A" could not be saved and is being retried. Remove its row to complete the audit without it.'
+    );
+  });
+
+  it("counts several failing scans", () => {
+    expect(
+      completeAuditDisabledReason({
+        ...idle,
+        pendingScanCount: 2,
+        failingScanNames: failingScanNames(items, ["asset-a", "asset-b"]),
+      })
+    ).toBe(
+      "2 scans could not be saved and are being retried. Remove their rows to complete the audit without them."
+    );
   });
 });

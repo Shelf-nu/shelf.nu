@@ -5,6 +5,7 @@ import type {
   LoaderFunctionArgs,
   MetaFunction,
   LinksFunction,
+  ShouldRevalidateFunctionArgs,
 } from "react-router";
 import {
   data,
@@ -248,6 +249,39 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 export const handle = {
   breadcrumb: () => "single",
 };
+
+/** The scanner and anything under it (the asset details overlay). */
+const SCANNER_PATH = /\/audits\/[^/]+\/scan(\/|$)/;
+
+/**
+ * When this layout's loader runs again.
+ *
+ * A scan saved from the scanner (`/api/audits/record-scan`) does not re-run
+ * it: on the scanner this layout renders a bare outlet, and the only data the
+ * scanner reads from it is the audit's result for the drawer's Complete Audit
+ * dialog, which refreshes when the dialog opens (another auditor's scans
+ * included). The loader reads every row of the audit, so skipping it saves a
+ * full read per scan. Leaving the scanner re-runs it, so the overview does
+ * not show figures from before the scans made there.
+ *
+ * @param args - React Router's revalidation arguments
+ * @returns whether the loader runs again
+ */
+export function shouldRevalidate({
+  formAction,
+  currentUrl,
+  nextUrl,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  if (formAction?.startsWith("/api/audits/record-scan")) return false;
+  if (
+    SCANNER_PATH.test(currentUrl.pathname) &&
+    !SCANNER_PATH.test(nextUrl.pathname)
+  ) {
+    return true;
+  }
+  return defaultShouldRevalidate;
+}
 
 export async function loader({ context, request, params }: LoaderFunctionArgs) {
   const { userId } = context.getSession();

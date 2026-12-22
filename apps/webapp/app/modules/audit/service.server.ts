@@ -16,6 +16,7 @@ import { z } from "zod";
 import type { SortingDirection } from "~/components/list/filters/sort-by";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
 import { resolveAssetSearchIds } from "~/modules/asset/search-ids.server";
 import type { CustodySearchScope } from "~/modules/asset/search-union.server";
@@ -117,10 +118,26 @@ const label: ErrorLabel = "Audit";
  * (`REQUEST_TIMEOUT_MS` in `apps/companion/lib/api/client.ts`): the phone
  * retries a timed-out scan, removal or completion once, and that retry must
  * not queue behind its own first attempt, which has already given up.
+ * The add-assets chunks and bulk asset removal, which the companion never
+ * calls, use {@link AUDIT_LOCK_BULK_TRANSACTION_OPTIONS}: the same timeout
+ * with a longer connection wait.
  */
 export const AUDIT_LOCK_TRANSACTION_OPTIONS = {
   maxWait: 2_000,
   timeout: 17_000,
+} as const;
+
+/**
+ * {@link AUDIT_LOCK_TRANSACTION_OPTIONS} for the two writers of the session
+ * row that the companion never calls: each add-assets chunk and bulk asset
+ * removal (`removeAssetsFromAudit`), both web only. With no phone retry to
+ * outrun, they keep the longer wait for a pooled connection that large
+ * writes get (`LONG_TRANSACTION_OPTIONS.maxWait`), so a busy pool does not
+ * stop an add partway; the timeout is the shared one.
+ */
+export const AUDIT_LOCK_BULK_TRANSACTION_OPTIONS = {
+  ...AUDIT_LOCK_TRANSACTION_OPTIONS,
+  maxWait: LONG_TRANSACTION_OPTIONS.maxWait,
 } as const;
 
 /**
@@ -4229,9 +4246,9 @@ async function addExpectedAuditAssetsInChunks({
   for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
     const chunkAdded = await db.$transaction(
       (tx) => writeExpectedAuditAssets(tx, { ...args, assetIds: chunkIds }),
-      // A chunk writes up to its size in rows, events and notes; the 5s
-      // default is too short when the pool is busy.
-      AUDIT_LOCK_TRANSACTION_OPTIONS
+      // A chunk writes up to its size in rows, events and notes; web only, so
+      // it may wait longer for a connection (see the options' JSDoc).
+      AUDIT_LOCK_BULK_TRANSACTION_OPTIONS
     );
 
     added.push(...chunkAdded);
@@ -4697,8 +4714,8 @@ export async function removeAssetsFromAudit({
       return { removedCount: auditAssets.length };
     },
     // The body grows with the asset list: audit rows, one event and one note
-    // per asset. Large selections outgrow the 5s default.
-    AUDIT_LOCK_TRANSACTION_OPTIONS
+    // per asset. Web only, so it may wait longer for a connection.
+    AUDIT_LOCK_BULK_TRANSACTION_OPTIONS
   );
 }
 

@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { useFetcher } from "react-router";
+import { useFetcher, useRevalidator } from "react-router";
 import { z } from "zod";
 import {
   auditCountPromptAtom,
@@ -97,6 +97,11 @@ type AuditDrawerProps = {
    */
   savedResult?: AuditResult;
   pendingScanCount?: number;
+  /**
+   * Names of the scans whose save failed and is being retried; the reason
+   * Complete Audit is held names them and says removing a row frees it.
+   */
+  failingScanNames?: string[];
   isLoading?: boolean;
   defaultExpanded?: boolean;
   className?: string;
@@ -126,6 +131,7 @@ function AuditDrawerFooter({
   portalContainer,
   result,
   expanded,
+  onDialogOpen,
 }: {
   disabled: boolean;
   /** Why completion is disabled, for the open dialog to show. */
@@ -135,6 +141,8 @@ function AuditDrawerFooter({
   /** What the audit holds right now, for the dialog's summary. */
   result: AuditResult;
   expanded: boolean;
+  /** Called when the Complete Audit dialog opens. */
+  onDialogOpen?: () => void;
 }) {
   return (
     <div
@@ -156,6 +164,7 @@ function AuditDrawerFooter({
         // The scan route's client action reads the intent from the URL.
         intentInActionUrl
         result={result}
+        onOpen={onDialogOpen}
       />
     </div>
   );
@@ -297,6 +306,7 @@ function AuditDrawerEmptyState({
  * @param props.contextName - Name of the entity being audited.
  * @param props.expectedAssets - Assets expected to be found in this audit.
  * @param props.pendingScanCount - Count of scans still being processed.
+ * @param props.failingScanNames - Scans whose save is failing and retried.
  * @param props.onScanRemoved - Called when a scanned item is removed from the list.
  * @param props.getAdditionalBlockers - Supplies extra "cannot complete" blockers.
  * @param props.emptyStateContent - Overrides the default empty-state render.
@@ -309,6 +319,7 @@ export default function AuditDrawer({
   isAuditCompleted = false,
   savedResult,
   pendingScanCount = 0,
+  failingScanNames,
   isLoading,
   defaultExpanded,
   className,
@@ -365,6 +376,7 @@ export default function AuditDrawer({
   const removeItem = useSetAtom(removeScannedItemAtom);
   const removeItemsFromList = useSetAtom(removeMultipleScannedItemsAtom);
   const removeScanFetcher = useFetcher();
+  const revalidator = useRevalidator();
   // The server's reason when it refused a removal: the list may be out of
   // date until the page is reloaded. It belongs to the list on screen, so a
   // change of audit (which rebuilds the list from the server) clears it.
@@ -639,6 +651,7 @@ export default function AuditDrawer({
     pendingScanCount,
     isRemovingScan: removeScanFetcher.state !== "idle",
     hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
+    failingScanNames,
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;
@@ -695,6 +708,9 @@ export default function AuditDrawer({
             portalContainer={portalContainer}
             result={completionResult}
             expanded={expanded}
+            // The saved result is not re-read after each scan (see the audit
+            // layout's shouldRevalidate): read it fresh when the dialog opens.
+            onDialogOpen={revalidator.revalidate}
           />
         </>
       )}
