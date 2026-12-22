@@ -412,6 +412,9 @@ function BookingDetailScreen({ id }: { id: string }) {
     if (!newest) return false;
     // Request cancelled (navigation): ignore
     if (!data && !fetchErr) return false;
+    // The newest load to answer ends the skeleton, whichever path started
+    // it: a reload after an action can overtake the focus load.
+    setIsLoading(false);
     if (fetchErr || !data) {
       setError(fetchErr || "Failed to load booking");
       return true;
@@ -545,11 +548,9 @@ function BookingDetailScreen({ id }: { id: string }) {
       if (!refetch) return;
       // The skeleton shows only while no booking of this workspace is held.
       setIsLoading(!bookingLoadedHere);
-      // Only the newest load ends the skeleton: an overtaken one must not
-      // drop it while the newer answer is still on its way.
-      void fetchBooking().then((newest) => {
-        if (newest) setIsLoading(false);
-      });
+      // The newest load to answer ends the skeleton (see fetchBooking), so an
+      // overtaken one never drops it while the newer answer is on its way.
+      void fetchBooking();
     }, [fetchBooking, bookingLoadedHere, id])
   );
 

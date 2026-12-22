@@ -172,6 +172,29 @@ describe("retrying and reloading an asset", () => {
     assert.equal(shown?.title, "ZZ Asset");
   });
 
+  it("a quiet reload that overtakes the first load still ends the skeleton", async () => {
+    const { latest } = renderLoader("org_a");
+    await act(async () => {
+      void latest.current!.reloadAsset();
+      await settle();
+    });
+    const [first, quiet] = requests;
+
+    await act(async () => {
+      first.answer("ZZ Old answer");
+      await settle();
+    });
+    assert.equal(latest.current!.isLoading, true);
+
+    await act(async () => {
+      quiet.answer("ZZ Asset");
+      await settle();
+    });
+    assert.equal(latest.current!.isLoading, false);
+    const shown = latest.current!.asset as { title: string } | null;
+    assert.equal(shown?.title, "ZZ Asset");
+  });
+
   it("a failed reload keeps the asset on screen and shows no error", async () => {
     const { latest } = renderLoader("org_a");
     await act(async () => {

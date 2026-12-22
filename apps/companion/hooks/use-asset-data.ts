@@ -85,9 +85,13 @@ export function useAssetData(
    * @param quiet - On failure, keep the asset on screen instead of switching
    *   to the error state. With no asset loaded yet there is nothing to keep,
    *   so the error state shows anyway.
-   * @returns True when this load was the newest and answered, so the caller
-   *   may end its spinner; false when a newer load overtook it, it was
-   *   cancelled, or it belongs to a workspace no longer selected
+   * The newest load to answer, quiet or not, ends the loading skeleton, so an
+   * overtaken load never ends it early and a quiet one that overtook the
+   * first load still ends it.
+   *
+   * @returns True when this load was the newest and answered; false when a
+   *   newer load overtook it, it was cancelled, or it belongs to a workspace
+   *   no longer selected
    */
   const loadAsset = useCallback(
     async (quiet: boolean): Promise<boolean> => {
@@ -101,6 +105,9 @@ export function useAssetData(
       if (orgId !== currentOrgIdRef.current) return false;
       // Request cancelled (navigation): ignore
       if (!data && !fetchErr) return false;
+      // The newest load that answers ends the skeleton, quiet or not: a quiet
+      // refetch can overtake the first load, and then no other load will.
+      setIsLoading(false);
       if (fetchErr || !data) {
         if (quiet && hasAsset.current) return true;
         setError(fetchErr || "Failed to load asset details");
@@ -131,18 +138,14 @@ export function useAssetData(
     if (!orgId) return;
     seenChangeVersion.current = assetChangeVersion(assetId);
     setIsLoading(true);
-    // Only the newest load ends the skeleton.
-    void loadAsset(false).then((newest) => {
-      if (newest) setIsLoading(false);
-    });
+    // The newest load to answer ends the skeleton (see loadAsset).
+    void loadAsset(false);
   }, [assetId, loadAsset, orgId]);
 
   const retryLoad = useCallback(() => {
     setError(null);
     setIsLoading(true);
-    void loadAsset(false).then((newest) => {
-      if (newest) setIsLoading(false);
-    });
+    void loadAsset(false);
   }, [loadAsset]);
 
   // While the screen is focused, a change another screen made to this asset
