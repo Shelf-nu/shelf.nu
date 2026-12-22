@@ -36,6 +36,7 @@ import {
 import { useLocation } from "react-router";
 import { formatAssetCount, formatCount } from "~/modules/asset-import/format";
 import type { AssetImportStatusPayload } from "~/modules/asset-import/types";
+import { readStorage, writeStorage } from "~/utils/browser-storage";
 import { tw } from "~/utils/tw";
 import { useAssetImportStatus } from "../assets/import-content/import-progress";
 import { Button } from "../shared/button";
@@ -88,36 +89,6 @@ const COLLAPSED_KEY = "assetImportCard:collapsed";
 const DISMISSED_KEY = "assetImportCard:dismissed";
 /** How long a finished import stays on screen before the card closes itself. */
 export const AUTO_DISMISS_MS = 10_000;
-
-/**
- * Reads a `localStorage` value. Storage can be missing or throw (private
- * windows, blocked site data), so every failure reads as "not set".
- *
- * @param key - Storage key
- * @returns The stored string, or null
- */
-function readStorage(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Writes a `localStorage` value, ignoring storage failures.
- *
- * @param key - Storage key
- * @param value - Value to store, or null to remove the key
- */
-function writeStorage(key: string, value: string | null) {
-  try {
-    if (value === null) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
-  } catch {
-    // Storage is a convenience: the in-memory state still applies.
-  }
-}
 
 /** Props for {@link AssetImportCard}. */
 type AssetImportCardProps = {
