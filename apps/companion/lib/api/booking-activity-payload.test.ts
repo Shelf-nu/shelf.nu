@@ -147,15 +147,27 @@ test("the comments call's answer becomes a page, an error, or nothing", () => {
   assert.equal(page.error, null);
   assert.equal(page.data?.comments.length, 2);
 
-  // The server's own refusal, with its error body, is shown as it is.
+  // The server's own answers, with their error body, keep their status, so
+  // the screen can tell a refusal from a failure.
+  for (const [status, message] of [
+    [404, "Booking not found"],
+    [403, "You are not authorized to view this booking"],
+    [500, "Something went wrong"],
+  ] as const) {
+    assert.deepEqual(
+      bookingActivityResult({
+        data: null,
+        error: message,
+        status,
+        errorDetails: { message },
+      }),
+      { data: null, error: message, status }
+    );
+  }
+  // Offline: no answer from the server, so no status.
   assert.deepEqual(
-    bookingActivityResult({
-      data: null,
-      error: "Booking not found",
-      status: 404,
-      errorDetails: { message: "Booking not found" },
-    }),
-    { data: null, error: "Booking not found" }
+    bookingActivityResult({ data: null, error: "Network request failed" }),
+    { data: null, error: "Network request failed" }
   );
   // A 404 or 405 without an error body: the server has no comments route.
   for (const status of [404, 405]) {

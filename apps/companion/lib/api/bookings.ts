@@ -1,11 +1,13 @@
 import type { ApproveBookingBody } from "../booking-approval-view";
 import type { BookingMethod } from "../booking-method";
 import { withBookingMethod } from "../booking-method";
-import { bookingActivityResult } from "./booking-activity-payload";
+import {
+  bookingActivityResult,
+  type BookingActivityResult,
+} from "./booking-activity-payload";
 import { apiFetch } from "./client";
 import { mobilePaths } from "./paths";
 import type {
-  BookingActivityPage,
   BookingsResponse,
   BookingDetailResponse,
   BookingActionResponse,
@@ -91,7 +93,7 @@ export const bookingsApi = {
     bookingId: string,
     orgId: string,
     options: { cursor?: string | null; signal?: AbortSignal } = {}
-  ): Promise<{ data: BookingActivityPage | null; error: string | null }> => {
+  ): Promise<BookingActivityResult> => {
     const answer = await apiFetch<unknown>(
       mobilePaths.bookingActivity(bookingId, orgId, options.cursor),
       { signal: options.signal }

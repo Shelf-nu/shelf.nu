@@ -138,6 +138,14 @@ export function bookingCommentAuthorName(comment: BookingComment): string {
   return comment.author?.name.trim() || UNKNOWN_AUTHOR_NAME;
 }
 
+/** The comments call's result: a page, or an error with the server's status. */
+export type BookingActivityResult = {
+  data: BookingActivityPage | null;
+  error: string | null;
+  /** The HTTP status, only when the server answered with its own error. */
+  status?: number;
+};
+
 /** What the comments screen shows when the server has no comments route. */
 export const COMMENTS_UNSUPPORTED_MESSAGE =
   "This server does not show comments on the phone yet.";
@@ -159,24 +167,31 @@ export const COMMENTS_UNREADABLE_MESSAGE =
  *   lets its successor report.
  * - A body the reader refuses is an error, never an empty list.
  *
+ * `status` is set only when the server itself answered with an error body, so
+ * the screen can tell a refusal (`bookingCommentsRefused`) from a failure:
+ * offline, a server without the route and an unreadable body carry none.
+ *
  * @param answer - What `apiFetch` returned
- * @returns The page, or the error to show, or neither for an abandoned request
+ * @returns The page, or the error to show (with the server's status when it
+ *   answered), or neither for an abandoned request
  */
 export function bookingActivityResult(answer: {
   data: unknown;
   error: string | null;
   status?: number;
   errorDetails?: unknown;
-}): { data: BookingActivityPage | null; error: string | null } {
+}): BookingActivityResult {
   if (answer.error !== null) {
     const status = answer.status ?? 0;
     const serverLacksRoute =
       !answer.errorDetails &&
       (status === 404 || status === 405 || (status >= 200 && status < 300));
-    return {
-      data: null,
-      error: serverLacksRoute ? COMMENTS_UNSUPPORTED_MESSAGE : answer.error,
-    };
+    if (serverLacksRoute) {
+      return { data: null, error: COMMENTS_UNSUPPORTED_MESSAGE };
+    }
+    return answer.errorDetails && answer.status !== undefined
+      ? { data: null, error: answer.error, status: answer.status }
+      : { data: null, error: answer.error };
   }
   if (answer.data === null) return { data: null, error: null };
   const data = readBookingActivityPage(answer.data);

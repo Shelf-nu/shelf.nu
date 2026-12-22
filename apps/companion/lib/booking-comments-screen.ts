@@ -29,10 +29,10 @@ export type BookingCommentsState = {
 export type BookingCommentsAction =
   | { type: "load_start" }
   | { type: "load_success"; page: BookingActivityPage }
-  | { type: "load_error"; error: string }
+  | { type: "load_error"; error: string; status?: number }
   | { type: "more_start" }
   | { type: "more_success"; page: BookingActivityPage }
-  | { type: "more_error" };
+  | { type: "more_error"; error?: string | null; status?: number };
 
 /** The screen before anything has loaded. */
 export const INITIAL_BOOKING_COMMENTS_STATE: BookingCommentsState = {
@@ -74,6 +74,15 @@ export function bookingCommentsReducer(
         page: action.page,
       };
     case "load_error":
+      // A refusal means the reader may no longer see this booking: its
+      // comments leave the screen and the server's message shows instead.
+      if (bookingCommentsRefused(action.status)) {
+        return {
+          ...INITIAL_BOOKING_COMMENTS_STATE,
+          loading: false,
+          error: action.error,
+        };
+      }
       return { ...state, loading: false, error: action.error };
     case "more_start":
       return { ...state, loadingMore: true, loadMoreFailed: false };
@@ -86,8 +95,30 @@ export function bookingCommentsReducer(
           : action.page,
       };
     case "more_error":
+      if (bookingCommentsRefused(action.status)) {
+        return {
+          ...INITIAL_BOOKING_COMMENTS_STATE,
+          loading: false,
+          error: action.error ?? "You can no longer see this booking.",
+        };
+      }
       return { ...state, loadingMore: false, loadMoreFailed: true };
   }
+}
+
+/**
+ * Whether a failed load is the server refusing this booking to this reader: a
+ * 403, or a 404 for a booking they cannot open (anymore). The web activity
+ * page shows its error in place of the comments for the same answers. Every
+ * other failure (offline, a server error, an unreadable answer) is temporary
+ * and keeps the comments on screen.
+ *
+ * @param status - The server's status, set only when the server answered with
+ *   its own error (`bookingActivityResult`)
+ * @returns Whether the comments must leave the screen
+ */
+export function bookingCommentsRefused(status: number | undefined): boolean {
+  return status === 403 || status === 404;
 }
 
 /**

@@ -117,7 +117,9 @@ function BookingActivityScreen({
     if (!orgId) return;
     dispatch({ type: "load_start" });
     const signal = latestRequest.beginReset();
-    const { data, error } = await api.bookingActivity(id, orgId, { signal });
+    const { data, error, status } = await api.bookingActivity(id, orgId, {
+      signal,
+    });
     latestRequest.endReset(signal);
     // Only a cancelled request is silent: its successor reports. An answer
     // with neither a page nor an error is an empty body, an error.
@@ -126,6 +128,7 @@ function BookingActivityScreen({
       dispatch({
         type: "load_error",
         error: error ?? COMMENTS_UNREADABLE_MESSAGE,
+        status,
       });
       return;
     }
@@ -150,14 +153,16 @@ function BookingActivityScreen({
     if (latestRequest.isResetPending()) return;
     dispatch({ type: "more_start" });
     const signal = latestRequest.begin();
-    const { data } = await api.bookingActivity(id, orgId, {
+    const { data, error, status } = await api.bookingActivity(id, orgId, {
       cursor,
       signal,
     });
     // Only a cancelled request is silent; no page is a failed load more.
     if (signal.aborted) return;
     dispatch(
-      data ? { type: "more_success", page: data } : { type: "more_error" }
+      data
+        ? { type: "more_success", page: data }
+        : { type: "more_error", error, status }
     );
   }, [id, orgId, cursor, state.loadingMore, state.loading, latestRequest]);
 

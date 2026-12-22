@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import {
   bookingCommentsReducer,
+  bookingCommentsRefused,
   bookingCommentsRefreshFailed,
   bookingCommentsScreenKey,
   INITIAL_BOOKING_COMMENTS_STATE,
@@ -112,6 +113,73 @@ test("a refresh that cuts off a load more leaves no spinner, even when it fails"
   assert.equal(refreshing.loadingMore, false);
   assert.equal(failed.loadingMore, false);
   assert.equal(failed.loadMoreFailed, false);
+});
+
+test("a refresh the server refuses (403 or 404) takes the comments off the screen", () => {
+  const shown = bookingCommentsReducer(INITIAL_BOOKING_COMMENTS_STATE, {
+    type: "load_success",
+    page: page(["c2", "c1"], "cur"),
+  });
+  for (const [status, message] of [
+    [403, "You are not authorized to view this booking"],
+    [404, "Booking not found"],
+  ] as const) {
+    const refused = bookingCommentsReducer(
+      bookingCommentsReducer(shown, { type: "load_start" }),
+      { type: "load_error", error: message, status }
+    );
+    assert.equal(refused.page, null, String(status));
+    assert.equal(refused.error, message);
+    assert.equal(bookingCommentsRefreshFailed(refused), false);
+  }
+});
+
+test("a server error or no connection keeps the comments with the refresh message", () => {
+  const shown = bookingCommentsReducer(INITIAL_BOOKING_COMMENTS_STATE, {
+    type: "load_success",
+    page: page(["c2", "c1"], "cur"),
+  });
+  for (const status of [500, undefined]) {
+    const failed = bookingCommentsReducer(
+      bookingCommentsReducer(shown, { type: "load_start" }),
+      { type: "load_error", error: "x", status }
+    );
+    assert.deepEqual(
+      failed.page?.comments.map((c) => c.id),
+      ["c2", "c1"],
+      String(status)
+    );
+    assert.equal(bookingCommentsRefreshFailed(failed), true);
+  }
+});
+
+test("a load more the server refuses takes the comments off the screen too", () => {
+  const shown = bookingCommentsReducer(INITIAL_BOOKING_COMMENTS_STATE, {
+    type: "load_success",
+    page: page(["c2", "c1"], "cur"),
+  });
+  const refused = bookingCommentsReducer(
+    bookingCommentsReducer(shown, { type: "more_start" }),
+    { type: "more_error", error: "Booking not found", status: 404 }
+  );
+  assert.equal(refused.page, null);
+  assert.equal(refused.loadingMore, false);
+  assert.equal(refused.error, "Booking not found");
+
+  const failed = bookingCommentsReducer(
+    bookingCommentsReducer(shown, { type: "more_start" }),
+    { type: "more_error", error: "x", status: 500 }
+  );
+  assert.equal(failed.page?.comments.length, 2);
+  assert.equal(failed.loadMoreFailed, true);
+});
+
+test("only a 403 or a 404 is a refusal", () => {
+  assert.equal(bookingCommentsRefused(403), true);
+  assert.equal(bookingCommentsRefused(404), true);
+  for (const status of [400, 401, 500, 502, undefined]) {
+    assert.equal(bookingCommentsRefused(status), false, String(status));
+  }
 });
 
 test("the screen key changes with the workspace, the booking and the named comment", () => {
