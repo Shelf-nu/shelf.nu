@@ -138,6 +138,9 @@ function renderRow({
               partialCheckinDetails={partialCheckinDetails}
               shouldShowCheckinColumns
               partialCheckoutDetails={partialCheckoutDetails}
+              hasCheckoutSessions={
+                Object.keys(partialCheckoutDetails).length > 0
+              }
               shouldShowCheckoutColumns
             />
           </tr>

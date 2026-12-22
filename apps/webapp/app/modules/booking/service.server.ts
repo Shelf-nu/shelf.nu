@@ -25299,7 +25299,10 @@ export async function getPartiallyCheckedOutAssetIds({
  * @param params.bookingId - Booking id to read partial check-out records for
  * @param params.organizationId - Caller's validated organization id; the
  *   booking must belong to it for any records to be returned
- * @returns checkedOutAssetIds + a record of assetId → { checkoutDate, checkedOutBy }
+ * @returns `checkedOutAssetIds` and `partialCheckoutDetails` (assetId to
+ *   `{ checkoutDate, checkedOutBy }`), both limited to assets with a slice on
+ *   the booking that left, and `hasCheckoutSessions`: whether the booking has
+ *   any check-out session at all, before that limit
  */
 export async function getDetailedPartialCheckoutData({
   bookingId,
@@ -25355,8 +25358,17 @@ export async function getDetailedPartialCheckoutData({
     });
   });
 
+  // Whether the booking used progressive check-out at all, decided from the
+  // sessions as they are: the filter below can empty the per-asset record
+  // while the booking still checked out by sessions, and a reader must not
+  // take that for an all-at-once check-out.
+  const hasCheckoutSessions = partialCheckouts.length > 0;
   if (checkedOutAssetIds.length === 0) {
-    return { checkedOutAssetIds, partialCheckoutDetails: assetCheckoutRecord };
+    return {
+      checkedOutAssetIds,
+      partialCheckoutDetails: assetCheckoutRecord,
+      hasCheckoutSessions,
+    };
   }
   // Sessions outlive the slices they sent out: an asset removed from the
   // booking and added back has a slice that never left, so its old records
@@ -25370,6 +25382,7 @@ export async function getDetailedPartialCheckoutData({
       (assetId) => assetId in partialCheckoutDetails
     ),
     partialCheckoutDetails,
+    hasCheckoutSessions,
   };
 }
 

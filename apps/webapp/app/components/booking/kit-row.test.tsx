@@ -125,12 +125,65 @@ const renderRow = (status: BookingStatus, roles: OrganizationRoles[]) => {
           partialCheckinDetails={{}}
           shouldShowCheckinColumns={false}
           partialCheckoutDetails={{}}
+          hasCheckoutSessions={false}
           shouldShowCheckoutColumns={false}
         />
       </tbody>
     </table>
   );
 };
+
+describe("KitRow Returned badge on a finished booking", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** Renders the kit on a COMPLETE booking with the given check-out records. */
+  const renderFinished = (hasCheckoutSessions: boolean) => {
+    mockRoles = [OrganizationRoles.ADMIN];
+    mockUseOrganizationRoles.mockReturnValue(mockRoles);
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: BookingStatus.COMPLETE,
+        assets: [],
+        custodianUser: null,
+      },
+    });
+    render(
+      <table>
+        <tbody>
+          <KitRow
+            kit={kit}
+            isExpanded={false}
+            bookingStatus={BookingStatus.COMPLETE}
+            bookingId="booking-1"
+            assets={assets}
+            partialCheckinDetails={{}}
+            shouldShowCheckinColumns={false}
+            partialCheckoutDetails={{}}
+            hasCheckoutSessions={hasCheckoutSessions}
+            shouldShowCheckoutColumns={false}
+          />
+        </tbody>
+      </table>
+    );
+  };
+
+  it("does not show Returned when the only check-out session names an asset no longer on the booking", () => {
+    // Sessions exist, but none of them names this kit's members: the kit
+    // never went out.
+    renderFinished(true);
+
+    expect(screen.queryByText("Returned")).not.toBeInTheDocument();
+  });
+
+  it("shows Returned after an all-at-once check-out, which writes no session", () => {
+    renderFinished(false);
+
+    expect(screen.getByText("Returned")).toBeInTheDocument();
+  });
+});
 
 describe("KitRow bulk-selection checkbox", () => {
   beforeEach(() => {
@@ -265,6 +318,7 @@ describe("KitRow already-booked signal (QT-only kit)", () => {
             partialCheckinDetails={{}}
             shouldShowCheckinColumns={false}
             partialCheckoutDetails={{}}
+            hasCheckoutSessions={false}
             shouldShowCheckoutColumns={false}
           />
         </tbody>
@@ -563,6 +617,7 @@ describe("KitRow unavailable-member marker", () => {
             partialCheckinDetails={{}}
             shouldShowCheckinColumns={false}
             partialCheckoutDetails={{}}
+            hasCheckoutSessions={false}
             shouldShowCheckoutColumns={false}
           />
         </tbody>

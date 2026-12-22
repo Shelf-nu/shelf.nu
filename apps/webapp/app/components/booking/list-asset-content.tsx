@@ -74,6 +74,14 @@ type ListAssetContentProps = {
   shouldShowCheckinColumns: boolean;
   /** Per-asset partial check-OUT details (date + user) keyed by asset id. */
   partialCheckoutDetails: PartialCheckoutDetailsType;
+  /**
+   * Whether the booking has any progressive check-out session. Decides how an
+   * empty `partialCheckoutDetails` reads: with sessions it means the item never
+   * went out by scan; without, the booking checked out all at once and every
+   * item went out. Never infer it from that map, which holds only assets
+   * whose slice left.
+   */
+  hasCheckoutSessions: boolean;
   /** Whether the "Checked out on/by" columns should render. */
   shouldShowCheckoutColumns: boolean;
 };
@@ -84,6 +92,7 @@ export default function ListAssetContent({
   partialCheckinDetails,
   shouldShowCheckinColumns,
   partialCheckoutDetails,
+  hasCheckoutSessions,
   shouldShowCheckoutColumns,
 }: ListAssetContentProps) {
   const { category, tags } = item;
@@ -338,14 +347,13 @@ export default function ListAssetContent({
 
   // An asset only "returned" if it was actually checked out. Without markers,
   // the session records identify the checked-out assets when the booking used
-  // progressive checkout; when it has none (quick/all-at-once checkout),
-  // every asset was checked out.
-  const hasProgressiveCheckout = Object.keys(partialCheckoutDetails).length > 0;
+  // progressive checkout; when it has no session (quick/all-at-once
+  // checkout), every asset was checked out.
   const wasCheckedOut = sliceRow
     ? Boolean(
         sliceRow.checkedOut || sliceRow.checkedIn || sliceRow.unrecordedCheckout
       )
-    : !hasProgressiveCheckout || Boolean(checkoutDetails);
+    : !hasCheckoutSessions || Boolean(checkoutDetails);
 
   const isPartiallyCheckedIn =
     isQtyFullyCheckedIn ||

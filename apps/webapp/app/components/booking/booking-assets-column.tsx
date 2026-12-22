@@ -78,6 +78,7 @@ export function BookingAssetsColumn() {
     partialCheckinDetails,
     partialCheckinProgress,
     partialCheckoutDetails,
+    hasCheckoutSessions,
     checkedOutAssetIds,
     sliceAttribution,
     modelShortfalls,
@@ -415,6 +416,7 @@ export function BookingAssetsColumn() {
                             partialCheckinDetails={partialCheckinDetails}
                             shouldShowCheckinColumns={shouldShowCheckinColumns}
                             partialCheckoutDetails={partialCheckoutDetails}
+                            hasCheckoutSessions={hasCheckoutSessions}
                             shouldShowCheckoutColumns={
                               shouldShowCheckoutColumns
                             }
@@ -431,6 +433,7 @@ export function BookingAssetsColumn() {
                             partialCheckinDetails={partialCheckinDetails}
                             shouldShowCheckinColumns={shouldShowCheckinColumns}
                             partialCheckoutDetails={partialCheckoutDetails}
+                            hasCheckoutSessions={hasCheckoutSessions}
                             shouldShowCheckoutColumns={
                               shouldShowCheckoutColumns
                             }

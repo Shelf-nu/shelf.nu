@@ -85,6 +85,14 @@ type KitRowProps = {
   shouldShowCheckinColumns: boolean;
   /** Per-asset partial check-OUT details (date + user) keyed by asset id. */
   partialCheckoutDetails: PartialCheckoutDetailsType;
+  /**
+   * Whether the booking has any progressive check-out session. Decides how an
+   * empty `partialCheckoutDetails` reads: with sessions it means the item never
+   * went out by scan; without, the booking checked out all at once and every
+   * item went out. Never infer it from that map, which holds only assets
+   * whose slice left.
+   */
+  hasCheckoutSessions: boolean;
   /** Whether the "Checked out on/by" columns should render. */
   shouldShowCheckoutColumns: boolean;
 };
@@ -99,6 +107,7 @@ export default function KitRow({
   partialCheckinDetails,
   shouldShowCheckinColumns,
   partialCheckoutDetails,
+  hasCheckoutSessions,
   shouldShowCheckoutColumns,
 }: KitRowProps) {
   const roles = useOrganizationRoles();
@@ -184,10 +193,9 @@ export default function KitRow({
   // checked out — the same unanimity rule the lifecycle bar uses in unit mode
   // (a kit split across buckets counts as Booked). When the booking used
   // progressive checkout, partialCheckoutDetails identifies the checked-out
-  // assets; when it has no checkout records (quick/all-at-once checkout), every
-  // asset was checked out.
-  const hasProgressiveCheckout = Object.keys(partialCheckoutDetails).length > 0;
-  const kitWasCheckedOut = hasProgressiveCheckout
+  // assets; when it has no check-out session (quick/all-at-once checkout),
+  // every asset was checked out.
+  const kitWasCheckedOut = hasCheckoutSessions
     ? assets.every((a) => Boolean(partialCheckoutDetails[a.id]))
     : true;
 
@@ -399,6 +407,7 @@ export default function KitRow({
               partialCheckinDetails={partialCheckinDetails}
               shouldShowCheckinColumns={shouldShowCheckinColumns}
               partialCheckoutDetails={partialCheckoutDetails}
+              hasCheckoutSessions={hasCheckoutSessions}
               shouldShowCheckoutColumns={shouldShowCheckoutColumns}
             />
           </ListItem>
