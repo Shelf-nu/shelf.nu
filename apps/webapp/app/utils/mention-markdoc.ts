@@ -43,6 +43,17 @@ export const MAX_MENTIONS_PER_NOTE = 10;
 /** The words an author sees when a comment names too many people. */
 export const TOO_MANY_MENTIONS_MESSAGE = `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people. Mention a role to reach more.`;
 
+/**
+ * The most mention chips one comment can hold, counting each time a person is
+ * named. A chip is sent as a short placeholder and stored as a much longer
+ * tag, so this bounds how far a comment can grow past the length checked on
+ * the submitted text.
+ */
+export const MAX_MENTION_TAGS_PER_NOTE = 50;
+
+/** The words an author sees when a comment holds too many mention chips. */
+export const TOO_MANY_MENTION_TAGS_MESSAGE = `A comment can hold up to ${MAX_MENTION_TAGS_PER_NOTE} mentions.`;
+
 /** The words an author sees when a comment names the same role twice. */
 export const ROLE_MENTIONED_TWICE_MESSAGE =
   "Mention each role only once in a comment.";
@@ -164,12 +175,13 @@ export type NoteContentWithMentions = {
  * Why a comment's mentions cannot be stored. The caller refuses the save
  * with the matching message as a field error, and nothing is written.
  * - `tooManyPeople`: more than {@link MAX_MENTIONS_PER_NOTE} distinct people
+ * - `tooManyTags`: more than {@link MAX_MENTION_TAGS_PER_NOTE} mention chips
  * - `roleTwice`: the same role picked twice
  * - `unreadable`: the finished content would not parse to the mentions written
  */
 export type MentionsRefusal = {
   ok: false;
-  reason: "tooManyPeople" | "roleTwice" | "unreadable";
+  reason: "tooManyPeople" | "tooManyTags" | "roleTwice" | "unreadable";
   /** The words to show the author. */
   message: string;
 };
@@ -301,6 +313,13 @@ export function buildNoteContentWithMentions({
       ok: false,
       reason: "tooManyPeople",
       message: TOO_MANY_MENTIONS_MESSAGE,
+    };
+  }
+  if (written.length > MAX_MENTION_TAGS_PER_NOTE) {
+    return {
+      ok: false,
+      reason: "tooManyTags",
+      message: TOO_MANY_MENTION_TAGS_MESSAGE,
     };
   }
   if (roleTwice) {

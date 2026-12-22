@@ -388,12 +388,7 @@ export async function createBookingComment({
           (id) => !recipientUserIds.includes(id)
         );
         if (missedUserIds.length > 0) {
-          throw await staleChipError({
-            organizationId,
-            bookingId,
-            userId,
-            refusedUserIds: missedUserIds,
-          });
+          throw new MissedMentionsError(missedUserIds);
         }
         const roleMentions = await createRoleMentions(
           {
@@ -430,6 +425,17 @@ export async function createBookingComment({
     ]);
     return note;
   } catch (cause) {
+    // The refusal names people, which reads outside the transaction: it is
+    // built only once the transaction has rolled back and let go of its
+    // connection.
+    if (cause instanceof MissedMentionsError) {
+      throw await staleChipError({
+        organizationId,
+        bookingId,
+        userId,
+        refusedUserIds: cause.userIds,
+      });
+    }
     if (cause instanceof ShelfError) {
       throw cause;
     }
@@ -439,6 +445,21 @@ export async function createBookingComment({
       additionalData: { userId, bookingId, organizationId },
       label,
     });
+  }
+}
+
+/**
+ * Thrown inside the comment's transaction when a mentioned person got no row
+ * (they left the workspace after the check), so the transaction rolls back.
+ * The caller turns it into the field error once the transaction has ended.
+ */
+class MissedMentionsError extends Error {
+  /** The people the comment named who got no row. */
+  readonly userIds: string[];
+
+  constructor(userIds: string[]) {
+    super("A mentioned person got no row.");
+    this.userIds = userIds;
   }
 }
 

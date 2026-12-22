@@ -30,7 +30,6 @@ import { ShelfError } from "~/utils/error";
 import { isMentionRole, mentionRoleLabel } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { publishNotificationsChanged } from "./live-update.server";
-import type { MentionWorkspace } from "./mention-eligibility.server";
 import {
   getMentionNames,
   getMentionNamesForNotes,

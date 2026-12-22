@@ -11,6 +11,7 @@ import Markdoc from "@markdoc/markdoc";
 import { describe, expect, it } from "vitest";
 import { markdocConfig, MENTION_UNRESOLVED_NAME } from "./markdoc.config";
 import {
+  MAX_MENTION_TAGS_PER_NOTE,
   MAX_MENTIONS_PER_NOTE,
   buildMentionTag,
   buildNoteContentWithMentions,
@@ -19,6 +20,7 @@ import {
   buildMentionRoleTag,
   extractMentionedRoles,
   ROLE_MENTIONED_TWICE_MESSAGE,
+  TOO_MANY_MENTION_TAGS_MESSAGE,
   TOO_MANY_MENTIONS_MESSAGE,
 } from "./mention-markdoc";
 import type { NoteContentWithMentions } from "./mention-markdoc";
@@ -119,6 +121,36 @@ describe("buildNoteContentWithMentions", () => {
     expect(result.mentionedUserIds).toEqual(ids);
     expect(result.mentionedRoles).toEqual(["BASE"]);
     expect(result.content).not.toMatch(/@\[\d+\]/);
+  });
+
+  it("refuses a comment that names one person in more chips than a comment may hold", () => {
+    const result = buildNoteContentWithMentions({
+      content: Array.from(
+        { length: MAX_MENTION_TAGS_PER_NOTE + 1 },
+        () => "@[0]"
+      ).join(" "),
+      mentionUserIds: ["user-0"],
+      allowedUserIds: ["user-0"],
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "tooManyTags",
+      message: TOO_MANY_MENTION_TAGS_MESSAGE,
+    });
+  });
+
+  it("accepts one person named in as many chips as a comment may hold", () => {
+    const result = buildOk({
+      content: Array.from(
+        { length: MAX_MENTION_TAGS_PER_NOTE },
+        () => "@[0]"
+      ).join(" "),
+      mentionUserIds: ["user-0"],
+      allowedUserIds: ["user-0"],
+    });
+
+    expect(result.mentionedUserIds).toEqual(["user-0"]);
   });
 
   it("refuses the same role twice", () => {

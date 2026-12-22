@@ -14,7 +14,10 @@ import Markdoc from "@markdoc/markdoc";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Fragment } from "prosemirror-model";
 import { describe, expect, it } from "vitest";
-import { buildNoteContentWithMentions } from "~/utils/mention-markdoc";
+import {
+  buildNoteContentWithMentions,
+  MAX_MENTION_TAGS_PER_NOTE,
+} from "~/utils/mention-markdoc";
 import {
   MENTION_NODE_NAME,
   collectMentionUserIds,
@@ -83,7 +86,7 @@ describe("mention chips in the editor", () => {
     expect(collectMentionUserIds(document)).toEqual([ALICE, BOB, ALICE]);
   });
 
-  it("submits one entry for a person mentioned many times, and stores every chip as a tag", () => {
+  it("submits one entry for a person mentioned many times, and stores every chip as a tag up to the cap", () => {
     // 150 chips is past the 100 entries the server accepts in the id list.
     const chips = Array.from({ length: 150 }, () => [
       chip(ALICE, "Alice"),
@@ -94,9 +97,19 @@ describe("mention chips in the editor", () => {
     expect(serializeEditorDocument(document, schema).mentionUserIds).toEqual([
       ALICE,
     ]);
-    const result = stored(document);
+
+    // As many chips as a comment may hold are each stored as a tag.
+    const atCap = doc(
+      Array.from({ length: MAX_MENTION_TAGS_PER_NOTE }, () => [
+        chip(ALICE, "Alice"),
+        text(" "),
+      ]).flat()
+    );
+    const result = stored(atCap);
     expect(result.mentionedUserIds).toEqual([ALICE]);
-    expect(result.content.match(/{% mention /g)).toHaveLength(150);
+    expect(result.content.match(/{% mention /g)).toHaveLength(
+      MAX_MENTION_TAGS_PER_NOTE
+    );
   });
 
   it("numbers from zero again on every serialize", () => {

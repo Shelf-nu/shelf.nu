@@ -357,6 +357,33 @@ describe("createBookingComment", () => {
     expect(queueMentionJobs).not.toHaveBeenCalled();
   });
 
+  it("names the people who left only after the transaction has ended", async () => {
+    vi.mocked(createMentionNotifications).mockResolvedValue([ALICE]);
+    const order: string[] = [];
+    vi.mocked(db.$transaction).mockImplementationOnce((async (
+      run: (client: typeof tx) => Promise<unknown>
+    ) => {
+      try {
+        return await run(tx);
+      } finally {
+        order.push("transaction ended");
+      }
+    }) as never);
+    vi.mocked(getMentionNames).mockImplementationOnce(() => {
+      order.push("names read");
+      return Promise.resolve({ [BOB]: "Bob Example" });
+    });
+
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "hi @[0] and @[1]",
+        mentionUserIds: [ALICE, BOB],
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(order).toEqual(["transaction ended", "names read"]);
+  });
+
   it("tells nobody and queues nothing when the transaction rolls back", async () => {
     vi.mocked(createMentionNotifications).mockRejectedValue(
       new Error("insert failed")
