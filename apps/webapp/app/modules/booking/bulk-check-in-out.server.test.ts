@@ -228,6 +228,22 @@ describe("bulkCheckoutBookings", () => {
     });
     expect(questionsMock).not.toHaveBeenCalled();
     expect(checkoutMock).not.toHaveBeenCalled();
+    // Select-all is read one row past the batch size, never the whole list.
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 })
+    );
+  });
+
+  it("reads a hand-picked selection by its ids, with no row limit", async () => {
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+    ] as never);
+
+    await bulkCheckoutBookings(args(["b1"])).catch(() => {
+      // Only the read matters here.
+    });
+
+    expect(findManyMock.mock.calls[0][0]).not.toHaveProperty("take");
   });
 
   it("refuses the whole batch, naming the bookings, when one is not RESERVED", async () => {
@@ -547,6 +563,9 @@ describe("bulkCheckinBookings", () => {
       })
     ).rejects.toMatchObject({ status: 400 });
     expect(checkinMock).not.toHaveBeenCalled();
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 })
+    );
   });
 
   it("refuses the whole batch, naming the bookings, when one is not in progress", async () => {

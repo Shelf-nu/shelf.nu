@@ -237,6 +237,10 @@ import {
   type RoleAccess,
 } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import {
+  SELECT_ALL_TAKE,
+  assertWithinSelectAllLimit,
+} from "~/utils/select-all-limit";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
 import { planSliceNaming } from "./booking-slice-unit-counts.server";
@@ -4269,6 +4273,15 @@ async function checkoutBookingWritesWithinTx(
     : [];
 
   const committedWindow = windowAfterUpdate(dataToUpdate, storedWindow);
+  /**
+   * An early check-out with an adjusted date: the booking takes the time from
+   * now to its stored start, which it never held and nothing has measured.
+   */
+  const startsEarlier =
+    committedWindow.from.getTime() < storedWindow.from.getTime();
+  /** Whether the model-reservation guard further down measures anything. */
+  const measuresOpenModelRequests =
+    bookingStatus === BookingStatus.DRAFT || startsEarlier;
   const admissionKind = !sourcesInPlay
     ? null
     : bookingStatus === BookingStatus.DRAFT
@@ -4345,14 +4358,13 @@ async function checkoutBookingWritesWithinTx(
     },
     {
       assetIds: [...bookingAssetIds, ...poolLockIds],
-      lockModels:
-        bookingStatus === BookingStatus.DRAFT
-          ? () =>
-              lockModelsForOutstandingRequests(tx, {
-                bookingId,
-                organizationId,
-              })
-          : undefined,
+      lockModels: measuresOpenModelRequests
+        ? () =>
+            lockModelsForOutstandingRequests(tx, {
+              bookingId,
+              organizationId,
+            })
+        : undefined,
     }
   );
 
@@ -4496,28 +4508,39 @@ async function checkoutBookingWritesWithinTx(
   }
 
   /**
-   * A booking may reach ONGOING straight from DRAFT, which skips
-   * {@link reserveBooking} and with it the only other point that measures what
-   * the booking still owes by model. A draft's reservations claim nothing, so
-   * two drafts can each promise a model's whole pool; this transition is where
-   * those promises start competing, and it has to hold the units it is about to
-   * send out.
+   * The units the booking still owes by model, measured against their pools
+   * over the time this check-out newly claims for them.
    *
-   * DRAFT only. A booking that came through RESERVED was measured there, and
-   * refusing it here would strand an operator over a pool that shrank for
-   * reasons the booking did not cause. The units it owes stay open on the
-   * ongoing booking either way.
+   * A DRAFT claims its whole window here. A booking may reach ONGOING
+   * straight from DRAFT, which skips {@link reserveBooking} and with it the
+   * only other point that measures those units. A draft's reservations claim
+   * nothing, so two drafts can each promise a model's whole pool; this
+   * transition is where those promises start competing.
    *
-   * The window is `committedWindow`, the one this check-out writes and the
-   * quantity-tracked guard above is scoped by: an early check-out with an
-   * adjusted date claims the units from now.
+   * A booking that came through RESERVED was measured there, over its stored
+   * window, and is not measured over that window again: refusing it would
+   * strand an operator over a pool that shrank for reasons the booking did
+   * not cause. Only an earlier start is new. An early check-out with an
+   * adjusted date takes the time from now to the stored start, where the
+   * open units have never been measured and can meet another booking's
+   * reservation, so that span alone is measured.
+   *
+   * The window comes from `committedWindow`, the one this check-out writes
+   * and the quantity-tracked guard above is scoped by. The units the booking
+   * owes stay open on the ongoing booking either way.
    */
-  if (bookingStatus === BookingStatus.DRAFT) {
+  const newlyClaimed =
+    bookingStatus === BookingStatus.DRAFT
+      ? committedWindow
+      : startsEarlier
+      ? { from: committedWindow.from, to: storedWindow.from }
+      : null;
+  if (newlyClaimed) {
     await assertOutstandingModelRequestsFit({
       bookingId,
       organizationId,
-      from: committedWindow.from,
-      to: committedWindow.to,
+      from: newlyClaimed.from,
+      to: newlyClaimed.to,
       action: "check out booking",
       tx,
       hints,
@@ -8096,6 +8119,53 @@ async function assertCheckinSlicesUnchangedSinceRead(
 }
 
 /**
+ * Refuses a partial check-in when the slices of the assets it checks in, read
+ * under the booking lock, are not the ones the read before the transaction
+ * saw.
+ *
+ * A partial check-in works over the slice list it read before the
+ * transaction: it tags each return to a slice, caps it by what that slice
+ * sent, and frees an individual asset as back from this booking. A slice
+ * removed in between would still be tagged or freed; a slice added would be
+ * left out of the spread. An insert waits on the booking row lock through its
+ * foreign key, and every path that removes a slice locks the booking first
+ * (`removeAssets`, and kit detachment through `lockForKitSliceRemoval`), so the
+ * read under that lock is the set the writes below act on. Slices of other
+ * assets are not compared: completion is read again under the lock.
+ *
+ * @param args.bookingId - The booking, for the error's context
+ * @param args.readSliceIds - Slices of the session's assets as read before
+ *   the transaction
+ * @param args.lockedSliceIds - The same assets' slices as read under the lock
+ * @throws {ShelfError} 400 when the two sets differ
+ */
+function assertSessionSlicesStillOnBooking({
+  bookingId,
+  readSliceIds,
+  lockedSliceIds,
+}: {
+  bookingId: string;
+  readSliceIds: string[];
+  lockedSliceIds: string[];
+}): void {
+  const read = new Set(readSliceIds);
+  const locked = new Set(lockedSliceIds);
+  const changedSliceId =
+    readSliceIds.find((sliceId) => !locked.has(sliceId)) ??
+    lockedSliceIds.find((sliceId) => !read.has(sliceId));
+  if (changedSliceId === undefined) return;
+  throw new ShelfError({
+    cause: null,
+    label: "Booking",
+    status: 400,
+    shouldBeCaptured: false,
+    message:
+      "The booking changed while you were checking it in. Reload it and try again.",
+    additionalData: { bookingId, sliceId: changedSliceId },
+  });
+}
+
+/**
  * Checks a booking in. See {@link checkinBookingAndCountUnits}, which this
  * runs, for the arguments.
  *
@@ -10692,6 +10762,10 @@ export async function partialCheckinBooking({
             .map((d) => d.assetId)
         ),
       ].sort();
+      /** Every asset this session checks in, whatever its type. */
+      const sessionAssetIds = [
+        ...new Set(dispositions.map((d) => d.assetId)),
+      ].sort();
 
       /**
        * Lock order: the booking first, then every asset of the session up
@@ -10742,11 +10816,12 @@ export async function partialCheckinBooking({
        * settles a slice reads these rows.
        */
       const dispatchBySliceId = new Map(
-        (qtyAssetIdsInSession.length > 0
+        (sessionAssetIds.length > 0
           ? await tx.bookingAsset.findMany({
-              where: { bookingId: id, assetId: { in: qtyAssetIdsInSession } },
+              where: { bookingId: id, assetId: { in: sessionAssetIds } },
               select: {
                 id: true,
+                assetId: true,
                 quantity: true,
                 checkedOutAt: true,
                 checkedOutQuantity: true,
@@ -10758,6 +10833,15 @@ export async function partialCheckinBooking({
           : []
         ).map((row) => [row.id, row])
       );
+      assertSessionSlicesStillOnBooking({
+        bookingId: id,
+        readSliceIds: bookingFound.bookingAssets
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
+        lockedSliceIds: [...dispatchBySliceId.values()]
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
+      });
       const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
         ...slice,
         ...dispatchBySliceId.get(slice.id),
@@ -13250,8 +13334,39 @@ export async function partialCheckoutBooking({
             // Lock-only: every pool an adjusted first scan admits, so its
             // rows are taken here in order and not by a later statement.
             assetIds: admissionPoolSlices.map((slice) => slice.assetId),
+            // The models the guard below measures, in their place in the
+            // lock order: after the kits and before the asset rows.
+            lockModels: adjustedFrom
+              ? () =>
+                  lockModelsForOutstandingRequests(tx, {
+                    bookingId: id,
+                    organizationId,
+                  })
+              : undefined,
           }
         );
+
+        /**
+         * An adjusted first scan starts the booking now. The units it still
+         * owes by model were measured over the reserved window only, so the
+         * time from now to the stored start is measured here, where they can
+         * meet another booking's reservation. The reserved window itself is
+         * not measured again. Same rule as the full check-out
+         * ({@link checkoutBookingWritesWithinTx}).
+         */
+        if (adjustedFrom) {
+          await assertOutstandingModelRequestsFit({
+            bookingId: id,
+            organizationId,
+            from: adjustedFrom,
+            to: storedWindow.from,
+            action: "check out booking",
+            tx,
+            hints,
+            userId,
+            revealOtherBookings: access.bookings.seeAll,
+          });
+        }
 
         /**
          * Wave B: per-disposition qty-tracked loop. Mirrors the partial-checkin
@@ -21169,6 +21284,47 @@ export async function assertSelectAllWithinOwnership({
 }
 
 /**
+ * The `take` a bulk booking read adds for "Select all".
+ *
+ * Select-all stands for every booking a list's filters match, and the bulk
+ * action then writes all of them in one request: delete and cancel inside
+ * one transaction that may run for {@link BULK_BOOKING_TX_OPTIONS}, archive
+ * as guarded updates over the whole selection. Hand-picked ids are capped at
+ * the same number by the request schema, so select-all reads one row past
+ * the cap and {@link assertSelectAllWithinLimit} refuses the overflow.
+ *
+ * @param bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
+ * @returns `{ take }` for select-all, nothing for explicit ids
+ */
+function selectAllTake(bookingIds: Booking["id"][]): { take?: number } {
+  return bookingIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {};
+}
+
+/**
+ * Refuses a "Select all" that matched more bookings than one bulk action
+ * works on. Called on the rows read with {@link selectAllTake}, before any
+ * other check counts them: past the cap the read is cut short, so its length
+ * is no longer the size of the selection.
+ *
+ * @param params.bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
+ * @param params.matchedCount - How many rows the capped read returned
+ * @param params.organizationId - The caller's workspace
+ * @throws {ShelfError} 400 when select-all matched more than the cap
+ */
+function assertSelectAllWithinLimit({
+  bookingIds,
+  matchedCount,
+  organizationId,
+}: {
+  bookingIds: Booking["id"][];
+  matchedCount: number;
+  organizationId: Organization["id"];
+}): void {
+  if (!bookingIds.includes(ALL_SELECTED_KEY)) return;
+  assertWithinSelectAllLimit(matchedCount, { organizationId });
+}
+
+/**
  * Deletes a selection of bookings in one request.
  *
  * The selection is the explicit ids, or with select-all every booking the
@@ -21228,6 +21384,7 @@ export async function bulkDeleteBookings({
     const [bookings, user] = await Promise.all([
       db.booking.findMany({
         where,
+        ...selectAllTake(bookingIds),
         include: {
           ...BOOKING_INCLUDE_FOR_EMAIL,
           bookingAssets: {
@@ -21254,6 +21411,12 @@ export async function bulkDeleteBookings({
         } satisfies Prisma.UserSelect,
       }),
     ]);
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: bookings.length,
+      organizationId,
+    });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
     // selection instead of acting on the rest and reporting success.
@@ -21519,6 +21682,7 @@ export async function bulkArchiveBookings({
 
     const selectedBookings = await db.booking.findMany({
       where,
+      ...selectAllTake(bookingIds),
       select: {
         id: true,
         status: true,
@@ -21527,6 +21691,12 @@ export async function bulkArchiveBookings({
         custodianUserId: true,
         activeSchedulerReference: true,
       },
+    });
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: selectedBookings.length,
+      organizationId,
     });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
@@ -21755,6 +21925,7 @@ export async function bulkCancelBookings({
     const [bookings, user] = await Promise.all([
       db.booking.findMany({
         where,
+        ...selectAllTake(bookingIds),
         include: {
           ...BOOKING_INCLUDE_FOR_EMAIL,
           bookingAssets: {
@@ -21781,6 +21952,12 @@ export async function bulkCancelBookings({
         } satisfies Prisma.UserSelect,
       }),
     ]);
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: bookings.length,
+      organizationId,
+    });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
     // selection instead of acting on the rest and reporting success.
