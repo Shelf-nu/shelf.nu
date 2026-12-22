@@ -128,6 +128,7 @@ import {
   type SelectionCounts,
 } from "@/lib/booking-kit-rows";
 import { filterBookingAssets } from "@/lib/booking-search";
+import { bookingCommentsRoute } from "@/lib/resource-path";
 import {
   bookingQuantityCap,
   canEditBookedQuantity,
@@ -2138,7 +2139,9 @@ function BookingDetailScreen({ id }: { id: string }) {
                   <TouchableOpacity
                     style={styles.infoRow}
                     onPress={() =>
-                      router.push(`/(tabs)/bookings/activity?id=${booking.id}`)
+                      router.push(
+                        `/(tabs)${bookingCommentsRoute(booking.id, null)}`
+                      )
                     }
                     accessibilityRole="button"
                     accessibilityLabel="Comments"

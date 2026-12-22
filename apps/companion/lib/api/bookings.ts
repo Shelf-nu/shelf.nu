@@ -1,7 +1,7 @@
 import type { ApproveBookingBody } from "../booking-approval-view";
 import type { BookingMethod } from "../booking-method";
 import { withBookingMethod } from "../booking-method";
-import { readBookingActivityPage } from "./booking-activity-payload";
+import { bookingActivityResult } from "./booking-activity-payload";
 import { apiFetch } from "./client";
 import { mobilePaths } from "./paths";
 import type {
@@ -76,9 +76,9 @@ export const bookingsApi = {
     apiFetch<BookingDetailResponse>(mobilePaths.booking(bookingId, orgId)),
 
   /**
-   * One page of a booking's comments, newest first. The body is read through
-   * `readBookingActivityPage`, so an answer of another shape is an error,
-   * never an empty list.
+   * One page of a booking's comments, newest first. The answer is mapped by
+   * `bookingActivityResult`: an answer of another shape is an error, never an
+   * empty list, and a server without the route gets its own message.
    *
    * @param bookingId - The booking whose comments are read
    * @param orgId - The active workspace
@@ -96,12 +96,7 @@ export const bookingsApi = {
       mobilePaths.bookingActivity(bookingId, orgId, options.cursor),
       { signal: options.signal }
     );
-    if (answer.error !== null) return { data: null, error: answer.error };
-    if (answer.data === null) return { data: null, error: null };
-    const data = readBookingActivityPage(answer.data);
-    return data
-      ? { data, error: null }
-      : { data: null, error: "The comments could not be read. Try again." };
+    return bookingActivityResult(answer);
   },
 
   /**

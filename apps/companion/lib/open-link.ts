@@ -33,7 +33,11 @@
  * @see {@link file://./open-link.test.ts}
  */
 
-import { toDestination, type PushDestination } from "./push/routing";
+import {
+  bookingCommentsDestination,
+  toDestination,
+  type PushDestination,
+} from "./push/routing";
 import { matchResourcePath, splitLinkUrl } from "./resource-path";
 
 /**
@@ -171,7 +175,15 @@ function shelfDestination(
     // look the id up in the workspace the app is showing.
     return webOnly("other-workspace");
   }
-  const destination = toDestination(match);
+  // A booking's activity page is its comments screen, as from a push or an
+  // OS-level link.
+  const destination =
+    match.resource === "bookings" && match.id && segments[2] === "activity"
+      ? bookingCommentsDestination(
+          match.id,
+          new URLSearchParams(query).get("comment")
+        )
+      : toDestination(match);
   return destination
     ? { opener: "screen", ...destination }
     : webOnly("no-screen");

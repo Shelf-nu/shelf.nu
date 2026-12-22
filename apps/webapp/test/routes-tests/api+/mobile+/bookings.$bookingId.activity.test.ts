@@ -161,6 +161,13 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
     const answer = await get("&limit=2");
 
     expect(answer).toEqual({ status: 200, body: contract.firstPage });
+    // The author is named by their display name, so it must be read.
+    expect(lastNotesQuery().select.user.select).toMatchObject({
+      id: true,
+      displayName: true,
+      firstName: true,
+      lastName: true,
+    });
   });
 
   it("reads comments only, of this booking in this workspace, newest first", async () => {
@@ -359,5 +366,12 @@ describe("GET /api/mobile/bookings/:bookingId/activity: who may read", () => {
     const answer = await get();
 
     expect(answer.status).toBe(200);
+    // The rule reads both custody links, so both must be read.
+    expect(findBookingMock.mock.calls[0]![0]!.select).toEqual({
+      status: true,
+      creatorId: true,
+      custodianUserId: true,
+      custodianTeamMember: { select: { userId: true } },
+    });
   });
 });

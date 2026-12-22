@@ -79,6 +79,41 @@ test("a next page joins the list without repeating a comment", () => {
   assert.deepEqual(more.page?.comments.map((c) => c.id), ["c3", "c2", "c1"]);
 });
 
+test("a failed load more keeps the list and offers a retry", () => {
+  const shown = bookingCommentsReducer(INITIAL_BOOKING_COMMENTS_STATE, {
+    type: "load_success",
+    page: page(["c2", "c1"], "cur"),
+  });
+  const failed = bookingCommentsReducer(
+    bookingCommentsReducer(shown, { type: "more_start" }),
+    { type: "more_error" }
+  );
+
+  assert.deepEqual(failed.page?.comments.map((c) => c.id), ["c2", "c1"]);
+  assert.equal(failed.loadingMore, false);
+  assert.equal(failed.loadMoreFailed, true);
+});
+
+test("a refresh that cuts off a load more leaves no spinner, even when it fails", () => {
+  const shown = bookingCommentsReducer(INITIAL_BOOKING_COMMENTS_STATE, {
+    type: "load_success",
+    page: page(["c2", "c1"], "cur"),
+  });
+  // The load more starts, then a refresh cancels it before it answers.
+  const loadingMore = bookingCommentsReducer(shown, { type: "more_start" });
+  const refreshing = bookingCommentsReducer(loadingMore, {
+    type: "load_start",
+  });
+  const failed = bookingCommentsReducer(refreshing, {
+    type: "load_error",
+    error: "Network request failed",
+  });
+
+  assert.equal(refreshing.loadingMore, false);
+  assert.equal(failed.loadingMore, false);
+  assert.equal(failed.loadMoreFailed, false);
+});
+
 test("the screen key changes with the workspace, the booking and the named comment", () => {
   const base = { workspaceId: "org_a", bookingId: "bk_1", commentId: "nt_1" };
   const key = bookingCommentsScreenKey(base);

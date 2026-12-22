@@ -121,16 +121,63 @@ export function indexOfBookingComment(
   return index === -1 ? null : index;
 }
 
-/** The name shown for a comment whose author's account was deleted. */
-export const DELETED_AUTHOR_NAME = "Former member";
+/**
+ * The name shown above a comment whose author's account is gone or carries no
+ * name: the word the web activity page shows for the same comment.
+ */
+export const UNKNOWN_AUTHOR_NAME = "Unknown";
 
 /**
  * The name shown above a comment.
  *
  * @param comment - The comment
- * @returns The author's name, or {@link DELETED_AUTHOR_NAME} when the account
+ * @returns The author's name, or {@link UNKNOWN_AUTHOR_NAME} when the account
  *   is gone or carries no name
  */
 export function bookingCommentAuthorName(comment: BookingComment): string {
-  return comment.author?.name.trim() || DELETED_AUTHOR_NAME;
+  return comment.author?.name.trim() || UNKNOWN_AUTHOR_NAME;
+}
+
+/** What the comments screen shows when the server has no comments route. */
+export const COMMENTS_UNSUPPORTED_MESSAGE =
+  "This server does not show comments on the phone yet.";
+
+/** What the comments screen shows when it cannot read the server's answer. */
+export const COMMENTS_UNREADABLE_MESSAGE =
+  "The comments could not be read. Try again.";
+
+/**
+ * Turns `apiFetch`'s answer into the comments call's result.
+ *
+ * - The server's own refusal (a 403, or a 404 for a booking the member cannot
+ *   open) carries an error body and is shown as it is.
+ * - A 404 or 405 without one comes from a server that does not have the
+ *   route yet (an older dedicated instance, or an update that reached the
+ *   phone before the server): {@link COMMENTS_UNSUPPORTED_MESSAGE}.
+ * - An abandoned request (neither data nor error) stays empty, so the caller
+ *   lets its successor report.
+ * - A body the reader refuses is an error, never an empty list.
+ *
+ * @param answer - What `apiFetch` returned
+ * @returns The page, or the error to show, or neither for an abandoned request
+ */
+export function bookingActivityResult(answer: {
+  data: unknown;
+  error: string | null;
+  status?: number;
+  errorDetails?: unknown;
+}): { data: BookingActivityPage | null; error: string | null } {
+  if (answer.error !== null) {
+    const serverLacksRoute =
+      (answer.status === 404 || answer.status === 405) && !answer.errorDetails;
+    return {
+      data: null,
+      error: serverLacksRoute ? COMMENTS_UNSUPPORTED_MESSAGE : answer.error,
+    };
+  }
+  if (answer.data === null) return { data: null, error: null };
+  const data = readBookingActivityPage(answer.data);
+  return data
+    ? { data, error: null }
+    : { data: null, error: COMMENTS_UNREADABLE_MESSAGE };
 }

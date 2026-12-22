@@ -12,8 +12,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   appendBookingActivityPage,
+  bookingActivityResult,
   bookingCommentAuthorName,
-  DELETED_AUTHOR_NAME,
+  COMMENTS_UNREADABLE_MESSAGE,
+  COMMENTS_UNSUPPORTED_MESSAGE,
+  UNKNOWN_AUTHOR_NAME,
   indexOfBookingComment,
   readBookingActivityPage,
 } from "./booking-activity-payload";
@@ -91,14 +94,21 @@ test("the next page goes under the first, without repeating a comment", () => {
     mentionNames: { "user-3": "ZZ Mentioned" },
   };
 
-  const combined = appendBookingActivityPage(first, next);
+  const combined = appendBookingActivityPage(
+    { ...first, mentionNames: { "user-2": "ZZ Test User" } },
+    next
+  );
 
   assert.deepEqual(
     combined.comments.map((comment) => comment.id),
     ["note-2", "note-1", "note-0"]
   );
   assert.equal(combined.nextCursor, null);
-  assert.deepEqual(combined.mentionNames, { "user-3": "ZZ Mentioned" });
+  // Names from both pages stay, so an earlier mention keeps its name.
+  assert.deepEqual(combined.mentionNames, {
+    "user-2": "ZZ Test User",
+    "user-3": "ZZ Mentioned",
+  });
 });
 
 test("a named comment is found in the list, and a missing one is not an error", () => {
@@ -110,13 +120,67 @@ test("a named comment is found in the list, and a missing one is not an error", 
   assert.equal(indexOfBookingComment([], "note-1"), null);
 });
 
-test("a comment whose author is gone still names someone", () => {
+test("a comment whose author is gone or has no name reads as the web says", () => {
   const first = readBookingActivityPage(samples().firstPage);
   assert.ok(first);
   assert.equal(bookingCommentAuthorName(first.comments[0]!), "ZZ Test User");
   assert.equal(
     bookingCommentAuthorName(first.comments[1]!),
-    DELETED_AUTHOR_NAME
+    UNKNOWN_AUTHOR_NAME
+  );
+  assert.equal(
+    bookingCommentAuthorName({
+      ...first.comments[0]!,
+      author: { id: "user-9", name: "  " },
+    }),
+    UNKNOWN_AUTHOR_NAME
+  );
+  assert.equal(UNKNOWN_AUTHOR_NAME, "Unknown");
+});
+
+test("the comments call's answer becomes a page, an error, or nothing", () => {
+  const page = bookingActivityResult({
+    data: samples().firstPage,
+    error: null,
+    status: 200,
+  });
+  assert.equal(page.error, null);
+  assert.equal(page.data?.comments.length, 2);
+
+  // The server's own refusal, with its error body, is shown as it is.
+  assert.deepEqual(
+    bookingActivityResult({
+      data: null,
+      error: "Booking not found",
+      status: 404,
+      errorDetails: { message: "Booking not found" },
+    }),
+    { data: null, error: "Booking not found" }
+  );
+  // A 404 or 405 without an error body: the server has no comments route.
+  for (const status of [404, 405]) {
+    assert.deepEqual(
+      bookingActivityResult({
+        data: null,
+        error: `Server error (${status})`,
+        status,
+      }),
+      { data: null, error: COMMENTS_UNSUPPORTED_MESSAGE }
+    );
+  }
+  // An abandoned request reports nothing; its successor does.
+  assert.deepEqual(bookingActivityResult({ data: null, error: null }), {
+    data: null,
+    error: null,
+  });
+  // A body of another shape is an error, never an empty list.
+  assert.deepEqual(
+    bookingActivityResult({
+      data: { comments: "x" },
+      error: null,
+      status: 200,
+    }),
+    { data: null, error: COMMENTS_UNREADABLE_MESSAGE }
   );
 });
 

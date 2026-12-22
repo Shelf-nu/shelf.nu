@@ -58,7 +58,15 @@ export function bookingCommentsReducer(
 ): BookingCommentsState {
   switch (action.type) {
     case "load_start":
-      return { ...state, loading: true, error: null, loadMoreFailed: false };
+      // A first-page load cancels any "load more" in flight, which then
+      // reports nothing: its spinner must not outlive it.
+      return {
+        ...state,
+        loading: true,
+        error: null,
+        loadingMore: false,
+        loadMoreFailed: false,
+      };
     case "load_success":
       return {
         ...INITIAL_BOOKING_COMMENTS_STATE,

@@ -180,19 +180,20 @@ export function resolvePushRoute(data: unknown): PushRoute | null {
     readString(data, "organizationId") ?? (params.get("orgId")?.trim() || null);
   const comments =
     match?.resource === "bookings" && match.id && segments[2] === "activity"
-      ? commentsDestination(match.id, params.get("comment"))
+      ? bookingCommentsDestination(match.id, params.get("comment"))
       : null;
   return { ...(comments ?? destination), organizationId };
 }
 
 /**
- * The booking comments screen, for a push about a comment.
+ * The booking comments screen, for a push about a comment or a Shelf link to a
+ * booking's activity page tapped in the app (`lib/open-link.ts`).
  *
  * @param bookingId - The booking, already checked as a plain record id
  * @param commentId - The `?comment=` value, if any
  * @returns The comments screen, with the comment when it is a plain record id
  */
-function commentsDestination(
+export function bookingCommentsDestination(
   bookingId: string,
   commentId: string | null
 ): PushDestination {
