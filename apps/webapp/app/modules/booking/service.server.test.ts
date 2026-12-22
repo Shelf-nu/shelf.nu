@@ -7112,8 +7112,9 @@ describe("checkoutBooking", () => {
       expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
         expect.objectContaining({
           departingUnitsOnly: true,
-          // Just before the start: a reservation starting at it is not before it.
-          to: new Date(futureFromDate.getTime() - 1),
+          // The pool measure leaves its end out: a reservation starting at
+          // the start is not before it.
+          to: futureFromDate,
         })
       );
     });
@@ -9975,8 +9976,9 @@ describe("fulfilModelRequestsAndCheckout", () => {
       expect.objectContaining({
         departingUnitsOnly: true,
         from: now,
-        // Just before the start: a reservation starting at it is not before it.
-        to: new Date(futureFromDate.getTime() - 1),
+        // The pool measure leaves its end out: a reservation starting at the
+        // start is not before it.
+        to: futureFromDate,
       })
     );
     expect(assertModelUnitsNotReservedElsewhere).not.toHaveBeenCalledWith(

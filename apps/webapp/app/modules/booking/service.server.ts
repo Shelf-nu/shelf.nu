@@ -4234,9 +4234,10 @@ async function assertEarlyDepartureLeavesModelReservations(
     departingUnitsOnly: true,
     organizationId,
     from: gap.from,
-    // The overlap read includes its end, so the stretch stops just before
-    // the start: a reservation starting at it is not before it.
-    to: gap.to,
+    // The planned start is the stretch's end. The pool measure leaves its end
+    // out, so a reservation starting at the start is not counted, and one
+    // starting a moment before it is.
+    to: plannedFrom,
     tx,
     hints,
     userId,
@@ -12795,6 +12796,7 @@ export async function partialCheckoutBooking({
   onDispatched,
   tx: outerTx,
   lockedBookingIds,
+  lockedKitIds,
 }: Pick<Booking, "id" | "organizationId"> & {
   /**
    * With `tx`: the bookings the caller locked with this one before any kit,
@@ -12803,6 +12805,13 @@ export async function partialCheckoutBooking({
    * is refused with `LockSetChangedError` and the caller runs again.
    */
   lockedBookingIds?: ReadonlySet<string>;
+  /**
+   * With `tx`: the kits the caller locked before any item row. A kit outside
+   * them (a membership that changed after the caller's read) would be locked
+   * after item locks, so it is refused with `LockSetChangedError` and the
+   * caller runs again.
+   */
+  lockedKitIds?: ReadonlySet<string>;
   /**
    * A transaction the caller has opened, for a check-out that must commit or
    * roll back with the caller's own writes (scan to check out, whose add and
@@ -13829,6 +13838,12 @@ export async function partialCheckoutBooking({
          * comes before the quantity locks below, which cover a subset of these
          * rows: the pools an adjusted first scan admits are locked here too.
          */
+        if (
+          lockedKitIds &&
+          [...kitIdsBatchMayTake].some((kitId) => !lockedKitIds.has(kitId))
+        ) {
+          throw new LockSetChangedError();
+        }
         await lockAndAssertBookingStartIsInService(
           tx,
           {

@@ -527,6 +527,23 @@ async function checkOutScannedUnits(
         scannedKits.newSlices.some((slice) => slice.assetId === assetId) ||
         !outRowAssetIds.has(assetId)
     );
+    // The kits the check-out takes for these rows, resolved the way it
+    // resolves them, a loose item's current kit included.
+    const preLockedKitIds = [
+      ...new Set(
+        [
+          ...(
+            await getKitIdsToAcquireBySlice({
+              slices: lockedRows.filter(
+                (row) => lockWholeBooking || scannedSet.has(row.assetId)
+              ),
+              organizationId,
+              client: tx,
+            })
+          ).values(),
+        ].flatMap((kitIdSet) => [...kitIdSet])
+      ),
+    ];
     await lockAndAssertBookingStartIsInService(
       tx,
       {
@@ -539,23 +556,7 @@ async function checkOutScannedUnits(
         bookingId,
       },
       {
-        // The kits the check-out takes for these rows, resolved the way it
-        // resolves them, a loose item's current kit included.
-        kitIds: [
-          ...new Set(
-            [
-              ...(
-                await getKitIdsToAcquireBySlice({
-                  slices: lockedRows.filter(
-                    (row) => lockWholeBooking || scannedSet.has(row.assetId)
-                  ),
-                  organizationId,
-                  client: tx,
-                })
-              ).values(),
-            ].flatMap((kitIdSet) => [...kitIdSet])
-          ),
-        ],
+        kitIds: preLockedKitIds,
         assetIds: [...new Set([...lockedAssetIds, ...scannedAssetIds])],
         // The open reservations an adjusted start measures, and the models of
         // every unit locked, in one sorted lock.
@@ -752,6 +753,7 @@ async function checkOutScannedUnits(
       onDispatched: args.onDispatched,
       tx,
       lockedBookingIds: new Set([bookingId, ...overriddenBookingIds]),
+      lockedKitIds: new Set([...kitIds, ...preLockedKitIds]),
     });
     if ("afterCommit" in result) checkoutAfterCommit = result.afterCommit;
     return result;

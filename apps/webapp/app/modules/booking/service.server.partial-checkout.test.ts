@@ -1988,8 +1988,9 @@ describe("partialCheckoutBooking", () => {
         expect.objectContaining({
           departingUnitsOnly: true,
           from: now,
-          // Just before the start: a reservation starting at it is not before it.
-          to: new Date(futureFrom.getTime() - 1),
+          // The pool measure leaves its end out: a reservation starting at
+          // the start is not before it.
+          to: futureFrom,
         })
       );
       const { assets } = vitest.mocked(assertModelUnitsNotReservedElsewhere)
@@ -2035,7 +2036,7 @@ describe("partialCheckoutBooking", () => {
       expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
         expect.objectContaining({
           from: now,
-          to: new Date(movedFrom.getTime() - 1),
+          to: movedFrom,
         })
       );
     });
@@ -4142,6 +4143,52 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
             }),
           })
         );
+      });
+
+      /** The scan's transaction, with the user read the check-out makes in it. */
+      function scanTx() {
+        return {
+          ...db,
+          user: {
+            findUniqueOrThrow: vitest.fn().mockResolvedValue({
+              id: "user-1",
+              firstName: "ZZ",
+              lastName: "Tester",
+              displayName: null,
+            }),
+          },
+        } as never;
+      }
+
+      it("refuses, for the caller to run again, a kit its caller did not lock", async () => {
+        expect.assertions(2);
+        (
+          db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+        ).mockResolvedValue(makeGlovesBooking());
+
+        await expect(
+          partialCheckoutBooking({
+            ...takeKitSlice,
+            tx: scanTx(),
+            lockedKitIds: new Set(),
+          })
+        ).rejects.toBeInstanceOf(LockSetChangedError);
+        expect(lockAndAssertBookingStartIsInService).not.toHaveBeenCalled();
+      });
+
+      it("takes a kit its caller locked", async () => {
+        expect.assertions(1);
+        (
+          db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+        ).mockResolvedValue(makeGlovesBooking());
+
+        await expect(
+          partialCheckoutBooking({
+            ...takeKitSlice,
+            tx: scanTx(),
+            lockedKitIds: new Set(["kit-kittington"]),
+          })
+        ).resolves.toBeTruthy();
       });
 
       it("refuses a booking already in flight a kit reserved before its planned start", async () => {

@@ -485,6 +485,7 @@ describe("fulfilAndCheckOut", () => {
       intentChoice: undefined,
       tx: scanTx,
       lockedBookingIds: new Set(["booking-1"]),
+      lockedKitIds: new Set(),
     });
     // Assigned before checked out: the check-out reads the assigned rows.
     expect(
@@ -841,6 +842,10 @@ describe("fulfilAndCheckOut", () => {
         expect.anything(),
         expect.objectContaining({ kitIds: ["kit-case"] })
       );
+      // The check-out refuses a kit outside this set, so the scan runs again.
+      expect(
+        vi.mocked(partialCheckoutBooking).mock.calls[0][0].lockedKitIds
+      ).toEqual(new Set(["kit-case"]));
     });
 
     it("does not judge a scanned kit's member that already left, and still locks it", async () => {
