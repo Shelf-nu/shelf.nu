@@ -12,7 +12,6 @@ import { summarizeAudit } from "~/modules/audit/quantity";
 import {
   AuditStatistics,
   auditOverviewResult,
-  readsStraddleCompletion,
   STAT_FILTERS,
 } from "./audit-statistics";
 
@@ -59,12 +58,6 @@ describe("auditOverviewResult", () => {
         isAuditCompleted: true,
       })
     ).toBe(POOL_SHORT);
-  });
-
-  it("tells when the two reads straddle a completion, so both are read again", () => {
-    expect(readsStraddleCompletion(POOL_SHORT, true)).toBe(true);
-    expect(readsStraddleCompletion(POOL_SHORT, false)).toBe(false);
-    expect(readsStraddleCompletion(undefined, true)).toBe(false);
   });
 
   it("falls back to the session's counters, every located line found and no units", () => {

@@ -126,6 +126,13 @@ export type AuditScanPersistence = {
    * answers (the answer is applied), so a render reading it stays current.
    */
   isSavingScan: (assetId: string) => boolean;
+  /**
+   * Whether this page saw this asset's scan saved: a confirmed save, a scan
+   * restored from the audit, or a saved scan whose recount is being sent
+   * again. A removal of any other scan asks the server to remove only the
+   * caller's own (see `removeAuditScan`'s `onlyOwnScan`).
+   */
+  isScanConfirmed: (assetId: string) => boolean;
 };
 
 /** The retry state of one scan whose save failed for a transient reason. */
@@ -516,6 +523,13 @@ export function useAuditScanPersistence({
     [pendingPersistsRef]
   );
 
+  const isScanConfirmed = useCallback(
+    (assetId: string) =>
+      persistedItemsRef.current.has(assetId) ||
+      resendingSavedRef.current.has(assetId),
+    [persistedItemsRef]
+  );
+
   const resendSaved = useCallback(
     (assetId: string, storedCount: number | null) => {
       resendingSavedRef.current.set(assetId, storedCount);
@@ -543,5 +557,6 @@ export function useAuditScanPersistence({
     failingAssetIds,
     failingRecountAssetIds,
     isSavingScan,
+    isScanConfirmed,
   };
 }

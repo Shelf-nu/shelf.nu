@@ -122,6 +122,12 @@ type AuditDrawerProps = {
    * server first, find nothing, and leave the scan saved.
    */
   isSavingScan?: (assetId: string) => boolean;
+  /**
+   * Whether this page saw the asset's scan saved. A removal of any other scan
+   * (one whose save failed and is retried) is sent `unconfirmed`, so the
+   * server removes it only if the caller recorded it.
+   */
+  isScanConfirmed?: (assetId: string) => boolean;
   getAdditionalBlockers?: (
     args: AdditionalBlockerFactoryArgs
   ) => BlockerConfig[];
@@ -323,6 +329,7 @@ function AuditDrawerEmptyState({
  * @param props.failingRecountNames - Saved scans whose recount is failing.
  * @param props.onScanRemoved - Called when a scanned item is removed from the list.
  * @param props.isSavingScan - Whether an asset's save request is on its way.
+ * @param props.isScanConfirmed - Whether this page saw an asset's scan saved.
  * @param props.getAdditionalBlockers - Supplies extra "cannot complete" blockers.
  * @param props.emptyStateContent - Overrides the default empty-state render.
  * @returns The audit scan drawer.
@@ -344,6 +351,7 @@ export default function AuditDrawer({
   portalContainer,
   onScanRemoved,
   isSavingScan,
+  isScanConfirmed,
   getAdditionalBlockers,
   emptyStateContent,
 }: AuditDrawerProps) {
@@ -585,6 +593,9 @@ export default function AuditDrawer({
         formData.append("intent", "remove-scan");
         formData.append("assetId", scannedItem.data.id);
         formData.append("qrId", qrId);
+        if (!isScanConfirmed?.(scannedItem.data.id)) {
+          formData.append("unconfirmed", "true");
+        }
 
         removalAuditIdRef.current = auditSession.id;
         void removeScanFetcher.submit(formData, {
@@ -616,6 +627,7 @@ export default function AuditDrawer({
       mergeAuditCounts,
       onScanRemoved,
       isSavingScan,
+      isScanConfirmed,
       removeItem,
       removeScanFetcher,
     ]

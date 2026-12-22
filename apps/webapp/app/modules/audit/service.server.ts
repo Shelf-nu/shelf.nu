@@ -2716,11 +2716,20 @@ export interface RemoveAuditScanInput {
   assetId: string;
   userId: string;
   organizationId: string;
+  /**
+   * Set when the caller never saw a save of this scan confirmed (a scan whose
+   * save failed and is being retried): only a scan the caller recorded is
+   * removed, so another auditor's scan of the same asset stays.
+   */
+  onlyOwnScan?: boolean;
 }
 
 /** Result of {@link removeAuditScan}, with the recalculated aggregate counts. */
 export interface RemoveAuditScanResult {
-  /** False when no scan for this asset existed — nothing changed. */
+  /**
+   * False when nothing changed: no scan for this asset existed, or, with
+   * `onlyOwnScan`, the scan was another auditor's.
+   */
   removed: boolean;
   foundAssetCount: number;
   missingAssetCount: number;
@@ -2748,7 +2757,8 @@ export interface RemoveAuditScanResult {
 export async function removeAuditScan(
   input: RemoveAuditScanInput
 ): Promise<RemoveAuditScanResult> {
-  const { auditSessionId, assetId, userId, organizationId } = input;
+  const { auditSessionId, assetId, userId, organizationId, onlyOwnScan } =
+    input;
 
   try {
     return await db.$transaction(async (tx) => {
@@ -2801,7 +2811,12 @@ export async function removeAuditScan(
         },
       });
 
-      if (!existingScan) {
+      // Nothing to remove, or, for a scan the caller never saw saved, one
+      // another auditor recorded: that scan stays, and nothing is written.
+      if (
+        !existingScan ||
+        (onlyOwnScan && existingScan.scannedById !== userId)
+      ) {
         return {
           removed: false,
           foundAssetCount: session.foundAssetCount,

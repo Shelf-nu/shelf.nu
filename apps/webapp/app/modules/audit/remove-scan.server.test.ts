@@ -304,3 +304,69 @@ describe("removeAuditScan", () => {
     expect(db.auditSession.updateMany).not.toHaveBeenCalled();
   });
 });
+
+describe("removeAuditScan for a scan the caller never saw saved", () => {
+  const unconfirmed = { ...ARGS, onlyOwnScan: true };
+
+  it("removes the caller's own scan, a save that committed behind an error", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-1",
+      scannedById: "user-1",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    const result = await removeAuditScan(unconfirmed);
+
+    expect(result.removed).toBe(true);
+    expect(db.auditScan.delete).toHaveBeenCalledWith({
+      where: { id: "scan-1" },
+    });
+  });
+
+  it("keeps another auditor's scan and writes nothing", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-other",
+      scannedById: "user-2",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    const result = await removeAuditScan(unconfirmed);
+
+    // The session's counts as they stand under the lock.
+    expect(result).toEqual({
+      removed: false,
+      foundAssetCount: 3,
+      missingAssetCount: 1,
+      unexpectedAssetCount: 1,
+    });
+    expect(db.auditScan.delete).not.toHaveBeenCalled();
+    expect(db.auditAsset.update).not.toHaveBeenCalled();
+    expect(db.auditAsset.delete).not.toHaveBeenCalled();
+    expect(db.auditSession.updateMany).not.toHaveBeenCalled();
+    expect(recordEvent).not.toHaveBeenCalled();
+  });
+
+  it("reports removed: false when there is no scan at all", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue(null as never);
+
+    const result = await removeAuditScan(unconfirmed);
+
+    expect(result.removed).toBe(false);
+    expect(db.auditScan.delete).not.toHaveBeenCalled();
+  });
+
+  it("removes another auditor's scan for a confirmed row, as before the flag", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-other",
+      scannedById: "user-2",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    const result = await removeAuditScan(ARGS);
+
+    expect(result.removed).toBe(true);
+    expect(db.auditScan.delete).toHaveBeenCalledWith({
+      where: { id: "scan-other" },
+    });
+  });
+});

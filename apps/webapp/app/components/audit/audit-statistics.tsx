@@ -72,23 +72,6 @@ export function auditOverviewResult({
   return summarizeAudit({ lines, rows: [], isAuditCompleted });
 }
 
-/**
- * Whether the layout's result and the page's own read disagree on whether the
- * audit is completed: a completion committed between the two reads. The
- * overview then reads both again; completing cannot be undone, so the next
- * pair agrees.
- *
- * @param layoutResult - `auditResult` from the audit layout's loader
- * @param isAuditCompleted - whether the page's own read found it completed
- * @returns true when the two reads straddle a completion
- */
-export function readsStraddleCompletion(
-  layoutResult: AuditResult | null | undefined,
-  isAuditCompleted: boolean
-): boolean {
-  return !!layoutResult && layoutResult.isAuditCompleted !== isAuditCompleted;
-}
-
 /** Props for {@link AuditStatistics}. */
 type AuditStatisticsProps = {
   /** The audit's result, from {@link auditOverviewResult}. */

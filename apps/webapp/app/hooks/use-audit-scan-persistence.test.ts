@@ -1638,3 +1638,67 @@ describe("a row whose save request is on its way", () => {
     }
   });
 });
+
+describe("whether this page saw a scan saved", () => {
+  const camera: ScanListItems = {
+    "qr-a": {
+      data: { id: "asset-a", title: "Camera A" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+
+  it("is not confirmed while failing, and is once saved", () => {
+    // why: the pause after the failure waits on a timer; fake timers step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      expect(result.current.isScanConfirmed("asset-a")).toBe(false);
+
+      fetcher = makeFetcher({
+        state: "idle",
+        data: { error: { message: "Failed" }, refused: false },
+      });
+      rerender();
+      // Failing and retried: a removal now only removes the caller's own.
+      expect(result.current.isScanConfirmed("asset-a")).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      fetcher = makeFetcher({ state: "idle", data: { success: true } });
+      rerender();
+      expect(result.current.isScanConfirmed("asset-a")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is confirmed for a scan restored from the audit, and while its recount is sent again", () => {
+    const refs = makeRefs();
+    refs.persistedItemsRef.current.add("asset-a");
+    const { result } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: camera,
+        expectedAssets: [],
+        scanPersistFetcher: makeFetcher({ state: "submitting" }),
+        ...refs,
+      })
+    );
+    expect(result.current.isScanConfirmed("asset-a")).toBe(true);
+
+    act(() => result.current.resendSaved("asset-a", 5));
+    expect(refs.persistedItemsRef.current.has("asset-a")).toBe(false);
+    expect(result.current.isScanConfirmed("asset-a")).toBe(true);
+  });
+});

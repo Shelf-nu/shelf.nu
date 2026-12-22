@@ -210,6 +210,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         assetId,
         organizationId,
         userId,
+        // A scan this page never saw saved: only the caller's own goes.
+        onlyOwnScan: formData.get("unconfirmed") === "true",
       });
 
       return payload({ success: true });
@@ -489,6 +491,7 @@ export default function AuditSessionRoute() {
     failingAssetIds,
     failingRecountAssetIds,
     isSavingScan,
+    isScanConfirmed,
   } = useAuditScanPersistence({
     auditSession,
     scannedItems,
@@ -705,6 +708,7 @@ export default function AuditSessionRoute() {
         }
         defaultExpanded
         isSavingScan={isSavingScan}
+        isScanConfirmed={isScanConfirmed}
         onScanRemoved={(assetId) => {
           persistedItemsRef.current.delete(assetId);
           pendingPersistsRef.current.delete(assetId);

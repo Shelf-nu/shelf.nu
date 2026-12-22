@@ -8,6 +8,9 @@
  * itself (as an add-assets chunk or a completion would) while both scans
  * start, so both pass the early check and wait on the lock, then releases it.
  *
+ * Also covers removing a scan the caller never saw saved: only the caller's
+ * own scan goes, another auditor's stays with nothing written.
+ *
  * Runs only under `vitest.db.config.ts` (CI "Database tests" job).
  *
  * @see {@link file://./../../app/modules/audit/service.server.ts} recordAuditScan
@@ -15,7 +18,10 @@
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { recordAuditScan } from "~/modules/audit/service.server";
+import {
+  recordAuditScan,
+  removeAuditScan,
+} from "~/modules/audit/service.server";
 
 import { cleanupPools, commitTx, pause } from "./booking-sources-helpers";
 import { disconnectTestDb, getTestDb } from "./client";
@@ -146,6 +152,130 @@ describe("two first scans of one pool", () => {
       expect(answer.foundQuantity).toBe(row.foundQuantity);
       expect(answer.expectedQuantity).toBe(10);
       expect(answer.foundAssetCount).toBe(1);
+    }
+  });
+});
+
+describe("removing a scan the caller never saw saved", () => {
+  /** An active audit expecting one pool, scanned once by the workspace owner. */
+  async function seedScannedAudit() {
+    const db = getTestDb();
+    const pool = await commitTx((tx) =>
+      seedOrgWithPool(tx, { total: 4, placements: [] })
+    );
+    seeded.push(pool);
+    const session = await db.auditSession.create({
+      data: {
+        name: "Removal audit",
+        status: "ACTIVE",
+        startedAt: new Date(),
+        expectedAssetCount: 1,
+        missingAssetCount: 1,
+        createdById: pool.userId,
+        organizationId: pool.organizationId,
+      },
+      select: { id: true },
+    });
+    await db.auditAsset.create({
+      data: {
+        auditSessionId: session.id,
+        assetId: pool.assetId,
+        expected: true,
+        status: "PENDING",
+        expectedQuantity: 4,
+      },
+    });
+    await recordAuditScan({
+      auditSessionId: session.id,
+      qrId: "qr-owner",
+      assetId: pool.assetId,
+      userId: pool.userId,
+      organizationId: pool.organizationId,
+      foundQuantity: 4,
+    });
+    return { pool, sessionId: session.id };
+  }
+
+  /** What the audit holds for the pool: scans, its row and removal records. */
+  async function stateOf(sessionId: string, assetId: string) {
+    const db = getTestDb();
+    const [scans, row, removalEvents, counts] = await Promise.all([
+      db.auditScan.count({ where: { auditSessionId: sessionId } }),
+      db.auditAsset.findUniqueOrThrow({
+        where: {
+          auditSessionId_assetId: { auditSessionId: sessionId, assetId },
+        },
+        select: { status: true, foundQuantity: true },
+      }),
+      db.activityEvent.count({
+        where: {
+          auditSessionId: sessionId,
+          action: "AUDIT_ASSET_SCAN_REMOVED",
+        },
+      }),
+      db.auditSession.findUniqueOrThrow({
+        where: { id: sessionId },
+        select: { foundAssetCount: true, missingAssetCount: true },
+      }),
+    ]);
+    return { scans, row, removalEvents, counts };
+  }
+
+  it("removes the caller's own scan", async () => {
+    const { pool, sessionId } = await seedScannedAudit();
+
+    const result = await removeAuditScan({
+      auditSessionId: sessionId,
+      assetId: pool.assetId,
+      userId: pool.userId,
+      organizationId: pool.organizationId,
+      onlyOwnScan: true,
+    });
+
+    expect(result.removed).toBe(true);
+    const state = await stateOf(sessionId, pool.assetId);
+    expect(state.scans).toBe(0);
+    expect(state.row).toEqual({ status: "MISSING", foundQuantity: null });
+    expect(state.removalEvents).toBe(1);
+    expect(state.counts).toEqual({ foundAssetCount: 0, missingAssetCount: 1 });
+  });
+
+  it("keeps another auditor's scan and writes nothing", async () => {
+    const db = getTestDb();
+    const { pool, sessionId } = await seedScannedAudit();
+    const other = await db.user.create({
+      data: {
+        email: `db-test-other-${sessionId}@example.com`,
+        firstName: "Other",
+      },
+      select: { id: true },
+    });
+
+    try {
+      const result = await removeAuditScan({
+        auditSessionId: sessionId,
+        assetId: pool.assetId,
+        userId: other.id,
+        organizationId: pool.organizationId,
+        onlyOwnScan: true,
+      });
+
+      expect(result).toEqual({
+        removed: false,
+        foundAssetCount: 1,
+        missingAssetCount: 0,
+        unexpectedAssetCount: 0,
+      });
+      const state = await stateOf(sessionId, pool.assetId);
+      expect(state.scans).toBe(1);
+      expect(state.row).toEqual({ status: "FOUND", foundQuantity: 4 });
+      expect(state.removalEvents).toBe(0);
+      expect(state.counts).toEqual({
+        foundAssetCount: 1,
+        missingAssetCount: 0,
+      });
+    } finally {
+      await db.user.delete({ where: { id: other.id } });
     }
   });
 });

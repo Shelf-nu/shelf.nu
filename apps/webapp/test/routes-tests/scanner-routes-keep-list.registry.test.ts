@@ -348,12 +348,10 @@ it("the audit scanner keeps a row whose save is on its way from being removed", 
 });
 
 /**
- * The overview labels its statistics with the result's own read and, when
- * that read and the page's straddle a completion, reads both again.
- * `readsStraddleCompletion` is tested in audit-statistics.test.tsx; this pins
- * that the overview uses it.
+ * The overview labels its statistics with the state of the read its figures
+ * come from (`AuditResult.isAuditCompleted`, carried by `summarizeAudit`).
  */
-it("the audit overview reads again when its two reads straddle a completion", () => {
+it("the audit overview labels its result by the result's own read", () => {
   const overview = readFileSync(
     path.resolve(
       __dirname,
@@ -362,12 +360,26 @@ it("the audit overview reads again when its two reads straddle a completion", ()
     "utf8"
   );
   expect(overview).toMatch(
-    /readsStraddleCompletion\(\s*layoutResult,\s*auditIsCompleted\s*\)/
+    /<AuditStatistics\s+result=\{result\}[\s\S]*?isAuditCompleted=\{result\.isAuditCompleted\}/
   );
-  expect(overview).toMatch(
-    /if \(straddlesCompletion && revalidator\.state === "idle"\) \{\s*void revalidator\.revalidate\(\);/
+});
+
+/**
+ * A removal of a scan this page never saw saved is sent `unconfirmed`, and
+ * the scan route asks the server to remove only the caller's own scan.
+ * `isScanConfirmed` is tested in use-audit-scan-persistence.test.ts and
+ * `onlyOwnScan` in remove-scan.server.test.ts; this pins the wiring.
+ */
+it("the audit scanner removes an unconfirmed scan only if it is the caller's", () => {
+  const read = (relativePath: string) =>
+    readFileSync(path.resolve(__dirname, relativePath), "utf8");
+  const drawer = read("../../app/components/audit/audit-drawer.tsx");
+  const route = read("../../app/routes/_layout+/audits.$auditId.scan.tsx");
+  expect(drawer).toMatch(
+    /if \(!isScanConfirmed\?\.\(scannedItem\.data\.id\)\) \{\s*formData\.append\("unconfirmed", "true"\);/
   );
-  expect(overview).toMatch(
-    /<AuditStatistics\s+result=\{result\}\s+isAuditCompleted=\{result\.isAuditCompleted\}/
+  expect(route).toMatch(
+    /onlyOwnScan: formData\.get\("unconfirmed"\) === "true"/
   );
+  expect(route).toMatch(/isScanConfirmed=\{isScanConfirmed\}/);
 });
