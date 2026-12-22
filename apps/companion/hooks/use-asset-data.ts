@@ -11,8 +11,6 @@ interface UseAssetDataReturn {
   isLoading: boolean;
   isRefreshing: boolean;
   error: string | null;
-  setError: React.Dispatch<React.SetStateAction<string | null>>;
-  setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchAsset: () => Promise<void>;
   /**
    * Reloads the asset and, on failure, keeps the one on screen instead of
@@ -213,8 +211,6 @@ export function useAssetData(
     isLoading,
     isRefreshing,
     error,
-    setError,
-    setIsLoading,
     fetchAsset,
     refetchQuietly,
     retryLoad,

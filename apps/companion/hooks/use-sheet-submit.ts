@@ -11,7 +11,7 @@
 import { useRef } from "react";
 import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
-import { SAVED_BUT_NOT_REFRESHED } from "@/lib/refresh-on-refusal";
+import { alertSavedButNotRefreshed } from "@/lib/saved-notice";
 import { submitFromSheet, type SheetSubmit } from "@/lib/sheet-submit";
 
 type UseSheetSubmitParams = {
@@ -57,11 +57,7 @@ export function useSheetSubmit({
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       },
       refresh,
-      onRefreshFailed: () =>
-        Alert.alert(
-          SAVED_BUT_NOT_REFRESHED.title,
-          SAVED_BUT_NOT_REFRESHED.message
-        ),
+      onRefreshFailed: alertSavedButNotRefreshed,
       setSubmitting,
       showError: (message) => Alert.alert("Error", message),
     });

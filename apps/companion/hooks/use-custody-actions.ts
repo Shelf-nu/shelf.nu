@@ -4,11 +4,14 @@ import * as Haptics from "expo-haptics";
 import { api, type AssetDetail, type TeamMember } from "@/lib/api";
 import { useSheetSubmit } from "@/hooks/use-sheet-submit";
 import {
-  SAVED_BUT_NOT_REFRESHED,
   sendThenReload,
   throwingWhenNotReloaded,
   type ReloadResult,
 } from "@/lib/refresh-on-refusal";
+import {
+  alertSavedButNotRefreshed,
+  reloadAfterChange,
+} from "@/lib/saved-notice";
 import { markAssetChanged } from "@/lib/asset-refresh";
 
 interface UseCustodyActionsParams {
@@ -88,11 +91,6 @@ export function useCustodyActions({
 }: UseCustodyActionsParams): UseCustodyActionsReturn {
   const [isActionLoading, setIsActionLoading] = useState(false);
 
-  // An accepted change whose reload failed: the change went through, the
-  // screen still shows the old state.
-  const tellSavedButNotRefreshed = () =>
-    Alert.alert(SAVED_BUT_NOT_REFRESHED.title, SAVED_BUT_NOT_REFRESHED.message);
-
   const performAssign = async (custodianId: string) => {
     if (!currentOrg || !asset) return;
     setIsActionLoading(true);
@@ -111,7 +109,7 @@ export function useCustodyActions({
         },
         reload: reloadAsset,
         onRefused: (message) => Alert.alert("Error", message),
-        onReloadFailed: tellSavedButNotRefreshed,
+        onReloadFailed: alertSavedButNotRefreshed,
       });
       if (!err) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {
@@ -153,7 +151,7 @@ export function useCustodyActions({
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         // Quiet: a failed reload keeps the asset on screen and says the
         // release went through, rather than swapping in the error view.
-        if ((await reloadAsset()) === false) tellSavedButNotRefreshed();
+        await reloadAfterChange(reloadAsset);
       }
     } catch {
       Alert.alert("Error", "Something went wrong");

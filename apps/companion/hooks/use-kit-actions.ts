@@ -12,11 +12,11 @@ import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type TeamMember, type Location } from "@/lib/api";
 import type { KitDetail } from "@/lib/api/types";
+import { sendThenReload, type ReloadResult } from "@/lib/refresh-on-refusal";
 import {
-  SAVED_BUT_NOT_REFRESHED,
-  sendThenReload,
-  type ReloadResult,
-} from "@/lib/refresh-on-refusal";
+  alertSavedButNotRefreshed,
+  reloadAfterChange,
+} from "@/lib/saved-notice";
 
 interface UseKitActionsParams {
   kit: KitDetail | null;
@@ -51,16 +51,6 @@ export function useKitActions({
 }: UseKitActionsParams): UseKitActionsReturn {
   const [isActionLoading, setIsActionLoading] = useState(false);
 
-  // An accepted change whose reload failed: the change went through, the
-  // screen still shows the old kit.
-  const tellSavedButNotRefreshed = () =>
-    Alert.alert(SAVED_BUT_NOT_REFRESHED.title, SAVED_BUT_NOT_REFRESHED.message);
-
-  // Reloads after an accepted change, and says so when that reload failed.
-  const reloadAfterChange = async () => {
-    if ((await fetchKit()) === false) tellSavedButNotRefreshed();
-  };
-
   const performAssign = async (custodianId: string) => {
     if (!currentOrg || !kit) return;
     setIsActionLoading(true);
@@ -69,7 +59,7 @@ export function useKitActions({
         request: () =>
           api.bulkAssignKitCustody(currentOrg.id, [kit.id], custodianId),
         reload: fetchKit,
-        onReloadFailed: tellSavedButNotRefreshed,
+        onReloadFailed: alertSavedButNotRefreshed,
         onRefused: (message) => Alert.alert("Error", message),
       });
       if (!err) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -103,7 +93,7 @@ export function useKitActions({
       if (err) Alert.alert("Error", err);
       else {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await reloadAfterChange();
+        await reloadAfterChange(fetchKit);
       }
     } catch {
       Alert.alert("Error", "Something went wrong");
@@ -136,7 +126,7 @@ export function useKitActions({
       if (err) Alert.alert("Error", err);
       else {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await reloadAfterChange();
+        await reloadAfterChange(fetchKit);
       }
     } catch {
       Alert.alert("Error", "Something went wrong");
