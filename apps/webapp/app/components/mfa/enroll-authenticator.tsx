@@ -30,7 +30,6 @@ import {
   ConfirmEnrollmentSchema,
   FRIENDLY_NAME_MAX_LENGTH,
   isCodeEntryLocked,
-  MFA_COMPANION_MIN_VERSION,
   qrCodeImageSrc,
   SECURITY_ACTION_PATH,
   StartEnrollmentSchema,
@@ -332,13 +331,16 @@ function ScanStep({
   );
 }
 
-/** The companion app version needed once two-factor authentication is on. */
+/**
+ * Tells mobile app users to update before turning two-factor on. It names no
+ * version: an installed build can gain the second sign-in step through an
+ * over-the-air update without its version number changing.
+ */
 function CompanionVersionNote() {
   return (
     <p className="rounded border border-warning-200 bg-warning-25 p-3 text-sm text-gray-700">
-      Using the Shelf mobile app? Update it to version{" "}
-      {MFA_COMPANION_MIN_VERSION} or later before you turn this on, or you will
-      not be able to sign in there.
+      Using the Shelf mobile app? Update it to the latest version before you
+      turn this on, or you will not be able to sign in there.
     </p>
   );
 }

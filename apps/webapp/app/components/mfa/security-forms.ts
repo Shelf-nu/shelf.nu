@@ -14,15 +14,6 @@ import type { DataOrErrorResponse } from "~/utils/http.server";
 /** The route whose action handles every two-factor settings intent. */
 export const SECURITY_ACTION_PATH = "/account-details/security";
 
-/**
- * The companion app version that can sign in with two-factor authentication.
- *
- * why: hard-coded from `runtimeVersion` in apps/companion/app.json, the first
- * release that supports the second sign-in step. The webapp cannot read the
- * companion's config at build time, so update this when that version changes.
- */
-export const MFA_COMPANION_MIN_VERSION = "1.8.0";
-
 /** The longest name an authenticator may have. */
 export const FRIENDLY_NAME_MAX_LENGTH = 40;
 
