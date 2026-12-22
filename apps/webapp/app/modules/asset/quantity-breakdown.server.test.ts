@@ -1,6 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { toStillOutBookingRows } from "./quantity-breakdown.server";
+import type { ExtendedPrismaClient } from "~/database/db.server";
+import { computeCheckedOutByBookingBatch } from "./availability.server";
+import type * as AvailabilityModule from "./availability.server";
+import {
+  getUnitsOutOnHolderBookingsByAsset,
+  toStillOutBookingRows,
+  unitsOutOnBookings,
+} from "./quantity-breakdown.server";
+
+// why: the still-out arithmetic per booking is pinned by the availability
+// suites and `checked-out-batch-parity.test.ts`; here only which bookings
+// count toward the person matters.
+vi.mock("./availability.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof AvailabilityModule>()),
+  computeCheckedOutByBookingBatch: vi.fn(),
+}));
 
 /** One booking slice as the loaders select it. */
 function slice(
@@ -73,5 +88,83 @@ describe("toStillOutBookingRows", () => {
     expect(rows).toEqual([
       { quantity: 7, assetKitId: null, booking: kitSlice.booking },
     ]);
+  });
+});
+
+describe("unitsOutOnBookings", () => {
+  const stillOut = new Map([
+    ["mine-1", { total: 3 }],
+    ["mine-2", { total: 2 }],
+    ["someone-else", { total: 9 }],
+  ]);
+
+  it("adds up the units still out on the named bookings only", () => {
+    expect(unitsOutOnBookings(stillOut, new Set(["mine-1", "mine-2"]))).toBe(5);
+  });
+
+  it("is zero for an asset on no active booking", () => {
+    expect(unitsOutOnBookings(undefined, new Set(["mine-1"]))).toBe(0);
+  });
+
+  it("is zero when none of the asset's bookings are the person's", () => {
+    expect(unitsOutOnBookings(stillOut, new Set(["other"]))).toBe(0);
+  });
+});
+
+describe("getUnitsOutOnHolderBookingsByAsset", () => {
+  it("counts only the units out on the person's own bookings, in their workspace", async () => {
+    vi.mocked(computeCheckedOutByBookingBatch).mockResolvedValue(
+      new Map([
+        [
+          "pens",
+          new Map([
+            ["sams-booking", { total: 4, standalone: 4 }],
+            ["alexs-booking", { total: 6, standalone: 6 }],
+          ]),
+        ],
+      ])
+    );
+    const findMany = vi.fn().mockResolvedValue([{ id: "sams-booking" }]);
+    const db = { booking: { findMany } } as unknown as ExtendedPrismaClient;
+
+    const units = await getUnitsOutOnHolderBookingsByAsset(db, {
+      assets: [
+        { id: "pens", type: "QUANTITY_TRACKED" },
+        { id: "camera", type: "INDIVIDUAL" },
+      ],
+      organizationId: "org-1",
+      holderUserId: "user-sam",
+    });
+
+    expect(units).toEqual(new Map([["pens", 4]]));
+    expect(computeCheckedOutByBookingBatch).toHaveBeenCalledWith(
+      db,
+      ["pens"],
+      "org-1"
+    );
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["sams-booking", "alexs-booking"] },
+        organizationId: "org-1",
+        custodianUserId: "user-sam",
+      },
+      select: { id: true },
+    });
+  });
+
+  it("reads nothing for a page with no quantity-tracked asset", async () => {
+    vi.mocked(computeCheckedOutByBookingBatch).mockClear();
+    const db = {
+      booking: { findMany: vi.fn() },
+    } as unknown as ExtendedPrismaClient;
+
+    const units = await getUnitsOutOnHolderBookingsByAsset(db, {
+      assets: [{ id: "camera", type: "INDIVIDUAL" }],
+      organizationId: "org-1",
+      holderUserId: "user-sam",
+    });
+
+    expect(units.size).toBe(0);
+    expect(computeCheckedOutByBookingBatch).not.toHaveBeenCalled();
   });
 });
