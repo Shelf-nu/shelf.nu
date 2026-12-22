@@ -5062,6 +5062,100 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       ).rejects.toThrow(/"Pens": requested 6, only 5 available in this window/);
       expect(checkedOutIncrements()).toEqual([]);
     });
+    it("judges the second of two scans that both read the booking as reserved by the status the first one left", async () => {
+      expect.assertions(3);
+      // why: the stretch before the planned start runs from the scan instant
+      const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+
+      // Both scans read the booking before either takes its lock: reserved.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+
+      // why: the booking row lock, as a gate. The first scan gets it while
+      // the booking is reserved; the second waits until the first has
+      // written its session, then finds the booking out with its start kept.
+      let releaseFirst: (() => void) | null = null;
+      const firstCommitted = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let bookingLocks = 0;
+      const queryRaw = db.$queryRaw as ReturnType<typeof vitest.fn>;
+      const priorRaw = queryRaw.getMockImplementation() as
+        | ((...args: unknown[]) => unknown)
+        | undefined;
+      queryRaw.mockImplementation(
+        async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          if (!strings.join("?").includes('FROM "Booking" WHERE id')) {
+            return priorRaw?.(strings, ...values);
+          }
+          bookingLocks += 1;
+          if (bookingLocks === 1) {
+            return [lockedBookingRow(BookingStatus.RESERVED)];
+          }
+          await firstCommitted;
+          return [lockedBookingRow(BookingStatus.ONGOING)];
+        }
+      );
+      onTestFinished(() => {
+        queryRaw.mockImplementation(priorRaw ?? (() => Promise.resolve([])));
+      });
+      const create = db.partialBookingCheckout.create as ReturnType<
+        typeof vitest.fn
+      >;
+      const priorCreate = create.getMockImplementation() as
+        | ((...args: unknown[]) => unknown)
+        | undefined;
+      create.mockImplementation(async (args: unknown) => {
+        const result = await priorCreate?.(args);
+        releaseFirst?.();
+        releaseFirst = null;
+        return result;
+      });
+      onTestFinished(() => {
+        if (priorCreate) create.mockImplementation(priorCreate);
+      });
+
+      // 10 in stock; another booking reserved 3 before the planned start.
+      // The first scan takes 2 as a reserved booking's first scan.
+      freeStock({ "asset-qty-1": { physical: 10, bookable: 7 } });
+      // The second, with those 2 out: 8 on the shelf over the window, and 7
+      // for this booking before the start, 2 of them already in its hands.
+      freeStock({ "asset-qty-1": { physical: 8 } });
+      freeStock({ "asset-qty-1": { physical: 8, bookable: 7 } });
+      (
+        computeCheckedOutByBookingBatch as ReturnType<typeof vitest.fn>
+      ).mockResolvedValueOnce(
+        new Map([
+          [
+            "asset-qty-1",
+            new Map([["booking-1", { total: 2, standalone: 2 }]]),
+          ],
+        ])
+      );
+
+      const scan = (quantity: number) =>
+        partialCheckoutBooking({
+          ...baseParams,
+          checkouts: [
+            { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity },
+          ],
+        });
+      const [first, second] = await Promise.allSettled([scan(2), scan(6)]);
+
+      expect(first.status).toBe("fulfilled");
+      expect(bookingLocks).toBe(2);
+      // 5 left for it before the start, not the 8 a first scan would see.
+      expect(second.status === "rejected" && second.reason.message).toMatch(
+        /"Pens": requested 6, only 5 available in this window/
+      );
+    });
+
     it("applies the rule of a booking already out when a scan sent it out after this one read it", async () => {
       expect.assertions(2);
       // why: the stretch before the planned start runs from the scan instant
