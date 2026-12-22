@@ -9948,6 +9948,74 @@ describe("fulfilModelRequestsAndCheckout", () => {
     );
   });
 
+  it("locks every held unit's model in the first pass when the start moved ahead since the read", async () => {
+    expect.assertions(1);
+    // why: whether the check-out is ahead of the start depends on the clock
+    const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(now);
+    onTestFinished(() => {
+      vitest.useRealTimers();
+    });
+    // Read before the lock with a start that has passed; another writer then
+    // moves it two days ahead before this check-out locks the booking.
+    const mockBooking = buildPreTxBooking({
+      from: new Date(now.getTime() - 60 * 60 * 1000),
+      bookingAssets: [
+        {
+          asset: {
+            id: "lens-1",
+            assetKits: [],
+            title: "Lens",
+            status: AssetStatus.AVAILABLE,
+            bookingAssets: [],
+          },
+          assetId: "lens-1",
+          quantity: 1,
+          id: "ba-lens",
+        },
+      ],
+    });
+    // why: no database in unit tests; the pre-tx load, then the post-tx
+    // hydrate.
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce(mockBooking)
+      .mockResolvedValueOnce({ ...mockBooking, status: BookingStatus.ONGOING });
+    // why: the stored window the booking lock reads, with the moved start
+    (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      from: futureFromDate,
+      to: futureToDate,
+    });
+    // why: each unit's model, as the database joins them
+    const modelByAsset: Record<string, string> = {
+      "dell-1": "am-dell",
+      "lens-1": "am-lens",
+    };
+    vitest
+      .mocked(findAssetModelIdsOfAssets)
+      .mockImplementation((_tx, { assetIds }) =>
+        Promise.resolve(
+          [...new Set(assetIds.map((id) => modelByAsset[id]))].filter(Boolean)
+        )
+      );
+    onTestFinished(() => {
+      vitest.mocked(findAssetModelIdsOfAssets).mockResolvedValue([]);
+    });
+
+    // Only the first lock is asked about.
+    await fulfilModelRequestsAndCheckout({
+      ...mockFulfilParams,
+      assetIds: ["dell-1"],
+    }).catch(() => undefined);
+
+    // The writer measures the lens's model too, so the first pass, before
+    // any asset row, must already hold it.
+    expect(
+      vitest.mocked(lockModelsForOutstandingRequests).mock.calls[0]?.[1]
+        .alsoLockAssetModelIds
+    ).toEqual(expect.arrayContaining(["am-dell", "am-lens"]));
+  });
+
   it("measures only the departing units over the stretch before the planned start", async () => {
     expect.assertions(2);
     // why: the stretch runs from the check-out instant, so the clock has to

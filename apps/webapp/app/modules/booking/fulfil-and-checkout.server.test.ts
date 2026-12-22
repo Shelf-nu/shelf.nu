@@ -805,6 +805,8 @@ describe("fulfilAndCheckOut", () => {
 
     it("locks the kits the check-out resolves for the scanned rows, a loose item's current kit included", async () => {
       primeRulePath();
+      // why: the booking row lock answers ONGOING: a booking already out, so
+      // the scan locks only what it names, not the whole booking.
       vi.mocked(lockBookingForStatusCheck).mockResolvedValue(
         "ONGOING" as never
       );
@@ -846,6 +848,60 @@ describe("fulfilAndCheckOut", () => {
       expect(
         vi.mocked(partialCheckoutBooking).mock.calls[0][0].lockedKitIds
       ).toEqual(new Set(["kit-case"]));
+    });
+
+    it("runs again when a scanned kit gains a member between the read and the booking lock", async () => {
+      primeRulePath();
+      primeScannedKit({ bookedAssetKitIds: ["ak-1", "ak-2"] });
+      const findMany = db.bookingAsset.findMany as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      const prior = findMany.getMockImplementation();
+      const memberRow = (id: string, assetId: string, assetKitId: string) => ({
+        id,
+        assetId,
+        assetKitId,
+        sourceKitId: "kit-1",
+        checkedOutAt: null,
+        checkedInAt: null,
+        asset: { type: "INDIVIDUAL", assetKits: [] },
+      });
+      // why: the scan transaction's reads of the booking's rows. The first
+      // sees one member of the scanned kit; `dell-3` joins it before the
+      // read under the booking lock, and every later read sees both.
+      let rowReads = 0;
+      findMany.mockImplementation(
+        (args?: { select?: { id?: unknown; asset?: unknown } }) => {
+          if (!(args?.select?.id && args.select.asset))
+            return (prior as ((a?: unknown) => unknown) | undefined)?.(args);
+          rowReads += 1;
+          return Promise.resolve(
+            rowReads === 1
+              ? [memberRow("ba-ak-1", "dell-2", "ak-1")]
+              : [
+                  memberRow("ba-ak-1", "dell-2", "ak-1"),
+                  memberRow("ba-ak-2", "dell-3", "ak-2"),
+                ]
+          );
+        }
+      );
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: [],
+        kitIds: ["kit-1"],
+        requireExplicitCheckout: true,
+      });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(2);
+      // The second run reads the overrides of the new member too, and locks it.
+      expect(
+        vi.mocked(findReservationsAScanOverrides).mock.calls[1][1].assetIds
+      ).toEqual(expect.arrayContaining(["dell-2", "dell-3"]));
+      expect(
+        vi.mocked(lockAndAssertBookingStartIsInService).mock.calls[0][2]
+          ?.assetIds
+      ).toEqual(expect.arrayContaining(["dell-3"]));
     });
 
     it("does not judge a scanned kit's member that already left, and still locks it", async () => {
@@ -933,6 +989,8 @@ describe("fulfilAndCheckOut", () => {
 
     it("locks only what a later scan names and the units already out", async () => {
       primeRulePath();
+      // why: the booking row lock answers ONGOING: a booking already out, so
+      // the scan locks only what it names, not the whole booking.
       vi.mocked(lockBookingForStatusCheck).mockResolvedValue(
         "ONGOING" as never
       );

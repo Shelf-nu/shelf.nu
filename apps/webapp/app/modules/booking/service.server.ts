@@ -6598,17 +6598,19 @@ export async function fulfilModelRequestsAndCheckout({
                     organizationId,
                   })),
                   // The check-out writer measures every departing unit's
-                  // model when the check-out is ahead of the start.
+                  // model when the check-out is ahead of the start, judged
+                  // from the window it reads under the booking lock. A slice
+                  // added since the read above is refused below before any
+                  // later lock, so the slices read then are the ones that go.
                   ...(await earlyDepartureModelIds(tx, {
                     assetIds: bookingFound.bookingAssets.map(
                       (ba) => ba.asset.id
                     ),
                     organizationId,
                     departure: departureStart(
-                      bookingFound.from,
-                      conflictFrom ?? undefined
+                      windowAfterUpdate(dataToUpdate, storedWindow).from
                     ),
-                    plannedFrom: bookingFound.from,
+                    plannedFrom: storedWindow.from,
                   })),
                 ],
               });
@@ -12725,15 +12727,45 @@ export async function findReservationsAScanOverrides(
   });
   const overridden = new Set<string>();
   for (const asset of assets) {
-    if (isQuantityTracked(asset)) continue;
-    for (const { booking: other } of asset.bookingAssets) {
-      if (other.id === bookingId) continue;
-      if (other.status !== BookingStatus.RESERVED) continue;
-      if (earlyGap && other.from && other.from <= earlyGap.to) continue;
+    for (const other of reservationsOverriddenOn(asset, {
+      bookingId,
+      earlyGap,
+    })) {
       overridden.add(other.id);
     }
   }
   return [...overridden].sort();
+}
+
+/**
+ * The reservations a check-out by a booking in flight overrides on one asset:
+ * another booking's `RESERVED` claim, unless it starts in the stretch before
+ * this booking's planned start, where it refuses the check-out instead. A
+ * quantity-tracked asset overrides none: its pool is judged by the per-slice
+ * caps. {@link findReservationsAScanOverrides} and
+ * {@link partialCheckoutBooking} both use it, so the bookings a scan locks are
+ * the ones the check-out overrides.
+ *
+ * @param asset - The asset with the conflicting booking rows read for it
+ * @param args.bookingId - The booking checking out
+ * @param args.earlyGap - The stretch before the planned start, if any
+ * @returns The overridden bookings, in read order
+ */
+function reservationsOverriddenOn<
+  B extends { id: string; status: BookingStatus; from: Date | null },
+>(
+  asset: { type: AssetType; bookingAssets: Array<{ booking: B }> },
+  { bookingId, earlyGap }: { bookingId: string; earlyGap: { to: Date } | null }
+): B[] {
+  if (isQuantityTracked(asset)) return [];
+  return asset.bookingAssets
+    .map(({ booking }) => booking)
+    .filter(
+      (other) =>
+        other.id !== bookingId &&
+        other.status === BookingStatus.RESERVED &&
+        !(earlyGap && other.from && other.from <= earlyGap.to)
+    );
 }
 
 /**
@@ -13420,14 +13452,10 @@ export async function partialCheckoutBooking({
     >();
     if (inFlight && bookingFound.from && bookingFound.to) {
       for (const asset of scannedAssetsWithConflicts) {
-        // Only INDIVIDUAL assets can be starved this way — the helper leaves
-        // QUANTITY_TRACKED availability to the per-slice caps inside the tx.
-        if (isQuantityTracked(asset)) continue;
-        for (const { booking } of asset.bookingAssets) {
-          if (booking.id === id) continue;
-          if (booking.status !== BookingStatus.RESERVED) continue;
-          // Not overridden: it refuses the scan below.
-          if (startsInEarlyGap(booking)) continue;
+        for (const booking of reservationsOverriddenOn(asset, {
+          bookingId: id,
+          earlyGap,
+        })) {
           const entry = overriddenReservations.get(booking.id) ?? {
             id: booking.id,
             name: booking.name,

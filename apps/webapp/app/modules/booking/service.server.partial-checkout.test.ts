@@ -2254,7 +2254,7 @@ describe("partialCheckoutBooking", () => {
     }
 
     it("refuses, for the caller to run again, an override its caller did not lock", async () => {
-      expect.assertions(1);
+      expect.assertions(3);
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
       ).mockResolvedValue({
@@ -2272,6 +2272,8 @@ describe("partialCheckoutBooking", () => {
           lockedBookingIds: new Set(["booking-1"]),
         })
       ).rejects.toBeInstanceOf(LockSetChangedError);
+      expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+      expect(db.booking.update).not.toHaveBeenCalled();
     });
 
     it("takes an override its caller locked with this booking", async () => {
@@ -4906,6 +4908,44 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
           excludeBookingId: "booking-1",
           db,
         }
+      );
+    });
+
+    it("reads the stretch before the start the booking has under the lock", async () => {
+      expect.assertions(1);
+      // why: the stretch before the planned start runs from the scan instant
+      const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+
+      // Read with the start two days ahead; moved a day later since.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({ ...qtyOnlyBooking, status: BookingStatus.ONGOING });
+      const movedFrom = new Date(futureFrom.getTime() + 24 * 60 * 60 * 1000);
+      // why: the booking row lock answers with the dates as they are now
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.ONGOING, {
+          from: movedFrom,
+          to: new Date(movedFrom.getTime() + 24 * 60 * 60 * 1000),
+        }),
+      ]);
+      freeStock({ "asset-qty-1": { physical: 10 } });
+      freeStock({ "asset-qty-1": { physical: 10 } });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+      });
+
+      expect(getAssetAvailabilityBatch).toHaveBeenLastCalledWith(
+        ["asset-qty-1"],
+        expect.objectContaining({ window: { from: now, to: movedFrom } })
       );
     });
 
