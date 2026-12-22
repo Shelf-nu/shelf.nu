@@ -20,6 +20,7 @@ import {
   checkoutBlocker,
   checkoutBlockerAfterReread,
   eligibleKitMembers,
+  eligibleKitMembersAfterReread,
   type CheckoutEligibilityContext,
 } from "./booking-scan-eligibility";
 import type { BookingAsset } from "./api/types";
@@ -635,4 +636,74 @@ test("sends no request for a scan that goes through or any other refusal", async
   );
   assert.equal(elsewhere.blocker?.title, "Not in This Booking");
   assert.equal(reads, 0);
+});
+
+// ── eligibleKitMembersAfterReread ───────────────────────
+
+/** The scanned Camera Kit, with what its scan says about its members. */
+const scannedKit = (lensOutOfService: boolean) => ({
+  id: "kit-1",
+  name: "Camera Kit",
+  assets: [{ id: "m1" }, { id: "m2" }],
+  outOfServiceAssets: lensOutOfService
+    ? [{ id: "m2", title: "Lens", outOfServiceAt: OUT_AT }]
+    : [],
+});
+
+test("a kit refused as out of service reads the booking again and goes once the reread allows it", async () => {
+  // The scan still says Lens is out of service; the reread shows it already
+  // went out on this booking, so Body may follow.
+  const kit = { id: "kit-1", name: "Camera Kit" };
+  const went = ctxOf([
+    row({ id: "m1", title: "Body", kitId: "kit-1", kit }),
+    row({
+      id: "m2",
+      title: "Lens",
+      kitId: "kit-1",
+      kit,
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: true,
+    }),
+  ]);
+  let reads = 0;
+  const result = await eligibleKitMembersAfterReread(
+    scannedKit(true),
+    kitBooking(true),
+    new Set(),
+    async () => {
+      reads += 1;
+      return went;
+    }
+  );
+  assert.equal(reads, 1);
+  assert.equal(result.reason, null);
+  assert.deepEqual(
+    result.eligible.map((member) => member.id),
+    ["m1"]
+  );
+});
+
+test("a kit refusal stays when the reread fails, and a kit that goes sends no request", async () => {
+  let reads = 0;
+  const reread = async () => {
+    reads += 1;
+    return null;
+  };
+  const refused = await eligibleKitMembersAfterReread(
+    scannedKit(true),
+    kitBooking(true),
+    new Set(),
+    reread
+  );
+  assert.equal(refused.reason?.title, "Out of Service");
+  assert.equal(reads, 1);
+  const healthy = await eligibleKitMembersAfterReread(
+    scannedKit(false),
+    kitBooking(false),
+    new Set(),
+    reread
+  );
+  assert.equal(healthy.reason, null);
+  assert.equal(reads, 1);
 });

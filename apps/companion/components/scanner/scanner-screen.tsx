@@ -135,7 +135,7 @@ import {
 } from "@/lib/booking-kit-rows";
 import {
   checkoutBlockerAfterReread,
-  eligibleKitMembers,
+  eligibleKitMembersAfterReread,
 } from "@/lib/booking-scan-eligibility";
 import { canOfferQuickCheckout } from "@/lib/booking-quick-actions";
 import {
@@ -1285,7 +1285,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // on this booking and still takeable; the kit itself is never a
             // list row (web parity).
             if (isBookingCheckoutMode) {
-              const { eligible, reason } = eligibleKitMembers(
+              // An out-of-service refusal reads the booking once more, as a
+              // single asset's does.
+              const { eligible, reason } = await eligibleKitMembersAfterReread(
                 {
                   id: kit.id,
                   name: kit.name,
@@ -1293,8 +1295,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   outOfServiceAssets: kit.outOfServiceAssets,
                 },
                 { ...bookingCtx, canPutBack: canManageService },
-                new Set(bookingCheckinItems.map((item) => item.targetId))
+                new Set(bookingCheckinItems.map((item) => item.targetId)),
+                async () => {
+                  const fresh = await rereadBookingCtx();
+                  return fresh && { ...fresh, canPutBack: canManageService };
+                }
               );
+              if (isStaleScan()) {
+                finalizeScan();
+                return;
+              }
 
               if (reason) {
                 flashFrame("error");
@@ -2680,7 +2690,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     if (error) {
       // A refusal after the assignment step leaves the scanned units on the
       // booking. Re-reading the booking lets the add blockers flag them as
-      // already in this booking. The source sheet, if open, keeps its answers.
+      // already in this booking. The source sheet, if open, keeps its answers
+      // for any refusal that names no rows.
       fetchBookingCtx();
       // An archived or out-of-service refusal names its rows: mark those, so
       // the operator removes them and checks out the rest.
@@ -2693,6 +2704,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           error
         )
       );
+      // The source sheet would send the same refused list again: it closes.
+      if (
+        archivedAssetIds.length > 0 ||
+        outOfService.assetIds.length > 0 ||
+        outOfService.kitIds.length > 0
+      ) {
+        setSourcePrompt(null);
+      }
       // The booking screen behind may show rows this refusal just described;
       // it reloads on return.
       markBookingDirty(bookingId);

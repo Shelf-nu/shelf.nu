@@ -411,3 +411,30 @@ export function eligibleKitMembers(
 
   return { eligible, reason: null };
 }
+
+/**
+ * {@link eligibleKitMembers} for a scanned kit, reading the booking again once
+ * when the kit is refused as out of service: which members already went out
+ * on this booking comes from booking rows as last loaded. The refusal stays
+ * when the reread fails or still refuses; any other answer sends no request.
+ *
+ * @param kit The scanned kit.
+ * @param ctx The booking context as last loaded.
+ * @param alreadyScannedIds Asset ids already on the scan list.
+ * @param reread Reads the booking context again; null when that read failed.
+ * @returns The members to add, or the reason the kit is refused.
+ */
+export async function eligibleKitMembersAfterReread<
+  TContext extends CheckoutEligibilityContext,
+>(
+  kit: ScannedKitIdentity,
+  ctx: TContext,
+  alreadyScannedIds: ReadonlySet<string>,
+  reread: () => Promise<TContext | null>
+): Promise<{ eligible: BookingAsset[]; reason: ScanBlockReason | null }> {
+  const first = eligibleKitMembers(kit, ctx, alreadyScannedIds);
+  if (first.reason?.title !== OUT_OF_SERVICE_TITLE) return first;
+  const fresh = await reread();
+  if (!fresh) return first;
+  return eligibleKitMembers(kit, fresh, alreadyScannedIds);
+}
