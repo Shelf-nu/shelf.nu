@@ -507,12 +507,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
     // A code still settling after its Enter is handed over first, so it is
-    // counted below instead of being dropped with the screen.
+    // counted below instead of being dropped with the screen. The hold is on
+    // before that: the queue starts a code it may take at once, and that code
+    // must wait for the refreshed booking like the ones already waiting.
+    bookingRefreshPendingRef.current = true;
     queue?.flushSources();
     if (queue && queue.backlog() > 0) {
       refreshAfterSend();
       return;
     }
+    bookingRefreshPendingRef.current = false;
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
     returnToBooking(navigation);
 

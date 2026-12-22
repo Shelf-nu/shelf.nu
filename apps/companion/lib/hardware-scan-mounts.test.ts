@@ -435,6 +435,14 @@ describe("booking scanner wiring", () => {
       s.includes("queue.backlog() > 0")
     );
     assert.ok(flush !== -1 && flush < check, "flush before the backlog check");
+    // A flushed code the queue starts at once must already see the hold, and
+    // a departure with nothing waiting lifts it again.
+    const hold = statements.indexOf("bookingRefreshPendingRef.current = true;");
+    assert.ok(hold !== -1 && hold < flush, "hold before the flush");
+    assert.equal(
+      statements[check + 1],
+      "bookingRefreshPendingRef.current = false;"
+    );
 
     const text = flat(leave);
     const refresh = functionNamed(leave, "refreshAfterSend");
@@ -679,7 +687,7 @@ describe("HardwareScanCatcher", () => {
       "keeper.reclaim();", // reclaimKey changed
       "touches?.subscribe(keeper.touched)",
       'setAppActive(next === "active")',
-      "if (!holdsFocus) collector.flush();",
+      "if (!holdsFocus) { collector.flush(); collector.reset(); }",
       "keeper.setActive(holdsFocus);",
       'Keyboard.addListener( "keyboardDidHide", keeper.reclaim )',
       'Keyboard.addListener("keyboardDidShow"',
@@ -694,6 +702,7 @@ describe("HardwareScanCatcher", () => {
       'if (Platform.OS !== "android") return;',
       "if (!input?.isFocused() || now - lastRelease < 1_000) return;",
       "if (!field || !holdsFocusRef.current) return;",
+      "if (focused != null && focused !== field) return;",
     ]) {
       assert.ok(text.includes(guard), guard);
     }

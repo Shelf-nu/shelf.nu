@@ -230,8 +230,12 @@ export function HardwareScanCatcher({
     const holdsFocus = active && appActive;
     holdsFocusRef.current = holdsFocus;
     // Keys stop arriving here: a code whose Enter already arrived goes on now
-    // rather than after the settle time, so it is counted and kept.
-    if (!holdsFocus) collector.flush();
+    // rather than after the settle time, so it is counted and kept. Text with
+    // no Enter yet is dropped, so it can never prefix the next scan.
+    if (!holdsFocus) {
+      collector.flush();
+      collector.reset();
+    }
     keeper.setActive(holdsFocus);
   }, [active, appActive, keeper, collector]);
 
@@ -277,7 +281,11 @@ export function HardwareScanCatcher({
       setTimeout(() => {
         const field = inputRef.current;
         if (!field || !holdsFocusRef.current) return;
-        if (TextInput.State.currentlyFocusedInput() === field) field.blur();
+        // Another field took focus meanwhile (a tap on a units field): its
+        // focus stays.
+        const focused = TextInput.State.currentlyFocusedInput();
+        if (focused != null && focused !== field) return;
+        if (focused === field) field.blur();
         field.focus();
       }, RECLAIM_DELAY_MS);
     });
