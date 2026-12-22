@@ -281,7 +281,8 @@ async function resolveExportAssets({
   }
 
   // Hand-picked rows: the query keeps the picked ids that also match these
-  // filters, read from the request and, failing that, the remembered view.
+  // filters. They are read from the export request's own URL, which always
+  // has params, so the remembered view is never consulted here.
   const filtersToUse = takeAll
     ? assetIndexCurrentSearchParams ?? undefined
     : (
