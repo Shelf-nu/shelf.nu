@@ -122,3 +122,23 @@ export function createLatestRequest(): LatestRequest {
     },
   };
 }
+
+/**
+ * Runs one load as the newest request on a screen, abandoning any older one.
+ *
+ * Says whether the load was still the newest once it answered, so the caller
+ * applies its answer, and ends loading spinners, only for that one: an older
+ * load that a newer one overtook must not turn off the newer one's spinner.
+ *
+ * @param latest - The screen's {@link LatestRequest}
+ * @param load - Starts the request with the signal it is given
+ * @returns Whether this load was still the newest, and what it answered
+ */
+export async function runNewest<T>(
+  latest: LatestRequest,
+  load: (signal: AbortSignal) => Promise<T>
+): Promise<{ newest: boolean; value: T }> {
+  const signal = latest.begin();
+  const value = await load(signal);
+  return { newest: !signal.aborted, value };
+}

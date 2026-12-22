@@ -12,13 +12,13 @@ interface UseAssetDataReturn {
   error: string | null;
   setError: React.Dispatch<React.SetStateAction<string | null>>;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
-  fetchAsset: () => Promise<void>;
+  fetchAsset: () => Promise<boolean>;
   /**
    * Reloads the asset in place. On failure the asset on screen stays instead
    * of being swapped for the error state, so it suits a reload after an
    * action, where an error screen would hide the action's own alert.
    */
-  reloadAsset: () => Promise<void>;
+  reloadAsset: () => Promise<boolean>;
   onRefresh: () => Promise<void>;
 }
 
@@ -80,21 +80,24 @@ export function useAssetData(
    * @param quiet - On failure, keep the asset on screen instead of switching
    *   to the error state. With no asset loaded yet there is nothing to keep,
    *   so the error state shows anyway.
+   * @returns True when this load was the newest and answered, so the caller
+   *   may end its spinner; false when a newer load overtook it, it was
+   *   cancelled, or it belongs to a workspace no longer selected
    */
   const loadAsset = useCallback(
-    async (quiet: boolean) => {
+    async (quiet: boolean): Promise<boolean> => {
       // A reload kept by an action that started in another workspace (a
       // put-back finishing after a switch) neither starts nor applies.
-      if (!orgId || orgId !== currentOrgIdRef.current) return;
+      if (!orgId || orgId !== currentOrgIdRef.current) return false;
       const request = ++latestRequest.current;
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
-      if (request !== latestRequest.current) return;
-      if (orgId !== currentOrgIdRef.current) return;
+      if (request !== latestRequest.current) return false;
+      if (orgId !== currentOrgIdRef.current) return false;
       // Request cancelled (navigation): ignore
-      if (!data && !fetchErr) return;
+      if (!data && !fetchErr) return false;
       if (fetchErr || !data) {
-        if (quiet && hasAsset.current) return;
+        if (quiet && hasAsset.current) return true;
         setError(fetchErr || "Failed to load asset details");
         setAsset(null);
       } else {
@@ -102,6 +105,7 @@ export function useAssetData(
         setAsset(data.asset);
         setError(null);
       }
+      return true;
     },
     [assetId, orgId]
   );
@@ -118,7 +122,10 @@ export function useAssetData(
     if (!orgId) return;
     seenChangeVersion.current = assetChangeVersion(assetId);
     setIsLoading(true);
-    fetchAsset().finally(() => setIsLoading(false));
+    // Only the newest load ends the skeleton.
+    void fetchAsset().then((newest) => {
+      if (newest) setIsLoading(false);
+    });
   }, [assetId, fetchAsset, orgId]);
 
   // While the screen is focused, a change another screen made to this asset

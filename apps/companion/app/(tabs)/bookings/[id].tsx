@@ -72,6 +72,7 @@ import {
   canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
+import { createLatestRequest, runNewest } from "@/lib/latest-request";
 import { detailScreenView, recordLoadedHere } from "@/lib/refresh-on-refusal";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { FORM_MAX_WIDTH } from "@/lib/content-column";
@@ -384,22 +385,33 @@ function BookingDetailScreen({ id }: { id: string }) {
    */
   const bookingSubmitLock = useRef(false);
 
-  // Number of the newest booking load. Loads overlap (a focus reload, a pull,
-  // the reloads after a refused action, a workspace switch) and can answer in
-  // any order; only the newest one writes the screen's state.
-  const latestBookingLoad = useRef(0);
+  // Loads overlap (a focus reload, a pull, the reloads after a refused action,
+  // a workspace switch) and can answer in any order. Each new load abandons
+  // the one in flight, so only the newest writes the screen's state.
+  const bookingRequest = useRef(createLatestRequest()).current;
 
-  const fetchBooking = useCallback(async () => {
-    if (!id || !currentOrg) return;
-    const load = ++latestBookingLoad.current;
+  /**
+   * Loads the booking.
+   *
+   * @returns True when this load was the newest and answered (with the
+   *   booking or an error), so the caller may end its spinner; false when a
+   *   newer load overtook it or it was cancelled
+   */
+  const fetchBooking = useCallback(async (): Promise<boolean> => {
+    if (!id || !currentOrg) return false;
     const assetVersion = assetChangeVersion();
-    const { data, error: fetchErr } = await api.booking(id, currentOrg.id);
-    if (load !== latestBookingLoad.current) return;
+    const {
+      newest,
+      value: { data, error: fetchErr },
+    } = await runNewest(bookingRequest, (signal) =>
+      api.booking(id, currentOrg.id, { signal })
+    );
+    if (!newest) return false;
     // Request cancelled (navigation): ignore
-    if (!data && !fetchErr) return;
+    if (!data && !fetchErr) return false;
     if (fetchErr || !data) {
       setError(fetchErr || "Failed to load booking");
-      return;
+      return true;
     }
     setError(null);
     setBooking(data.booking);
@@ -476,7 +488,8 @@ function BookingDetailScreen({ id }: { id: string }) {
     );
     lastFetchedAt.current = Date.now();
     seenAssetVersion.current = assetVersion;
-  }, [id, currentOrg]);
+    return true;
+  }, [id, currentOrg, bookingRequest]);
 
   /**
    * The booking's model reservations as they stand right now, for a
@@ -506,6 +519,16 @@ function BookingDetailScreen({ id }: { id: string }) {
   };
   const bookingLoadedHere = recordLoadedHere(heldBooking);
 
+  // A workspace switch drops the previous workspace's load error: the new
+  // workspace's reload decides what shows, and the other workspace's error
+  // is never drawn under it.
+  const currentOrgId = currentOrg?.id;
+  useEffect(() => {
+    if (bookingOrgId !== null && bookingOrgId !== currentOrgId) {
+      setError(null);
+    }
+  }, [bookingOrgId, currentOrgId]);
+
   // Stale-while-revalidate on focus. The rules (dirty flag, asset changed
   // elsewhere, age) live in lib/booking-refresh.ts.
   useFocusEffect(
@@ -519,7 +542,11 @@ function BookingDetailScreen({ id }: { id: string }) {
       if (!refetch) return;
       // The skeleton shows only while no booking of this workspace is held.
       setIsLoading(!bookingLoadedHere);
-      fetchBooking().finally(() => setIsLoading(false));
+      // Only the newest load ends the skeleton: an overtaken one must not
+      // drop it while the newer answer is still on its way.
+      void fetchBooking().then((newest) => {
+        if (newest) setIsLoading(false);
+      });
     }, [fetchBooking, bookingLoadedHere, id])
   );
 

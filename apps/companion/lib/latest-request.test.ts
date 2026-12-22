@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { chainAbort, createLatestRequest } from "./latest-request";
+import { chainAbort, createLatestRequest, runNewest } from "./latest-request";
 
 describe("createLatestRequest", () => {
   it("leaves the first request alone", () => {
@@ -168,4 +168,50 @@ describe("reset tracking", () => {
 
     assert.equal(latest.isResetPending(), false);
   });
+});
+
+// ---------------------------------------------------------------------------
+// runNewest: which load may end the spinner
+// ---------------------------------------------------------------------------
+
+/** A load that answers when the test says so. */
+function deferredLoad<T>() {
+  let answer: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => {
+    answer = resolve;
+  });
+  return { load: () => promise, answer: (value: T) => answer(value) };
+}
+
+it("a superseded older load does not end the loading state", async () => {
+  const latest = createLatestRequest();
+  let loading = true;
+  const endIfNewest = ({ newest }: { newest: boolean }) => {
+    if (newest) loading = false;
+  };
+
+  const older = deferredLoad<string>();
+  const newer = deferredLoad<string>();
+  const olderRun = runNewest(latest, older.load).then(endIfNewest);
+  const newerRun = runNewest(latest, newer.load).then(endIfNewest);
+
+  // The older answer arrives first, while the newer load is still running.
+  older.answer("old");
+  await olderRun;
+  assert.equal(loading, true);
+
+  newer.answer("new");
+  await newerRun;
+  assert.equal(loading, false);
+});
+
+it("runNewest hands the load the signal it claimed and reports its answer", async () => {
+  const latest = createLatestRequest();
+  let seen: AbortSignal | null = null;
+  const result = await runNewest(latest, async (signal) => {
+    seen = signal;
+    return 42;
+  });
+  assert.deepEqual(result, { newest: true, value: 42 });
+  assert.equal((seen as AbortSignal | null)?.aborted, false);
 });

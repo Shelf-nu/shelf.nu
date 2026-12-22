@@ -610,7 +610,9 @@ export default function AssetDetailScreen() {
             onPress={() => {
               setError(null);
               setIsLoading(true);
-              fetchAsset().finally(() => setIsLoading(false));
+              void fetchAsset().then((newest) => {
+                if (newest) setIsLoading(false);
+              });
             }}
             accessibilityLabel="Retry loading asset"
             accessibilityRole="button"
