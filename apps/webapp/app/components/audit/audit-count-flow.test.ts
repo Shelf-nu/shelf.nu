@@ -264,6 +264,12 @@ describe("completeAuditDisabledReason", () => {
     );
   });
 
+  it("waits while the dialog reads the saved result fresh", () => {
+    expect(
+      completeAuditDisabledReason({ ...idle, isRefreshingResult: true })
+    ).toBe("Updating the audit's figures. You can complete it in a moment.");
+  });
+
   it("waits for a removal or a count in flight", () => {
     expect(completeAuditDisabledReason({ ...idle, isRemovingScan: true })).toBe(
       "Removing a scan. You can complete the audit once it is removed."

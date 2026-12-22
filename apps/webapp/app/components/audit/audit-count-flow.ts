@@ -215,6 +215,8 @@ export function hasUnsavedCounts(
  * @param args.hasUnsavedCount - an entered count is not saved yet
  * @param args.failingScanNames - the assets whose save has failed and is
  *   being retried, by name
+ * @param args.isRefreshingResult - the dialog is reading the saved result
+ *   fresh, so its summary may not include the latest scans yet
  */
 export function completeAuditDisabledReason({
   removeRefusal,
@@ -222,12 +224,14 @@ export function completeAuditDisabledReason({
   isRemovingScan,
   hasUnsavedCount,
   failingScanNames = [],
+  isRefreshingResult = false,
 }: {
   removeRefusal: string | null;
   pendingScanCount: number;
   isRemovingScan: boolean;
   hasUnsavedCount: boolean;
   failingScanNames?: readonly string[];
+  isRefreshingResult?: boolean;
 }): string | null {
   if (removeRefusal !== null) {
     return `The server refused to remove a scan: ${removeRefusal} Reload to see the audit as it is before you complete it.`;
@@ -248,6 +252,9 @@ export function completeAuditDisabledReason({
   }
   if (hasUnsavedCount) {
     return "Saving a count. You can complete the audit once it is saved.";
+  }
+  if (isRefreshingResult) {
+    return "Updating the audit's figures. You can complete it in a moment.";
   }
   return null;
 }

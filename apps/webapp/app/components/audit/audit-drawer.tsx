@@ -91,9 +91,10 @@ type AuditDrawerProps = {
   isAuditCompleted?: boolean;
   /**
    * The audit's saved result (`getAuditResult`, from the audit layout's
-   * loader, which revalidates after every scan, recount and removal). The
-   * Complete Audit dialog shows it: it is what completing records, other
-   * auditors' scans included.
+   * loader). The Complete Audit dialog shows it: it is what completing
+   * records, other auditors' scans included. The loader does not re-run after
+   * a scan saved here (see the layout's `shouldRevalidate`), so the drawer
+   * revalidates it when the dialog opens.
    */
   savedResult?: AuditResult;
   pendingScanCount?: number;
@@ -377,6 +378,13 @@ export default function AuditDrawer({
   const removeItemsFromList = useSetAtom(removeMultipleScannedItemsAtom);
   const removeScanFetcher = useFetcher();
   const revalidator = useRevalidator();
+  // The saved result is read fresh when the Complete Audit dialog opens; until
+  // that read is back, completion is held so it never confirms an old summary.
+  const [isRefreshingResult, setIsRefreshingResult] = useState(false);
+  const refreshResult = useCallback(() => {
+    setIsRefreshingResult(true);
+    void revalidator.revalidate().finally(() => setIsRefreshingResult(false));
+  }, [revalidator]);
   // The server's reason when it refused a removal: the list may be out of
   // date until the page is reloaded. It belongs to the list on screen, so a
   // change of audit (which rebuilds the list from the server) clears it.
@@ -652,6 +660,7 @@ export default function AuditDrawer({
     isRemovingScan: removeScanFetcher.state !== "idle",
     hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
     failingScanNames,
+    isRefreshingResult,
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;
@@ -710,7 +719,7 @@ export default function AuditDrawer({
             expanded={expanded}
             // The saved result is not re-read after each scan (see the audit
             // layout's shouldRevalidate): read it fresh when the dialog opens.
-            onDialogOpen={revalidator.revalidate}
+            onDialogOpen={refreshResult}
           />
         </>
       )}

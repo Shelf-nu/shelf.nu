@@ -371,7 +371,11 @@ export function useAuditScanPersistence({
         | { error?: string };
 
       if ("status" in data && data.status === "count-required") {
-        // Nothing was saved; the scan goes back to waiting for a count.
+        // Nothing was saved; the scan goes back to waiting for a count. A
+        // final answer, so any pause after an earlier failure ends with it.
+        pendingPersistsRef.current.forEach((_qrId, assetId) =>
+          clearRetry(assetId)
+        );
         pendingPersistsRef.current.clear();
         sentCountsRef.current.clear();
         bumpPersistedVersion();

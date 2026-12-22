@@ -1218,6 +1218,83 @@ describe("the pause after a transient failure", () => {
       },
     });
 
+  it("stops naming a scan as retrying once a retry is refused for good", () => {
+    // why: the pause waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      fetcher = serverError();
+      rerender();
+      expect(result.current.failingAssetIds).toEqual(["camera-1"]);
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+
+      fetcher = makeFetcher({
+        state: "idle",
+        data: { error: { message: "Asset not found" }, refused: true },
+      });
+      rerender();
+
+      expect(result.current.failingAssetIds).toEqual([]);
+      expect(result.current.refusedScans.has("camera-1")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops naming a scan as retrying once its retry asks for a count", () => {
+    // why: the pause waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      fetcher = serverError();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+
+      fetcher = makeFetcher({
+        state: "idle",
+        data: {
+          success: false,
+          status: "count-required",
+          assetId: "camera-1",
+          assetTitle: "Camera",
+          expectedQuantity: 14,
+          foundQuantity: null,
+          unitOfMeasure: "pcs",
+        },
+      });
+      rerender();
+
+      expect(result.current.failingAssetIds).toEqual([]);
+      expect(refs.onCountRequired).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops doubling at 30 s: the sixth pause in a row is 30 s, not 32 s", () => {
     // why: the pause waits on a timer; fake timers let the test step past it.
     vi.useFakeTimers();

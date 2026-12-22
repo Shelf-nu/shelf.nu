@@ -6585,15 +6585,15 @@ describe("completeAuditSession, result", () => {
       expect.any(Function),
       AUDIT_LOCK_TRANSACTION_OPTIONS
     );
-    // Longer than Prisma's 5 s default, and over before the companion's 20 s
-    // request timeout (REQUEST_TIMEOUT_MS), so the phone's single retry never
-    // queues behind its own first attempt.
-    // The two web-only bulk writers wait as long as main did for a pooled
-    // connection, with the shared timeout.
+    // The two web-only bulk writers keep LONG_TRANSACTION_OPTIONS.maxWait
+    // for a pooled connection, with the shared timeout.
     expect(AUDIT_LOCK_BULK_TRANSACTION_OPTIONS).toEqual({
       maxWait: 6_000,
       timeout: AUDIT_LOCK_TRANSACTION_OPTIONS.timeout,
     });
+    // Longer than Prisma's 5 s default, and over before the companion's 20 s
+    // request timeout (REQUEST_TIMEOUT_MS), so the phone's single retry never
+    // queues behind its own first attempt.
     expect(AUDIT_LOCK_TRANSACTION_OPTIONS.timeout).toBeGreaterThan(5_000);
     expect(
       AUDIT_LOCK_TRANSACTION_OPTIONS.maxWait +

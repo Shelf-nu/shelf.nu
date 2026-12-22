@@ -259,7 +259,12 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
   // The saved result is not re-read after each scan, so the Complete Audit
   // dialog reads it fresh when it opens.
-  expect(drawer).toMatch(/onDialogOpen=\{revalidator\.revalidate\}/);
+  expect(drawer).toMatch(/onDialogOpen=\{refreshResult\}/);
+  // Until that read is back, completion is held (the reason says so).
+  expect(drawer).toMatch(
+    /revalidator\.revalidate\(\)\.finally\(\(\) => setIsRefreshingResult\(false\)\)/
+  );
+  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
   // A row with an error was never saved: removing it touches the list only,
   // so the documented retry (remove it, scan again) needs no server answer.
   expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);
