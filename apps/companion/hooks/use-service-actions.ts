@@ -26,7 +26,11 @@ import {
   putBackInServiceConfirmMessage,
   takeOutOfServiceResult,
 } from "@/lib/out-of-service";
-import { sendThenReload } from "@/lib/refresh-on-refusal";
+import {
+  sendThenReload,
+  withReloadNote,
+  type ReloadResult,
+} from "@/lib/refresh-on-refusal";
 import {
   createSelectAfterDismiss,
   type SelectAfterDismiss,
@@ -45,9 +49,10 @@ type UseServiceActionsParams = {
   currentOrg: { id: string } | null;
   /**
    * Reads the asset again without swapping the screen for an error state when
-   * the read fails.
+   * the read fails. Resolves `false` when that read failed, so an accepted
+   * change still says it went through and that the screen is not current.
    */
-  reloadAsset: () => Promise<void>;
+  reloadAsset: () => Promise<ReloadResult>;
 };
 
 /** The take-out sheet's state and both actions. */
@@ -135,11 +140,16 @@ export function useServiceActions({
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setIsTakeOutSheetClosing(true);
     setShowTakeOutSheet(false);
-    // Held until the sheet has closed (iOS), delivered at once elsewhere.
+    // The result waits for the reload, so a failed reload adds to it that the
+    // screen is not current. Held until the sheet has closed (iOS), delivered
+    // at once elsewhere.
+    const reloaded = await reloadAsset();
     resultAfterClose.current?.select(
-      takeOutOfServiceResult(data.modelReservationsShort)
+      withReloadNote(
+        takeOutOfServiceResult(data.modelReservationsShort),
+        reloaded
+      )
     );
-    await reloadAsset();
     return null;
   };
 
@@ -153,6 +163,7 @@ export function useServiceActions({
     putBackLock.current = true;
     setIsPuttingBack(true);
     let err: string | null;
+    let reloadFailed = false;
     try {
       err = await sendThenReload({
         request: async () => {
@@ -162,6 +173,9 @@ export function useServiceActions({
           return response;
         },
         reload: reloadAsset,
+        onReloadFailed: () => {
+          reloadFailed = true;
+        },
         onRefused: (message) =>
           Alert.alert("Couldn't put it back in service", message),
       });
@@ -181,10 +195,11 @@ export function useServiceActions({
     }
     if (err) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert(
-      PUT_BACK_IN_SERVICE_RESULT.title,
-      PUT_BACK_IN_SERVICE_RESULT.message
+    const result = withReloadNote(
+      PUT_BACK_IN_SERVICE_RESULT,
+      reloadFailed ? false : true
     );
+    Alert.alert(result.title, result.message);
   };
 
   // Same action as the web asset page's "Put back in service", behind a

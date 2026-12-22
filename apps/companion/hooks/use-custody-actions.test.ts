@@ -119,9 +119,6 @@ async function assignAndConfirm() {
     handlers = useCustodyActions({
       asset,
       currentOrg: { id: "org_1" },
-      fetchAsset: async () => {
-        log.push("fetch (not quiet)");
-      },
       reloadAsset: async () => {
         log.push(`reload (asset ${markedState()})`);
       },

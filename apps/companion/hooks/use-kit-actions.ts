@@ -12,7 +12,11 @@ import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type TeamMember, type Location } from "@/lib/api";
 import type { KitDetail } from "@/lib/api/types";
-import { sendThenReload } from "@/lib/refresh-on-refusal";
+import {
+  SAVED_BUT_NOT_REFRESHED,
+  sendThenReload,
+  type ReloadResult,
+} from "@/lib/refresh-on-refusal";
 
 interface UseKitActionsParams {
   kit: KitDetail | null;
@@ -20,9 +24,11 @@ interface UseKitActionsParams {
   /**
    * Reloads the kit. Runs after an assign whether the server accepted or
    * refused it: a refusal usually means a member changed elsewhere (taken out
-   * of service on the web), and the screen must show that.
+   * of service on the web), and the screen must show that. Also the reload
+   * after a release and a location change. Resolves `false` when the reload
+   * failed, so an accepted change still tells the member it went through.
    */
-  fetchKit: () => Promise<void>;
+  fetchKit: () => Promise<ReloadResult>;
 }
 
 interface UseKitActionsReturn {
@@ -45,6 +51,16 @@ export function useKitActions({
 }: UseKitActionsParams): UseKitActionsReturn {
   const [isActionLoading, setIsActionLoading] = useState(false);
 
+  // An accepted change whose reload failed: the change went through, the
+  // screen still shows the old kit.
+  const tellSavedButNotRefreshed = () =>
+    Alert.alert(SAVED_BUT_NOT_REFRESHED.title, SAVED_BUT_NOT_REFRESHED.message);
+
+  // Reloads after an accepted change, and says so when that reload failed.
+  const reloadAfterChange = async () => {
+    if ((await fetchKit()) === false) tellSavedButNotRefreshed();
+  };
+
   const performAssign = async (custodianId: string) => {
     if (!currentOrg || !kit) return;
     setIsActionLoading(true);
@@ -53,6 +69,7 @@ export function useKitActions({
         request: () =>
           api.bulkAssignKitCustody(currentOrg.id, [kit.id], custodianId),
         reload: fetchKit,
+        onReloadFailed: tellSavedButNotRefreshed,
         onRefused: (message) => Alert.alert("Error", message),
       });
       if (!err) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -86,7 +103,7 @@ export function useKitActions({
       if (err) Alert.alert("Error", err);
       else {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await fetchKit();
+        await reloadAfterChange();
       }
     } catch {
       Alert.alert("Error", "Something went wrong");
@@ -119,7 +136,7 @@ export function useKitActions({
       if (err) Alert.alert("Error", err);
       else {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await fetchKit();
+        await reloadAfterChange();
       }
     } catch {
       Alert.alert("Error", "Something went wrong");

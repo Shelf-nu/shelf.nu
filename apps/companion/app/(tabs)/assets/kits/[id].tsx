@@ -137,10 +137,15 @@ export default function KitDetailScreen() {
    *
    * Only the newest load writes its answer, error and spinners, so an older
    * response that arrives late never replaces newer data.
+   *
+   * @returns true once its kit is applied, false when it was the newest load
+   * and failed, null when it was overtaken or cancelled (see `ReloadResult`)
    */
   const fetchKit = useCallback(
-    async (mode: "initial" | "refresh" | "focus" = "initial") => {
-      if (!id || !currentOrg) return;
+    async (
+      mode: "initial" | "refresh" | "focus" = "initial"
+    ): Promise<boolean | null> => {
+      if (!id || !currentOrg) return null;
       const version = kitChangeVersion(id);
       if (mode === "initial") setIsLoading(true);
       if (mode === "refresh") setIsRefreshing(true);
@@ -152,10 +157,11 @@ export default function KitDetailScreen() {
       } = await runNewest(kitRequest, (signal) =>
         api.kit(id, currentOrg.id, { signal })
       );
-      if (!newest) return;
+      if (!newest) return null;
       // Request cancelled (navigation): ignore
-      if (!data && !fetchErr) return;
-      if (fetchErr || !data) {
+      if (!data && !fetchErr) return null;
+      const loaded = !fetchErr && !!data;
+      if (!loaded) {
         setError(fetchErr || "Failed to load kit");
       } else {
         seenChangeVersion.current = version;
@@ -165,6 +171,7 @@ export default function KitDetailScreen() {
       // by a load it overtook.
       setIsLoading(false);
       setIsRefreshing(false);
+      return loaded;
     },
     [id, currentOrg, kitRequest]
   );
@@ -297,7 +304,7 @@ export default function KitDetailScreen() {
           refreshControl={
             <RefreshControl
               refreshing={isRefreshing}
-              onRefresh={() => fetchKit("refresh")}
+              onRefresh={() => void fetchKit("refresh")}
               tintColor={colors.muted}
             />
           }

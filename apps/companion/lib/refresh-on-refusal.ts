@@ -37,15 +37,81 @@ export async function sendThenReload<TResponse extends RefusableResponse>({
   request,
   reload,
   onRefused,
+  onReloadFailed,
 }: {
   request: () => Promise<TResponse>;
-  reload: () => Promise<void>;
+  reload: () => Promise<ReloadResult>;
   onRefused: (message: string) => void;
+  /**
+   * Runs when the server accepted the change but the reload after it failed
+   * (see {@link ReloadResult}), so the member can be told the change went
+   * through although the screen still shows the old state.
+   */
+  onReloadFailed?: () => void;
 }): Promise<string | null> {
   const { error } = await request();
   if (error) onRefused(error);
-  await reload();
+  const reloaded = await reload();
+  if (!error && reloaded === false) onReloadFailed?.();
   return error;
+}
+
+/**
+ * What a screen's reload resolves to: `false` when it was the newest load and
+ * failed, so the record on screen is older than the server's; anything else
+ * (true, nothing, or null for a load another one overtook) when there is
+ * nothing to tell.
+ */
+export type ReloadResult = boolean | null | void;
+
+/**
+ * Told when a change was accepted but the reload after it failed. The change
+ * went through, so it must never read as a failure.
+ */
+export const SAVED_BUT_NOT_REFRESHED = {
+  title: "Saved",
+  message:
+    "Your change was saved, but the latest details could not be loaded. Pull down to refresh.",
+} as const;
+
+/**
+ * The same notice as a sentence to add to an action's own result message,
+ * for an action that already confirms itself with an alert.
+ */
+export const NOT_REFRESHED_NOTE =
+  "The latest details could not be loaded. Pull down to refresh.";
+
+/**
+ * An action's own result alert, with {@link NOT_REFRESHED_NOTE} added when the
+ * reload after the accepted change failed.
+ *
+ * @param result - The action's result title and message
+ * @param reloaded - What the reload after the change resolved to
+ * @returns The result to show
+ */
+export function withReloadNote(
+  result: { title: string; message: string },
+  reloaded: ReloadResult
+): { title: string; message: string } {
+  if (reloaded !== false) return result;
+  return { ...result, message: `${result.message}\n\n${NOT_REFRESHED_NOTE}` };
+}
+
+/**
+ * Wraps a reload for `useSheetSubmit`, which shows {@link SAVED_BUT_NOT_REFRESHED}
+ * when its refresh throws: a reload that answers `false` throws.
+ *
+ * @param reload - Reloads the record; see {@link ReloadResult}
+ * @returns A refresh that throws when the reload failed
+ */
+export function throwingWhenNotReloaded(
+  reload: () => Promise<ReloadResult>
+): () => Promise<void> {
+  return async () => {
+    if ((await reload()) === false) {
+      throw new Error("The reload after the change failed");
+    }
+  };
 }
 
 /**

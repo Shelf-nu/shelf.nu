@@ -296,12 +296,13 @@ describe("taking an asset out of service on Android", () => {
         until: null,
       });
     });
-    // No close event to wait for: the result shows as the sheet closes, and
-    // the reload runs behind it.
+    // No close event to wait for: the result shows once the reload behind
+    // the closing sheet has answered, so it can say whether the screen is
+    // current.
     assert.deepEqual(log, [
       "request",
-      "alert: Asset out of service",
       "reload (asset marked)",
+      "alert: Asset out of service",
     ]);
     assert.equal(actions.current!.isTakeOutSheetClosing, false);
     assert.equal(actions.current!.showTakeOutSheet, false);

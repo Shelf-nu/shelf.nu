@@ -18,8 +18,13 @@ interface UseAssetDataReturn {
    * Reloads the asset and, on failure, keeps the one on screen instead of
    * switching to the error state. For a reload after a change whose own
    * confirmation is still showing.
+   *
+   * @returns `false` when the reload failed and the asset on screen is older
+   *   than the server's, so the caller can tell the member; true once
+   *   reloaded; null for a load another one overtook (see `ReloadResult` in
+   *   lib/refresh-on-refusal.ts)
    */
-  refetchQuietly: () => Promise<void>;
+  refetchQuietly: () => Promise<boolean | null>;
   /**
    * The error view's Retry: clears the error, shows the skeleton and loads
    * again. Only the newest load to answer ends the skeleton.
@@ -89,6 +94,8 @@ export function useAssetData(
 
   /**
    * Loads the asset and applies the answer if it is still the newest request.
+   * Resolves `false` when it was the newest and failed, true once applied,
+   * null when it was refused, overtaken or cancelled.
    * Every successful load marks the change version it started at as seen.
    *
    * The newest load to answer, quiet or not, ends the loading skeleton, so an
@@ -100,40 +107,46 @@ export function useAssetData(
    *   so the error state shows anyway.
    */
   const loadAsset = useCallback(
-    async (quiet: boolean, onClaimed?: (request: number) => void) => {
+    async (
+      quiet: boolean,
+      onClaimed?: (request: number) => void
+    ): Promise<boolean | null> => {
       const request = claimAssetLoad({
         loadOrgId: orgId,
         currentOrgId: currentOrgId.current,
         latestRequest,
       });
-      if (request === null || !orgId) return;
+      if (request === null || !orgId) return null;
       // Synchronous, before the first await: the caller learns the number
       // this load took, and nothing when the load was refused.
       onClaimed?.(request);
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
-      if (request !== latestRequest.current) return;
+      if (request !== latestRequest.current) return null;
       // The workspace may have changed while the request ran, with no newer
       // load claimed yet (the org context still hydrating): an answer about
       // the workspace left behind is never applied.
-      if (orgId !== currentOrgId.current) return;
+      if (orgId !== currentOrgId.current) return null;
       // Request cancelled (navigation): ignore
-      if (!data && !fetchErr) return;
+      if (!data && !fetchErr) return null;
       setIsLoading(false);
       if (fetchErr || !data) {
-        if (quiet && hasAsset.current) return;
+        if (quiet && hasAsset.current) return false;
         setError(fetchErr || "Failed to load asset details");
         setAsset(null);
-      } else {
-        seenChangeVersion.current = version;
-        setAsset(data.asset);
-        setError(null);
+        return false;
       }
+      seenChangeVersion.current = version;
+      setAsset(data.asset);
+      setError(null);
+      return true;
     },
     [assetId, orgId]
   );
 
-  const fetchAsset = useCallback(() => loadAsset(false), [loadAsset]);
+  const fetchAsset = useCallback(async () => {
+    await loadAsset(false);
+  }, [loadAsset]);
   const refetchQuietly = useCallback(() => loadAsset(true), [loadAsset]);
 
   useEffect(() => {

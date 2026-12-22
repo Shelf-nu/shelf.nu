@@ -103,6 +103,10 @@ import { useRoleAccess } from "@/hooks/use-role-access";
 import { mayReleaseAssetCustody } from "@/lib/role-access";
 import { useImageUpload } from "@/hooks/use-image-upload";
 import { useSheetSubmit } from "@/hooks/use-sheet-submit";
+import {
+  SAVED_BUT_NOT_REFRESHED,
+  throwingWhenNotReloaded,
+} from "@/lib/refresh-on-refusal";
 
 export default function AssetDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -188,7 +192,6 @@ export default function AssetDetailScreen() {
     isLoading,
     isRefreshing,
     error,
-    fetchAsset,
     refetchQuietly,
     retryLoad,
     onRefresh,
@@ -205,17 +208,31 @@ export default function AssetDetailScreen() {
   } = useCustodyActions({
     asset,
     currentOrg,
-    fetchAsset,
     reloadAsset: refetchQuietly,
     isSelfService: takesCustodyForSelfOnly,
   });
 
   // The placements and stock sheets submit through this: each stays open,
-  // showing the save in progress, until the server accepts its change.
+  // showing the save in progress, until the server accepts its change. A
+  // failed reload after it keeps the asset and says the change was saved.
   const submitFromSheet = useSheetSubmit({
-    refresh: fetchAsset,
+    refresh: throwingWhenNotReloaded(refetchQuietly),
     setSubmitting: setIsActionLoading,
   });
+
+  /**
+   * Reloads the asset after a change the server accepted. Quiet: a failed
+   * reload keeps the asset on screen and tells the member the change was
+   * saved, rather than swapping in the error view or saying nothing.
+   */
+  const reloadAfterChange = async () => {
+    if ((await refetchQuietly()) === false) {
+      Alert.alert(
+        SAVED_BUT_NOT_REFRESHED.title,
+        SAVED_BUT_NOT_REFRESHED.message
+      );
+    }
+  };
 
   /**
    * Assigns units from the quantity sheet. When the server refuses (most
@@ -253,7 +270,7 @@ export default function AssetDetailScreen() {
   const { isUploadingImage, handleImagePress } = useImageUpload({
     assetId: asset?.id,
     orgId: currentOrg?.id,
-    fetchAsset,
+    fetchAsset: reloadAfterChange,
   });
 
   /**
@@ -426,7 +443,7 @@ export default function AssetDetailScreen() {
     if (err) Alert.alert("Error", err);
     else {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      await fetchAsset();
+      await reloadAfterChange();
     }
     setIsActionLoading(false);
   };
@@ -490,7 +507,7 @@ export default function AssetDetailScreen() {
       Alert.alert("Error", err);
     } else {
       setNoteText("");
-      await fetchAsset();
+      await reloadAfterChange();
     }
     setIsPostingNote(false);
   };
@@ -525,7 +542,7 @@ export default function AssetDetailScreen() {
       Alert.alert("Couldn't reinstate", err);
       return;
     }
-    await fetchAsset();
+    await reloadAfterChange();
     setIsReinstating(false);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
