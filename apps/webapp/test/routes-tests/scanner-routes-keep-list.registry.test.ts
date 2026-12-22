@@ -268,10 +268,14 @@ it("the audit scanner says when a removal was refused", () => {
     /if \(isCompleteDialogOpen && pendingScanCount < wasPending\) \{\s*refreshResult\(\);/
   );
   // Until that read is back, completion is held (the reason says so).
+  expect(drawer).toMatch(/void revalidator\.revalidate\(\)\.finally\(/);
   expect(drawer).toMatch(
-    /revalidator\.revalidate\(\)\.finally\(\(\) => setIsRefreshingResult\(false\)\)/
+    /isRefreshingResult: isRefreshingResult \|\| isRefreshDue,\n\s*\}\);/
   );
-  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
+  // Only the latest of overlapping refreshes ends the hold.
+  expect(drawer).toMatch(
+    /if \(latestRefreshRef\.current === refresh\) setIsRefreshingResult\(false\);/
+  );
   // A row with an error was never saved: removing it touches the list only,
   // so the documented retry (remove it, scan again) needs no server answer.
   expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);

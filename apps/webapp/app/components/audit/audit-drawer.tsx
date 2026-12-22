@@ -381,9 +381,16 @@ export default function AuditDrawer({
   // The saved result is read fresh when the Complete Audit dialog opens; until
   // that read is back, completion is held so it never confirms an old summary.
   const [isRefreshingResult, setIsRefreshingResult] = useState(false);
+  // Refreshes can overlap (one on opening, one per scan saved while open):
+  // only the latest one to start may end the hold.
+  const latestRefreshRef = useRef(0);
   const refreshResult = useCallback(() => {
+    latestRefreshRef.current += 1;
+    const refresh = latestRefreshRef.current;
     setIsRefreshingResult(true);
-    void revalidator.revalidate().finally(() => setIsRefreshingResult(false));
+    void revalidator.revalidate().finally(() => {
+      if (latestRefreshRef.current === refresh) setIsRefreshingResult(false);
+    });
   }, [revalidator]);
   const [isCompleteDialogOpen, setIsCompleteDialogOpen] = useState(false);
   const handleCompleteDialogOpenChange = useCallback(
@@ -396,6 +403,10 @@ export default function AuditDrawer({
   // The scanner keeps scanning while the dialog is open: when a scan saved
   // meanwhile leaves the queue, read the result again so the summary has it.
   const previousPendingRef = useRef(pendingScanCount);
+  // In the render where such a scan leaves the queue, before the effect below
+  // starts its refresh, completion is already held.
+  const isRefreshDue =
+    isCompleteDialogOpen && pendingScanCount < previousPendingRef.current;
   useEffect(() => {
     const wasPending = previousPendingRef.current;
     previousPendingRef.current = pendingScanCount;
@@ -678,7 +689,7 @@ export default function AuditDrawer({
     isRemovingScan: removeScanFetcher.state !== "idle",
     hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
     failingScanNames,
-    isRefreshingResult,
+    isRefreshingResult: isRefreshingResult || isRefreshDue,
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;

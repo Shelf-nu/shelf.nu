@@ -151,6 +151,10 @@ describe("CompleteAuditDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
 
     expect(onOpenChange).toHaveBeenCalledWith(true);
+
+    // Closing with the header's X reports it too.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
   it("holds its trigger with the reason when completion is disabled", () => {

@@ -88,17 +88,17 @@ export default function CompleteAuditDialog({
   onOpenChange,
 }: CompleteAuditDialogProps) {
   const [open, setOpen] = useState(false);
+  // Every open and close goes through here, the header's X included, so the
+  // owner always knows whether the dialog is open.
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formDisabled = useDisabled();
 
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        onOpenChange?.(next);
-      }}
-    >
+    <AlertDialog open={open} onOpenChange={changeOpen}>
       <AlertDialogTrigger asChild>
         <Button
           // A reason shows on hover and focus, so a held button says why.
@@ -136,7 +136,7 @@ export default function CompleteAuditDialog({
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => changeOpen(false)}
               className="absolute right-6 top-6 rounded-sm opacity-70 ring-offset-white transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:ring-offset-2 disabled:pointer-events-none"
               disabled={formDisabled}
             >
