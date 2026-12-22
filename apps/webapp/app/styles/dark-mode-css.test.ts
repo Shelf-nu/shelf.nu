@@ -75,21 +75,61 @@ describe("Markdown text in dark mode", () => {
     });
   }
 
+  /**
+   * The value of every `className` attribute in `source`, whatever its form:
+   * a quoted string, or an expression in braces (`cn(...)`, `tw(...)`, a
+   * template literal), read to its matching closing brace.
+   */
+  function classNameValues(source: string): string[] {
+    const values: string[] = [];
+    for (const match of source.matchAll(/className=(["'{])/g)) {
+      const open = match[1];
+      const start = match.index + match[0].length;
+      if (open !== "{") {
+        values.push(source.slice(start, source.indexOf(open, start)));
+        continue;
+      }
+      let depth = 1;
+      let end = start;
+      while (depth > 0 && end < source.length) {
+        if (source[end] === "{") depth++;
+        if (source[end] === "}") depth--;
+        end++;
+      }
+      values.push(source.slice(start, end - 1));
+    }
+    return values;
+  }
+
+  /** A bare `prose` class, not `prose-gray`, `dark:prose-invert` or a word in a sentence. */
+  const PROSE_CLASS = /(^|["'`\s])prose(?=$|["'`\s])/;
+
+  it("finds prose classes in quoted, cn() and template literal classNames", () => {
+    const sample = [
+      `<div className="prose max-w-none" />`,
+      `<div className='text-sm prose' />`,
+      `<div className={cn("prose", open && "p-2")} />`,
+      "<div className={`prose ${size}`} />",
+      `<div className="prose-gray text-sm" />`,
+    ].join("\n");
+
+    expect(
+      classNameValues(sample).filter((value) => PROSE_CLASS.test(value))
+    ).toHaveLength(4);
+  });
+
   it("inverts every prose container on screen only: its colours are fixed light-theme values and paper stays light", () => {
     const proseClassNames = sourceFiles(APP_DIR).flatMap((file) =>
-      [...readFileSync(file, "utf8").matchAll(/className="([^"]*)"/g)]
-        .map((m) => m[1])
-        .filter((classes) => classes.split(/\s+/).includes("prose"))
-        .map((classes) => ({ file, classes }))
+      classNameValues(readFileSync(file, "utf8"))
+        .filter((value) => PROSE_CLASS.test(value))
+        .map((value) => ({ file, value }))
     );
 
     expect(proseClassNames.length).toBeGreaterThan(0);
-    for (const { file, classes } of proseClassNames) {
+    for (const { file, value } of proseClassNames) {
       expect({
         file,
-        invert: classes
-          .split(/\s+/)
-          .includes("[@media_screen]:dark:prose-invert"),
+        invert: value.includes("[@media_screen]:dark:prose-invert"),
       }).toEqual({
         file,
         invert: true,
