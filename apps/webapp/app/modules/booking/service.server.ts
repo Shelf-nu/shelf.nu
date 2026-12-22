@@ -21287,10 +21287,11 @@ export async function assertSelectAllWithinOwnership({
  * The `take` a bulk booking read adds for "Select all".
  *
  * Select-all stands for every booking a list's filters match, and the bulk
- * action then locks and writes all of them in one transaction that may run
- * for {@link BULK_BOOKING_TX_OPTIONS}. Hand-picked ids are capped at the same
- * number by the request schema, so select-all reads one row past the cap and
- * {@link assertSelectAllWithinLimit} refuses the overflow.
+ * action then writes all of them in one request: delete and cancel inside
+ * one transaction that may run for {@link BULK_BOOKING_TX_OPTIONS}, archive
+ * as guarded updates over the whole selection. Hand-picked ids are capped at
+ * the same number by the request schema, so select-all reads one row past
+ * the cap and {@link assertSelectAllWithinLimit} refuses the overflow.
  *
  * @param bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
  * @returns `{ take }` for select-all, nothing for explicit ids
