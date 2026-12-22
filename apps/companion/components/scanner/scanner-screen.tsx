@@ -609,6 +609,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     fetchBookingCtx();
   }, [fetchBookingCtx]);
 
+  // The context the last sibling reread stored, and when. A refusal judged on
+  // that context stands without another read for SIBLING_REREAD_MS, so
+  // scanning the other members of a kit still held back reads once.
+  const lastSiblingReread = useRef<{ ctx: object | null; at: number }>({
+    ctx: null,
+    at: 0,
+  });
   // One reread at a time: scans that arrive while it runs share its answer.
   const bookingCtxReread = useRef<Promise<NonNullable<
     typeof bookingCtx
@@ -1829,7 +1836,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               asset,
               { ...bookingCtx, canPutBack: canManageService },
               async () => {
+                const last = lastSiblingReread.current;
+                if (
+                  last.ctx === bookingCtx &&
+                  Date.now() - last.at < SIBLING_REREAD_MS
+                ) {
+                  return null;
+                }
                 const fresh = await rereadBookingCtx();
+                if (fresh) {
+                  lastSiblingReread.current = { ctx: fresh, at: Date.now() };
+                }
                 return fresh && { ...fresh, canPutBack: canManageService };
               }
             );
@@ -3030,13 +3047,28 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       // The source sheet, if open, stays up with its answers for a retry. An
       // out-of-service refusal names its rows: mark those, so the operator
       // removes them and checks out the rest, as the add and fulfil paths do.
+      const refused = outOfServiceIdsFromError(errorDetails);
       setBookingCheckinItems((prev) =>
-        markOutOfServiceRows(
-          prev,
-          outOfServiceIdsFromError(errorDetails),
-          error
-        )
+        markOutOfServiceRows(prev, refused, error)
       );
+      // A scan of a refused asset, or of its kit's other members, is refused
+      // at scan time from now on.
+      const refusedIds = new Set(refused.assetIds);
+      const refusedAt = new Date().toISOString();
+      if (refusedIds.size > 0) {
+        setBookingCtx((prev) =>
+          prev
+            ? {
+                ...prev,
+                bookedAssets: prev.bookedAssets.map((a) =>
+                  refusedIds.has(a.id) && !a.outOfServiceAt
+                    ? { ...a, outOfServiceAt: refusedAt }
+                    : a
+                ),
+              }
+            : prev
+        );
+      }
       // The booking screen behind may show rows this refusal just described;
       // it reloads on return.
       markBookingDirty(bookingId);
@@ -3114,6 +3146,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   const handleBookingCheckout = async () => {
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
+    // Rows the server refused as out of service stay marked until removed:
+    // the same list would be refused again.
+    const refusedRow = bookingCheckinItems.find((item) => item.submitError);
+    if (refusedRow) {
+      Alert.alert("Remove the marked rows", refusedRow.submitError);
+      return;
+    }
 
     // Counted now, from the list: the request carries member asset ids, so the
     // server's reply cannot tell a scanned kit from its assets.
@@ -3929,6 +3968,12 @@ export function ScannerScreen({ booking }: ScannerScreenProps) {
 // ── Styles ────────────────────────────────────────────────
 
 /** Touch target edge for the camera controls (Apple HIG minimum). */
+/**
+ * How long a check-out refusal over a kit sibling, judged on a booking just
+ * read again, stands before the next such scan reads the booking again.
+ */
+const SIBLING_REREAD_MS = 15_000;
+
 const CONTROL_SIZE = 44;
 
 const useStyles = createStyles((colors) => ({
