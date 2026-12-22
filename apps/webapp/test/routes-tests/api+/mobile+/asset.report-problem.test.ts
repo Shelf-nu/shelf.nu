@@ -70,6 +70,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 import { requirePermission } from "~/utils/roles.server";
+import { mobileProblemReportContract } from "@helpers/mobile-problem-report-contract";
 
 /** Shape of the `data()` result both actions return. */
 type DataResult = {
@@ -362,6 +363,75 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
       }
     }
   );
+});
+
+describe("Report an issue: the mobile route keeps the phone's contract", () => {
+  // The samples the companion's tests build and read
+  // (apps/companion/lib/api/contracts/problem-report.json).
+  const contract = mobileProblemReportContract();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(requireMobileAuth).mockResolvedValue({
+      user: { id: "user-1" },
+    } as never);
+    vi.mocked(requireOrganizationAccess).mockResolvedValue("org-1");
+    vi.mocked(enforceUserRateLimit).mockResolvedValue(undefined);
+    vi.mocked(requireMobilePermission).mockResolvedValue(undefined as never);
+  });
+
+  it("hands the service the asset and text of the phone's request", async () => {
+    vi.mocked(reportAssetProblem).mockResolvedValue({
+      note: { id: "note-1" },
+      emailed: true,
+    } as never);
+
+    await callMobile(contract.request);
+
+    expect(vi.mocked(reportAssetProblem).mock.calls).toEqual([
+      [
+        {
+          assetId: "asset-1",
+          organizationId: "org-1",
+          userId: "user-1",
+          content: "The battery does not charge.",
+        },
+      ],
+    ]);
+  });
+
+  it.each([
+    ["accepted", true],
+    ["acceptedWithoutEmail", false],
+  ] as const)(
+    "answers a saved report with exactly the %s sample",
+    async (sample, emailed) => {
+      vi.mocked(reportAssetProblem).mockResolvedValue({
+        note: { id: "note-1" },
+        emailed,
+      } as never);
+
+      const answer = await callMobile(contract.request);
+
+      expect(answer).toEqual({ status: 200, body: contract[sample] });
+    }
+  );
+
+  it("answers the hourly cap with exactly the refused sample and its status", async () => {
+    vi.mocked(reportAssetProblem).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        title: "Too many issues",
+        message: contract.refused.error.message,
+        label: "Assets",
+        status: 429,
+      })
+    );
+
+    const answer = await callMobile(contract.request);
+
+    expect(answer).toEqual({ status: 429, body: contract.refused });
+  });
 });
 
 describe("Report an issue: the web route has no page of its own", () => {

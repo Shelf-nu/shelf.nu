@@ -92,11 +92,13 @@ mock.module(pathToFileURL(join(__dirname, "user-agent.ts")).href, {
 });
 
 let client: typeof import("./client");
+let assetMutations: typeof import("./asset-mutations");
 let sessionEnd: typeof import("../server/session-end");
 let forbidden: typeof import("./forbidden");
 
 before(async () => {
   client = await import("./client");
+  assetMutations = await import("./asset-mutations");
   sessionEnd = await import("../server/session-end");
   forbidden = await import("./forbidden");
 });
@@ -221,6 +223,158 @@ describe("apiFetch's automatic retry", () => {
 
       assert.equal(result.error, "Your session changed. Please try again.");
       assert.equal(sends, 1);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("apiFetch and a request it never sent", () => {
+  /** Waits until the client has asked for another session read. */
+  async function nextRead() {
+    while (auth.reads.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  it("marks a refusal before the first attempt as not sent, and sends nothing", async () => {
+    const realFetch = globalThis.fetch;
+    let sends = 0;
+    // why: the network is the boundary under test; it must not be reached.
+    globalThis.fetch = (async () => {
+      sends += 1;
+      return new Response("{}");
+    }) as typeof fetch;
+    try {
+      const request = client.apiFetch(
+        "/api/mobile/asset/report-problem?orgId=o",
+        {
+          method: "POST",
+          retry: false,
+        }
+      );
+      answerRead(null); // no session
+      const result = await request;
+
+      assert.equal(result.error, "Session expired. Please sign in again.");
+      assert.equal(result.notSent, true);
+      assert.equal(sends, 0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("does not mark a retry's refusal as not sent: the first attempt went out", async () => {
+    const realFetch = globalThis.fetch;
+    let sends = 0;
+    // why: the first attempt fails on the network after a token refresh for
+    // the same account cleared the cached token, so the retry reads the
+    // session again and finds none.
+    globalThis.fetch = (async () => {
+      sends += 1;
+      emit("TOKEN_REFRESHED", "user_a");
+      throw new TypeError("Network request failed");
+    }) as typeof fetch;
+    try {
+      const request = client.apiFetch("/api/mobile/dashboard?orgId=o");
+      answerRead("token-a");
+      await nextRead();
+      answerRead(null);
+      const result = await request;
+
+      assert.equal(sends, 1);
+      assert.equal(result.error, "Session expired. Please sign in again.");
+      assert.equal(result.notSent, undefined);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("sends a request marked retry: false once, even when it fails on the network", async () => {
+    const realFetch = globalThis.fetch;
+    let sends = 0;
+    // why: the network is the boundary under test; every attempt fails.
+    globalThis.fetch = (async () => {
+      sends += 1;
+      throw new TypeError("Network request failed");
+    }) as typeof fetch;
+    try {
+      const request = client.apiFetch(
+        "/api/mobile/asset/report-problem?orgId=o",
+        {
+          method: "POST",
+          retry: false,
+        }
+      );
+      answerRead("token-a");
+      const result = await request;
+
+      assert.equal(sends, 1);
+      assert.equal(result.data, null);
+      assert.equal(result.notSent, undefined);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("a request its caller gave up on while the session was read", () => {
+  it("is never sent", async () => {
+    const realFetch = globalThis.fetch;
+    let sends = 0;
+    // why: the network is the boundary under test; it must not be reached.
+    globalThis.fetch = (async () => {
+      sends += 1;
+      return new Response("{}");
+    }) as typeof fetch;
+    try {
+      const caller = new AbortController();
+      const request = client.apiFetch(
+        "/api/mobile/asset/report-problem?orgId=o",
+        { method: "POST", retry: false, signal: caller.signal }
+      );
+      caller.abort(); // the report's deadline passed during the session read
+      answerRead("token-a");
+      const result = await request;
+
+      assert.equal(sends, 0);
+      assert.deepEqual(result, { data: null, error: null });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("reportProblem", () => {
+  it("posts the report once, with its signal and no automatic retry", async () => {
+    const realFetch = globalThis.fetch;
+    const sent: { url: string; init: RequestInit }[] = [];
+    // why: the network is the boundary under test; the first attempt fails,
+    // which a request without retry: false would send again.
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url, init });
+      throw new TypeError("Network request failed");
+    }) as unknown as typeof fetch;
+    try {
+      const request = assetMutations.assetMutationsApi.reportProblem(
+        "org-zz",
+        "asset-zz",
+        "The hinge is broken"
+      );
+      answerRead("token-a");
+      await request;
+
+      assert.equal(sent.length, 1);
+      assert.equal(
+        sent[0].url,
+        "https://app.shelf.test/api/mobile/asset/report-problem?orgId=org-zz"
+      );
+      assert.equal(sent[0].init.method, "POST");
+      assert.equal(
+        sent[0].init.body,
+        JSON.stringify({ assetId: "asset-zz", content: "The hinge is broken" })
+      );
+      assert.ok(sent[0].init.signal instanceof AbortSignal);
     } finally {
       globalThis.fetch = realFetch;
     }

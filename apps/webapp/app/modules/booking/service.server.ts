@@ -343,6 +343,7 @@ import type {
   NotificationRecipient,
 } from "./notification-recipients.server";
 import { nextOverdueReminderAt } from "./overdue-reminder";
+import { assertNoOutSlice } from "./picker-removal-guard.server";
 import {
   sendBookingPushToCustodian,
   sendBookingPushToReplacedCustodian,
@@ -353,6 +354,10 @@ import {
   requestGrowthRefusal,
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
+import {
+  firstCheckinRecordsOfCurrentSlices,
+  keepCheckoutRecordsOfCurrentSlices,
+} from "./slice-attribution";
 import { resolveSliceKitIds } from "./slice-kit-attribution";
 import {
   isSliceOutByMarker,
@@ -18690,6 +18695,7 @@ export async function removeAssets({
   kits = [],
   assets = [],
   standaloneAssetIds,
+  refuseOutSlices = false,
   organizationId,
 }: {
   booking: Pick<Booking, "id"> & {
@@ -18730,6 +18736,14 @@ export async function removeAssets({
    * remove endpoint) should pass it.
    */
   standaloneAssetIds?: Asset["id"][];
+  /**
+   * Refuse the whole removal, under the booking lock, when a slice it would
+   * delete is checked out on the booking. The booking pickers pass it: an
+   * item left unticked there must not leave while it is out. The explicit
+   * Remove on the booking page leaves it off, as taking an item that is out
+   * off a booking is a correction it offers on purpose.
+   */
+  refuseOutSlices?: boolean;
   organizationId: Booking["organizationId"];
 }) {
   try {
@@ -19007,9 +19021,14 @@ export async function removeAssets({
           quantity: true,
           bookingModelRequestId: true,
           sourceAllocation: true,
-          asset: { select: { type: true } },
+          checkedOutAt: true,
+          checkedInAt: true,
+          asset: { select: { type: true, title: true } },
         },
       });
+      if (refuseOutSlices) {
+        assertNoOutSlice(rowsBeingDeleted, { bookingId: id, assetIds, kitIds });
+      }
       for (const row of rowsBeingDeleted) {
         removedQtyByAssetId.set(
           row.assetId,
@@ -25119,26 +25138,41 @@ export async function keepFullyCheckedInAssetIdsByBooking(
 export async function getPartiallyCheckedInAssetIds(
   bookingId: string
 ): Promise<string[]> {
-  const partialCheckins = await db.partialBookingCheckin.findMany({
-    where: { bookingId },
-    select: { assetIds: true },
-  });
-
-  // Flatten all asset ID arrays and get unique values
-  const allAssetIds = partialCheckins.flatMap((pc) => pc.assetIds);
-  return keepFullyCheckedInAssetIds(db, bookingId, [...new Set(allAssetIds)]);
+  const details = await getPartialCheckinDetails(bookingId);
+  return keepFullyCheckedInAssetIds(db, bookingId, Object.keys(details));
 }
 
 /**
- * The first check-in of every asset a booking's check-in sessions name, with
- * who did it: it dates a return. A pool sent out again after a full return
- * keeps the date of that earlier return, so a pool here may have units out
- * again. Use {@link getDetailedPartialCheckinData} to ask whether an asset is
- * checked in.
+ * The departure markers of every slice of a booking, which decide which of
+ * its session records still describe a slice on it (see
+ * `keepCheckoutRecordsOfCurrentSlices` and `firstCheckinRecordsOfCurrentSlices`).
  *
  * @param bookingId - The booking, already scoped to the caller's workspace
- * @returns Per asset id, its first check-in date and the user who did it, in
- *   check-in order
+ * @param organizationId - The caller's workspace, when the caller has it: the
+ *   read is then scoped to it like the session read beside it
+ */
+function readSliceDepartures(bookingId: string, organizationId?: string) {
+  return db.bookingAsset.findMany({
+    where: organizationId
+      ? { bookingId, booking: { organizationId } }
+      : { bookingId },
+    select: { assetId: true, checkedOutAt: true, checkedOutById: true },
+  });
+}
+
+/**
+ * The first check-in of each asset's current trip on a booking, with who did
+ * it: it dates a return. A check-in older than the asset's recorded departure
+ * answers an earlier trip (a slice since removed and added back, or a slice
+ * the Check out button sent out again) and is skipped, so an asset out again
+ * has no entry until it comes back. A pool sent out again by a progressive
+ * check-out keeps its first departure marker, so it keeps the date of its
+ * earlier return and may have units out again. Use
+ * {@link getDetailedPartialCheckinData} to ask whether an asset is checked in.
+ *
+ * @param bookingId - The booking, already scoped to the caller's workspace
+ * @returns Per asset id, its current trip's first check-in date and the user
+ *   who did it, in check-in order
  */
 export async function getPartialCheckinDetails(bookingId: string) {
   const partialCheckins = await db.partialBookingCheckin.findMany({
@@ -25157,33 +25191,36 @@ export async function getPartialCheckinDetails(bookingId: string) {
     orderBy: { checkinTimestamp: "asc" },
   });
 
-  const assetCheckinRecord: Record<
-    string,
-    {
-      checkinDate: Date;
-      checkedInBy: {
-        id: string;
-        firstName: string | null;
-        lastName: string | null;
-        displayName: string | null;
-        profilePicture: string | null;
-      };
-    }
-  > = {};
+  type CheckinRecord = {
+    checkinDate: Date;
+    checkedInBy: {
+      id: string;
+      firstName: string | null;
+      lastName: string | null;
+      displayName: string | null;
+      profilePicture: string | null;
+    };
+  };
 
+  // Every check-in of each asset, oldest first.
+  const recordsByAsset: Record<string, CheckinRecord[]> = {};
   partialCheckins.forEach((checkin) => {
     checkin.assetIds.forEach((assetId) => {
-      // Only store the first (earliest) check-in for each asset
-      if (!assetCheckinRecord[assetId]) {
-        assetCheckinRecord[assetId] = {
-          checkinDate: checkin.checkinTimestamp,
-          checkedInBy: checkin.checkedInBy,
-        };
-      }
+      (recordsByAsset[assetId] ??= []).push({
+        checkinDate: checkin.checkinTimestamp,
+        checkedInBy: checkin.checkedInBy,
+      });
     });
   });
 
-  return assetCheckinRecord;
+  if (partialCheckins.length === 0) return {};
+  // The first check-in of each asset's current trip: sessions outlive the
+  // slices they describe, so a check-in of a slice removed from the booking
+  // since must not stand in for the asset added back.
+  return firstCheckinRecordsOfCurrentSlices(
+    await readSliceDepartures(bookingId),
+    recordsByAsset
+  );
 }
 
 /**
@@ -25332,6 +25369,10 @@ export async function checkinAssets({
  * direction; this is the per-booking source of truth for what has been scanned
  * out so far (progress bar + completion detection).
  *
+ * Limited to assets with a slice on the booking that left: sessions name
+ * assets and outlive their slices, so an asset removed from the booking, or
+ * removed and added back, is not listed. It is not the history of every scan.
+ *
  * Org-scoped: the query filters on `booking.organizationId` via the relation so
  * a caller can only read partial-checkout records whose booking belongs to the
  * supplied organization (cross-org IDOR guard enforced in the query itself, not
@@ -25340,7 +25381,8 @@ export async function checkinAssets({
  * @param params.bookingId - Booking id to read partial check-out records for
  * @param params.organizationId - Caller's validated organization id; the
  *   booking must belong to it for any records to be returned
- * @returns Deduplicated list of asset ids checked out for this booking
+ * @returns Deduplicated ids of the session-named assets that have a slice on
+ *   the booking whose `checkedOutAt` is set
  */
 export async function getPartiallyCheckedOutAssetIds({
   bookingId,
@@ -25356,7 +25398,14 @@ export async function getPartiallyCheckedOutAssetIds({
 
   // Flatten all asset ID arrays and get unique values
   const allAssetIds = partialCheckouts.flatMap((pc) => pc.assetIds);
-  return [...new Set(allAssetIds)];
+  if (allAssetIds.length === 0) return [];
+  // Sessions outlive the slices they sent out: an asset removed from the
+  // booking and added back has a slice that never left.
+  const current = keepCheckoutRecordsOfCurrentSlices(
+    await readSliceDepartures(bookingId, organizationId),
+    Object.fromEntries(allAssetIds.map((assetId) => [assetId, true]))
+  );
+  return Object.keys(current);
 }
 
 /**
@@ -25371,7 +25420,10 @@ export async function getPartiallyCheckedOutAssetIds({
  * @param params.bookingId - Booking id to read partial check-out records for
  * @param params.organizationId - Caller's validated organization id; the
  *   booking must belong to it for any records to be returned
- * @returns checkedOutAssetIds + a record of assetId → { checkoutDate, checkedOutBy }
+ * @returns `checkedOutAssetIds` and `partialCheckoutDetails` (assetId to
+ *   `{ checkoutDate, checkedOutBy }`), both limited to assets with a slice on
+ *   the booking that left, and `hasCheckoutSessions`: whether the booking has
+ *   any check-out session at all, before that limit
  */
 export async function getDetailedPartialCheckoutData({
   bookingId,
@@ -25427,9 +25479,31 @@ export async function getDetailedPartialCheckoutData({
     });
   });
 
+  // Whether the booking used progressive check-out at all, decided from the
+  // sessions as they are: the filter below can empty the per-asset record
+  // while the booking still checked out by sessions, and a reader must not
+  // take that for an all-at-once check-out.
+  const hasCheckoutSessions = partialCheckouts.length > 0;
+  if (checkedOutAssetIds.length === 0) {
+    return {
+      checkedOutAssetIds,
+      partialCheckoutDetails: assetCheckoutRecord,
+      hasCheckoutSessions,
+    };
+  }
+  // Sessions outlive the slices they sent out: an asset removed from the
+  // booking and added back has a slice that never left, so its old records
+  // must not mark it checked out.
+  const partialCheckoutDetails = keepCheckoutRecordsOfCurrentSlices(
+    await readSliceDepartures(bookingId, organizationId),
+    assetCheckoutRecord
+  );
   return {
-    checkedOutAssetIds,
-    partialCheckoutDetails: assetCheckoutRecord,
+    checkedOutAssetIds: checkedOutAssetIds.filter(
+      (assetId) => assetId in partialCheckoutDetails
+    ),
+    partialCheckoutDetails,
+    hasCheckoutSessions,
   };
 }
 
