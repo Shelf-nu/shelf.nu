@@ -6266,6 +6266,55 @@ describe("assertOutstandingModelRequestsFit", () => {
     );
   });
 
+  it("counts a unit once when another booking names it in the same window", async () => {
+    expect.assertions(1);
+    // Two units. Another booking names the first until partway through the
+    // window; this booking names the same unit (the two hold it back to back
+    // and the window has grown over the neighbour) and is owed one more. The
+    // shared unit and the owed one are the whole demand: two of two.
+    stagePool({ total: 2 });
+    stageOtherBookings([
+      {
+        id: "booking-before",
+        name: "Booking before",
+        from: new Date(from.getTime() - 60 * 60 * 1000),
+        to: new Date(from.getTime() + 60 * 60 * 1000),
+        bookingAssets: [
+          { assetId: "asset-shared", asset: { assetModelId: MODEL_ID } },
+        ],
+      },
+    ]);
+    stageOwnRequests([
+      { assetModelId: MODEL_ID, quantity: 1, fulfilledQuantity: 0 },
+    ]);
+    stageHeldUnits(["asset-shared"]);
+
+    await expect(guard()).resolves.toBeUndefined();
+  });
+
+  it("still refuses when a shared unit leaves too few for the units owed", async () => {
+    expect.assertions(1);
+    // Same shared unit, but two more are owed: three units for a pool of two.
+    stagePool({ total: 2 });
+    stageOtherBookings([
+      {
+        id: "booking-before",
+        name: "Booking before",
+        from: new Date(from.getTime() - 60 * 60 * 1000),
+        to: new Date(from.getTime() + 60 * 60 * 1000),
+        bookingAssets: [
+          { assetId: "asset-shared", asset: { assetModelId: MODEL_ID } },
+        ],
+      },
+    ]);
+    stageOwnRequests([
+      { assetModelId: MODEL_ID, quantity: 2, fulfilledQuantity: 0 },
+    ]);
+    stageHeldUnits(["asset-shared"]);
+
+    await expect(guard()).rejects.toBeInstanceOf(ShelfError);
+  });
+
   it("does not charge a named unit that a custodian holds", async () => {
     expect.assertions(1);
     // Three units, one in custody: two are promisable. The booking holds the

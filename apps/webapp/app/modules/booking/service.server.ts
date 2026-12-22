@@ -4492,6 +4492,15 @@ async function checkoutBookingWritesWithinTx(
   const plannedFrom = storedWindow.from;
   const from = departureStart(committedWindow.from);
   const to = committedWindow.to;
+  /**
+   * An early check-out with an adjusted date: the booking takes the time from
+   * now to its stored start, which it never held and nothing has measured.
+   */
+  const startsEarlier =
+    committedWindow.from.getTime() < storedWindow.from.getTime();
+  /** Whether the model-reservation guard further down measures anything. */
+  const measuresOpenModelRequests =
+    bookingStatus === BookingStatus.DRAFT || startsEarlier;
   const admissionKind = !sourcesInPlay
     ? null
     : bookingStatus === BookingStatus.DRAFT
@@ -4570,11 +4579,13 @@ async function checkoutBookingWritesWithinTx(
     {
       assetIds: [...bookingAssetIds, ...poolLockIds],
       lockModels:
-        bookingStatus === BookingStatus.DRAFT || earlyGap
+        measuresOpenModelRequests || earlyGap
           ? async () =>
               lockModelsForOutstandingRequests(tx, {
                 bookingId,
                 organizationId,
+                // The check-out writer also measures every departing unit's
+                // model when the check-out is ahead of the start.
                 alsoLockAssetModelIds: await earlyDepartureModelIds(tx, {
                   assetIds: bookingAssetIds,
                   organizationId,
@@ -4743,28 +4754,39 @@ async function checkoutBookingWritesWithinTx(
   }
 
   /**
-   * A booking may reach ONGOING straight from DRAFT, which skips
-   * {@link reserveBooking} and with it the only other point that measures what
-   * the booking still owes by model. A draft's reservations claim nothing, so
-   * two drafts can each promise a model's whole pool; this transition is where
-   * those promises start competing, and it has to hold the units it is about to
-   * send out.
+   * The units the booking still owes by model, measured against their pools
+   * over the time this check-out newly claims for them.
    *
-   * DRAFT only. A booking that came through RESERVED was measured there, and
-   * refusing it here would strand an operator over a pool that shrank for
-   * reasons the booking did not cause. The units it owes stay open on the
-   * ongoing booking either way.
+   * A DRAFT claims its whole window here. A booking may reach ONGOING
+   * straight from DRAFT, which skips {@link reserveBooking} and with it the
+   * only other point that measures those units. A draft's reservations claim
+   * nothing, so two drafts can each promise a model's whole pool; this
+   * transition is where those promises start competing.
    *
-   * The window is `committedWindow`, the one this check-out writes and the
-   * quantity-tracked guard above is scoped by: an early check-out with an
-   * adjusted date claims the units from now.
+   * A booking that came through RESERVED was measured there, over its stored
+   * window, and is not measured over that window again: refusing it would
+   * strand an operator over a pool that shrank for reasons the booking did
+   * not cause. Only an earlier start is new. An early check-out with an
+   * adjusted date takes the time from now to the stored start, where the
+   * open units have never been measured and can meet another booking's
+   * reservation, so that span alone is measured.
+   *
+   * The window comes from `committedWindow`, the one this check-out writes
+   * and the quantity-tracked guard above is scoped by. The units the booking
+   * owes stay open on the ongoing booking either way.
    */
-  if (bookingStatus === BookingStatus.DRAFT) {
+  const newlyClaimed =
+    bookingStatus === BookingStatus.DRAFT
+      ? committedWindow
+      : startsEarlier
+      ? { from: committedWindow.from, to: storedWindow.from }
+      : null;
+  if (newlyClaimed) {
     await assertOutstandingModelRequestsFit({
       bookingId,
       organizationId,
-      from: committedWindow.from,
-      to: committedWindow.to,
+      from: newlyClaimed.from,
+      to: newlyClaimed.to,
       action: "check out booking",
       tx,
       hints,
@@ -13742,17 +13764,31 @@ export async function partialCheckoutBooking({
             // Lock-only: every pool an adjusted first scan admits, so its
             // rows are taken here in order and not by a later statement.
             assetIds: admissionPoolSlices.map((slice) => slice.assetId),
-            lockModels: async () =>
-              lockAssetModelsForReservation(
-                tx,
-                await earlyDepartureModelIds(tx, {
-                  assetIds: offShelfAssetIds,
+            // The models the guards below measure, in their place in the
+            // lock order: after the kits and before the asset rows. One
+            // sorted lock covers the open requests an adjusted start measures
+            // and the departing units the early model guard measures.
+            lockModels: async () => {
+              const earlyModelIds = await earlyDepartureModelIds(tx, {
+                assetIds: offShelfAssetIds,
+                organizationId,
+                departure: lockedScanFrom,
+                plannedFrom: locked.from,
+              });
+              if (adjustedFrom) {
+                await lockModelsForOutstandingRequests(tx, {
+                  bookingId: id,
                   organizationId,
-                  departure: lockedScanFrom,
-                  plannedFrom: locked.from,
-                }),
-                organizationId
-              ),
+                  alsoLockAssetModelIds: earlyModelIds,
+                });
+              } else {
+                await lockAssetModelsForReservation(
+                  tx,
+                  earlyModelIds,
+                  organizationId
+                );
+              }
+            },
           }
         );
 
@@ -13770,6 +13806,28 @@ export async function partialCheckoutBooking({
           userId,
           revealOtherBookings: access.bookings.seeAll,
         });
+
+        /**
+         * An adjusted first scan starts the booking now. The units it still
+         * owes by model were measured over the reserved window only, so the
+         * time from now to the stored start is measured here, where they can
+         * meet another booking's reservation. The reserved window itself is
+         * not measured again. Same rule as the full check-out
+         * ({@link checkoutBookingWritesWithinTx}).
+         */
+        if (adjustedFrom) {
+          await assertOutstandingModelRequestsFit({
+            bookingId: id,
+            organizationId,
+            from: adjustedFrom,
+            to: storedWindow.from,
+            action: "check out booking",
+            tx,
+            hints,
+            userId,
+            revealOtherBookings: access.bookings.seeAll,
+          });
+        }
 
         /**
          * Wave B: per-disposition qty-tracked loop. Mirrors the partial-checkin
