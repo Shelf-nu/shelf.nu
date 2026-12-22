@@ -43,6 +43,7 @@ import {
   kitsFocusReloadPages,
   mayLoadMoreKits,
   mergeKitPages,
+  kitRetryMode,
   nextMoreFailed,
   type KitListLoadMode,
 } from "@/lib/kit-list-refresh";
@@ -240,12 +241,9 @@ export default function KitsListScreen() {
    * on screen, page 1 otherwise.
    */
   const retry = useCallback(() => {
-    if (moreFailedRef.current) {
-      moreFailedRef.current = nextMoreFailed("retry");
-      void fetchKits("more");
-    } else {
-      void fetchKits("refresh");
-    }
+    const mode = kitRetryMode(moreFailedRef.current);
+    moreFailedRef.current = nextMoreFailed("retry");
+    void fetchKits(mode);
   }, [fetchKits]);
 
   // Initial load + reload on search/filter change

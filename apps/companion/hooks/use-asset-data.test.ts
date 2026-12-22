@@ -22,6 +22,7 @@ const lib = (path: string) =>
 type HeldRequest = {
   orgId: string;
   answer: (assetTitle: string) => void;
+  fail: (message: string) => void;
 };
 
 /** Every asset request, in the order the hook sent them. */
@@ -41,6 +42,7 @@ mock.module(lib("api.ts"), {
                 data: { asset: { id: assetId, title } },
                 error: null,
               }),
+            fail: (message) => resolve({ data: null, error: message }),
           });
         }),
     },
@@ -131,5 +133,60 @@ describe("loading an asset across a workspace switch", () => {
       await reloadFromA();
     });
     assert.equal(requests.length, sent);
+  });
+});
+
+describe("retrying and reloading an asset", () => {
+  it("Retry clears the error and only its own answer ends the skeleton", async () => {
+    const { latest } = renderLoader("org_a");
+    await act(async () => {
+      requests[0].fail("Offline");
+      await settle();
+    });
+    assert.equal(latest.current!.error, "Offline");
+    assert.equal(latest.current!.isLoading, false);
+
+    // Retry while an older load is still on its way: the older answer
+    // arriving first must not end the skeleton.
+    await act(async () => {
+      void latest.current!.fetchAsset();
+      latest.current!.retryLoad();
+      await settle();
+    });
+    assert.equal(latest.current!.error, null);
+    assert.equal(latest.current!.isLoading, true);
+    const [older, newest] = requests.slice(-2);
+
+    await act(async () => {
+      older.answer("ZZ Old answer");
+      await settle();
+    });
+    assert.equal(latest.current!.isLoading, true);
+
+    await act(async () => {
+      newest.answer("ZZ Asset");
+      await settle();
+    });
+    assert.equal(latest.current!.isLoading, false);
+    const shown = latest.current!.asset as { title: string } | null;
+    assert.equal(shown?.title, "ZZ Asset");
+  });
+
+  it("a failed reload keeps the asset on screen and shows no error", async () => {
+    const { latest } = renderLoader("org_a");
+    await act(async () => {
+      requests[0].answer("ZZ Asset");
+      await settle();
+    });
+
+    await act(async () => {
+      const reload = latest.current!.reloadAsset();
+      await settle();
+      requests.at(-1)!.fail("Offline");
+      await reload;
+    });
+    const shown = latest.current!.asset as { title: string } | null;
+    assert.equal(shown?.title, "ZZ Asset");
+    assert.equal(latest.current!.error, null);
   });
 });

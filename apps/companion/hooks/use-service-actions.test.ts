@@ -290,6 +290,15 @@ describe("putting an asset back in service", () => {
       await settle();
     });
     assert.equal(actions.current!.isPuttingBack, false);
+    // The member is told it did not go through, never that it did, and
+    // nothing reloads behind a request that never answered.
+    assert.equal(alerts.at(-1)!.title, "Couldn't put it back in service");
+    assert.equal(alerts.at(-1)!.message, "Something went wrong. Try again.");
+    assert.equal(log.includes("alert: Asset back in service"), false);
+    assert.equal(
+      log.some((entry) => entry.startsWith("reload")),
+      false
+    );
 
     server.throwOnPutBack = false;
     act(() => actions.current!.handlePutBackInService());

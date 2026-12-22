@@ -185,3 +185,14 @@ export type KitListEvent =
 export function nextMoreFailed(event: KitListEvent): boolean {
   return event === "more-failed";
 }
+
+/**
+ * What the kits list's Retry loads, from {@link nextMoreFailed}'s flag: the
+ * next page after a failed load-more, page 1 after any other failure.
+ *
+ * @param moreFailed - Whether the last failure was a next page
+ * @returns The load mode Retry runs
+ */
+export function kitRetryMode(moreFailed: boolean): "more" | "refresh" {
+  return moreFailed ? "more" : "refresh";
+}
