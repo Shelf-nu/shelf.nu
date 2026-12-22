@@ -126,6 +126,25 @@ describe("reserveCodeAttempt", () => {
     expect(values).toContain(CODE_LOCK_MINUTES);
   });
 
+  it("writes to the lock table by its real table and column names", async () => {
+    await reserveCodeAttempt("u1");
+    // why: raw SQL is a string to the compiler, so a wrong table or column
+    // name only fails against a database. This pins the names, not the rules.
+    const [strings] = dbMocks.$queryRaw.mock.calls[0];
+    const sql = Array.from(strings).join("?");
+    for (const fragment of [
+      'INSERT INTO "MfaCodeLock"',
+      '"userId"',
+      '"failedAttempts"',
+      '"lockedUntil"',
+      '"updatedAt"',
+      'ON CONFLICT ("userId") DO UPDATE',
+      'RETURNING "failedAttempts", "lockedUntil"',
+    ]) {
+      expect(sql).toContain(fragment);
+    }
+  });
+
   it("allows reservations 1 to 4 without a lock", async () => {
     for (let i = 0; i < 4; i++) {
       expect(await reserveCodeAttempt("u1")).toEqual({

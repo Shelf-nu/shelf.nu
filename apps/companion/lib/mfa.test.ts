@@ -270,105 +270,161 @@ describe("verifyMfaCode", () => {
 });
 
 describe("createSecondStepRecheck", () => {
-  /** A clock the test moves by hand. */
+  /** A clock and a timer queue the test moves by hand. */
   function clock() {
     let time = 1_000;
+    let nextId = 1;
+    const timers = new Map<number, { at: number; fn: () => void }>();
     return {
       now: () => time,
+      setTimer: (fn: () => void, ms: number) => {
+        const id = nextId++;
+        timers.set(id, { at: time + ms, fn });
+        return id;
+      },
+      clearTimer: (id: number) => {
+        timers.delete(id);
+      },
+      pendingTimers: () => timers.size,
+      /** Moves the clock and fires every timer that came due. */
       advance: (ms: number) => {
         time += ms;
+        for (const [id, timer] of [...timers]) {
+          if (timer.at <= time) {
+            timers.delete(id);
+            timer.fn();
+          }
+        }
       },
     };
   }
 
-  it("runs one check for a burst of refusals", async () => {
-    const time = clock();
-    let runs = 0;
-    let finish: () => void = () => {};
-    const recheck = mfa.createSecondStepRecheck({
+  /** Lets settled promises run their callbacks. */
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** A recheck over the hand-moved clock, counting its runs. */
+  function recheckOver(
+    time: ReturnType<typeof clock>,
+    run?: () => Promise<void>
+  ) {
+    const state = { runs: 0, finish: () => {} };
+    const recheck = mfa.createSecondStepRecheck<number>({
       gapMs: 10_000,
       now: time.now,
+      setTimer: time.setTimer,
+      clearTimer: time.clearTimer,
       run: () => {
-        runs += 1;
-        return new Promise<void>((resolve) => {
-          finish = resolve;
-        });
+        state.runs += 1;
+        return run
+          ? run()
+          : new Promise<void>((resolve) => {
+              state.finish = resolve;
+            });
       },
     });
+    return { recheck, state };
+  }
+
+  it("starts one check for a burst of refusals", () => {
+    const time = clock();
+    const { recheck, state } = recheckOver(time);
 
     recheck.request();
     recheck.request();
     recheck.request();
-    finish();
-    await Promise.resolve();
-    recheck.request();
 
-    assert.equal(runs, 1);
+    assert.equal(state.runs, 1);
   });
 
-  it("runs again once the gap has passed", async () => {
+  it("runs at once when the gap has passed since the last check", async () => {
     const time = clock();
-    let runs = 0;
-    const recheck = mfa.createSecondStepRecheck({
-      gapMs: 10_000,
-      now: time.now,
-      run: async () => {
-        runs += 1;
-      },
-    });
+    const { recheck, state } = recheckOver(time, async () => {});
 
     recheck.request();
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     time.advance(10_000);
     recheck.request();
 
-    assert.equal(runs, 2);
+    assert.equal(state.runs, 2);
+    assert.equal(time.pendingTimers(), 0);
   });
 
-  it("does not start a second check while one is still running, however long it takes", async () => {
+  it("runs one more check after the gap for a refusal that arrived inside it", async () => {
     const time = clock();
-    let runs = 0;
-    let finish: () => void = () => {};
-    const recheck = mfa.createSecondStepRecheck({
-      gapMs: 10_000,
-      now: time.now,
-      run: () => {
-        runs += 1;
-        return new Promise<void>((resolve) => {
-          finish = resolve;
-        });
-      },
-    });
+    const { recheck, state } = recheckOver(time, async () => {});
+
+    recheck.request();
+    await settle();
+    time.advance(2_000);
+    recheck.request();
+    recheck.request();
+    assert.equal(state.runs, 1);
+    assert.equal(time.pendingTimers(), 1);
+
+    time.advance(7_999);
+    assert.equal(state.runs, 1);
+    time.advance(1);
+    assert.equal(state.runs, 2);
+    assert.equal(time.pendingTimers(), 0);
+  });
+
+  it("does not start a second check while one is still running, and runs the remembered one afterwards", async () => {
+    const time = clock();
+    const { recheck, state } = recheckOver(time);
 
     recheck.request();
     time.advance(60_000);
     recheck.request();
-    assert.equal(runs, 1);
+    assert.equal(state.runs, 1);
 
-    finish();
-    await new Promise((resolve) => setImmediate(resolve));
+    state.finish();
+    await settle();
+    // The gap has long passed, so the remembered check is due at once.
+    time.advance(0);
+    assert.equal(state.runs, 2);
+  });
+
+  it("runs nothing more when no refusal followed the check", async () => {
+    const time = clock();
+    const { recheck, state } = recheckOver(time, async () => {});
+
     recheck.request();
-    assert.equal(runs, 2);
+    await settle();
+    time.advance(60_000);
+
+    assert.equal(state.runs, 1);
+    assert.equal(time.pendingTimers(), 0);
+  });
+
+  it("drops the remembered check and ignores requests once cancelled", async () => {
+    const time = clock();
+    const { recheck, state } = recheckOver(time, async () => {});
+
+    recheck.request();
+    await settle();
+    recheck.request();
+    assert.equal(time.pendingTimers(), 1);
+
+    recheck.cancel();
+    assert.equal(time.pendingTimers(), 0);
+    time.advance(60_000);
+    recheck.request();
+
+    assert.equal(state.runs, 1);
   });
 
   it("survives a check that rejects", async () => {
     const time = clock();
-    let runs = 0;
-    const recheck = mfa.createSecondStepRecheck({
-      gapMs: 10_000,
-      now: time.now,
-      run: async () => {
-        runs += 1;
-        throw new Error("boom");
-      },
+    const { recheck, state } = recheckOver(time, async () => {
+      throw new Error("boom");
     });
 
     recheck.request();
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     time.advance(10_000);
     recheck.request();
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
 
-    assert.equal(runs, 2);
+    assert.equal(state.runs, 2);
   });
 });

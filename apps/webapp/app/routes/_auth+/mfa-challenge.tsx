@@ -38,6 +38,7 @@ import { z } from "zod";
 import { Form } from "~/components/custom-form";
 import Input from "~/components/forms/input";
 import { ShelfOTP } from "~/components/forms/otp-input";
+import { useCodeEntryLocked } from "~/components/mfa/use-code-entry-locked";
 import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
@@ -52,6 +53,7 @@ import {
   clearBackupCodes,
   consumeBackupCode,
 } from "~/modules/auth/mfa/backup-codes.server";
+import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import {
   removeAllFactors,
   verifyAnyFactorCode,
@@ -69,7 +71,6 @@ import {
   payload,
   safeRedirect,
 } from "~/utils/http.server";
-import { Logger } from "~/utils/logger";
 
 /** Where a visitor goes when the pending sign-in is missing or stale. */
 const EXPIRED_REDIRECT = "/login?mfa_expired=true";
@@ -303,33 +304,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
-/**
- * Runs a clean-up step whose failure must not stop the request: the failure
- * is logged and the request carries on.
- *
- * @param step - The clean-up to run
- * @param message - What failed, for the log
- * @param userId - The user the clean-up was for
- */
-async function runBestEffort(
-  step: () => Promise<unknown>,
-  message: string,
-  userId: string
-) {
-  try {
-    await step();
-  } catch (cause) {
-    Logger.error(
-      new ShelfError({
-        cause,
-        message,
-        additionalData: { userId },
-        label: "Auth",
-      })
-    );
-  }
-}
-
 /** A 429 answer for a code entered while code entry is locked. */
 function lockedError() {
   return new ShelfError({
@@ -367,7 +341,7 @@ export default function MfaChallengePage() {
 
   const lockedUntil =
     actionData?.lockedUntil ?? (lock.locked ? lock.lockedUntil : null);
-  const isLocked = Boolean(lockedUntil && new Date(lockedUntil) > new Date());
+  const isLocked = useCodeEntryLocked(lockedUntil);
 
   const serverError = actionData?.error ?? null;
   const codeErrors = getValidationErrors<typeof VerifyCodeSchema>(serverError);

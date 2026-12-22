@@ -456,6 +456,50 @@ describe("account-details.security action: confirm-enrollment", () => {
     expect(read(result).body.backupCodes).toEqual(TEN_CODES);
   });
 
+  it("still answers confirmed when the backup codes cannot be created", async () => {
+    vi.mocked(countBackupCodes).mockResolvedValue(0);
+    vi.mocked(generateBackupCodes).mockRejectedValue(new Error("db down"));
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result, store } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    // The authenticator is already active: an error here would strand the
+    // user on a form that can never succeed.
+    const { status, body } = read(result);
+    expect(status).toBe(200);
+    expect(body.confirmed).toBe(true);
+    expect(body.backupCodes).toBeUndefined();
+    expect(body.backupCodesFailed).toBe(true);
+    expect(store.get(authSessionKey)).toEqual(verifiedSession);
+    expect(sendMfaChangedEmail).toHaveBeenCalledWith({
+      userId: USER_ID,
+      change: "authenticator-added",
+    });
+  });
+
+  it("still answers confirmed when the wrong-code counter cannot be reset", async () => {
+    vi.mocked(countBackupCodes).mockResolvedValue(3);
+    vi.mocked(clearFailedCodeAttempts).mockRejectedValueOnce(
+      new Error("db down")
+    );
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    const { status, body } = read(result);
+    expect(status).toBe(200);
+    expect(body.confirmed).toBe(true);
+    expect(body.backupCodesFailed).toBe(false);
+  });
+
   it("refuses a factor that is already verified, without counting an attempt", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
 

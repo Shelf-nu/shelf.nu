@@ -74,11 +74,15 @@ live in `factors.server.ts` in the same folder.
 
 ## Wrong-code limit
 
-Five wrong codes lock code entry for that user for 15 minutes. The count is
-shared by authenticator codes and backup codes, is reset by a correct code, and
-is taken before the code is checked. It is stored in the database, so it holds
-across browsers and server instances: the `MfaCodeLock` table, handled by
-`apps/webapp/app/modules/auth/mfa/attempts.server.ts`.
+Five wrong codes on Shelf's web code screens (the sign-in code page and the
+Security tab) lock code entry on those screens for that user for 15 minutes.
+The count is shared by authenticator codes and backup codes, is reset by a
+correct code, and is taken before the code is checked. It is stored in the
+database, so it holds across browsers and server instances: the `MfaCodeLock`
+table, handled by `apps/webapp/app/modules/auth/mfa/attempts.server.ts`.
+
+The mobile app checks codes with Supabase directly, so this lock does not count
+or stop its attempts. Those are limited by Supabase's own rate limits.
 
 Supabase applies its own rate limits to authentication requests as well.
 

@@ -54,9 +54,9 @@ const CASES: Array<{ change: MfaChange; subject: string; sentence: string }> = [
   },
   {
     change: "backup-code-used",
-    subject: "A backup code was used to sign in to your Shelf account",
-    sentence:
-      "To stay protected, set up two-factor authentication again from your security settings.",
+    subject:
+      "A backup code turned off two-factor authentication on your Shelf account",
+    sentence: "you were signed out on all devices.",
   },
   {
     change: "reset-by-support",

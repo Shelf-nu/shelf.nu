@@ -8,7 +8,7 @@
  * @see {@link file://./../../modules/auth/mfa/attempts.server.ts}
  */
 import { DateS } from "~/components/shared/date";
-import { isCodeEntryLocked } from "./security-forms";
+import { useCodeEntryLocked } from "./use-code-entry-locked";
 
 /**
  * Tells the user when they can enter a code again. Renders nothing when no
@@ -21,7 +21,8 @@ export function CodeLockNotice({
 }: {
   lockedUntil: string | null | undefined;
 }) {
-  if (!lockedUntil || !isCodeEntryLocked(lockedUntil)) return null;
+  const isLocked = useCodeEntryLocked(lockedUntil);
+  if (!lockedUntil || !isLocked) return null;
 
   return (
     <p role="alert" className="text-sm text-error-600">

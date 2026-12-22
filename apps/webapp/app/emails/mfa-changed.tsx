@@ -1,7 +1,8 @@
 /**
  * Security email sent when a user's two-factor authentication setup changes:
  * an authenticator app added or removed, new backup codes generated, a backup
- * code used to sign in, or a reset by Shelf support. Follows the layout of the audit trial welcome email.
+ * code used to turn two-factor off, or a reset by Shelf support. Follows the
+ * layout of the audit trial welcome email.
  *
  * The template and the HTML and text renderers live here. Looking up the
  * recipient and sending live in the server module.
@@ -60,10 +61,11 @@ export const MFA_CHANGE_COPY: Record<
     ],
   },
   "backup-code-used": {
-    subject: "A backup code was used to sign in to your Shelf account",
+    subject:
+      "A backup code turned off two-factor authentication on your Shelf account",
     paragraphs: [
-      "A backup code was just used to sign in to your Shelf account. Because of that, two-factor authentication has been turned off: your authenticator apps and remaining backup codes were removed, and you were signed out on all other devices.",
-      "Your account is now protected by your password alone. To stay protected, set up two-factor authentication again from your security settings.",
+      "A backup code was just used on your Shelf account. Because of that, two-factor authentication has been turned off: your authenticator apps and remaining backup codes were removed, and you were signed out on all devices.",
+      "Your account is now protected by your password alone. Sign in again, then set up two-factor authentication again from your security settings to stay protected.",
     ],
   },
   "reset-by-support": {

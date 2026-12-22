@@ -60,6 +60,7 @@ import {
   countBackupCodes,
   generateBackupCodes,
 } from "~/modules/auth/mfa/backup-codes.server";
+import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import type { MfaFactor } from "~/modules/auth/mfa/factors.server";
 import {
   listVerifiedFactors,
@@ -380,17 +381,35 @@ export async function action({ context, request }: ActionFunctionArgs) {
         }
         context.setSession(verified);
         lockedUntil = null;
-        await clearFailedCodeAttempts(userId);
+
+        // The authenticator is active from here on and the factor can no
+        // longer be confirmed, so nothing below may fail the request: an
+        // error answer would send the user back to a form that can never
+        // succeed, with two-factor authentication already on.
+        await runBestEffort(
+          () => clearFailedCodeAttempts(userId),
+          "Could not reset the wrong-code counter after an authenticator was added",
+          userId
+        );
 
         // A user who still has backup codes keeps them; one with none (a
         // first authenticator, or every code used up) gets a new set.
-        const backupCodes =
-          (await countBackupCodes(userId)) === 0
-            ? await generateBackupCodes(userId)
-            : undefined;
+        const backupCodes = await runBestEffort(
+          async () =>
+            (await countBackupCodes(userId)) === 0
+              ? generateBackupCodes(userId)
+              : null,
+          "Could not create backup codes after an authenticator was added",
+          userId
+        );
 
         void sendMfaChangedEmail({ userId, change: "authenticator-added" });
-        return payload({ confirmed: true, backupCodes });
+        return payload({
+          confirmed: true,
+          backupCodes: backupCodes ?? undefined,
+          // The user is told to create their codes from the Security tab.
+          backupCodesFailed: backupCodes === undefined,
+        });
       }
 
       case "remove-authenticator": {

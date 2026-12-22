@@ -51,7 +51,24 @@ export function BackupCodesPanel({
   onDone: () => void;
 }) {
   const [saved, setSaved] = useState(false);
-  const [copied, setCopied] = useState(false);
+  /** What the last press of Copy did. */
+  const [copyResult, setCopyResult] = useState<"idle" | "copied" | "failed">(
+    "idle"
+  );
+
+  /**
+   * Copies the codes. The Clipboard API is missing outside a secure context
+   * (a self-hosted instance on plain HTTP) and rejects without permission;
+   * both are reported, because these codes are shown only once.
+   */
+  async function copyCodes() {
+    try {
+      await navigator.clipboard.writeText(codesAsText(codes));
+      setCopyResult("copied");
+    } catch {
+      setCopyResult("failed");
+    }
+  }
   const titleId = useId();
   const checkboxId = useId();
 
@@ -83,13 +100,9 @@ export function BackupCodesPanel({
         <Button
           type="button"
           variant="secondary"
-          onClick={() => {
-            void navigator.clipboard
-              .writeText(codesAsText(codes))
-              .then(() => setCopied(true));
-          }}
+          onClick={() => void copyCodes()}
         >
-          {copied ? "Copied" : "Copy"}
+          {copyResult === "copied" ? "Copied" : "Copy"}
         </Button>
         <Button
           type="button"
@@ -99,6 +112,11 @@ export function BackupCodesPanel({
           Download
         </Button>
       </div>
+      {copyResult === "failed" ? (
+        <p role="status" className="text-sm text-error-500">
+          Could not copy. Use Download to save your codes.
+        </p>
+      ) : null}
 
       <label
         htmlFor={checkboxId}

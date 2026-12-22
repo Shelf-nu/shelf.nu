@@ -4,8 +4,10 @@
  * A user gets exactly 5 code checks per window. The 5th check also sets a
  * 15 minute lock on code entry, so if that code is wrong the user is locked
  * and a 6th check is refused. The counter lives in the database
- * (`MfaCodeLock`), so it holds across browsers, devices and server instances,
- * and it is shared by authenticator codes and backup codes.
+ * (`MfaCodeLock`), so it holds across browsers and server instances, and it is
+ * shared by authenticator codes and backup codes. It covers the code checks
+ * Shelf's web routes make: the mobile app checks codes with Supabase directly,
+ * where only Supabase's own rate limits apply.
  *
  * Caller contract: the attempt is counted BEFORE the code is verified, never
  * after. Counting after a slow verification is check-then-act, and a burst of

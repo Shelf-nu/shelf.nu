@@ -211,37 +211,87 @@ export async function verifyMfaCode(
  *
  * A screen often sends several requests at once, and a session the server
  * refuses for a missing code refuses all of them. The first request starts a
- * check; any request while it runs, or within `gapMs` of its start, is
- * dropped. Nothing is lost by dropping: a check that finds a code owed stops
- * every further request, and one that does not would find the same again.
+ * check. A request while that check runs, or within `gapMs` of its start, does
+ * not start another one right away: it is remembered, and one more check runs
+ * once the gap has passed. That later check matters, because the reason for a
+ * refusal can change inside the gap (an authenticator added on the web just
+ * after a check found none).
  *
  * @param args.gapMs - Shortest time between the starts of two checks
  * @param args.run - The check; its result and errors are ignored
  * @param args.now - The clock; `Date.now` by default
- * @returns `request` to ask for a check
+ * @param args.setTimer - Schedules the remembered check; `setTimeout` by default
+ * @param args.clearTimer - Cancels it; `clearTimeout` by default
+ * @returns `request` to ask for a check, and `cancel` to drop a remembered
+ *   check and ignore every later request (call it on unmount)
  */
-export function createSecondStepRecheck({
+export function createSecondStepRecheck<Timer = ReturnType<typeof setTimeout>>({
   gapMs,
   run,
   now = Date.now,
+  setTimer = setTimeout as unknown as (fn: () => void, ms: number) => Timer,
+  clearTimer = clearTimeout as unknown as (timer: Timer) => void,
 }: {
   gapMs: number;
   run: () => Promise<void>;
   now?: () => number;
-}): { request: () => void } {
+  setTimer?: (fn: () => void, ms: number) => Timer;
+  clearTimer?: (timer: Timer) => void;
+}): { request: () => void; cancel: () => void } {
   let running = false;
+  let cancelled = false;
+  /** A request arrived that no check has answered yet. */
+  let pending = false;
+  let timer: { id: Timer } | null = null;
   let lastStartedAt = Number.NEGATIVE_INFINITY;
+
+  /** Starts a check now. It answers every request made so far. */
+  function start() {
+    running = true;
+    pending = false;
+    lastStartedAt = now();
+    run()
+      .catch(() => {})
+      .finally(() => {
+        running = false;
+        if (pending) scheduleNext();
+      });
+  }
+
+  /** Schedules the one remembered check for the end of the gap. */
+  function scheduleNext() {
+    if (cancelled || timer) return;
+    const wait = Math.max(0, lastStartedAt + gapMs - now());
+    timer = {
+      id: setTimer(() => {
+        timer = null;
+        if (cancelled || running || !pending) return;
+        start();
+      }, wait),
+    };
+  }
 
   return {
     request() {
-      if (running || now() - lastStartedAt < gapMs) return;
-      running = true;
-      lastStartedAt = now();
-      run()
-        .catch(() => {})
-        .finally(() => {
-          running = false;
-        });
+      if (cancelled) return;
+      if (running) {
+        pending = true;
+        return;
+      }
+      if (now() - lastStartedAt < gapMs) {
+        pending = true;
+        scheduleNext();
+        return;
+      }
+      start();
+    },
+    cancel() {
+      cancelled = true;
+      pending = false;
+      if (timer) {
+        clearTimer(timer.id);
+        timer = null;
+      }
     },
   };
 }

@@ -31,10 +31,10 @@ import { getValidationErrors } from "~/utils/http";
 import { CodeLockNotice } from "./code-lock-notice";
 import type { SecurityActionData } from "./security-forms";
 import {
-  isCodeEntryLocked,
   RemoveAuthenticatorSchema,
   SECURITY_ACTION_PATH,
 } from "./security-forms";
+import { useCodeEntryLocked } from "./use-code-entry-locked";
 
 /** One authenticator as the list shows it. */
 export type AuthenticatorListItem = {
@@ -118,7 +118,7 @@ function RemoveAuthenticatorDialog({
   // Only an answer to this opening is shown.
   const answer = outcome.status === "rejected" ? fetcher.data : undefined;
   const lockedUntil = answer?.lockedUntil;
-  const isLocked = isCodeEntryLocked(lockedUntil);
+  const isLocked = useCodeEntryLocked(lockedUntil);
   const validationErrors = getValidationErrors<
     typeof RemoveAuthenticatorSchema
   >(answer?.error);

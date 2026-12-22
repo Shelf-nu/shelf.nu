@@ -30,4 +30,23 @@ describe("BackupCodesPanel", () => {
     await userEvent.click(done);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
+
+  it("says so when the codes could not be copied", async () => {
+    // why: the browser refuses clipboard writes without permission, and has
+    // no Clipboard API at all outside a secure context
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+
+    try {
+      render(<BackupCodesPanel codes={CODES} onDone={vi.fn()} />);
+      await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Could not copy. Use Download to save your codes."
+      );
+      expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -476,10 +476,10 @@ export const action = async ({
       case "resetMfa": {
         // `shelfUserId` is the viewed profile, never the signed-in admin
         // (`userId`): staff reset the other person's second factor.
-        // The codes and the counter are cleared first: while a factor is
-        // left, the reset button stays visible, so a failure here leaves a
-        // clean retry. Removing the factors also ends every session of that
-        // user.
+        // Removing the factors also ends every session of that user. Each
+        // step is safe to repeat and the reset control stays available with
+        // no authenticator left, so a reset that failed part-way (factors
+        // removed, sessions not ended) can be run again.
         await clearBackupCodes(shelfUserId);
         await clearFailedCodeAttempts(shelfUserId);
         await removeAllFactors(shelfUserId);
@@ -666,9 +666,10 @@ export default function Area51UserPage() {
                       mfaFactorCount === 1 ? "app" : "apps"
                     }`}
               </p>
-              {mfaFactorCount !== null && mfaFactorCount > 0 ? (
-                <ResetMfa email={user.email} />
-              ) : null}
+              {/* Shown with no authenticator left too: a reset that removed
+                  the factors but failed to end the sessions must be
+                  repeatable. */}
+              {mfaFactorCount !== null ? <ResetMfa email={user.email} /> : null}
             </div>
             {user.businessIntel ? (
               <div className="mt-6">

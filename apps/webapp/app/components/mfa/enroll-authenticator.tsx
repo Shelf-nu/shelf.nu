@@ -29,10 +29,10 @@ import type { SecurityActionData } from "./security-forms";
 import {
   ConfirmEnrollmentSchema,
   FRIENDLY_NAME_MAX_LENGTH,
-  isCodeEntryLocked,
   SECURITY_ACTION_PATH,
   StartEnrollmentSchema,
 } from "./security-forms";
+import { useCodeEntryLocked } from "./use-code-entry-locked";
 
 /** Props of {@link EnrollAuthenticator}. */
 type EnrollAuthenticatorProps = {
@@ -83,16 +83,26 @@ export function EnrollAuthenticator({
   const confirmedData = confirmFetcher.data;
   const isConfirmed = confirmedData?.confirmed === true;
   const backupCodes = confirmedData?.backupCodes;
+  const backupCodesFailed = confirmedData?.backupCodesFailed === true;
 
   // Without new backup codes there is nothing left to show. `onDone` is
   // called once, however often the parent hands in a new callback.
   const doneCalled = useRef(false);
   useEffect(() => {
-    if (isConfirmed && !backupCodes && !doneCalled.current) {
+    if (
+      isConfirmed &&
+      !backupCodes &&
+      !backupCodesFailed &&
+      !doneCalled.current
+    ) {
       doneCalled.current = true;
       onDone();
     }
-  }, [isConfirmed, backupCodes, onDone]);
+  }, [isConfirmed, backupCodes, backupCodesFailed, onDone]);
+
+  if (isConfirmed && backupCodesFailed) {
+    return <BackupCodesFailedNotice onDone={onDone} />;
+  }
 
   if (isConfirmed && backupCodes) {
     return <BackupCodesPanel codes={backupCodes} onDone={onDone} />;
@@ -107,7 +117,9 @@ export function EnrollAuthenticator({
           enrollment={enrollment}
           onCancel={onCancel}
         />
-        {wayOut}
+        {/* No way out while the code is being checked: a first authenticator
+            answers with backup codes that are shown only once. */}
+        {confirmFetcher.state === "idle" ? wayOut : null}
       </>
     );
   }
@@ -159,7 +171,7 @@ function NameStep({
   const nameRef = useAutoFocus<HTMLInputElement>({ when: !hasAuthenticator });
   const serverError = fetcher.data?.error ?? null;
   const lockedUntil = fetcher.data?.lockedUntil;
-  const isLocked = isCodeEntryLocked(lockedUntil);
+  const isLocked = useCodeEntryLocked(lockedUntil);
   const validationErrors =
     getValidationErrors<typeof StartEnrollmentSchema>(serverError);
   /** The action's message when it is not a field validation error. */
@@ -261,7 +273,7 @@ function ScanStep({
   const codeRef = useAutoFocus<HTMLInputElement>();
   const serverError = fetcher.data?.error ?? null;
   const lockedUntil = fetcher.data?.lockedUntil;
-  const isLocked = isCodeEntryLocked(lockedUntil);
+  const isLocked = useCodeEntryLocked(lockedUntil);
   const validationErrors =
     getValidationErrors<typeof ConfirmEnrollmentSchema>(serverError);
   const codeError =
@@ -320,12 +332,52 @@ function ScanStep({
             {disabled ? "Checking..." : "Verify"}
           </Button>
           {onCancel ? (
-            <Button type="button" variant="secondary" onClick={onCancel}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={onCancel}
+              // Leaving while the code is checked would drop the backup
+              // codes the answer may carry.
+              disabled={disabled}
+            >
               Cancel
             </Button>
           ) : null}
         </div>
       </fetcher.Form>
+    </div>
+  );
+}
+
+/**
+ * Shown when the authenticator was added but its backup codes could not be
+ * created. It stays until the user continues, so they do not leave without
+ * knowing they have no way back in yet if they lose the authenticator.
+ *
+ * @param props.onDone - Called when the user continues
+ */
+function BackupCodesFailedNotice({ onDone }: { onDone: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-col gap-3 rounded border border-warning-200 bg-warning-25 p-4"
+    >
+      <div>
+        <h4 className="text-base font-semibold">
+          Authenticator added, but you have no backup codes yet
+        </h4>
+        <p className="text-sm text-gray-600">
+          Two-factor authentication is on. We could not create your backup
+          codes, which you need to sign in if you lose your authenticator. Open
+          the Security tab in your account settings and choose "Generate new
+          codes".
+        </p>
+      </div>
+      <div>
+        <Button type="button" onClick={onDone}>
+          Continue
+        </Button>
+      </div>
     </div>
   );
 }

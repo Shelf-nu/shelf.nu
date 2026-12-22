@@ -245,7 +245,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A refused request can mean the session owes the code: an authenticator
   // added on the web after this session was stored. Ask the server, since the
   // stored copy of the user does not know yet. A burst of refusals costs one
-  // lookup.
+  // lookup, plus one more after the gap when refusals kept coming.
   useEffect(() => {
     const recheck = createSecondStepRecheck({
       gapMs: SECOND_STEP_RECHECK_GAP_MS,
@@ -255,7 +255,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await decideSecondStep(current, { fresh: true });
       },
     });
-    return onForbidden(recheck.request);
+    const unsubscribe = onForbidden(recheck.request);
+    return () => {
+      unsubscribe();
+      recheck.cancel();
+    };
   }, [decideSecondStep]);
 
   const signIn = useCallback(

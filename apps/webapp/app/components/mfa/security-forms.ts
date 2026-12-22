@@ -96,6 +96,11 @@ export type SecurityActionData = SecurityActionError & {
   removed?: boolean;
   /** confirm-enrollment (first authenticator) and regenerate-backup-codes */
   backupCodes?: string[];
+  /**
+   * confirm-enrollment: the authenticator was added, but the backup codes
+   * could not be checked or created. The user has to generate them.
+   */
+  backupCodesFailed?: boolean;
 };
 
 /**

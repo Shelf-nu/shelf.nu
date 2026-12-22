@@ -23,10 +23,10 @@ import { BackupCodesPanel } from "./backup-codes-panel";
 import { CodeLockNotice } from "./code-lock-notice";
 import type { SecurityActionData } from "./security-forms";
 import {
-  isCodeEntryLocked,
   RegenerateBackupCodesSchema,
   SECURITY_ACTION_PATH,
 } from "./security-forms";
+import { useCodeEntryLocked } from "./use-code-entry-locked";
 
 /**
  * The backup codes card.
@@ -58,7 +58,7 @@ export function BackupCodesSummary({ remaining }: { remaining: number }) {
   // Only an answer to this opening is shown.
   const answer = outcome.status === "rejected" ? fetcher.data : undefined;
   const lockedUntil = answer?.lockedUntil;
-  const isLocked = isCodeEntryLocked(lockedUntil);
+  const isLocked = useCodeEntryLocked(lockedUntil);
   const validationErrors = getValidationErrors<
     typeof RegenerateBackupCodesSchema
   >(answer?.error);
