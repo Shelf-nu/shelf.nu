@@ -172,3 +172,43 @@ export function reportProblemRequest(
     retry: false,
   };
 }
+
+/** The options one report request is sent with: the POST and its signal. */
+export type ReportProblemSendOptions = ReturnType<
+  typeof reportProblemRequest
+> & {
+  signal: AbortSignal;
+};
+
+/**
+ * Sends one report with its deadline: the request gets an abort signal, and
+ * when the deadline passes first the signal is aborted, so a call still
+ * waiting on its session read can never post a report the sheet already
+ * showed as unconfirmed.
+ *
+ * Takes the fetch function as an argument (`apiFetch` in the app) so the
+ * wiring is tested without the network.
+ *
+ * @param fetchReport - Sends the request with the given options
+ * @param assetId - The asset the report is about
+ * @param content - The text as typed
+ * @param deadlineMs - How long to wait; defaults to {@link REPORT_SEND_DEADLINE_MS}
+ * @returns The answer, or `{ data: null, error: null }` once the deadline passes
+ */
+export function sendReportWithDeadline<
+  T extends { data: unknown; error: string | null },
+>(
+  fetchReport: (options: ReportProblemSendOptions) => Promise<T>,
+  assetId: string,
+  content: string,
+  deadlineMs: number = REPORT_SEND_DEADLINE_MS
+): Promise<T | { data: null; error: null }> {
+  const controller = new AbortController();
+  return withReportDeadline(
+    fetchReport({
+      ...reportProblemRequest(assetId, content),
+      signal: controller.signal,
+    }),
+    { deadlineMs, onDeadline: () => controller.abort() }
+  );
+}

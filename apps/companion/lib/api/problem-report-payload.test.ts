@@ -19,7 +19,9 @@ import {
   reportProblemResult,
   REPORT_SEND_DEADLINE_MS,
   reportProblemRequest,
+  sendReportWithDeadline,
   withReportDeadline,
+  type ReportProblemSendOptions,
 } from "./problem-report-payload";
 
 /** The samples as parsed JSON, with no type claimed. */
@@ -157,4 +159,52 @@ test("a report is sent as a POST of its body, never retried", () => {
     }),
     retry: false,
   });
+});
+
+test("a report that gets no answer is sent with a signal aborted once the deadline passes", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let sent: ReportProblemSendOptions | undefined;
+    const pending = sendReportWithDeadline(
+      (options) => {
+        sent = options;
+        return new Promise<{ data: unknown; error: string | null }>(() => {});
+      },
+      "asset-zz",
+      "The hinge is broken"
+    );
+
+    assert.ok(sent?.signal instanceof AbortSignal);
+    assert.equal(sent?.retry, false);
+    mock.timers.tick(REPORT_SEND_DEADLINE_MS - 1);
+    assert.equal(sent?.signal.aborted, false);
+
+    mock.timers.tick(1);
+    assert.equal(sent?.signal.aborted, true);
+    assert.deepEqual(await pending, { data: null, error: null });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a report answered in time keeps its signal and returns the answer", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let sent: ReportProblemSendOptions | undefined;
+    const answer = await sendReportWithDeadline(
+      (options) => {
+        sent = options;
+        return Promise.resolve({ data: { emailed: true }, error: null });
+      },
+      "asset-zz",
+      "The hinge is broken"
+    );
+    mock.timers.tick(REPORT_SEND_DEADLINE_MS * 2);
+
+    assert.deepEqual(answer, { data: { emailed: true }, error: null });
+    assert.ok(sent?.signal instanceof AbortSignal);
+    assert.equal(sent?.signal.aborted, false);
+  } finally {
+    mock.timers.reset();
+  }
 });
