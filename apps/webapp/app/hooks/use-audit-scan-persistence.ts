@@ -183,7 +183,14 @@ export function useAuditScanPersistence({
     );
     retryAtRef.current = Date.now() + delay;
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    retryTimerRef.current = setTimeout(bumpPersistedVersion, delay);
+    // The timer firing is what ends the pause: a browser timer can fire a
+    // moment before `Date.now()` reaches the deadline, so the gate is cleared
+    // here rather than left to the clock.
+    retryTimerRef.current = setTimeout(() => {
+      retryAtRef.current = 0;
+      retryTimerRef.current = null;
+      bumpPersistedVersion();
+    }, delay);
   }, []);
   useEffect(
     () => () => {
@@ -344,6 +351,10 @@ export function useAuditScanPersistence({
       } else if ("success" in data && data.success) {
         transientFailuresRef.current = 0;
         retryAtRef.current = 0;
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
         const storedCount =
           "foundQuantity" in data ? data.foundQuantity : undefined;
         pendingPersistsRef.current.forEach((_qrId, assetId) => {

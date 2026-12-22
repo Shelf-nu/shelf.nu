@@ -642,6 +642,40 @@ describe("a scan the server refuses for good", () => {
     }
   });
 
+  it("sends the scan again when the retry timer fires a moment before the clock reaches the deadline", () => {
+    // why: the retry waits on a timer; fake timers let the test step past it
+    // and set the clock apart from it, as a browser timer that fires early.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
+
+      const { rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      fetcher = makeFetcher({ state: "idle", data: {} });
+      rerender();
+      expect(fetcher.submit).not.toHaveBeenCalled();
+
+      // The clock runs 1 ms behind the timer: when the timer fires, the
+      // deadline has not quite been reached.
+      vi.setSystemTime(Date.now() - 1);
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps holding Complete audit through transient failures, retrying after a pause that doubles", () => {
     // why: the retry waits on a timer; fake timers let the test step past it.
     vi.useFakeTimers();
