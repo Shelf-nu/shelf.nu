@@ -16,7 +16,7 @@ sign-in step, so a stolen or guessed password is not enough to get in.
 
 1. Open **Account settings** and go to the **Security** tab.
 2. Choose **Set up authenticator app**, give it a name, and scan the QR code (or type
-   the manual key) into an authenticator app.
+   the manual key) into an authenticator app. The app lists the entry as "Shelf".
 3. Enter the 6-digit code the app shows to confirm.
 4. Shelf shows ten backup codes once. Save them somewhere safe.
 
@@ -113,18 +113,41 @@ user signs in with their first step alone and can set two-factor up again.
 
 ## Self-hosting
 
-Turn TOTP on in Supabase:
+Two-factor needs one thing from Supabase: TOTP switched on. Until it is, the
+setup step in Shelf fails with an error and nobody can turn two-factor on.
 
-- **Hosted dashboard:** Authentication, Multi-Factor, TOTP enabled. Check the
-  switch: it is usually already on for hosted projects.
-- **Local CLI and self-hosted config:** it is off by default. In
-  `supabase/config.toml` (this repo does not ship one) set:
+- **Hosted Supabase project:** in the dashboard go to **Authentication**, then
+  **Multi-Factor**, and make sure **TOTP** is enabled. It is usually already
+  on for hosted projects.
+- **Supabase CLI (local development):** it is off by default. In the
+  `supabase/config.toml` of your Supabase project (this repo does not ship
+  one) set the two values below, then restart the stack with `supabase stop`
+  and `supabase start`. A running stack does not pick the change up.
 
 ```toml
 [auth.mfa.totp]
 enroll_enabled = true
 verify_enabled = true
 ```
+
+- **Self-hosted Supabase with Docker:** set these on the Auth (GoTrue)
+  container and restart it:
+
+```sh
+GOTRUE_MFA_TOTP_ENROLL_ENABLED=true
+GOTRUE_MFA_TOTP_VERIFY_ENABLED=true
+```
+
+Nothing else is configured in Supabase:
+
+- **The name in the authenticator app** is set by Shelf, not by Supabase. The
+  entry is listed as "Shelf" with the user's email. Whether an app also shows a
+  logo is up to that app: it matches the name against its own catalogue.
+- **No redirect URL, webhook or public address** is involved. Two-factor works
+  the same on `localhost` as on a public domain.
+- **Clocks must be right.** Codes depend on the current time, so the machine
+  running Supabase Auth needs a synced clock. With Docker on a laptop, a clock
+  that drifted during sleep makes every code invalid until Docker restarts.
 
 No extra paid Supabase feature is required. TOTP is available on every plan.
 

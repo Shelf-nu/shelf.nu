@@ -71,7 +71,9 @@ needs TOTP switched on in Supabase:
    sure **TOTP** is enabled (it is by default).
 2. **Local CLI or self-hosted config:** TOTP is off by default. In
    `supabase/config.toml` set `enroll_enabled = true` and
-   `verify_enabled = true` under `[auth.mfa.totp]`.
+   `verify_enabled = true` under `[auth.mfa.totp]`. Then restart the stack. With
+   Docker, set `GOTRUE_MFA_TOTP_ENROLL_ENABLED=true` and
+   `GOTRUE_MFA_TOTP_VERIFY_ENABLED=true` on the Auth container.
 
 No paid Supabase feature is needed. See
 [Multi-factor authentication](./multi-factor-authentication.md) for how it works
