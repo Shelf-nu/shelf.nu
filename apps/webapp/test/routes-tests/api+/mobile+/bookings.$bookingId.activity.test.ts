@@ -198,6 +198,19 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
     ]);
   });
 
+  it("sends no next cursor when the page is exactly full and nothing follows", async () => {
+    // Three comments and a page of three: the extra row the query asks for is
+    // not there, so this is the last page.
+    findNotesMock.mockResolvedValue(noteRows());
+
+    const answer = await get("&limit=3");
+
+    expect(answer.status).toBe(200);
+    const body = answer.body as { comments: unknown[]; nextCursor: unknown };
+    expect(body.comments).toHaveLength(3);
+    expect(body.nextCursor).toBeNull();
+  });
+
   it("caps a page at 50 comments", async () => {
     await get("&limit=500");
 

@@ -26,11 +26,14 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { api, type BookingActivityPage, type BookingComment } from "@/lib/api";
+import { api, type BookingComment } from "@/lib/api";
+import { indexOfBookingComment } from "@/lib/api/booking-activity-payload";
 import {
-  appendBookingActivityPage,
-  indexOfBookingComment,
-} from "@/lib/api/booking-activity-payload";
+  bookingCommentsReducer,
+  bookingCommentsRefreshFailed,
+  bookingCommentsScreenKey,
+  INITIAL_BOOKING_COMMENTS_STATE,
+} from "@/lib/booking-comments-screen";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import { createLatestRequest } from "@/lib/latest-request";
@@ -42,71 +45,19 @@ import { BookingCommentRow } from "@/components/bookings/booking-comment-row";
 /** How long a comment named by a push stays highlighted. */
 const HIGHLIGHT_MS = 2500;
 
-/** The list's state: the first load, the pages shown, and the next page's load. */
-type State = {
-  /** The first page is on its way (with nothing shown yet). */
-  loading: boolean;
-  /** Why the first page failed; null otherwise. */
-  error: string | null;
-  /** The pages loaded so far, as one page. */
-  page: BookingActivityPage | null;
-  /** The next page is on its way. */
-  loadingMore: boolean;
-  /** The next page failed; the pages shown stay. */
-  loadMoreFailed: boolean;
-};
-
-type Action =
-  | { type: "load_start" }
-  | { type: "load_success"; page: BookingActivityPage }
-  | { type: "load_error"; error: string }
-  | { type: "more_start" }
-  | { type: "more_success"; page: BookingActivityPage }
-  | { type: "more_error" };
-
-const INITIAL_STATE: State = {
-  loading: true,
-  error: null,
-  page: null,
-  loadingMore: false,
-  loadMoreFailed: false,
-};
-
-/** The list's transitions. */
-function reducer(state: State, action: Action): State {
-  switch (action.type) {
-    case "load_start":
-      return { ...state, loading: true, error: null, loadMoreFailed: false };
-    case "load_success":
-      return { ...INITIAL_STATE, loading: false, page: action.page };
-    case "load_error":
-      return { ...state, loading: false, error: action.error };
-    case "more_start":
-      return { ...state, loadingMore: true, loadMoreFailed: false };
-    case "more_success":
-      return {
-        ...state,
-        loadingMore: false,
-        page: state.page
-          ? appendBookingActivityPage(state.page, action.page)
-          : action.page,
-      };
-    case "more_error":
-      return { ...state, loadingMore: false, loadMoreFailed: true };
-  }
-}
-
-/** The comments route, wrapped in the app's error boundary. */
+/** The comments screen route: reads its params and mounts the screen under its key. */
 export default function BookingActivityRoute() {
   const { id, comment } = useLocalSearchParams<{
     id: string;
     comment?: string;
   }>();
   const { currentOrg } = useOrg();
-  // A new booking, workspace or named comment starts the screen afresh: the
-  // previous workspace's comments leave at once, and a second notification
-  // for this booking reloads and shows its comment.
-  const screenKey = `${currentOrg?.id ?? ""}:${id}:${comment ?? ""}`;
+  // A new booking, workspace or named comment starts the screen afresh.
+  const screenKey = bookingCommentsScreenKey({
+    workspaceId: currentOrg?.id,
+    bookingId: id,
+    commentId: comment,
+  });
   return (
     <ErrorBoundary screenName="Booking Comments">
       <Stack.Screen options={{ title: "Comments" }} />
@@ -132,7 +83,10 @@ function BookingActivityScreen({
   const orgId = currentOrg?.id;
   const { colors } = useTheme();
   const styles = useStyles();
-  const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const [state, dispatch] = useReducer(
+    bookingCommentsReducer,
+    INITIAL_BOOKING_COMMENTS_STATE
+  );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const latestRequest = useRef(createLatestRequest()).current;
@@ -292,7 +246,7 @@ function BookingActivityScreen({
         );
       }}
       ListHeaderComponent={
-        state.error ? (
+        bookingCommentsRefreshFailed(state) ? (
           <TouchableOpacity
             style={styles.refreshError}
             onPress={() => void onRefresh()}

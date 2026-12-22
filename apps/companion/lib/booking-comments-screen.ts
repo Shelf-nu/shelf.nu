@@ -1,0 +1,120 @@
+/**
+ * The state of the booking comments screen (`app/(tabs)/bookings/activity.tsx`)
+ * and the key that decides when the screen starts afresh.
+ *
+ * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
+ * load it: the screen itself is not rendered by any test, so every decision it
+ * makes about what to show lives here.
+ *
+ * @see {@link file://../app/(tabs)/bookings/activity.tsx}
+ */
+import { appendBookingActivityPage } from "./api/booking-activity-payload";
+import type { BookingActivityPage } from "./api/types";
+
+/** What the comments screen shows. */
+export type BookingCommentsState = {
+  /** A first-page load (or a refresh) is in flight. */
+  loading: boolean;
+  /** The last first-page load failed, with this message. */
+  error: string | null;
+  /** The comments shown so far, or null before the first page arrives. */
+  page: BookingActivityPage | null;
+  /** A "load more" is in flight. */
+  loadingMore: boolean;
+  /** The last "load more" failed; the comments shown stay. */
+  loadMoreFailed: boolean;
+};
+
+/** What happens to the comments screen. */
+export type BookingCommentsAction =
+  | { type: "load_start" }
+  | { type: "load_success"; page: BookingActivityPage }
+  | { type: "load_error"; error: string }
+  | { type: "more_start" }
+  | { type: "more_success"; page: BookingActivityPage }
+  | { type: "more_error" };
+
+/** The screen before anything has loaded. */
+export const INITIAL_BOOKING_COMMENTS_STATE: BookingCommentsState = {
+  loading: true,
+  error: null,
+  page: null,
+  loadingMore: false,
+  loadMoreFailed: false,
+};
+
+/**
+ * The comments screen's reducer. A failed load keeps the comments already
+ * shown: the screen then says the list could not be refreshed
+ * ({@link bookingCommentsRefreshFailed}) instead of replacing it.
+ *
+ * @param state - The current state
+ * @param action - What happened
+ * @returns The next state
+ */
+export function bookingCommentsReducer(
+  state: BookingCommentsState,
+  action: BookingCommentsAction
+): BookingCommentsState {
+  switch (action.type) {
+    case "load_start":
+      return { ...state, loading: true, error: null, loadMoreFailed: false };
+    case "load_success":
+      return {
+        ...INITIAL_BOOKING_COMMENTS_STATE,
+        loading: false,
+        page: action.page,
+      };
+    case "load_error":
+      return { ...state, loading: false, error: action.error };
+    case "more_start":
+      return { ...state, loadingMore: true, loadMoreFailed: false };
+    case "more_success":
+      return {
+        ...state,
+        loadingMore: false,
+        page: state.page
+          ? appendBookingActivityPage(state.page, action.page)
+          : action.page,
+      };
+    case "more_error":
+      return { ...state, loadingMore: false, loadMoreFailed: true };
+  }
+}
+
+/**
+ * Whether a refresh failed while comments are on screen: the list stays and
+ * the screen says it could not be refreshed. With nothing on screen the
+ * screen shows the error with a retry instead.
+ *
+ * @param state - The screen's state
+ * @returns Whether to show the refresh-failed message above the list
+ */
+export function bookingCommentsRefreshFailed(
+  state: BookingCommentsState
+): boolean {
+  return state.error !== null && state.page !== null;
+}
+
+/**
+ * The key the comments screen is mounted under. A new workspace, booking or
+ * named comment changes it, so the screen starts afresh: another workspace's
+ * comments leave at once, and a second link or push for the same booking
+ * reloads and shows its comment.
+ *
+ * @param args.workspaceId - The current workspace, if known
+ * @param args.bookingId - The booking
+ * @param args.commentId - The comment the link or push names, if any
+ * @returns The key
+ */
+export function bookingCommentsScreenKey({
+  workspaceId,
+  bookingId,
+  commentId,
+}: {
+  workspaceId: string | null | undefined;
+  bookingId: string;
+  commentId: string | null | undefined;
+}): string {
+  return `${workspaceId ?? ""}:${bookingId}:${commentId ?? ""}`;
+}
