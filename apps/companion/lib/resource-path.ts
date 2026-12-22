@@ -202,6 +202,26 @@ function matchSegments(segments: readonly string[]): ResourcePath | null {
 }
 
 /**
+ * The comments screen of a booking, for the web address of its activity page
+ * (`/bookings/:id/activity`, with an optional `?comment=` naming one comment).
+ * Links ({@link nativeRouteForLink}) and pushes (`resolvePushRoute`) both build
+ * it here, so the same address opens the same screen from either.
+ *
+ * @param bookingId - The booking, already checked as a plain record id
+ * @param commentId - The `comment` query value, if any; kept only when it is a
+ *   plain record id
+ * @returns The route, for example `/bookings/activity?id=b1&comment=n1`
+ */
+export function bookingCommentsRoute(
+  bookingId: string,
+  commentId: string | null | undefined
+): `/bookings/activity?id=${string}` {
+  const comment =
+    commentId && isPlainRecordId(commentId) ? `&comment=${commentId}` : "";
+  return `/bookings/activity?id=${bookingId}${comment}`;
+}
+
+/**
  * The in-app route a link the OS delivered names, which the deep-link hook
  * opens (`linkAction` in `lib/link-routing.ts`).
  *
@@ -211,7 +231,9 @@ function matchSegments(segments: readonly string[]): ResourcePath | null {
  *
  * - `assets/:id` and deeper open the asset (`assets/new` the create screen)
  * - `kits/:id` and `assets/kits/:id` open the kit, `kits` the kits list
- * - `bookings` and `audits` open the detail or the list
+ * - `bookings` and `audits` open the detail or the list;
+ *   `bookings/:id/activity` opens the booking's comments
+ *   ({@link bookingCommentsRoute})
  * - `qr/:id` maps to `/`: only an API call can tell an asset from a kit, so
  *   `useDeepLinkHandler` (`lib/deep-links.ts`) resolves it from the URL
  * - `scanner` and `scan` open the scanner
@@ -242,6 +264,14 @@ export function nativeRouteForLink(url: string): string {
     case "kits":
       return withQuery(id ? `/assets/kits/${id}` : "/assets/kits");
     case "bookings":
+      // `activity` is the comments screen, not a booking id.
+      if (id === "activity") return "/bookings";
+      if (id && segments[2] === "activity") {
+        return bookingCommentsRoute(
+          id,
+          new URLSearchParams(query).get("comment")
+        );
+      }
       return withQuery(id ? `/bookings/${id}` : "/bookings");
     case "audits":
       return withQuery(id ? `/audits/${id}` : "/audits");

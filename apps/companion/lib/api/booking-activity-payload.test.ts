@@ -1,0 +1,132 @@
+/**
+ * The booking comments answer, checked against the samples the webapp's route
+ * test checks the route against (`./contracts/booking-activity.json`). The
+ * JSON is read as `unknown` and goes through the reader the API call uses, so a
+ * field renamed on either side fails here.
+ *
+ * @see ./booking-activity-payload.ts
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  appendBookingActivityPage,
+  bookingCommentAuthorName,
+  DELETED_AUTHOR_NAME,
+  indexOfBookingComment,
+  readBookingActivityPage,
+} from "./booking-activity-payload";
+import { extractErrorDetails } from "./error-details";
+import { mobilePaths } from "./paths";
+
+/** The samples as parsed JSON, with no type claimed. */
+function samples(): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(
+    readFileSync(join(__dirname, "contracts", "booking-activity.json"), "utf8")
+  );
+  assert.ok(typeof parsed === "object" && parsed !== null);
+  return { ...parsed };
+}
+
+test("both page samples read back whole", () => {
+  const all = samples();
+  const first = readBookingActivityPage(all.firstPage);
+  assert.ok(first);
+  assert.equal(first.comments.length, 2);
+  assert.deepEqual(first.comments[0]?.author, {
+    id: "user-2",
+    name: "ZZ Test User",
+  });
+  assert.equal(first.comments[1]?.author, null);
+  assert.equal(typeof first.nextCursor, "string");
+  assert.deepEqual(first.mentionNames, {});
+
+  assert.deepEqual(readBookingActivityPage(all.lastPage), {
+    comments: [],
+    nextCursor: null,
+    mentionNames: {},
+  });
+});
+
+test("an answer of another shape is unreadable, never an empty list", () => {
+  const first = samples().firstPage as Record<string, unknown>;
+  const comment = (first.comments as Record<string, unknown>[])[0];
+  for (const value of [
+    null,
+    [],
+    { ...first, comments: undefined },
+    { ...first, nextCursor: 3 },
+    { ...first, mentionNames: undefined },
+    { ...first, mentionNames: { "user-1": 4 } },
+    { ...first, comments: [{ ...comment, content: undefined }] },
+    { ...first, comments: [{ ...comment, author: { id: "user-2" } }] },
+    { ...first, comments: [{ id: "note-1", content: "Hi", author: null }] },
+  ]) {
+    assert.equal(readBookingActivityPage(value), null, JSON.stringify(value));
+  }
+});
+
+test("a refusal is read by the app's error reader", () => {
+  assert.deepEqual(extractErrorDetails(samples().refused), {
+    message: "You are not authorized to view this booking",
+  });
+});
+
+test("the next page goes under the first, without repeating a comment", () => {
+  const all = samples();
+  const first = readBookingActivityPage(all.firstPage);
+  assert.ok(first);
+  const next = {
+    comments: [
+      first.comments[1]!,
+      {
+        id: "note-0",
+        content: "Booked.",
+        createdAt: "2026-11-30T09:00:00.000Z",
+        author: null,
+      },
+    ],
+    nextCursor: null,
+    mentionNames: { "user-3": "ZZ Mentioned" },
+  };
+
+  const combined = appendBookingActivityPage(first, next);
+
+  assert.deepEqual(
+    combined.comments.map((comment) => comment.id),
+    ["note-2", "note-1", "note-0"]
+  );
+  assert.equal(combined.nextCursor, null);
+  assert.deepEqual(combined.mentionNames, { "user-3": "ZZ Mentioned" });
+});
+
+test("a named comment is found in the list, and a missing one is not an error", () => {
+  const first = readBookingActivityPage(samples().firstPage);
+  assert.ok(first);
+  assert.equal(indexOfBookingComment(first.comments, "note-1"), 1);
+  assert.equal(indexOfBookingComment(first.comments, "note-404"), null);
+  assert.equal(indexOfBookingComment(first.comments, undefined), null);
+  assert.equal(indexOfBookingComment([], "note-1"), null);
+});
+
+test("a comment whose author is gone still names someone", () => {
+  const first = readBookingActivityPage(samples().firstPage);
+  assert.ok(first);
+  assert.equal(bookingCommentAuthorName(first.comments[0]!), "ZZ Test User");
+  assert.equal(
+    bookingCommentAuthorName(first.comments[1]!),
+    DELETED_AUTHOR_NAME
+  );
+});
+
+test("the comments path keeps the booking id one segment and the cursor a query value", () => {
+  assert.equal(
+    mobilePaths.bookingActivity("bk_1", "org_a"),
+    "/api/mobile/bookings/bk_1/activity?orgId=org_a"
+  );
+  assert.equal(
+    mobilePaths.bookingActivity("a/b", "org_a", "x&orgId=evil"),
+    "/api/mobile/bookings/a%2Fb/activity?orgId=org_a&cursor=x%26orgId%3Devil"
+  );
+});

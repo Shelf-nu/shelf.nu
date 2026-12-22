@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  bookingCommentsRoute,
   classifyResourcePath,
   isPlainRecordId,
   matchResourcePath,
@@ -18,6 +19,7 @@ import {
   nativeRouteForLink,
   splitLinkUrl,
 } from "./resource-path";
+import { resolvePushRoute } from "./push/routing";
 
 test("a detail path names its resource and id, however deep the web path is", () => {
   assert.deepEqual(matchResourcePath(["assets", "as_1"]), {
@@ -146,6 +148,33 @@ test("a delivered link maps to its native screen, keeping the query", () => {
   for (const [url, route] of cases) {
     assert.equal(nativeRouteForLink(url), route, url);
   }
+});
+
+test("a link to a booking's activity page opens its comments, at the named comment", () => {
+  const cases: [string, string][] = [
+    [
+      "https://app.shelf.nu/bookings/bk_1/activity?comment=nt_1&orgId=org_b",
+      "/bookings/activity?id=bk_1&comment=nt_1",
+    ],
+    ["shelf://bookings/bk_1/activity", "/bookings/activity?id=bk_1"],
+    // A comment value that is not a record id is dropped, never passed on.
+    [
+      "shelf://bookings/bk_1/activity?comment=..%2Fx",
+      "/bookings/activity?id=bk_1",
+    ],
+    // `activity` alone names no booking.
+    ["shelf://bookings/activity", "/bookings"],
+  ];
+  for (const [url, route] of cases) {
+    assert.equal(nativeRouteForLink(url), route, url);
+  }
+});
+
+test("a link and a push to the same activity page open the same screen", () => {
+  const url = "/bookings/bk_1/activity?comment=nt_1&orgId=org_b";
+  const route = resolvePushRoute({ url });
+  assert.equal(route?.href, `/(tabs)${nativeRouteForLink(url)}`);
+  assert.equal(bookingCommentsRoute("bk_1", "nt_1"), nativeRouteForLink(url));
 });
 
 test("a link outside the allowlist is returned unchanged", () => {

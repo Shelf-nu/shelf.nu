@@ -27,6 +27,7 @@
  * @see {@link file://../resource-path.ts} the shared path allowlist
  */
 import {
+  bookingCommentsRoute,
   matchResourcePath,
   splitLinkUrl,
   type ResourcePath,
@@ -94,7 +95,7 @@ export const NOT_A_DETAIL: Record<
 > = {
   assets: ["new", "edit", "link-qr", "add-barcode"],
   kits: [],
-  bookings: ["new", "edit", "add-assets", "scan"],
+  bookings: ["new", "edit", "add-assets", "scan", "activity"],
   audits: ["scan", "asset", "kit"],
 };
 
@@ -148,6 +149,9 @@ export function toDestination({
  * `organizationId` are read; `category` does not affect where a tap goes.
  *
  * - `/bookings/:id` opens the booking
+ * - `/bookings/:id/activity` opens the booking's comments, scrolled to the
+ *   comment its `?comment=` names (a value that is not a plain record id is
+ *   left out, and the comments open at the top)
  * - `/audits/:id`, `/audits/:id/overview` and deeper open the audit
  * - `/assets/:id` and deeper open the asset
  * - `/assets/kits/:id` and `/kits/:id` open the kit
@@ -171,10 +175,31 @@ export function resolvePushRoute(data: unknown): PushRoute | null {
   const destination = match && toDestination(match);
   if (!destination) return null;
 
+  const params = new URLSearchParams(query);
   const organizationId =
-    readString(data, "organizationId") ??
-    (new URLSearchParams(query).get("orgId")?.trim() || null);
-  return { ...destination, organizationId };
+    readString(data, "organizationId") ?? (params.get("orgId")?.trim() || null);
+  const comments =
+    match?.resource === "bookings" && match.id && segments[2] === "activity"
+      ? commentsDestination(match.id, params.get("comment"))
+      : null;
+  return { ...(comments ?? destination), organizationId };
+}
+
+/**
+ * The booking comments screen, for a push about a comment.
+ *
+ * @param bookingId - The booking, already checked as a plain record id
+ * @param commentId - The `?comment=` value, if any
+ * @returns The comments screen, with the comment when it is a plain record id
+ */
+function commentsDestination(
+  bookingId: string,
+  commentId: string | null
+): PushDestination {
+  return {
+    tabRoot: "/(tabs)/bookings",
+    href: `/(tabs)${bookingCommentsRoute(bookingId, commentId)}`,
+  };
 }
 
 /** A tapped notification, as far as accepting it needs. */

@@ -8,6 +8,11 @@
  * `value` or `name` attribute, so a tag the webapp adds later still reads as
  * its words instead of leaving a gap in the sentence.
  *
+ * A `mention` tag names a person or a role. A person reads as "@" and the
+ * name the caller's names map holds for their id, or "@former member" when the
+ * map has none (the account is gone); a role reads as "@" and its plural label.
+ * A mention always reads as plain text, never as a link.
+ *
  * `markdocToSegments` reads the same note as text and link runs: each `link`
  * tag the app has a screen for (a booking, kit or asset the note names)
  * links to it, one it has none for (a person) stays text, a value someone
@@ -23,6 +28,7 @@
  */
 
 import { segmentText, type TextSegment } from "@shelf/links";
+import { isOrganizationRole, ROLE_PLURAL_LABELS } from "@shelf/permissions";
 import { opensInApp, parseWebUrl } from "./open-link";
 import { findTextLinks } from "./text-links";
 
@@ -33,6 +39,15 @@ export interface NoteTextFormatters {
   /** A `booking_status` tag's status, as the app labels it. */
   status: (status: string) => string;
 }
+
+/** The name to show for each user id a mention tag names. */
+export type MentionNames = Readonly<Record<string, string>>;
+
+/** What a mention of a person reads as when the names map has no name for them. */
+export const FORMER_MEMBER_MENTION = "@former member";
+
+/** What a mention of a role this build does not know reads as. */
+export const UNKNOWN_ROLE_MENTION = "@a role";
 
 /** The words an unknown tag carries, in the order they are looked for. */
 const FALLBACK_ATTRIBUTE = /\b(?:text|value|name)="([^"]*)"/;
@@ -66,16 +81,45 @@ const ANY_TAG = new RegExp(
 /** A Markdoc tag left unread, which never links whatever it holds. */
 const UNREAD_TAG = /{%[\s\S]*?%}/g;
 
+/** Whether a self-closing tag is a `mention` tag. */
+const IS_MENTION_TAG = /^{%\s*mention\s/;
+
+/**
+ * The words a mention tag reads as. Never empty: a mention the reader cannot
+ * name still reads as one, so the sentence around it keeps its meaning.
+ *
+ * @param attributes - The tag's attributes
+ * @param names - The name per user id; a missing id reads as a former member
+ * @returns "@" and the person's name or the role's plural label
+ */
+function mentionText(attributes: string, names: MentionNames = {}): string {
+  const id = tagAttribute(attributes, "id");
+  const role = tagAttribute(attributes, "role");
+  if (id === undefined && role !== undefined) {
+    return isOrganizationRole(role)
+      ? `@${ROLE_PLURAL_LABELS[role]}`
+      : UNKNOWN_ROLE_MENTION;
+  }
+  const name =
+    id !== undefined && Object.prototype.hasOwnProperty.call(names, id)
+      ? names[id]?.trim()
+      : "";
+  return name ? `@${name}` : FORMER_MEMBER_MENTION;
+}
+
 /**
  * Converts Markdoc tag syntax in note content to readable plain text.
  *
  * @param content - The note's stored Markdoc source
  * @param format - Date and status formatting from the user's preferences
+ * @param mentionNames - The name per user id for mention tags; an id it does
+ *   not hold reads as a former member
  * @returns The note as one line of plain text
  */
 export function markdocToPlainText(
   content: string,
-  format: NoteTextFormatters
+  format: NoteTextFormatters,
+  mentionNames?: MentionNames
 ): string {
   /** Replaces a tag by `read(attributes)`, or keeps it when that is null. */
   const readTag =
@@ -135,8 +179,14 @@ export function markdocToPlainText(
       )
       // {% description newText="..." /%} -> (description updated)
       .replace(tagPattern("description"), "(description updated)")
-      // Any other tag shows the words it carries, or nothing if it has none
-      .replace(ANY_TAG, (tag) => FALLBACK_ATTRIBUTE.exec(tag)?.[1] ?? "")
+      // {% mention id="..." /%} -> @Name. Read in this last tag pass so a
+      // name is never read as a tag itself. Any other tag shows the words it
+      // carries, or nothing if it has none.
+      .replace(ANY_TAG, (tag, attributes: string) =>
+        IS_MENTION_TAG.test(tag)
+          ? mentionText(attributes, mentionNames)
+          : FALLBACK_ATTRIBUTE.exec(tag)?.[1] ?? ""
+      )
       // Strip **bold** markers
       .replace(/\*\*/g, "")
       // Clean up &quot; entities
@@ -158,6 +208,9 @@ const BADGE_TAG = tagPattern("category_badge|tag");
 
 /** A Markdoc `name` tag, with its attributes in group 1. */
 const NAME_TAG = tagPattern("name");
+
+/** A Markdoc `mention` tag, with its attributes in group 1. */
+const MENTION_TAG = tagPattern("mention");
 
 /**
  * A Markdown link to an http(s) URL: label in group 1, URL in group 2. The
@@ -226,6 +279,7 @@ export interface NoteLinkOptions {
  * - A `name` tag (a value someone typed) is plain text, unless the note's
  *   writer marked it `chips=true` (a custom field value), whose http(s)
  *   URLs link as typed, as on the web.
+ * - A `mention` tag reads as "@" and a name, plain text.
  * - A Markdown link reads as its label and links, in comments only.
  * - Every other URL or bare domain in the text links as typed.
  *
@@ -234,6 +288,8 @@ export interface NoteLinkOptions {
  * @param shelfBaseUrl - Base URL of the connected Shelf server; a `link`
  *   tag's relative `to` resolves against it
  * @param options - Whether the note may link outside Shelf
+ * @param mentionNames - The name per user id for mention tags; an id it does
+ *   not hold reads as a former member
  * @returns The runs in order; their `text` joined reads exactly as
  *   `markdocToPlainText` does, except that a Markdown link reads as its label
  */
@@ -241,7 +297,8 @@ export function markdocToSegments(
   content: string,
   format: NoteTextFormatters,
   shelfBaseUrl: string,
-  options: NoteLinkOptions
+  options: NoteLinkOptions,
+  mentionNames?: MentionNames
 ): readonly TextSegment[] {
   const held: (readonly TextSegment[])[] = [];
   const hold = (...runs: readonly TextSegment[]) =>
@@ -279,7 +336,14 @@ export function markdocToSegments(
       return /\bchips=true\b/.test(flags)
         ? hold(...segmentText(cleanRunText(text)))
         : hold({ type: "text", text: cleanRunText(text) });
-    });
+    })
+    // A name is held as text, so a name that reads like a domain never links.
+    .replace(MENTION_TAG, (_tag, attributes: string) =>
+      hold({
+        type: "text",
+        text: cleanRunText(mentionText(attributes, mentionNames)),
+      })
+    );
   if (options.allowExternalLinks) {
     source = source.replace(
       MARKDOWN_LINK,

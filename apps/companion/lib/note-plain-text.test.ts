@@ -439,3 +439,77 @@ test("an unclosed tag with a long a=a=a run parses at once", () => {
     "3 assets added, 50% off"
   );
 });
+
+const NAMES = { "user-2": "ZZ Test User", "user-3": "example.com" };
+
+test("a mention of a person reads as @ and the name the map holds", () => {
+  assert.equal(
+    markdocToPlainText(
+      'Can {% mention id="user-2" /%} bring the tripod?',
+      format,
+      NAMES
+    ),
+    "Can @ZZ Test User bring the tripod?"
+  );
+});
+
+test("a mention of an id the map does not hold reads as a former member", () => {
+  for (const names of [NAMES, {}, undefined]) {
+    assert.equal(
+      markdocToPlainText(
+        'Ask {% mention id="user-gone" /%} first.',
+        format,
+        names
+      ),
+      "Ask @former member first."
+    );
+  }
+  // A key every object inherits is not a name in the map.
+  assert.equal(
+    markdocToPlainText('{% mention id="constructor" /%}', format, NAMES),
+    "@former member"
+  );
+});
+
+test("a mention of a role reads as @ and its plural label", () => {
+  assert.equal(
+    markdocToPlainText(
+      'Heads up {% mention role="ADMIN" /%} and {% mention role="SELF_SERVICE" /%}.',
+      format
+    ),
+    "Heads up @Administrators and @Self service users."
+  );
+  assert.equal(
+    markdocToPlainText('Hi {% mention role="WIZARD" /%}.', format),
+    "Hi @a role."
+  );
+});
+
+test("a mention reads as plain text among links, never as a link", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      'Thanks {% mention id="user-3" /%}, see https://example.org and {% mention role="BASE" /%}',
+      format,
+      BASE,
+      COMMENT,
+      NAMES
+    ),
+    [
+      { type: "text", text: "Thanks @example.com, see " },
+      { type: "link", text: "https://example.org", url: "https://example.org" },
+      { type: "text", text: " and @Base users" },
+    ]
+  );
+});
+
+test("a mention the map cannot name still reads as one in segments", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      '{% mention id="user-gone" /%} said hi',
+      format,
+      BASE,
+      COMMENT
+    ),
+    [{ type: "text", text: "@former member said hi" }]
+  );
+});
