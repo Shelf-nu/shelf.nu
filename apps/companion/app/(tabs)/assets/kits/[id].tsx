@@ -47,6 +47,7 @@ import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { KitActions } from "@/components/kit-detail/kit-actions";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
+import { ReloadErrorBanner } from "@/components/shared/reload-error-banner";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { loadErrorPlacement } from "@/lib/refresh-on-refusal";
 import { userHasPermission } from "@/lib/permissions";
@@ -253,17 +254,12 @@ export default function KitDetailScreen() {
       <Stack.Screen options={{ title: kit?.name ?? "Kit Details" }} />
 
       {errorPlacement === "banner" ? (
-        <View style={styles.reloadErrorBanner} testID="kit-reload-error">
-          <Text style={styles.reloadErrorText}>{error}</Text>
-          <TouchableOpacity
-            onPress={() => fetchKit("refresh")}
-            accessibilityLabel="Retry loading kit"
-            accessibilityRole="button"
-            hitSlop={8}
-          >
-            <Text style={styles.reloadErrorRetry}>Retry</Text>
-          </TouchableOpacity>
-        </View>
+        <ReloadErrorBanner
+          message={error ?? ""}
+          onRetry={() => fetchKit("refresh")}
+          retryAccessibilityLabel="Retry loading kit"
+          testID="kit-reload-error"
+        />
       ) : null}
 
       {errorPlacement === "screen" ? (
@@ -598,24 +594,6 @@ function KitMemberRow({
 }
 
 const useStyles = createStyles((colors, shadows) => ({
-  reloadErrorBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    backgroundColor: colors.warningBg,
-  },
-  reloadErrorText: {
-    flex: 1,
-    fontSize: fontSize.sm,
-    color: colors.warningText,
-  },
-  reloadErrorRetry: {
-    fontSize: fontSize.sm,
-    fontWeight: "600",
-    color: colors.warningText,
-  },
   container: {
     flex: 1,
     backgroundColor: colors.backgroundSecondary,

@@ -122,6 +122,7 @@ import {
 import { BookingAssetsSearch } from "@/components/bookings/booking-assets-search";
 import { BookingKitHeader } from "@/components/bookings/booking-kit-header";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
+import { ReloadErrorBanner } from "@/components/shared/reload-error-banner";
 import {
   bookingRowKey,
   buildBookingRows,
@@ -2187,17 +2188,12 @@ function BookingDetailScreen({ id }: { id: string }) {
       )}
 
       {screenView === "banner" ? (
-        <View style={styles.reloadErrorBanner} testID="booking-reload-error">
-          <Text style={styles.reloadErrorText}>{error}</Text>
-          <TouchableOpacity
-            onPress={onRefresh}
-            accessibilityLabel="Retry loading booking"
-            accessibilityRole="button"
-            hitSlop={8}
-          >
-            <Text style={styles.reloadErrorRetry}>Retry</Text>
-          </TouchableOpacity>
-        </View>
+        <ReloadErrorBanner
+          message={error ?? ""}
+          onRetry={onRefresh}
+          retryAccessibilityLabel="Retry loading booking"
+          testID="booking-reload-error"
+        />
       ) : null}
 
       <FlatList
@@ -3611,24 +3607,6 @@ const useStyles = createStyles((colors, shadows) => ({
   // metadata. `warningText` is the token picked for WCAG AA contrast on light
   // surfaces (see theme-colors.ts); `muted` at xs read as a caption nobody
   // looked at.
-  reloadErrorBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    backgroundColor: colors.warningBg,
-  },
-  reloadErrorText: {
-    flex: 1,
-    fontSize: fontSize.sm,
-    color: colors.warningText,
-  },
-  reloadErrorRetry: {
-    fontSize: fontSize.sm,
-    fontWeight: "600",
-    color: colors.warningText,
-  },
   reserveBlockedNote: {
     fontSize: fontSize.sm,
     color: colors.warningText,
