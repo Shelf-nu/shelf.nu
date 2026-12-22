@@ -89,12 +89,6 @@ type UseAuditScanPersistenceProps = {
    * it cannot hold "Complete audit".
    */
   onScanRefused?: (assetIds: string[], message: string) => void;
-  /**
-   * Called when the save of a row removed while that save was on its way
-   * comes back saved (see `holdRemovalWhileSaving`): the caller now sends the
-   * removal the auditor asked for, through the drawer's removal path.
-   */
-  onHeldRemovalReady?: (assetId: string, qrId: string) => void;
 };
 
 /** What the persistence hook reports back to the drawer. */
@@ -126,14 +120,12 @@ export type AuditScanPersistence = {
    */
   failingRecountAssetIds: string[];
   /**
-   * Called when the auditor removes a row. If that row's save is on its way,
-   * its removal is held, and the function returns true: the server removal
-   * must not be sent yet. When the save answers, the removal is sent if it
-   * saved the scan (`onHeldRemovalReady`); if it failed, nothing was saved,
-   * so nothing is sent and the scan is not retried. A row with no save on its
-   * way returns false: send its removal now.
+   * Whether this asset's save request is on its way, read live (not from the
+   * last render), so a click handler sees a save that started since. The
+   * route re-renders when a save starts (the fetcher leaves idle) and when it
+   * answers (the answer is applied), so a render reading it stays current.
    */
-  holdRemovalWhileSaving: (assetId: string) => boolean;
+  isSavingScan: (assetId: string) => boolean;
 };
 
 /** The retry state of one scan whose save failed for a transient reason. */
@@ -179,7 +171,6 @@ export function useAuditScanPersistence({
   onCountSaved,
   onCountFailed,
   onScanRefused,
-  onHeldRemovalReady,
 }: UseAuditScanPersistenceProps): AuditScanPersistence {
   // The count each in-flight scan carried, keyed by assetId. A recount saved
   // while that request is in flight differs from it, and the scan is sent again.
@@ -197,9 +188,6 @@ export function useAuditScanPersistence({
   // holds for each (see `resendSaved`). Kept current: a recount the server
   // saves while a later one is queued becomes the held count.
   const resendingSavedRef = useRef(new Map<string, number | null>());
-  // Rows removed while their save was on its way (see
-  // `holdRemovalWhileSaving`), with the row's qrId the removal is sent for.
-  const heldRemovalsRef = useRef(new Map<string, string>());
   // Bumped after we mutate `persistedItemsRef` or `refusedRef` so the
   // consuming component re-renders and any derived value (e.g.
   // pendingScanCount, read during render) reflects the new membership. Refs
@@ -395,27 +383,7 @@ export function useAuditScanPersistence({
         | (AuditScanCountRequired & { success: false })
         | { error?: string };
 
-      // The answer for a row the auditor removed while it was on its way:
-      // its held removal is sent if this saved the scan, and nothing else
-      // happens for it (no count prompt, no refusal notice). The removal took
-      // the row out of `pendingPersistsRef` and the list, so it is never
-      // saved or retried here, and the effect has already dropped its pause.
-      const isSaved = "success" in data && data.success === true;
-      const heldRemovals = [...heldRemovalsRef.current];
-      heldRemovalsRef.current.clear();
-      if (isSaved) {
-        heldRemovals.forEach(
-          ([assetId, qrId]) => onHeldRemovalReady?.(assetId, qrId)
-        );
-      }
-
-      if (heldRemovals.length > 0) {
-        // One scan is sent at a time, so this answer is the held row's: a
-        // count request or refusal is for a row that is gone, and nothing
-        // else is applied.
-        sentCountsRef.current.clear();
-        bumpPersistedVersion();
-      } else if ("status" in data && data.status === "count-required") {
+      if ("status" in data && data.status === "count-required") {
         // Nothing was saved; the scan goes back to waiting for a count. A
         // final answer, so any pause after an earlier failure ends with it.
         pendingPersistsRef.current.forEach((_qrId, assetId) =>
@@ -539,18 +507,12 @@ export function useAuditScanPersistence({
     onCountSaved,
     onCountFailed,
     onScanRefused,
-    onHeldRemovalReady,
     scheduleRetry,
     clearRetry,
   ]);
 
-  const holdRemovalWhileSaving = useCallback(
-    (assetId: string) => {
-      const qrId = pendingPersistsRef.current.get(assetId);
-      if (qrId === undefined) return false;
-      heldRemovalsRef.current.set(assetId, qrId);
-      return true;
-    },
+  const isSavingScan = useCallback(
+    (assetId: string) => pendingPersistsRef.current.has(assetId),
     [pendingPersistsRef]
   );
 
@@ -580,6 +542,6 @@ export function useAuditScanPersistence({
     resendSaved,
     failingAssetIds,
     failingRecountAssetIds,
-    holdRemovalWhileSaving,
+    isSavingScan,
   };
 }

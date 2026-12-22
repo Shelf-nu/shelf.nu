@@ -81,6 +81,11 @@ type GenericItemRowProps<T> = {
    * Falls back to a generic message if omitted.
    */
   rejectItemMessage?: string;
+  /**
+   * When set, the remove button is disabled and this says why (on hover,
+   * focus and to screen readers). Unset, the row can be removed as before.
+   */
+  removeDisabledReason?: string;
 };
 
 /**
@@ -97,6 +102,7 @@ export function GenericItemRow<T>({
   className: rowClassName,
   rejectItemType,
   rejectItemMessage,
+  removeDisabledReason,
 }: GenericItemRowProps<T>) {
   const setItem = useSetAtom(updateScannedItemAtom);
 
@@ -251,6 +257,9 @@ export function GenericItemRow<T>({
           className="border-none text-gray-500 hover:text-gray-700"
           variant="ghost"
           icon="trash"
+          disabled={
+            removeDisabledReason ? { reason: removeDisabledReason } : undefined
+          }
           onClick={() => onRemove(qrId)}
           aria-label={
             item?.data && "title" in item.data

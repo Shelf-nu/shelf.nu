@@ -322,35 +322,27 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
 });
 
 /**
- * A row removed while its save is on its way: the drawer holds the removal
- * and the route sends it once the save has answered saved, through the same
- * removal fetcher. When the hook holds it and what it does with the answer
- * is tested in use-audit-scan-persistence.test.ts; this pins the wiring.
+ * A row can't be removed while its own save request is on its way: a removal
+ * sent then could reach the server first, find nothing, and leave the scan
+ * saved. When a save is on its way is tested in
+ * use-audit-scan-persistence.test.ts, and the disabled button in
+ * generic-item-row.test.tsx; this pins the wiring in between.
  */
-it("the audit scanner holds a removal until the row's save has answered", () => {
-  const drawer = readFileSync(
-    path.resolve(__dirname, "../../app/components/audit/audit-drawer.tsx"),
-    "utf8"
-  );
-  const route = readFileSync(
-    path.resolve(
-      __dirname,
-      "../../app/routes/_layout+/audits.$auditId.scan.tsx"
-    ),
-    "utf8"
-  );
+it("the audit scanner keeps a row whose save is on its way from being removed", () => {
+  const read = (relativePath: string) =>
+    readFileSync(path.resolve(__dirname, relativePath), "utf8");
+  const drawer = read("../../app/components/audit/audit-drawer.tsx");
+  const rows = read("../../app/components/audit/audit-item-row.tsx");
+  const route = read("../../app/routes/_layout+/audits.$auditId.scan.tsx");
+
+  // The click-time guard runs before anything is sent, cleared or dropped.
   expect(drawer).toMatch(
-    /if \(!holdRemovalWhileSaving\?\.\(scannedItem\.data\.id\)\) \{\s*void removeScanFetcher\.submit\(/
+    /const scannedItem = items\[qrId\];\s*(?:\/\/.*\n\s*)*if \(scannedItem\?\.data\?\.id && isSavingScan\?\.\(scannedItem\.data\.id\)\) \{\s*return;\s*\}/
   );
-  expect(drawer).toMatch(
-    /useFetcher\(\{\s*key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,\s*\}\)/
+  expect(drawer).toMatch(/onEditCount: handleEditCount,\s*isSavingScan,/);
+  expect(rows).toMatch(
+    /removeDisabledReason=\{\s*item\?\.data\?\.id && isSavingScan\?\.\(item\.data\.id\)\s*\? SAVING_SCAN_REMOVE_REASON\s*: undefined\s*\}/
   );
-  expect(route).toMatch(
-    /useFetcher\(\{\s*key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,\s*\}\)/
-  );
-  expect(route).toMatch(/onHeldRemovalReady: handleHeldRemovalReady/);
-  expect(route).toMatch(/holdRemovalWhileSaving=\{holdRemovalWhileSaving\}/);
-  expect(route).toMatch(
-    /formData\.append\("intent", "remove-scan"\);[\s\S]*?void removeScanFetcher\.submit\(formData/
-  );
+  expect(rows).toMatch(/removeDisabledReason=\{removeDisabledReason\}/);
+  expect(route).toMatch(/isSavingScan=\{isSavingScan\}/);
 });

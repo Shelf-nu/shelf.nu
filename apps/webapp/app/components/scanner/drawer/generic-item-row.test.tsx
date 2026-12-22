@@ -16,7 +16,7 @@
  * @see {@link file://../../audit/audit-drawer.tsx}
  */
 import type { ComponentProps } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Provider, useAtomValue } from "jotai";
 import { createStore } from "jotai/vanilla";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -301,5 +301,58 @@ describe("GenericItemRow failed lookups", () => {
         codeType: "barcode",
       });
     });
+  });
+});
+
+describe("GenericItemRow removeDisabledReason", () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(mockFetch);
+    mockFetch.mockClear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** A store whose row has already resolved, so the row sends no fetch. */
+  function resolvedStore() {
+    const store = createStore();
+    store.set(scannedItemsAtom, {
+      "qr-1": {
+        data: { id: "asset-1", title: "Camera" },
+        type: "asset",
+      } as never,
+    });
+    return store;
+  }
+
+  it("disables the remove button, says why, and ignores a click", () => {
+    const onRemove = vi.fn();
+    renderRow(resolvedStore(), {
+      onRemove,
+      removeDisabledReason: "Saving this scan.",
+    });
+
+    const button = screen.getByRole("button", {
+      name: "Remove scanned item: Camera",
+    });
+    // The reason popup needs pointer events, so the button is marked
+    // aria-disabled and points at its reason instead of using `disabled`.
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription("Saving this scan.");
+    fireEvent.click(button);
+    expect(onRemove).not.toHaveBeenCalled();
+  });
+
+  it("keeps the remove button working when no reason is given", () => {
+    const onRemove = vi.fn();
+    renderRow(resolvedStore(), { onRemove });
+
+    const button = screen.getByRole("button", {
+      name: "Remove scanned item: Camera",
+    });
+    expect(button).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(button);
+    expect(onRemove).toHaveBeenCalledWith("qr-1");
   });
 });

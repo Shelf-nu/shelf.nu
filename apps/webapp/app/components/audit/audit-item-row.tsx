@@ -111,6 +111,8 @@ type AuditItemRowProps = {
   auditCounts: Record<string, AuditCount>;
   /** Opens the count dialog for this row (quantity-tracked assets only). */
   onEditCount: (qrId: string) => void;
+  /** Why the row can't be removed right now, or unset when it can. */
+  removeDisabledReason?: string;
 };
 
 /**
@@ -134,6 +136,7 @@ export function AuditItemRow({
   showLocation,
   auditCounts,
   onEditCount,
+  removeDisabledReason,
 }: AuditItemRowProps) {
   const itemType = item?.type;
 
@@ -142,6 +145,7 @@ export function AuditItemRow({
       qrId={qrId}
       item={item}
       onRemove={onRemove}
+      removeDisabledReason={removeDisabledReason}
       className={
         highlightedQrId === qrId
           ? "duration-[2500ms] bg-amber-50 transition-colors"
@@ -431,7 +435,16 @@ type RenderAuditItemsArgs = {
   auditCounts: Record<string, AuditCount>;
   /** Opens the count dialog for a scanned quantity-tracked row. */
   onEditCount: (qrId: string) => void;
+  /**
+   * Whether this asset's save request is on its way. Its row can't be
+   * removed until the save answers (see `SAVING_SCAN_REMOVE_REASON`).
+   */
+  isSavingScan?: (assetId: string) => boolean;
 };
+
+/** Why a row can't be removed while its own save request is on its way. */
+export const SAVING_SCAN_REMOVE_REASON =
+  "Saving this scan. You can remove it once it is saved.";
 
 /**
  * Renders the scanned audit rows, in scan order.
@@ -452,6 +465,7 @@ export function renderAuditScannedRows({
   showLocation,
   auditCounts,
   onEditCount,
+  isSavingScan,
 }: RenderAuditItemsArgs): ReactNode {
   return (
     <>
@@ -468,6 +482,11 @@ export function renderAuditScannedRows({
           showLocation={showLocation}
           auditCounts={auditCounts}
           onEditCount={onEditCount}
+          removeDisabledReason={
+            item?.data?.id && isSavingScan?.(item.data.id)
+              ? SAVING_SCAN_REMOVE_REASON
+              : undefined
+          }
         />
       ))}
     </>

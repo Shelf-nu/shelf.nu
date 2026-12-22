@@ -38,7 +38,6 @@ import {
   renderAuditScannedRows,
 } from "~/components/audit/audit-item-row";
 import {
-  AUDIT_SCAN_REMOVAL_FETCHER_KEY,
   refusedRemovalMessage,
   reloadWouldLoseWork,
 } from "~/components/audit/audit-remove-scan";
@@ -118,11 +117,11 @@ type AuditDrawerProps = {
   portalContainer?: HTMLElement;
   onScanRemoved?: (assetId: string) => void;
   /**
-   * Asked when a row is removed: true when that row's save is on its way, so
-   * the server removal is held until the save answers (the scan route then
-   * sends it through the same removal fetcher), false to send it now.
+   * Whether this asset's save request is on its way. Its row can't be
+   * removed until that save answers: a removal sent earlier could reach the
+   * server first, find nothing, and leave the scan saved.
    */
-  holdRemovalWhileSaving?: (assetId: string) => boolean;
+  isSavingScan?: (assetId: string) => boolean;
   getAdditionalBlockers?: (
     args: AdditionalBlockerFactoryArgs
   ) => BlockerConfig[];
@@ -323,7 +322,7 @@ function AuditDrawerEmptyState({
  * @param props.failingScanNames - Scans whose save is failing and retried.
  * @param props.failingRecountNames - Saved scans whose recount is failing.
  * @param props.onScanRemoved - Called when a scanned item is removed from the list.
- * @param props.holdRemovalWhileSaving - Holds a removal while the row's save is on its way.
+ * @param props.isSavingScan - Whether an asset's save request is on its way.
  * @param props.getAdditionalBlockers - Supplies extra "cannot complete" blockers.
  * @param props.emptyStateContent - Overrides the default empty-state render.
  * @returns The audit scan drawer.
@@ -344,7 +343,7 @@ export default function AuditDrawer({
   headerContent,
   portalContainer,
   onScanRemoved,
-  holdRemovalWhileSaving,
+  isSavingScan,
   getAdditionalBlockers,
   emptyStateContent,
 }: AuditDrawerProps) {
@@ -393,9 +392,7 @@ export default function AuditDrawer({
   const clearList = useSetAtom(clearScannedItemsAtom);
   const removeItem = useSetAtom(removeScannedItemAtom);
   const removeItemsFromList = useSetAtom(removeMultipleScannedItemsAtom);
-  const removeScanFetcher = useFetcher({
-    key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,
-  });
+  const removeScanFetcher = useFetcher();
   const revalidator = useRevalidator();
   // The Complete Audit dialog's saved result is read fresh when it opens and
   // for scans saved while it is open; completion waits for the latest read.
@@ -572,6 +569,11 @@ export default function AuditDrawer({
   const handleRemove = useCallback(
     (qrId: string) => {
       const scannedItem = items[qrId];
+      // Its save is on its way: the button is disabled for that, and a click
+      // that beat the re-render does nothing.
+      if (scannedItem?.data?.id && isSavingScan?.(scannedItem.data.id)) {
+        return;
+      }
       // A row with an error was never saved: it leaves the list only.
       if (
         auditSession &&
@@ -585,14 +587,10 @@ export default function AuditDrawer({
         formData.append("qrId", qrId);
 
         removalAuditIdRef.current = auditSession.id;
-        // A removal sent while the row's save is on its way could reach the
-        // server first and find nothing; it waits for that save instead.
-        if (!holdRemovalWhileSaving?.(scannedItem.data.id)) {
-          void removeScanFetcher.submit(formData, {
-            method: "post",
-            action: `/audits/${auditSession.id}/scan`,
-          });
-        }
+        void removeScanFetcher.submit(formData, {
+          method: "post",
+          action: `/audits/${auditSession.id}/scan`,
+        });
 
         onScanRemoved?.(scannedItem.data.id);
 
@@ -617,7 +615,7 @@ export default function AuditDrawer({
       items,
       mergeAuditCounts,
       onScanRemoved,
-      holdRemovalWhileSaving,
+      isSavingScan,
       removeItem,
       removeScanFetcher,
     ]
@@ -642,6 +640,7 @@ export default function AuditDrawer({
       showLocation,
       auditCounts,
       onEditCount: handleEditCount,
+      isSavingScan,
     };
     const scannedCount = Object.keys(items).length;
     const pendingCount = getPendingAuditAssets({

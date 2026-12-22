@@ -44,7 +44,6 @@ import {
   refusedRecountMessage,
 } from "~/components/audit/audit-count-flow";
 import AuditDrawer from "~/components/audit/audit-drawer";
-import { AUDIT_SCAN_REMOVAL_FETCHER_KEY } from "~/components/audit/audit-remove-scan";
 import { ErrorContent } from "~/components/errors";
 import ContextualSidebar from "~/components/layout/contextual-sidebar";
 import Header from "~/components/layout/header";
@@ -483,34 +482,13 @@ export default function AuditSessionRoute() {
     [store, mergeAuditCounts, setCountPrompt, expectedAssetIds]
   );
 
-  // A removal held while its row's save was on its way goes out once that
-  // save has answered, through the drawer's removal fetcher (shared by key),
-  // so it holds completion and reports a refusal like any removal.
-  const removeScanFetcher = useFetcher({
-    key: AUDIT_SCAN_REMOVAL_FETCHER_KEY,
-  });
-  const handleHeldRemovalReady = useCallback(
-    (assetId: string, qrId: string) => {
-      if (!auditSession) return;
-      const formData = new FormData();
-      formData.append("intent", "remove-scan");
-      formData.append("assetId", assetId);
-      formData.append("qrId", qrId);
-      void removeScanFetcher.submit(formData, {
-        method: "post",
-        action: `/audits/${auditSession.id}/scan`,
-      });
-    },
-    [auditSession, removeScanFetcher]
-  );
-
   // Persist scans to database as they are resolved
   const {
     refusedScans,
     resendSaved,
     failingAssetIds,
     failingRecountAssetIds,
-    holdRemovalWhileSaving,
+    isSavingScan,
   } = useAuditScanPersistence({
     auditSession,
     scannedItems,
@@ -524,7 +502,6 @@ export default function AuditSessionRoute() {
     onCountSaved: handleCountSaved,
     onCountFailed: handleCountFailed,
     onScanRefused: handleScanRefused,
-    onHeldRemovalReady: handleHeldRemovalReady,
   });
 
   /**
@@ -727,7 +704,7 @@ export default function AuditSessionRoute() {
           typeof document !== "undefined" ? document.body : undefined
         }
         defaultExpanded
-        holdRemovalWhileSaving={holdRemovalWhileSaving}
+        isSavingScan={isSavingScan}
         onScanRemoved={(assetId) => {
           persistedItemsRef.current.delete(assetId);
           pendingPersistsRef.current.delete(assetId);
