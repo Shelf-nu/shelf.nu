@@ -21,6 +21,7 @@ A native iOS/Android companion app for [Shelf.nu](https://shelf.nu) built with *
 | **Audits**               | View audits, scan assets (QR + barcode), mark found/unexpected, complete audits |
 | **Bookings**             | List, filter by status, checkout/checkin flows                                  |
 | **Custody**              | Assign/release custody with bulk operations                                     |
+| **Report an issue**      | Report a problem with an asset from its screen, as on the web                   |
 | **Dashboard**            | Stats overview, pull-to-refresh, quick actions                                  |
 | **Dark Mode**            | Full theme support with system preference detection                             |
 | **Offline Support**      | Network detection, cached API responses, offline audit persistence              |
