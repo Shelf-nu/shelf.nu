@@ -309,6 +309,25 @@ describe("taking an asset out of service twice in one tick", () => {
     assert.equal(log.filter((entry) => entry === "request").length, 1);
     assert.deepEqual(answers, [null, null]);
   });
+
+  it("sends again once the first take-out has answered", async () => {
+    server.refusal = "Give a reason of at least 3 characters.";
+    const actions = renderActions();
+    act(() => actions.current!.setShowTakeOutSheet(true));
+    const input = { reason: "Leg clamp broken", until: null };
+    let first: string | null = null;
+    await act(async () => {
+      first = await actions.current!.performTakeOutOfService(input);
+    });
+    assert.equal(first, server.refusal);
+    server.refusal = null;
+    let second: string | null = "not answered";
+    await act(async () => {
+      second = await actions.current!.performTakeOutOfService(input);
+    });
+    assert.equal(log.filter((entry) => entry === "request").length, 2);
+    assert.equal(second, null);
+  });
 });
 
 describe("taking an asset out of service on Android", () => {
