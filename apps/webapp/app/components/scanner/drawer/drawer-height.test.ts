@@ -2,7 +2,7 @@
  * Tests for {@link resolveDrawerHeight}.
  *
  * The scanner drawer is `position: fixed` and sized in pixels, so a height
- * larger than the viewport puts its top edge — and therefore its drag handle —
+ * larger than the viewport puts its top edge, and therefore its drag handle,
  * off-screen, with the rest of its chrome pushed past the bottom edge. Nothing
  * can scroll it back into view. The clamp is the only thing standing between a
  * tall header and an unreachable drawer, which is what these cases pin.
@@ -79,7 +79,7 @@ describe("resolveDrawerHeight", () => {
     });
 
     it("never grows past the viewport, however tall the measured chrome is", () => {
-      // 40 reserved models render ~1100px of progress strips — taller than the
+      // 40 reserved models render ~1100px of progress strips, taller than the
       // whole viewport. Without the clamp the drawer's handle, title bar and
       // submit button all land outside the screen with no way to scroll to them.
       const height = resolveDrawerHeight({
@@ -93,6 +93,20 @@ describe("resolveDrawerHeight", () => {
   });
 
   describe("expanded", () => {
+    it("keeps the handle below the camera controls, including when collapsed", () => {
+      for (const expanded of [true, false]) {
+        const height = resolveDrawerHeight({
+          ...baseArgs,
+          expanded,
+          cameraControlsBottom: 220,
+          chromeHeight: 900,
+        });
+        expect(VH - height).toBeGreaterThanOrEqual(
+          220 + SCANNER_DRAWER_SPACING
+        );
+      }
+    });
+
     it("leaves exactly the page chrome and the code-entry panel above it in scanner mode", () => {
       // Scanner mode has no viewfinder: above the drawer sits only the code
       // input. Reserving more than that panel needs is height taken from the
@@ -147,8 +161,8 @@ describe("resolveDrawerHeight", () => {
     it("grows past the scanner gap rather than push the pinned footer off", () => {
       // Drawers with no custom header (update-location, assign-custody,
       // release-custody) have an empty header wrapper, so nothing there can
-      // give up height. Their footer is `shrink-0` by design — the action must
-      // never sit behind its own scrollbar — so the drawer itself has to be
+      // give up height. Their footer is `shrink-0` by design, the action must
+      // never sit behind its own scrollbar, so the drawer itself has to be
       // tall enough to hold it. The input panel yields, not the submit button.
       const height = resolveDrawerHeight({
         ...baseArgs,
@@ -190,8 +204,7 @@ describe("resolveDrawerHeight", () => {
   it("yields the floor to a viewport smaller than the floor itself", () => {
     // The floor exists so a drawer is always tall enough to grab and reopen.
     // On a viewport shorter than the floor, honouring it would push the drawer
-    // — and the drag handle that is its first child — off the top of the
-    // screen, which is the one thing the floor cannot be allowed to cause.
+    // and its drag handle off-screen, which the floor must prevent.
     const height = resolveDrawerHeight({
       ...baseArgs,
       viewportHeight: 120,
