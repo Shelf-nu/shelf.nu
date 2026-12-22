@@ -43,7 +43,7 @@ import {
 } from "@/lib/kit-list-refresh";
 import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
-import { ListErrorBanner } from "@/components/shared/list-error-banner";
+import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 
 const PAGE_SIZE = 20;
 
@@ -446,7 +446,8 @@ export default function KitsListScreen() {
           }
           ListHeaderComponent={
             errorView === "banner" ? (
-              <ListErrorBanner
+              <LoadErrorBanner
+                variant="list"
                 message={error ?? ""}
                 onRetry={retry}
                 retryAccessibilityLabel="Retry loading kits"

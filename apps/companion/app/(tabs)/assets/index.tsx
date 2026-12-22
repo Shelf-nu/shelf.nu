@@ -33,7 +33,7 @@ import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { useSwipeFilters } from "@/lib/use-swipe-filters";
 import { announce } from "@/lib/a11y";
 import { InventorySegment } from "@/components/kits/inventory-segment";
-import { ListErrorBanner } from "@/components/shared/list-error-banner";
+import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { createLatestRequest } from "@/lib/latest-request";
 import { assetChangeVersion } from "@/lib/asset-refresh";
@@ -732,7 +732,8 @@ function AssetsListContent() {
               onEndReachedThreshold={0.5}
               ListHeaderComponent={
                 errorView === "banner" ? (
-                  <ListErrorBanner
+                  <LoadErrorBanner
+                    variant="list"
                     message={error ?? ""}
                     onRetry={onRefresh}
                     retryAccessibilityLabel="Retry loading assets"

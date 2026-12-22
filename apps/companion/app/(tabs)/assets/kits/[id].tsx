@@ -47,7 +47,7 @@ import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { KitActions } from "@/components/kit-detail/kit-actions";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
-import { ReloadErrorBanner } from "@/components/shared/reload-error-banner";
+import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { loadErrorPlacement } from "@/lib/refresh-on-refusal";
 import { userHasPermission } from "@/lib/permissions";
@@ -269,7 +269,8 @@ export default function KitDetailScreen() {
       <Stack.Screen options={{ title: kit?.name ?? "Kit Details" }} />
 
       {errorPlacement === "banner" ? (
-        <ReloadErrorBanner
+        <LoadErrorBanner
+          variant="detail"
           message={error ?? ""}
           onRetry={() => fetchKit("refresh")}
           retryAccessibilityLabel="Retry loading kit"

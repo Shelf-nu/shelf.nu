@@ -125,7 +125,7 @@ import {
 import { BookingAssetsSearch } from "@/components/bookings/booking-assets-search";
 import { BookingKitHeader } from "@/components/bookings/booking-kit-header";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
-import { ReloadErrorBanner } from "@/components/shared/reload-error-banner";
+import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 import {
   bookingRowKey,
   buildBookingRows,
@@ -2201,7 +2201,8 @@ function BookingDetailScreen({ id }: { id: string }) {
       )}
 
       {screenView === "banner" ? (
-        <ReloadErrorBanner
+        <LoadErrorBanner
+          variant="detail"
           message={error ?? ""}
           onRetry={onRefresh}
           retryAccessibilityLabel="Retry loading booking"
