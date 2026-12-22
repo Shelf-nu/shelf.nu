@@ -96,6 +96,20 @@ describe("createKeystrokeCollector", () => {
     assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
   });
 
+  it("keeps the start of the next code when line breaks end the settle wait's codes", async () => {
+    const rig = collectorRig();
+    rig.collector.change("FIRST");
+    rig.collector.submit();
+    // The rest arrives with its own line break: FIRST ends there, and the
+    // text after it is the start of the next code.
+    rig.collector.change("FIRST\nSEC");
+    await settled();
+    rig.collector.change("OND");
+    rig.collector.submit();
+    await settled();
+    assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
+  });
+
   it("hands over a code on flush without waiting for the settle time", () => {
     const codes: string[] = [];
     const rig = hw.createKeystrokeCollector({

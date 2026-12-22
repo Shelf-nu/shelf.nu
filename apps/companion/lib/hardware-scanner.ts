@@ -152,6 +152,10 @@ export function createKeystrokeCollector({
   function finish() {
     if (timer) clearTimeout(timer);
     timer = null;
+    // Line breaks in the text already handed over every code this wait was
+    // for: what is left is the start of the next code, which waits for its
+    // own Enter (or is dropped as stale).
+    if (marks.length === 0) return;
     clearStale();
     const text = carry + field;
     const ends = marks.map((mark, i) => ({
