@@ -97,15 +97,17 @@ describe("Markdown text in dark mode", () => {
    * written: a className attribute, a `cn()` argument, a constant, a helper's
    * return value. Parsed by TypeScript, so quotes, escapes and braces inside
    * strings are read as the compiler reads them. JSX text is not a string
-   * literal, so copy that mentions the word is left alone.
+   * literal, so copy that mentions the word is left alone. A `.ts` file is
+   * parsed as TypeScript, since TSX would read a generic arrow such as
+   * `<T>(value: T) => value` as JSX.
    */
-  function sourceStrings(source: string): string[] {
+  function sourceStrings(source: string, fileName = "source.tsx"): string[] {
     const file = ts.createSourceFile(
-      "source.tsx",
+      fileName,
       source,
       ts.ScriptTarget.Latest,
       false,
-      ts.ScriptKind.TSX
+      fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
     const strings: string[] = [];
     const visit = (node: ts.Node) => {
@@ -172,11 +174,17 @@ describe("Markdown text in dark mode", () => {
     ).toBe(1);
     expect(flagged(`<p>Plain prose reads well.</p>`)).toBe(0);
     expect(flagged(`<div className="prose-gray text-sm" />`)).toBe(0);
+    expect(
+      sourceStrings(
+        `const identity = <T>(value: T) => value;\nexport const PROSE = "prose";`,
+        "classes.ts"
+      ).filter(missesInvert)
+    ).toEqual(["prose"]);
   });
 
   it("inverts every prose container on screen only: its colours are fixed light-theme values and paper stays light", () => {
     const prose = sourceFiles(APP_DIR).flatMap((file) =>
-      sourceStrings(readFileSync(file, "utf8"))
+      sourceStrings(readFileSync(file, "utf8"), file)
         .filter(hasProse)
         .map((classes) => ({ file, classes }))
     );
