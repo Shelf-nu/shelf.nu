@@ -597,7 +597,7 @@ export function outranksReservations(status: string): boolean {
  * multiple bookings can reserve from the same asset as long as the total
  * reserved quantity does not exceed the available quantity. The actual
  * quantity availability check is performed at the service layer via
- * `computeBookingAvailableQuantity()`.
+ * `assertAssetQuantitiesAvailable`.
  *
  * Used by both isAssetAlreadyBooked and kit-related functions.
  *
@@ -751,6 +751,12 @@ export type SearchableBookingAsset = {
     location?: { name: string } | null;
     category?: { name: string } | null;
   } | null;
+  /**
+   * Extra location names the row's Location cell shows, such as the source
+   * locations of a quantity-tracked pool, so a search finds the row by any
+   * location it displays and not only by `location`.
+   */
+  searchLocationNames?: string[] | null;
 };
 
 /**
@@ -771,7 +777,8 @@ function parseBookingSearchTerms(search: string): string[] {
 
 /**
  * True when `term` is a case-insensitive substring of any searchable field of
- * the asset (its own fields, its tags/codes, or its kit's fields).
+ * the asset (its own fields, its tags/codes, its kit's fields, or the extra
+ * location names its row shows).
  *
  * @param asset - The asset to test
  * @param term - An already-lowercased search term
@@ -791,6 +798,7 @@ function assetMatchesBookingTerm(
     ...(asset.tags?.map((tag) => tag.name) ?? []),
     ...(asset.qrCodes?.map((qr) => qr.id) ?? []),
     ...(asset.barcodes?.map((barcode) => barcode.value) ?? []),
+    ...(asset.searchLocationNames ?? []),
   ];
 
   return haystacks.some(
@@ -799,10 +807,13 @@ function assetMatchesBookingTerm(
 }
 
 /**
- * In-memory replacement for the old Prisma multi-relation `OR` search on a
- * booking's assets. An asset matches if ANY comma-separated term is a
- * case-insensitive substring of ANY of its searchable fields. A match inside a
- * kit re-expands to surface the ENTIRE kit (all sibling assets).
+ * In-memory search over a booking's asset rows. A row matches if ANY
+ * comma-separated term is a case-insensitive substring of ANY of its
+ * searchable fields. A match inside a kit re-expands to surface the ENTIRE kit (all sibling assets).
+ *
+ * Each entry is one booking slice row, so a direct match is kept per row: a
+ * quantity-tracked asset whose standalone row matches does not also keep its
+ * kit rows, unless that kit is itself surfaced by a match.
  *
  * Input order is preserved (callers sort afterwards). Blank/missing search
  * returns the input array unchanged.
@@ -835,10 +846,14 @@ export function filterBookingAssets<T extends SearchableBookingAsset>(
     return directMatches;
   }
 
-  const directIds = new Set(directMatches.map((asset) => asset.id));
+  // Rows are per BookingAsset slice: one quantity-tracked asset can have a
+  // standalone row and kit rows sharing `asset.id`, each with its own
+  // searchable fields. Keep direct matches by row identity so a matching
+  // standalone slice does not drag in its non-matching kit slices.
+  const directRows = new Set<T>(directMatches);
   return assets.filter(
     (asset) =>
-      directIds.has(asset.id) ||
+      directRows.has(asset) ||
       (asset.kitId != null && matchedKitIds.has(asset.kitId))
   );
 }

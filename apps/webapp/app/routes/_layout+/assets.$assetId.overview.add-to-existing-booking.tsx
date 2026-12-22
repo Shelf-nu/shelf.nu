@@ -176,10 +176,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       if (asset && isQuantityTracked(asset)) {
         // The authoritative WINDOWED over-allocation guard runs inside
         // `updateBookingAssets` (for active bookings, via
-        // `assertAssetQuantitiesAvailable`). We just forward the requested
-        // quantity — the old inline check here used the global, all-time
-        // `computeBookingAvailableQuantity`, which over-counted
-        // non-overlapping bookings (#2724).
+        // `assertAssetQuantitiesAvailable`), so only the requested quantity
+        // is forwarded: a check here could not see the booking's window.
         quantities = { [assetId]: quantity };
       }
     }

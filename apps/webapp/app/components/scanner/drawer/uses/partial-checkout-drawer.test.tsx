@@ -20,12 +20,12 @@
 
 import type { ReactNode } from "react";
 import { AssetStatus, BookingStatus } from "@prisma/client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
 import { useLoaderData, useRouteLoaderData } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type BookingExpectedAsset,
@@ -172,6 +172,8 @@ function makeLoaderData(
     statusByAssetId?: Record<string, AssetStatus>;
     /** Pools at two or more locations still to go out, see the loader. */
     checkoutSourceQuestions?: CheckoutSourceQuestion[];
+    /** Pools whose slice is short at its source, see the loader. */
+    shortSourceAssetIds?: string[];
   } = {}
 ) {
   const bookingAssets = assets.map((a) => ({
@@ -209,6 +211,7 @@ function makeLoaderData(
     remainingToCheckOutByAsset: overrides.remainingToCheckOutByAsset ?? {},
     checkoutSourceQuestions: overrides.checkoutSourceQuestions ?? [],
     kitsBookedElsewhere: [] as { id: string; assetIds: string[] }[],
+    shortSourceAssetIds: overrides.shortSourceAssetIds ?? ([] as string[]),
   };
 }
 
@@ -376,6 +379,7 @@ function makeLoaderDataFromExpected(
     remainingToCheckOutByAsset,
     checkoutSourceQuestions: [] as CheckoutSourceQuestion[],
     kitsBookedElsewhere: [] as { id: string; assetIds: string[] }[],
+    shortSourceAssetIds: [] as string[],
   };
 }
 
@@ -738,6 +742,32 @@ describe("PartialCheckoutDrawer", () => {
     ).toBeDisabled();
   });
 
+  it("blocks a scanned pool the loader reports short at its source", () => {
+    const sandbag: ScannedAssetFixture = {
+      id: "sandbag-id",
+      title: "Sandbag",
+      kind: "QUANTITY_TRACKED",
+      bookedQuantity: 4,
+      unitOfMeasure: "pcs",
+    };
+    useLoaderDataMock.mockReturnValue(
+      makeLoaderData([sandbag], {
+        remainingToCheckOutByAsset: { "sandbag-id": 4 },
+        shortSourceAssetIds: ["sandbag-id"],
+      })
+    );
+
+    const store = seedStore({ "qr-sandbag": scannedAsset(sandbag) });
+    renderDrawer(store);
+
+    expect(
+      screen.getByText(/short at its source location/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Check out assets" })
+    ).toBeDisabled();
+  });
+
   /* ---- a scanned pool's quantity ----------------------------------- */
 
   /**
@@ -877,6 +907,52 @@ describe("PartialCheckoutDrawer", () => {
       ]);
     });
 
+    it("caps each slice at what the loader says that slice has left, not a greedy split", () => {
+      // One pool on two slices: the kit's `ba-a` (sorts first) booked 3 and
+      // all 3 already out, the loose `ba-b` booked 2 and none out. The pool
+      // has 2 left, and they belong to `ba-b`. Splitting the asset's 2 in
+      // slice-id order would hand them to the exhausted kit slice, which the
+      // server refuses.
+      const loaderData = makeLoaderData([sandbag], {
+        remainingToCheckOutByAsset: { "sandbag-id": 2 },
+      });
+      const [slice] = loaderData.booking.bookingAssets;
+      loaderData.booking.bookingAssets = [
+        { ...slice, id: "ba-a", quantity: 3, assetKitId: "ak-1" },
+        { ...slice, id: "ba-b", quantity: 2, assetKitId: null },
+      ];
+      useLoaderDataMock.mockReturnValue(loaderData);
+      const expected = [
+        qtyExpected({
+          id: "sandbag-id",
+          bookingAssetId: "ba-a",
+          title: "Sandbag",
+          kitId: "kit-1",
+          booked: 3,
+          logged: 3,
+          remaining: 0,
+        }),
+        qtyExpected({
+          id: "sandbag-id",
+          bookingAssetId: "ba-b",
+          title: "Sandbag",
+          booked: 2,
+          remaining: 2,
+        }),
+      ];
+      renderDrawer(
+        seedStore({ "qr-sandbag": scannedAsset(sandbag) }, expected)
+      );
+
+      const input = screen.getByLabelText(
+        /check out quantity/i
+      ) as HTMLInputElement;
+      expect(Number(input.max)).toBe(2);
+      expect(postedCheckouts()).toEqual([
+        { assetId: "sandbag-id", bookingAssetId: "ba-b", quantity: 2 },
+      ]);
+    });
+
     it("posts nothing for a pool whose quantity is cleared", () => {
       useLoaderDataMock.mockReturnValue(
         makeLoaderData([sandbag], {
@@ -897,6 +973,79 @@ describe("PartialCheckoutDrawer", () => {
       expect(
         screen.getByRole("button", { name: "Check out assets" })
       ).toBeDisabled();
+    });
+  });
+
+  /**
+   * A keyboard barcode scanner types into whatever has focus. A scanned
+   * pool's row must leave focus in the scan box, or the next scan lands in
+   * its quantity field. Only a row added without scanning takes focus.
+   */
+  describe("focus after a row is added", () => {
+    /** Waits for the frame `useAutoFocus` defers its focus to. */
+    async function nextFrame() {
+      await act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    }
+
+    /** The stand-in scan box a test added, removed even when it fails. */
+    let scanBox: HTMLInputElement | null = null;
+
+    afterEach(() => {
+      scanBox?.remove();
+      scanBox = null;
+    });
+
+    /** Stands in for the scanner's text field, focused like after a scan. */
+    function focusScanBox() {
+      scanBox = document.createElement("input");
+      scanBox.setAttribute("aria-label", "Scan box");
+      document.body.appendChild(scanBox);
+      scanBox.focus();
+      return scanBox;
+    }
+
+    it("keeps focus in the scan box when a scanned pool's row appears", async () => {
+      const battery: ScannedAssetFixture = {
+        id: "asset-qty-focus",
+        title: "Battery pack",
+        kind: "QUANTITY_TRACKED",
+        bookedQuantity: 8,
+        unitOfMeasure: "pcs",
+      };
+      useLoaderDataMock.mockReturnValue(makeLoaderData([battery]));
+      const focusedScanBox = focusScanBox();
+
+      renderDrawer(seedStore({ "qr-qty-focus": scannedAsset(battery) }));
+      await nextFrame();
+
+      expect(screen.getByLabelText(/check out quantity/i)).toBeInTheDocument();
+      expect(document.activeElement).toBe(focusedScanBox);
+    });
+
+    it("focuses the quantity of a row checked out without scanning", async () => {
+      const assets: BookingExpectedAsset[] = [
+        qtyExpected({
+          id: "asset-qty-quick-focus",
+          title: "Tripod",
+          booked: 5,
+          remaining: 5,
+        }),
+      ];
+      useLoaderDataMock.mockReturnValue(makeLoaderDataFromExpected(assets));
+      renderDrawer(seedStore({}, assets));
+
+      await userEvent
+        .setup()
+        .click(
+          screen.getByRole("button", { name: /check out without scanning/i })
+        );
+      await nextFrame();
+
+      expect(document.activeElement).toBe(
+        screen.getByLabelText(/check out quantity/i)
+      );
     });
   });
 

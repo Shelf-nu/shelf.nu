@@ -498,3 +498,67 @@ describe("computeBookingSliceUnitCounts", () => {
     expect(counts.breakdownByBookingAsset.has("ba-tripod")).toBe(false);
   });
 });
+
+/**
+ * A converted slice counts its departures from its counter alone: an untagged
+ * claim spread by the slices' current booked quantity misplaces units once a
+ * slice grows while out.
+ */
+describe("computeBookingSliceUnitCounts on a converted slice that grew while out", () => {
+  /**
+   * 8 units went out in one untagged claim, 5 off the standalone slice and 3
+   * off the kit's; the standalone slice was then raised to 8.
+   */
+  const pencils = (sourceAllocation: "AUTO" | "LEGACY") =>
+    new Map<string, QtyBookingAssetRow[]>([
+      [
+        "pencils",
+        [
+          {
+            id: "ba-standalone",
+            quantity: 8,
+            assetKitId: null,
+            checkedOutAt: OUT_AT,
+            checkedOutQuantity: 5,
+            sourceAllocation,
+          },
+          {
+            id: "ba-kit",
+            quantity: 3,
+            assetKitId: "ak-desk",
+            checkedOutAt: OUT_AT,
+            checkedOutQuantity: 3,
+            sourceAllocation: sourceAllocation === "AUTO" ? "KIT" : "LEGACY",
+          },
+        ],
+      ],
+    ]);
+  const untaggedEight = {
+    assetIds: ["pencils"],
+    quantities: [8],
+    bookingAssetIds: [""],
+  };
+
+  it("reads 5 out on the standalone slice and 3 on the kit's, 8 in all", () => {
+    const { checkedOutByBookingAsset } = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset: pencils("AUTO"),
+      dispositionLogs: [],
+      checkoutSessions: [untaggedEight],
+    });
+
+    expect(Object.fromEntries(checkedOutByBookingAsset)).toEqual({
+      "ba-standalone": 5,
+      "ba-kit": 3,
+    });
+  });
+
+  it("keeps a LEGACY group on the claim reading", () => {
+    const { checkedOutByBookingAsset } = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset: pencils("LEGACY"),
+      dispositionLogs: [],
+      checkoutSessions: [untaggedEight],
+    });
+
+    expect(checkedOutByBookingAsset.get("ba-standalone")).toBe(8);
+  });
+});
