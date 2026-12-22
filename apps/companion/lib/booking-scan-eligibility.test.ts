@@ -706,4 +706,13 @@ test("a kit refusal stays when the reread fails, and a kit that goes sends no re
   );
   assert.equal(healthy.reason, null);
   assert.equal(reads, 1);
+  // A kit with no member on this booking: refused, and no request.
+  const elsewhere = await eligibleKitMembersAfterReread(
+    { id: "kit-9", name: "Other Kit", assets: [{ id: "x1" }] },
+    kitBooking(true),
+    new Set(),
+    reread
+  );
+  assert.equal(elsewhere.reason?.title, "Not in This Booking");
+  assert.equal(reads, 1);
 });

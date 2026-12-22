@@ -125,6 +125,14 @@ function renderLoader(org: "org_a" | "org_b") {
   };
 }
 
+/**
+ * The booking on screen. A call, so an assertion on it does not narrow the
+ * next read after the hook has rendered again.
+ */
+const bookingOn = (latest: {
+  current: ReturnType<typeof useBookingData> | null;
+}) => latest.current!.booking;
+
 describe("loading a booking while loads overlap", () => {
   it("keeps the skeleton when an overtaken load answers", async () => {
     const { latest } = renderLoader("org_a");
@@ -161,6 +169,28 @@ describe("loading a booking while loads overlap", () => {
       await settle();
     });
     assert.equal(latest.current!.booking?.name, "ZZ Newest answer");
+  });
+});
+
+describe("a failed reload", () => {
+  it("keeps the booking on screen with its error, in this workspace", async () => {
+    const { latest } = renderLoader("org_a");
+    await act(async () => {
+      requests[0].answer("ZZ Booking");
+      await settle();
+    });
+    await act(async () => {
+      void latest.current!.fetchBooking();
+      await settle();
+    });
+    await act(async () => {
+      requests[1].fail("Network request failed");
+      await settle();
+    });
+    assert.equal(bookingOn(latest)?.name, "ZZ Booking");
+    assert.equal(latest.current!.error, "Network request failed");
+    assert.equal(latest.current!.heldBooking.recordOrgId, "org_a");
+    assert.equal(latest.current!.heldBooking.currentOrgId, "org_a");
   });
 });
 
