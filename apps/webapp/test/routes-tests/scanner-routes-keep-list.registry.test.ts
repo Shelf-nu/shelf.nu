@@ -259,7 +259,14 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
   // The saved result is not re-read after each scan, so the Complete Audit
   // dialog reads it fresh when it opens.
-  expect(drawer).toMatch(/onDialogOpen=\{refreshResult\}/);
+  expect(drawer).toMatch(
+    /onDialogOpenChange=\{handleCompleteDialogOpenChange\}/
+  );
+  expect(drawer).toMatch(/if \(open\) refreshResult\(\);/);
+  // And again when a scan saved while the dialog is open leaves the queue.
+  expect(drawer).toMatch(
+    /if \(isCompleteDialogOpen && pendingScanCount < wasPending\) \{\s*refreshResult\(\);/
+  );
   // Until that read is back, completion is held (the reason says so).
   expect(drawer).toMatch(
     /revalidator\.revalidate\(\)\.finally\(\(\) => setIsRefreshingResult\(false\)\)/

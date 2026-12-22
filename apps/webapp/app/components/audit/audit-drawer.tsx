@@ -132,7 +132,7 @@ function AuditDrawerFooter({
   portalContainer,
   result,
   expanded,
-  onDialogOpen,
+  onDialogOpenChange,
 }: {
   disabled: boolean;
   /** Why completion is disabled, for the open dialog to show. */
@@ -142,8 +142,8 @@ function AuditDrawerFooter({
   /** What the audit holds right now, for the dialog's summary. */
   result: AuditResult;
   expanded: boolean;
-  /** Called when the Complete Audit dialog opens. */
-  onDialogOpen?: () => void;
+  /** Called when the Complete Audit dialog opens or closes. */
+  onDialogOpenChange?: (open: boolean) => void;
 }) {
   return (
     <div
@@ -165,7 +165,7 @@ function AuditDrawerFooter({
         // The scan route's client action reads the intent from the URL.
         intentInActionUrl
         result={result}
-        onOpen={onDialogOpen}
+        onOpenChange={onDialogOpenChange}
       />
     </div>
   );
@@ -385,6 +385,24 @@ export default function AuditDrawer({
     setIsRefreshingResult(true);
     void revalidator.revalidate().finally(() => setIsRefreshingResult(false));
   }, [revalidator]);
+  const [isCompleteDialogOpen, setIsCompleteDialogOpen] = useState(false);
+  const handleCompleteDialogOpenChange = useCallback(
+    (open: boolean) => {
+      setIsCompleteDialogOpen(open);
+      if (open) refreshResult();
+    },
+    [refreshResult]
+  );
+  // The scanner keeps scanning while the dialog is open: when a scan saved
+  // meanwhile leaves the queue, read the result again so the summary has it.
+  const previousPendingRef = useRef(pendingScanCount);
+  useEffect(() => {
+    const wasPending = previousPendingRef.current;
+    previousPendingRef.current = pendingScanCount;
+    if (isCompleteDialogOpen && pendingScanCount < wasPending) {
+      refreshResult();
+    }
+  }, [pendingScanCount, isCompleteDialogOpen, refreshResult]);
   // The server's reason when it refused a removal: the list may be out of
   // date until the page is reloaded. It belongs to the list on screen, so a
   // change of audit (which rebuilds the list from the server) clears it.
@@ -719,7 +737,7 @@ export default function AuditDrawer({
             expanded={expanded}
             // The saved result is not re-read after each scan (see the audit
             // layout's shouldRevalidate): read it fresh when the dialog opens.
-            onDialogOpen={refreshResult}
+            onDialogOpenChange={handleCompleteDialogOpenChange}
           />
         </>
       )}

@@ -403,6 +403,8 @@ export function useAuditScanPersistence({
               assetId,
               storedCount !== undefined ? storedCount : sent ?? null
             );
+            // The save went through, so this scan's pause is reset too.
+            clearRetry(assetId);
             return;
           }
           persistedItemsRef.current.add(assetId);

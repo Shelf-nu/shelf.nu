@@ -62,10 +62,11 @@ type CompleteAuditDialogProps = {
    */
   result: AuditResult;
   /**
-   * Called when the dialog opens. The scanner refreshes the audit's result
-   * here, so the summary includes scans saved since the page last loaded it.
+   * Called when the dialog opens or closes. The scanner refreshes the audit's
+   * result when it opens, and again for scans saved while it is open, so the
+   * summary includes them.
    */
-  onOpen?: () => void;
+  onOpenChange?: (open: boolean) => void;
 };
 
 /**
@@ -84,7 +85,7 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
-  onOpen,
+  onOpenChange,
 }: CompleteAuditDialogProps) {
   const [open, setOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -95,7 +96,7 @@ export default function CompleteAuditDialog({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) onOpen?.();
+        onOpenChange?.(next);
       }}
     >
       <AlertDialogTrigger asChild>

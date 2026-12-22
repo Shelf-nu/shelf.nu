@@ -1295,6 +1295,61 @@ describe("the pause after a transient failure", () => {
     }
   });
 
+  it("starts again at 1 s after a save that a queued recount follows", () => {
+    // why: the pause waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      const count = (foundQuantity: number) => ({
+        "camera-1": {
+          expectedQuantity: 14,
+          foundQuantity,
+          unitOfMeasure: "pcs",
+          unsaved: true,
+        },
+      });
+      let counts = count(6);
+      let fetcher = makeFetcher();
+      const { rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+          auditCounts: counts,
+        })
+      );
+      // A failure, then the resend goes out after its pause.
+      fetcher = serverError();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      // A recount while that resend is on its way; the resend is saved, and
+      // the recount is sent next.
+      counts = count(9);
+      fetcher = makeFetcher({ state: "submitting" });
+      rerender();
+      fetcher = makeFetcher({
+        state: "idle",
+        data: { success: true, foundQuantity: 6 },
+      });
+      rerender();
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+
+      // The recount fails: its pause is 1 s again, not 2 s.
+      fetcher = serverError();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops doubling at 30 s: the sixth pause in a row is 30 s, not 32 s", () => {
     // why: the pause waits on a timer; fake timers let the test step past it.
     vi.useFakeTimers();
