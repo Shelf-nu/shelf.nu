@@ -5,7 +5,13 @@ import {
   type Prisma,
 } from "@prisma/client";
 import { DateTime } from "luxon";
-import { Outlet, useMatches, data, redirect } from "react-router";
+import {
+  Outlet,
+  useMatches,
+  data,
+  redirect,
+  redirectDocument,
+} from "react-router";
 import type {
   ActionFunctionArgs,
   LinksFunction,
@@ -58,6 +64,10 @@ import {
   NO_NEXT_RESERVATIONS,
 } from "~/modules/booking/next-reservations.server";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
+import {
+  REVERTED_NOTICE_MAX_AGE_SECONDS,
+  revertedOutOfSightNotice,
+} from "~/modules/booking/revert-to-draft-notice";
 import {
   assertBookingDeleteConfirmed,
   archiveBooking,
@@ -128,6 +138,7 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import {
   assertCanDeleteBooking,
   canSeeBooking,
+  revertToDraftHidesBooking,
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
 import {
@@ -157,6 +168,7 @@ import {
   isZodValidationError,
   makeShelfError,
 } from "~/utils/error";
+import { serializeFlashNoticeCookie } from "~/utils/flash-notice";
 import {
   payload,
   error,
@@ -1400,6 +1412,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         header,
         booking,
         requestVersion,
+        /**
+         * Whether reverting this booking to draft would hide it from the
+         * viewer (someone else's draft). The revert dialog warns about it.
+         */
+        revertHidesBooking: revertToDraftHidesBooking({
+          access,
+          booking,
+          userId: authSession.userId,
+        }),
         modelShortfalls,
         modelName,
         /**
@@ -2479,6 +2500,40 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           reason: revertReason,
           access,
         });
+
+        /**
+         * A draft is visible only to its creator, so reverting someone else's
+         * booking takes it out of the caller's sight. Reloading this page would
+         * then refuse them; send them to the bookings list and say why.
+         *
+         * The reason rides in the flash-notice cookie, not the live toast: the
+         * caller cannot reopen the draft to find out what happened, so the
+         * explanation must not depend on the notification stream being up. The
+         * layout reads that cookie when it mounts, hence a document redirect.
+         */
+        if (
+          revertToDraftHidesBooking({
+            access,
+            booking: basicBookingInfo,
+            userId,
+          })
+        ) {
+          // Only the notice cookie: re-sending the selected workspace here
+          // could undo a workspace switch made in another tab meanwhile.
+          return redirectDocument("/bookings", {
+            headers: [
+              setCookie(
+                serializeFlashNoticeCookie(
+                  revertedOutOfSightNotice({ userId, organizationId }),
+                  {
+                    secure: process.env.NODE_ENV === "production",
+                    maxAgeSeconds: REVERTED_NOTICE_MAX_AGE_SECONDS,
+                  }
+                )
+              ),
+            ],
+          });
+        }
 
         sendNotification({
           title: "Booking reverted",

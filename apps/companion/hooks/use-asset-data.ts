@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useFocusEffect } from "expo-router";
 import { api, type AssetDetail } from "@/lib/api";
 import { announce } from "@/lib/a11y";
+import { claimAssetLoad } from "@/lib/asset-load-claim";
 import { assetChangeVersion, subscribeAssetChanged } from "@/lib/asset-refresh";
 
 interface UseAssetDataReturn {
@@ -14,16 +15,16 @@ interface UseAssetDataReturn {
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchAsset: () => Promise<void>;
   /**
+   * Reloads the asset and, on failure, keeps the one on screen instead of
+   * switching to the error state. For a reload after a change whose own
+   * confirmation is still showing.
+   */
+  refetchQuietly: () => Promise<void>;
+  /**
    * The error view's Retry: clears the error, shows the skeleton and loads
-   * again. Only the newest load ends the skeleton.
+   * again. Only the newest load to answer ends the skeleton.
    */
   retryLoad: () => void;
-  /**
-   * Reloads the asset in place. On failure the asset on screen stays instead
-   * of being swapped for the error state, so it suits a reload after an
-   * action, where an error screen would hide the action's own alert.
-   */
-  reloadAsset: () => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -74,42 +75,49 @@ export function useAssetData(
   // while a request is in flight still triggers the next focus refetch.
   const seenChangeVersion = useRef(assetChangeVersion(assetId));
 
-  // The workspace selected now, read by loads that close over an older one.
-  const currentOrgIdRef = useRef(orgId);
-  currentOrgIdRef.current = orgId;
+  // The workspace the screen shows now. A load started from a closure made
+  // for an earlier workspace stops before taking a request number (see
+  // claimAssetLoad).
+  const currentOrgId = useRef(orgId);
+  // why: declared above the load effects on purpose. React runs passive
+  // effects in declaration order, so the ref holds the new workspace before
+  // any load for it asks; moved below them, every load after a workspace
+  // switch would be refused.
+  useEffect(() => {
+    currentOrgId.current = orgId;
+  }, [orgId]);
 
   /**
    * Loads the asset and applies the answer if it is still the newest request.
    * Every successful load marks the change version it started at as seen.
    *
-   * @param quiet - On failure, keep the asset on screen instead of switching
-   *   to the error state. With no asset loaded yet there is nothing to keep,
-   *   so the error state shows anyway.
    * The newest load to answer, quiet or not, ends the loading skeleton, so an
    * overtaken load never ends it early and a quiet one that overtook the
    * first load still ends it.
    *
-   * @returns True when this load was the newest and answered; false when a
-   *   newer load overtook it, it was cancelled, or it belongs to a workspace
-   *   no longer selected
+   * @param quiet - On failure, keep the asset on screen instead of switching
+   *   to the error state. With no asset loaded yet there is nothing to keep,
+   *   so the error state shows anyway.
    */
   const loadAsset = useCallback(
-    async (quiet: boolean): Promise<boolean> => {
-      // A reload kept by an action that started in another workspace (a
-      // put-back finishing after a switch) neither starts nor applies.
-      if (!orgId || orgId !== currentOrgIdRef.current) return false;
-      const request = ++latestRequest.current;
+    async (quiet: boolean, onClaimed?: (request: number) => void) => {
+      const request = claimAssetLoad({
+        loadOrgId: orgId,
+        currentOrgId: currentOrgId.current,
+        latestRequest,
+      });
+      if (request === null || !orgId) return;
+      // Synchronous, before the first await: the caller learns the number
+      // this load took, and nothing when the load was refused.
+      onClaimed?.(request);
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
-      if (request !== latestRequest.current) return false;
-      if (orgId !== currentOrgIdRef.current) return false;
+      if (request !== latestRequest.current) return;
       // Request cancelled (navigation): ignore
-      if (!data && !fetchErr) return false;
-      // The newest load that answers ends the skeleton, quiet or not: a quiet
-      // refetch can overtake the first load, and then no other load will.
+      if (!data && !fetchErr) return;
       setIsLoading(false);
       if (fetchErr || !data) {
-        if (quiet && hasAsset.current) return true;
+        if (quiet && hasAsset.current) return;
         setError(fetchErr || "Failed to load asset details");
         setAsset(null);
       } else {
@@ -117,17 +125,12 @@ export function useAssetData(
         setAsset(data.asset);
         setError(null);
       }
-      return true;
     },
     [assetId, orgId]
   );
 
-  const fetchAsset = useCallback(async () => {
-    await loadAsset(false);
-  }, [loadAsset]);
-  const reloadAsset = useCallback(async () => {
-    await loadAsset(true);
-  }, [loadAsset]);
+  const fetchAsset = useCallback(() => loadAsset(false), [loadAsset]);
+  const refetchQuietly = useCallback(() => loadAsset(true), [loadAsset]);
 
   useEffect(() => {
     // why: when orgId is briefly undefined (org context still hydrating)
@@ -139,14 +142,14 @@ export function useAssetData(
     seenChangeVersion.current = assetChangeVersion(assetId);
     setIsLoading(true);
     // The newest load to answer ends the skeleton (see loadAsset).
-    void loadAsset(false);
-  }, [assetId, loadAsset, orgId]);
+    void fetchAsset();
+  }, [assetId, fetchAsset, orgId]);
 
   const retryLoad = useCallback(() => {
     setError(null);
     setIsLoading(true);
-    void loadAsset(false);
-  }, [loadAsset]);
+    void fetchAsset();
+  }, [fetchAsset]);
 
   // While the screen is focused, a change another screen made to this asset
   // (the edit form, adding a code) refetches it in place. Quiet on failure:
@@ -161,9 +164,11 @@ export function useAssetData(
       let quietRequest: number | null = null;
       const refetchIfChanged = () => {
         if (assetChangeVersion(assetId) === seenChangeVersion.current) return;
-        void loadAsset(true);
-        // loadAsset claims its request number before its first await.
-        quietRequest = latestRequest.current;
+        // The number this refetch took, if any: a refused load (made for an
+        // earlier workspace) takes none, so the cleanup cannot cancel another.
+        void loadAsset(true, (request) => {
+          quietRequest = request;
+        });
       };
       refetchIfChanged();
       const unsubscribe = subscribeAssetChanged(assetId, refetchIfChanged);
@@ -194,8 +199,8 @@ export function useAssetData(
     setError,
     setIsLoading,
     fetchAsset,
+    refetchQuietly,
     retryLoad,
-    reloadAsset,
     onRefresh,
   };
 }

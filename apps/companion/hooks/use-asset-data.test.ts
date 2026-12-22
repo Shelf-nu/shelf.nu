@@ -125,12 +125,12 @@ describe("loading an asset across a workspace switch", () => {
 
   it("starts no request for a reload kept from the workspace left behind", async () => {
     const { latest, switchTo } = renderLoader("org_a");
-    const reloadFromA = latest.current!.reloadAsset;
+    const refetchFromA = latest.current!.refetchQuietly;
     switchTo("org_b");
     const sent = requests.length;
 
     await act(async () => {
-      await reloadFromA();
+      await refetchFromA();
     });
     assert.equal(requests.length, sent);
   });
@@ -175,7 +175,7 @@ describe("retrying and reloading an asset", () => {
   it("a quiet reload that overtakes the first load still ends the skeleton", async () => {
     const { latest } = renderLoader("org_a");
     await act(async () => {
-      void latest.current!.reloadAsset();
+      void latest.current!.refetchQuietly();
       await settle();
     });
     const [first, quiet] = requests;
@@ -203,7 +203,7 @@ describe("retrying and reloading an asset", () => {
     });
 
     await act(async () => {
-      const reload = latest.current!.reloadAsset();
+      const reload = latest.current!.refetchQuietly();
       await settle();
       requests.at(-1)!.fail("Offline");
       await reload;

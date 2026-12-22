@@ -29,6 +29,7 @@ import {
   canSeeBookingCustodian,
   isBookingCustodian,
   resolveBookingCustodianName,
+  revertToDraftHidesBooking,
   validateBookingOwnership,
   WITHHELD_CUSTODIAN_NAME,
 } from "./booking-authorization.server";
@@ -961,5 +962,37 @@ describe("someone else's draft", () => {
         userId: ME,
       })
     ).toBe(true);
+  });
+});
+
+describe("revertToDraftHidesBooking", () => {
+  /** A reservation a colleague created, held by a team member with no account. */
+  const theirReservation = {
+    creatorId: SOMEONE_ELSE,
+    custodianUserId: null,
+    custodianTeamMember: { userId: null },
+  };
+
+  it.each([OrganizationRoles.OWNER, OrganizationRoles.ADMIN])(
+    "hides a colleague's booking from the %s who reverts it",
+    (role) => {
+      expect(
+        revertToDraftHidesBooking({
+          access: accessFor([role]),
+          booking: theirReservation,
+          userId: ME,
+        })
+      ).toBe(true);
+    }
+  );
+
+  it("keeps the caller's own booking in sight", () => {
+    expect(
+      revertToDraftHidesBooking({
+        access: accessFor([OrganizationRoles.OWNER]),
+        booking: { ...theirReservation, creatorId: ME },
+        userId: ME,
+      })
+    ).toBe(false);
   });
 });
