@@ -92,11 +92,13 @@ mock.module(pathToFileURL(join(__dirname, "user-agent.ts")).href, {
 });
 
 let client: typeof import("./client");
+let assetMutations: typeof import("./asset-mutations");
 let sessionEnd: typeof import("../server/session-end");
 let forbidden: typeof import("./forbidden");
 
 before(async () => {
   client = await import("./client");
+  assetMutations = await import("./asset-mutations");
   sessionEnd = await import("../server/session-end");
   forbidden = await import("./forbidden");
 });
@@ -310,6 +312,69 @@ describe("apiFetch and a request it never sent", () => {
       assert.equal(sends, 1);
       assert.equal(result.data, null);
       assert.equal(result.notSent, undefined);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("a request its caller gave up on while the session was read", () => {
+  it("is never sent", async () => {
+    const realFetch = globalThis.fetch;
+    let sends = 0;
+    // why: the network is the boundary under test; it must not be reached.
+    globalThis.fetch = (async () => {
+      sends += 1;
+      return new Response("{}");
+    }) as typeof fetch;
+    try {
+      const caller = new AbortController();
+      const request = client.apiFetch(
+        "/api/mobile/asset/report-problem?orgId=o",
+        { method: "POST", retry: false, signal: caller.signal }
+      );
+      caller.abort(); // the report's deadline passed during the session read
+      answerRead("token-a");
+      const result = await request;
+
+      assert.equal(sends, 0);
+      assert.deepEqual(result, { data: null, error: null });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("reportProblem", () => {
+  it("posts the report once, with its signal and no automatic retry", async () => {
+    const realFetch = globalThis.fetch;
+    const sent: { url: string; init: RequestInit }[] = [];
+    // why: the network is the boundary under test; the first attempt fails,
+    // which a request without retry: false would send again.
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url, init });
+      throw new TypeError("Network request failed");
+    }) as unknown as typeof fetch;
+    try {
+      const request = assetMutations.assetMutationsApi.reportProblem(
+        "org-zz",
+        "asset-zz",
+        "The hinge is broken"
+      );
+      answerRead("token-a");
+      await request;
+
+      assert.equal(sent.length, 1);
+      assert.equal(
+        sent[0].url,
+        "https://app.shelf.test/api/mobile/asset/report-problem?orgId=org-zz"
+      );
+      assert.equal(sent[0].init.method, "POST");
+      assert.equal(
+        sent[0].init.body,
+        JSON.stringify({ assetId: "asset-zz", content: "The hinge is broken" })
+      );
+      assert.ok(sent[0].init.signal instanceof AbortSignal);
     } finally {
       globalThis.fetch = realFetch;
     }

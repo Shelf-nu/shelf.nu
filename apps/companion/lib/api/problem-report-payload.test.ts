@@ -166,6 +166,7 @@ test("a report that gets no answer is sent with a signal aborted once the deadli
   try {
     let sent: ReportProblemSendOptions | undefined;
     const pending = sendReportWithDeadline(
+      // why: stands in for apiFetch; never settles, so the deadline wins.
       (options) => {
         sent = options;
         return new Promise<{ data: unknown; error: string | null }>(() => {});
@@ -192,6 +193,7 @@ test("a report answered in time keeps its signal and returns the answer", async 
   try {
     let sent: ReportProblemSendOptions | undefined;
     const answer = await sendReportWithDeadline(
+      // why: stands in for apiFetch; answers at once, before the deadline.
       (options) => {
         sent = options;
         return Promise.resolve({ data: { emailed: true }, error: null });

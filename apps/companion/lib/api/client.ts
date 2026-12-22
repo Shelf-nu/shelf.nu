@@ -317,6 +317,12 @@ export async function apiFetch<T>(
     }
     const { accessToken } = target;
 
+    // The caller gave up while the session was read (a report's deadline):
+    // nothing has been sent, and nothing may be. Checked here rather than
+    // left to `fetch`, so the guarantee does not rest on how each runtime's
+    // fetch treats a signal aborted before the call.
+    if (controller.signal.aborted) return { data: null, error: null };
+
     const url = `${target.baseUrl}${path}`;
     if (__DEV__)
       console.log(
