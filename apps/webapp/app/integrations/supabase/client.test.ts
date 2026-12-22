@@ -187,6 +187,39 @@ describe("getSupabaseForSession", () => {
     });
   });
 
+  it("refreshes a session whose access token is about to expire", async () => {
+    keys.SUPABASE_SECRET_KEY = "sb_secret_test";
+    const refreshedToken = accessTokenExpiringIn(3600);
+    const spentRefreshTokens: unknown[] = [];
+    server.use(
+      http.get(`${SUPABASE_URL}/auth/v1/user`, () => HttpResponse.json(USER)),
+      http.post(`${SUPABASE_URL}/auth/v1/token`, async ({ request }) => {
+        const body = (await request.json()) as { refresh_token?: string };
+        spentRefreshTokens.push(body.refresh_token);
+        return HttpResponse.json({
+          access_token: refreshedToken,
+          refresh_token: "refresh-2",
+          token_type: "bearer",
+          expires_in: 3600,
+          expires_at: Math.round(Date.now() / 1000) + 3600,
+          user: USER,
+        });
+      })
+    );
+
+    // Still valid, but inside the margin in which the client library would
+    // refresh by itself on the next user-scoped call.
+    const { session } = await getSupabaseForSession(
+      authSessionWith(accessTokenExpiringIn(30))
+    );
+
+    expect(spentRefreshTokens).toEqual(["refresh-1"]);
+    expect(session).toMatchObject({
+      access_token: refreshedToken,
+      refresh_token: "refresh-2",
+    });
+  });
+
   it("throws when Supabase refuses the session", async () => {
     server.use(
       http.get(`${SUPABASE_URL}/auth/v1/user`, () =>

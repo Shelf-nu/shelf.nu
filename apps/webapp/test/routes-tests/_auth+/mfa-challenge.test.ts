@@ -252,6 +252,7 @@ describe("mfa-challenge action: verify-code", () => {
       authSession: firstFactorSession,
       code: "123456",
       clientIp: "203.0.113.7",
+      onSessionRestored: expect.any(Function),
     });
     expect(store.get(authSessionKey)).toEqual(aal2Session);
     expect(store.has(pendingAuthSessionKey)).toBe(false);
@@ -355,6 +356,36 @@ describe("mfa-challenge action: verify-code", () => {
     expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
     expect(store.has(authSessionKey)).toBe(false);
     expect(store.has(pendingAuthSessionKey)).toBe(true);
+  });
+
+  it("keeps the refreshed pending tokens when the code is rejected", async () => {
+    const refreshed: AuthSession = {
+      ...firstFactorSession,
+      accessToken: "aal1-access-refreshed",
+      refreshToken: "aal1-refresh-refreshed",
+    };
+    // The check refreshed the pending session, then rejected the code.
+    vi.mocked(verifyAnyFactorCode).mockImplementation(
+      ({ onSessionRestored }) => {
+        onSessionRestored?.(refreshed);
+        return Promise.resolve(null);
+      }
+    );
+    const pending = pendingSignIn("/bookings");
+    const { context, store } = contextWith({ pending });
+
+    const result = await post(context, {
+      intent: "verify-code",
+      code: "000000",
+    });
+
+    expect(dataResult(result).status).toBe(400);
+    // Same start time and destination: a refresh never extends the window.
+    expect(store.get(pendingAuthSessionKey)).toEqual({
+      ...pending,
+      auth: refreshed,
+    });
+    expect(store.has(authSessionKey)).toBe(false);
   });
 
   it("reports the lock set by the attempt that used up the limit", async () => {

@@ -38,6 +38,7 @@ import type {
 } from "react-router";
 import { data, redirect, useLoaderData } from "react-router";
 import { z } from "zod";
+import type { AuthSession } from "@server/session";
 import { AuthenticatorList } from "~/components/mfa/authenticator-list";
 import { BackupCodesSummary } from "~/components/mfa/backup-codes-summary";
 import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
@@ -244,6 +245,15 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   /**
+   * Stores the session a code check restored. The check may have refreshed
+   * it, and a rejected code returns no session, so without this the cookie
+   * would keep a refresh token that is already spent.
+   */
+  function keepRestoredSession(restored: AuthSession) {
+    context.setSession(restored);
+  }
+
+  /**
    * Checks a code against the user's verified authenticators under the
    * wrong-code limit, and stores the new session Supabase issues for it.
    *
@@ -257,6 +267,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       authSession,
       code,
       clientIp: getClientIpFromHeaders(request.headers),
+      onSessionRestored: keepRestoredSession,
     });
     if (!verified) {
       throw rejectedCode();
@@ -362,6 +373,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           factorId,
           code,
           clientIp,
+          onSessionRestored: keepRestoredSession,
         });
         if (!verified) {
           throw rejectedCode();

@@ -94,6 +94,20 @@ type ClientIpOption = {
 };
 
 /**
+ * The option of the code checks for keeping the session they restore.
+ *
+ * Restoring a session can refresh it, which spends the stored refresh token.
+ * A check that then rejects the code returns `null`, so the refreshed session
+ * reaches the caller only through this callback. A caller that stores the
+ * session in a cookie must pass it, or a mistyped code can leave the cookie
+ * holding a spent refresh token.
+ */
+type SessionRestoredOption = {
+  /** Called with the session the client holds, before any code is checked */
+  onSessionRestored?: (authSession: AuthSession) => void;
+};
+
+/**
  * Wraps a Supabase failure in a `ShelfError`. A rate-limit answer (HTTP 429)
  * is expected under load and is not sent to Sentry.
  *
@@ -365,6 +379,7 @@ async function verifyOnClient(
  * @param args.factorId - The factor the code belongs to
  * @param args.code - The 6-digit code
  * @param args.clientIp - The visitor's IP
+ * @param args.onSessionRestored - See {@link SessionRestoredOption}
  * @returns The new session, or `null` for a wrong or expired code
  * @throws {ShelfError} For any other failure
  */
@@ -373,13 +388,16 @@ export async function verifyFactorCode({
   factorId,
   code,
   clientIp,
+  onSessionRestored,
 }: {
   authSession: AuthSession;
   factorId: string;
   code: string;
-} & ClientIpOption): Promise<AuthSession | null> {
-  const { client } = await openSession(authSession, clientIp);
-  return verifyOnClient(client, factorId, code, authSession.userId);
+} & ClientIpOption &
+  SessionRestoredOption): Promise<AuthSession | null> {
+  const restored = await openSession(authSession, clientIp);
+  onSessionRestored?.(restored.authSession);
+  return verifyOnClient(restored.client, factorId, code, authSession.userId);
 }
 
 /**
@@ -393,6 +411,7 @@ export async function verifyFactorCode({
  *   are tried
  * @param args.code - The 6-digit code
  * @param args.clientIp - The visitor's IP
+ * @param args.onSessionRestored - See {@link SessionRestoredOption}
  * @returns The new session from the first factor that accepts the code, or
  *   `null` when none does (or the user has no verified factor)
  * @throws {ShelfError} For any failure other than a rejected code
@@ -401,15 +420,21 @@ export async function verifyAnyFactorCode({
   authSession,
   code,
   clientIp,
+  onSessionRestored,
 }: {
   authSession: AuthSession;
   code: string;
-} & ClientIpOption): Promise<AuthSession | null> {
+} & ClientIpOption &
+  SessionRestoredOption): Promise<AuthSession | null> {
   const { userId } = authSession;
   const factors = await listVerifiedFactors(userId);
   if (factors.length === 0) return null;
 
-  const { client } = await openSession(authSession, clientIp);
+  const { client, authSession: restored } = await openSession(
+    authSession,
+    clientIp
+  );
+  onSessionRestored?.(restored);
   for (const factor of factors) {
     const verified = await verifyOnClient(client, factor.id, code, userId);
     if (verified) return verified;

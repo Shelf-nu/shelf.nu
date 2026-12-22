@@ -206,6 +206,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
               authSession: pending.auth,
               code,
               clientIp: getClientIpFromHeaders(request.headers),
+              // The check may refresh the pending session, and a rejected
+              // code returns none: the pending slot keeps its start time and
+              // destination, and takes the tokens that still work.
+              onSessionRestored: (restored) =>
+                context.setPendingSession({ ...pending, auth: restored }),
             });
           } catch (cause) {
             // The pending session is gone on Supabase's side, so no code can

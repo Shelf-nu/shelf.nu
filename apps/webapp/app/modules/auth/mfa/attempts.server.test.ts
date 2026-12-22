@@ -35,7 +35,7 @@ const dbMocks = vi.hoisted(() => ({
       // the lock minutes last.
       const userId = values[0];
       const max = values[1];
-      const mins = values[values.length - 1];
+      const mins = Number(values[values.length - 1]);
       const row = fake.rows.get(userId);
       if (!row) {
         fake.rows.set(userId, { userId, failedAttempts: 1, lockedUntil: null });

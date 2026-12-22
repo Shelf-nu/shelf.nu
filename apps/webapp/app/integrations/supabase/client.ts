@@ -153,6 +153,41 @@ function isSessionRefusedError(cause: unknown) {
   );
 }
 
+/**
+ * How close to its expiry an access token makes the Supabase client refresh
+ * the session before a user-scoped call. It mirrors `EXPIRY_MARGIN_MS` of
+ * `@supabase/auth-js` and must not be smaller than it.
+ */
+const SESSION_REFRESH_MARGIN_MS = 90_000;
+
+/**
+ * Builds the error for a session Supabase would not restore or refresh. A
+ * session Supabase no longer accepts is marked so
+ * {@link isSessionRefusedError} recognises it.
+ *
+ * @param error - What Supabase answered
+ * @param userId - For the logs
+ * @returns The error to throw
+ */
+function sessionNotRestored(error: unknown, userId: string): ShelfError {
+  const refused = isRefusedSession(error);
+  return new ShelfError({
+    cause: error,
+    message: "Your session could not be restored. Please sign in again.",
+    additionalData: {
+      userId,
+      ...(refused ? { reason: SESSION_REFUSED_REASON } : {}),
+    },
+    label: "Auth",
+    // A revoked or expired session is an expected answer; a Supabase
+    // outage is not.
+    shouldBeCaptured: !(
+      refused ||
+      (isAuthApiError(error) && error.status < 500)
+    ),
+  });
+}
+
 /** Options for {@link getSupabaseForSession}. */
 type SupabaseForSessionOptions = {
   /** The visitor's IP (from `getClientIpFromHeaders`); see {@link SupabaseAdminOptions}. */
@@ -169,9 +204,11 @@ type SupabaseForSessionOptions = {
  * Every client used for a user-scoped MFA call is built here, so how it is
  * built can change in one place.
  *
- * `setSession` refreshes the session when its access token has expired, which
- * rotates both tokens and kills the old refresh token. The session the client
- * ends up holding is returned so the caller can store it.
+ * The session is refreshed here when its access token has expired or expires
+ * within {@link SESSION_REFRESH_MARGIN_MS}, which rotates both tokens and
+ * kills the old refresh token. The session the client ends up holding is
+ * returned so the caller can store it, whatever the call it is used for
+ * answers.
  *
  * @param authSession - The user's session from the Shelf session cookie
  * @param options - See {@link SupabaseForSessionOptions}
@@ -215,25 +252,27 @@ async function getSupabaseForSession(
   });
 
   if (error || !data.session) {
-    const refused = isRefusedSession(error);
-    throw new ShelfError({
-      cause: error,
-      message: "Your session could not be restored. Please sign in again.",
-      additionalData: {
-        userId: authSession.userId,
-        ...(refused ? { reason: SESSION_REFUSED_REASON } : {}),
-      },
-      label: "Auth",
-      // A revoked or expired session is an expected answer; a Supabase
-      // outage is not.
-      shouldBeCaptured: !(
-        refused ||
-        (isAuthApiError(error) && error.status < 500)
-      ),
-    });
+    throw sessionNotRestored(error, authSession.userId);
   }
 
-  return { client, session: data.session };
+  // A user-scoped call refreshes the session by itself once the access token
+  // is this close to expiring. Refreshing here first means the tokens never
+  // rotate behind the session this function hands back.
+  const expiresAt = data.session.expires_at;
+  const expiresSoon =
+    typeof expiresAt === "number" &&
+    expiresAt * 1000 - Date.now() < SESSION_REFRESH_MARGIN_MS;
+  if (!expiresSoon) {
+    return { client, session: data.session };
+  }
+
+  // `getSession` does that refresh once. `refreshSession` would refresh
+  // twice: it loads the session first, which already refreshes it.
+  const refreshed = await client.auth.getSession();
+  if (refreshed.error || !refreshed.data.session) {
+    throw sessionNotRestored(refreshed.error, authSession.userId);
+  }
+  return { client, session: refreshed.data.session };
 }
 
 export {

@@ -299,10 +299,11 @@ describe("account-details.security action: start-enrollment", () => {
   it("asks a user who has an authenticator for a current code, without counting an attempt", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
 
-    for (const fields of [
+    const submissions: Record<string, string>[] = [
       { intent: "start-enrollment", friendlyName: "Tablet" },
       { intent: "start-enrollment", friendlyName: "Tablet", currentCode: "12" },
-    ]) {
+    ];
+    for (const fields of submissions) {
       const { result } = await post(fields);
       const { status, body } = read(result);
       expect(status).toBe(400);
@@ -372,6 +373,7 @@ describe("account-details.security action: start-enrollment", () => {
       authSession: signedIn,
       code: "123456",
       clientIp: VISITOR_IP,
+      onSessionRestored: expect.any(Function),
     });
     expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
     expect(startEnrollment).toHaveBeenCalledWith({
@@ -411,6 +413,7 @@ describe("account-details.security action: confirm-enrollment", () => {
       factorId: "factor-new",
       code: "123456",
       clientIp: VISITOR_IP,
+      onSessionRestored: expect.any(Function),
     });
     expect(store.get(authSessionKey)).toEqual(verifiedSession);
     expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
@@ -466,6 +469,28 @@ describe("account-details.security action: confirm-enrollment", () => {
     expect(reserveCodeAttempt).not.toHaveBeenCalled();
     expect(verifyFactorCode).not.toHaveBeenCalled();
     expect(sendMfaChangedEmail).not.toHaveBeenCalled();
+  });
+
+  it("keeps the refreshed session when the code is rejected", async () => {
+    const refreshed: AuthSession = {
+      ...signedIn,
+      accessToken: "signed-in-access-refreshed",
+      refreshToken: "signed-in-refresh-refreshed",
+    };
+    // The check refreshed the session, then rejected the code.
+    vi.mocked(verifyFactorCode).mockImplementation(({ onSessionRestored }) => {
+      onSessionRestored?.(refreshed);
+      return Promise.resolve(null);
+    });
+
+    const { result, store } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "000000",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(store.get(authSessionKey)).toEqual(refreshed);
   });
 
   it("answers a wrong code with an error and changes nothing", async () => {
@@ -585,6 +610,7 @@ describe("account-details.security action: remove-authenticator", () => {
       authSession: signedIn,
       code: "123456",
       clientIp: VISITOR_IP,
+      onSessionRestored: expect.any(Function),
     });
     expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
     // Removing a verified factor needs the aal2 session the code produced.

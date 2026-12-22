@@ -257,6 +257,31 @@ describe("verifyFactorCode", () => {
     ).resolves.toBeNull();
   });
 
+  it("hands over the session it restored, even when the code is rejected", async () => {
+    sessionClient.session = heldSession("access-rotated", "refresh-new");
+    supabaseMocks.userMfa.challengeAndVerify.mockResolvedValue({
+      data: null,
+      error: WRONG_CODE,
+    });
+    const onSessionRestored = vi.fn();
+
+    await expect(
+      verifyFactorCode({
+        authSession: AUTH_SESSION,
+        factorId: "factor-1",
+        code: "000000",
+        onSessionRestored,
+      })
+    ).resolves.toBeNull();
+
+    expect(onSessionRestored).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accessToken: "access-rotated",
+        refreshToken: "refresh-new",
+      })
+    );
+  });
+
   it("returns null for an expired challenge", async () => {
     supabaseMocks.userMfa.challengeAndVerify.mockResolvedValue({
       data: null,
