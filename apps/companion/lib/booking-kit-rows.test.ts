@@ -34,6 +34,7 @@ import {
   splitRemovalSelection,
   unitsStillOut,
   type BookingRow,
+  hasRowsSelectableForCheckout,
 } from "./booking-kit-rows";
 import type { BookingAsset, BookingKit } from "./api/types";
 
@@ -1649,5 +1650,55 @@ test("a reload that leaves selection mode keeps nothing", () => {
     keepSelectableSelection(new Set(["a1"]), [asset({ id: "a1" })], null, [])
       .size,
     0
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Whether check-out selection has a row to offer
+// ---------------------------------------------------------------------------
+
+test("a booking with a row still to go out offers selection", () => {
+  assert.equal(
+    hasRowsSelectableForCheckout(
+      [asset({ id: "a1" }), asset({ id: "a2", status: "CHECKED_OUT" })],
+      []
+    ),
+    true
+  );
+});
+
+test("a booking whose only rows left are out of service offers none", () => {
+  assert.equal(
+    hasRowsSelectableForCheckout(
+      [
+        asset({ id: "a1", outOfServiceAt: "2026-12-17T09:00:00.000Z" }),
+        asset({ id: "a2", status: "CHECKED_OUT" }),
+      ],
+      []
+    ),
+    false
+  );
+});
+
+test("a kit held back by an out-of-service member offers none of its members", () => {
+  assert.equal(
+    hasRowsSelectableForCheckout(
+      [
+        inKit("m1", "kit-1", "Camera Kit"),
+        {
+          ...inKit("m2", "kit-1", "Camera Kit"),
+          outOfServiceAt: "2026-12-17T09:00:00.000Z",
+        },
+      ],
+      []
+    ),
+    false
+  );
+});
+
+test("a kit with members still to go out offers selection", () => {
+  assert.equal(
+    hasRowsSelectableForCheckout([inKit("m1", "kit-1", "Camera Kit")], []),
+    true
   );
 });

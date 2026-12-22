@@ -59,6 +59,7 @@ import {
   assetStateWords,
   bookingOutOfServiceRefusal,
   fullCheckoutButton,
+  progressiveCheckoutView,
 } from "@/lib/out-of-service";
 import { duplicateLeftOutNote } from "@/lib/booking-duplicate-note";
 import {
@@ -135,6 +136,7 @@ import {
   isBookingAssetSelectable,
   keepSelectableSelection,
   getBookingAssetState,
+  hasRowsSelectableForCheckout,
   resolveBookingKitBadge,
   resolveKitSelectionState,
   selectableKitMembers,
@@ -2150,6 +2152,19 @@ function BookingDetailScreen({ id }: { id: string }) {
     outOfServiceReason: checkoutOutOfServiceReason,
   });
 
+  // "Scan to Check Out" and "Select to Check Out", and the out-of-service
+  // sentence beside them on an underway booking (web parity).
+  const progressiveCheckout = progressiveCheckoutView({
+    canUseProgressiveCheckout,
+    anyRowSelectable: hasRowsSelectableForCheckout(
+      booking.assets,
+      checkedInAssetIds
+    ),
+    selecting: selectMode === "checkout",
+    outOfServiceReason: checkoutOutOfServiceReason,
+    fullButton: checkoutButton,
+  });
+
   // Item changes (add, remove, model reservations, fulfil) go through endpoints
   // that all ask the booking write rule, then a status rule per direction.
   const canAddItems =
@@ -2692,7 +2707,15 @@ function BookingDetailScreen({ id }: { id: string }) {
                 canCheckout) so the user can keep taking the rest. Scanning is
                 the twin of "Scan to Check In" above: one asset at a time,
                 batched, submitted to the partial-checkout endpoint. */}
-            {canUseProgressiveCheckout && (
+            {progressiveCheckout.reason ? (
+              <Text
+                style={styles.reserveBlockedNote}
+                testID="progressive-checkout-out-of-service-reason"
+              >
+                {progressiveCheckout.reason}
+              </Text>
+            ) : null}
+            {progressiveCheckout.scan && (
               <TouchableOpacity
                 style={styles.actionButtonOutline}
                 onPress={() => openBookingScanner("checkout")}
@@ -2710,7 +2733,7 @@ function BookingDetailScreen({ id }: { id: string }) {
               </TouchableOpacity>
             )}
 
-            {canUseProgressiveCheckout && (
+            {progressiveCheckout.select && (
               <TouchableOpacity
                 style={[
                   styles.actionButtonOutline,

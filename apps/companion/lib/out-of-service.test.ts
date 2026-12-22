@@ -27,6 +27,7 @@ import {
   bookingsHoldingAssetSentence,
   flagOutOfServiceRefusal,
   fullCheckoutButton,
+  progressiveCheckoutView,
   kitOutOfServiceAssets,
   listCarriesOutOfService,
   markOutOfServiceRows,
@@ -933,6 +934,67 @@ describe("flagOutOfServiceRefusal", () => {
       flagOutOfServiceRefusal({ type: "kit", targetId: "a1" }, refused)
         .hasOutOfServiceAssets,
       false
+    );
+  });
+});
+
+describe("progressiveCheckoutView", () => {
+  const base = {
+    canUseProgressiveCheckout: true,
+    anyRowSelectable: true,
+    selecting: false,
+    outOfServiceReason: null,
+    fullButton: "hidden" as const,
+  };
+
+  test("an underway booking with out-of-service rows left shows the sentence and keeps scan open", () => {
+    assert.deepEqual(
+      progressiveCheckoutView({ ...base, outOfServiceReason: "Held back." }),
+      { scan: true, select: true, reason: "Held back." }
+    );
+  });
+
+  test("no row that can be ticked offers no selection, but scan stays", () => {
+    assert.deepEqual(
+      progressiveCheckoutView({
+        ...base,
+        anyRowSelectable: false,
+        outOfServiceReason: "Held back.",
+      }),
+      { scan: true, select: false, reason: "Held back." }
+    );
+  });
+
+  test("a selection in progress can always be cancelled", () => {
+    assert.equal(
+      progressiveCheckoutView({
+        ...base,
+        anyRowSelectable: false,
+        selecting: true,
+      }).select,
+      true
+    );
+  });
+
+  test("the sentence is not repeated when Check Out All already shows it", () => {
+    assert.equal(
+      progressiveCheckoutView({
+        ...base,
+        outOfServiceReason: "Held back.",
+        fullButton: "blocked",
+      }).reason,
+      null
+    );
+  });
+
+  test("a caller who may not check out progressively sees nothing", () => {
+    assert.deepEqual(
+      progressiveCheckoutView({
+        ...base,
+        canUseProgressiveCheckout: false,
+        outOfServiceReason: "Held back.",
+      }),
+      { scan: false, select: false, reason: null }
     );
   });
 });

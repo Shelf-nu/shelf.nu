@@ -526,6 +526,41 @@ export function selectableKitMembers(
 }
 
 /**
+ * Whether check-out selection has any row to offer: a standalone row that can
+ * go out, or a kit whose header picks at least one member. A booking whose
+ * only rows left are out of service, or already out, offers none, so
+ * "Select to Check Out" would open a list where nothing can be ticked.
+ *
+ * @param assets - the booking's assets
+ * @param checkedInAssetIds - assets already checked back in
+ * @returns true when at least one row can be picked for check-out
+ */
+export function hasRowsSelectableForCheckout(
+  assets: readonly BookingAsset[],
+  checkedInAssetIds: readonly string[]
+): boolean {
+  const membersByKitId = new Map<string, BookingAsset[]>();
+  for (const item of assets) {
+    if (!item.kitId) {
+      if (isBookingAssetSelectable(item, "checkout", checkedInAssetIds)) {
+        return true;
+      }
+      continue;
+    }
+    membersByKitId.set(item.kitId, [
+      ...(membersByKitId.get(item.kitId) ?? []),
+      item,
+    ]);
+  }
+  for (const members of membersByKitId.values()) {
+    if (selectableKitMembers(members, "checkout", checkedInAssetIds).length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The part of a selection that is still selectable once the booking reloads.
  *
  * A reload after an asset changed elsewhere, or after the server refused a

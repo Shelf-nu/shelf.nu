@@ -766,3 +766,52 @@ export function fullCheckoutButton({
   }
   return canCheckout ? "enabled" : "hidden";
 }
+
+/** What the booking screen's progressive check-out controls show. */
+export type ProgressiveCheckoutView = {
+  /** "Scan to Check Out": open whenever progressive check-out is. */
+  scan: boolean;
+  /** "Select to Check Out": only when a row can be ticked, or to cancel. */
+  select: boolean;
+  /** The out-of-service sentence to show beside them, or null. */
+  reason: string | null;
+};
+
+/**
+ * What the progressive check-out controls show, as the web does for an
+ * underway booking: "Scan to check out" stays open for the rest, and the
+ * out-of-service sentence says why some items cannot go. "Select to Check
+ * Out" is offered only when some row can be ticked (or to cancel a selection
+ * in progress). The sentence is not repeated when "Check Out All Assets"
+ * already shows it.
+ *
+ * @param args.canUseProgressiveCheckout - Whether this caller may check out
+ *   progressively on this booking now
+ * @param args.anyRowSelectable - From `hasRowsSelectableForCheckout`
+ * @param args.selecting - Whether check-out selection is open
+ * @param args.outOfServiceReason - From {@link bookingOutOfServiceRefusal}
+ * @param args.fullButton - From {@link fullCheckoutButton}
+ * @returns What to show
+ */
+export function progressiveCheckoutView({
+  canUseProgressiveCheckout,
+  anyRowSelectable,
+  selecting,
+  outOfServiceReason,
+  fullButton,
+}: {
+  canUseProgressiveCheckout: boolean;
+  anyRowSelectable: boolean;
+  selecting: boolean;
+  outOfServiceReason: string | null;
+  fullButton: FullCheckoutButton;
+}): ProgressiveCheckoutView {
+  if (!canUseProgressiveCheckout) {
+    return { scan: false, select: false, reason: null };
+  }
+  return {
+    scan: true,
+    select: selecting || anyRowSelectable,
+    reason: fullButton === "blocked" ? null : outOfServiceReason,
+  };
+}
