@@ -1,41 +1,50 @@
 /**
- * Counts the writes to a piece of screen state that both reads and local
- * patches update, so a read that a later write overtook is not stored over
- * it. The scanner's booking context uses it: a booking read that started
- * before a submit patched the context (rows it sent out, checked in or saw
- * refused) answers from older data.
+ * Decides which read of a piece of screen state may be stored, when reads
+ * and local patches both update it. Each read takes a ticket when it starts.
+ * A read is stored only if it started after the last stored read and after
+ * the last local write, so a read that answers late never replaces a newer
+ * read or a patch made after it started. The scanner's booking context uses
+ * it: a booking read that started before a submit patched the context (rows
+ * it sent out, checked in or saw refused) answers from older data.
  *
  * @see {@link file://../components/scanner/scanner-screen.tsx}
  */
 
 /** The counter a screen keeps for one piece of state. */
 export type ContextWrites = {
-  /** Call when a read starts; pass the answer to {@link ContextWrites.accept}. */
+  /** Call when a read starts; pass its ticket to {@link ContextWrites.accept}. */
   begin: () => number;
-  /** Call for a local write (a patch). Reads started before it go stale. */
+  /** Call for a local write (a patch). Every read started before it goes stale. */
   write: () => void;
   /**
-   * Whether a read that started at `startedAt` may be stored. When it may,
-   * storing it counts as a write, so reads started before it go stale too.
+   * Whether the read holding `ticket` may be stored: it started after the
+   * last stored read and after the last local write. When it may, reads that
+   * started before it go stale.
    */
-  accept: (startedAt: number) => boolean;
+  accept: (ticket: number) => boolean;
 };
 
 /**
  * Creates a write counter.
  *
- * @returns The counter, starting with no writes
+ * @returns The counter, with no reads or writes yet
  */
 export function createContextWrites(): ContextWrites {
-  let writes = 0;
+  // The last ticket handed out.
+  let lastTicket = 0;
+  // Tickets at or below this are stale.
+  let floor = 0;
   return {
-    begin: () => writes,
-    write: () => {
-      writes += 1;
+    begin: () => {
+      lastTicket += 1;
+      return lastTicket;
     },
-    accept: (startedAt) => {
-      if (writes !== startedAt) return false;
-      writes += 1;
+    write: () => {
+      floor = lastTicket;
+    },
+    accept: (ticket) => {
+      if (ticket <= floor) return false;
+      floor = ticket;
       return true;
     },
   };

@@ -1,6 +1,6 @@
 /**
- * Tests for the write counter that keeps an older read from being stored over
- * a newer write.
+ * Tests for the counter that decides which read of the scanner's booking
+ * context may be stored.
  *
  * @see {@link file://./context-writes.ts}
  */
@@ -9,10 +9,25 @@ import { test } from "node:test";
 
 import { createContextWrites } from "./context-writes";
 
-test("a read with no write since it started is stored", () => {
+test("the first read is stored", () => {
   const writes = createContextWrites();
-  const read = writes.begin();
-  assert.equal(writes.accept(read), true);
+  assert.equal(writes.accept(writes.begin()), true);
+});
+
+test("of two overlapping reads, the one that started later wins when it answers last", () => {
+  const writes = createContextWrites();
+  const older = writes.begin();
+  const newer = writes.begin();
+  assert.equal(writes.accept(older), true);
+  assert.equal(writes.accept(newer), true);
+});
+
+test("of two overlapping reads, the one that started earlier is dropped when it answers last", () => {
+  const writes = createContextWrites();
+  const older = writes.begin();
+  const newer = writes.begin();
+  assert.equal(writes.accept(newer), true);
+  assert.equal(writes.accept(older), false);
 });
 
 test("a read that started before a local write is not stored", () => {
@@ -24,10 +39,8 @@ test("a read that started before a local write is not stored", () => {
   assert.equal(writes.accept(writes.begin()), true);
 });
 
-test("a stored read makes reads started before it stale", () => {
+test("a write with no read in flight leaves the next read storable", () => {
   const writes = createContextWrites();
-  const older = writes.begin();
-  const newer = writes.begin();
-  assert.equal(writes.accept(newer), true);
-  assert.equal(writes.accept(older), false);
+  writes.write();
+  assert.equal(writes.accept(writes.begin()), true);
 });
