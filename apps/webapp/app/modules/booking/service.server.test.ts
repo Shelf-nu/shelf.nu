@@ -11252,6 +11252,81 @@ describe("fulfilModelRequestsAndCheckout", () => {
       vitest.useRealTimers();
     });
 
+    it("judges a newly scanned item from now, and refuses one reserved before the planned start", async () => {
+      expect.assertions(3);
+      // why: no database in unit tests. Plain (not `Once`) answers: the scan
+      // is refused part-way, so a queued answer it never reads would reach
+      // the next test.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(buildPreTxBooking());
+      (
+        db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue([]);
+      onTestFinished(() => {
+        (
+          db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+        ).mockResolvedValue([]);
+      });
+      // why: the stored window, read inside the transaction for the guards
+      (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+        from: futureFromDate,
+        to: futureToDate,
+      });
+      // why: the scan's conflict read of the new item finds another booking's
+      // reservation; the read's own window is what this test pins.
+      let conflictRead: unknown;
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        (args?: {
+          select?: { bookingAssets?: unknown };
+          where?: { archivedAt?: { not?: null } };
+        }) => {
+          if (!args?.select?.bookingAssets) {
+            return Promise.resolve(
+              args?.where?.archivedAt?.not === null
+                ? []
+                : [
+                    {
+                      id: "dell-1",
+                      title: "Dell #1",
+                      type: AssetType.INDIVIDUAL,
+                      assetModelId: "am-dell",
+                      unitOfMeasure: null,
+                    },
+                  ]
+            );
+          }
+          conflictRead = args.select.bookingAssets;
+          return Promise.resolve([
+            {
+              id: "dell-1",
+              title: "Dell #1",
+              status: AssetStatus.AVAILABLE,
+              type: AssetType.INDIVIDUAL,
+              bookingAssets: [
+                {
+                  booking: {
+                    id: "booking-other",
+                    status: BookingStatus.RESERVED,
+                  },
+                },
+              ],
+            },
+          ]);
+        }
+      );
+
+      await expect(
+        fulfilModelRequestsAndCheckout({
+          ...mockFulfilParams,
+          assetIds: ["dell-1"],
+        })
+      ).rejects.toMatchObject({ status: 400 });
+      // From the check-out instant, not the planned start.
+      expect(conflictWindowStart(conflictRead)).toEqual(now);
+      expect(hasStatusUpdate()).toBe(false);
+    });
+
     it("judges conflicts from now and says the check-out is early", async () => {
       expect.assertions(2);
       //@ts-expect-error missing vitest type

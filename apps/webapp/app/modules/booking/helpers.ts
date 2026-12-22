@@ -261,6 +261,22 @@ export function earlyDepartureGap(
 }
 
 /**
+ * Whether another booking starts inside the stretch before a booking's planned
+ * start ({@link earlyDepartureGap}). Such a reservation refuses an early
+ * check-out instead of being outranked by it.
+ *
+ * @param other - The other booking, by its start
+ * @param earlyGap - The stretch before the planned start, or none
+ * @returns True when there is a stretch and `other` starts in it or before it
+ */
+export function startsInEarlyGap(
+  other: { from: Date | null },
+  earlyGap: { to: Date } | null
+): boolean {
+  return earlyGap != null && other.from != null && other.from <= earlyGap.to;
+}
+
+/**
  * The sentence a check-out conflict adds when the check-out comes before the
  * booking's planned start, so the operator knows that bookings before that
  * start count too.

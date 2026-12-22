@@ -335,6 +335,7 @@ import {
   departureStart,
   earlyCheckoutConflictNote,
   earlyDepartureGap,
+  startsInEarlyGap,
   isBookingEarlyCheckout,
   outranksReservations,
 } from "./helpers";
@@ -2660,9 +2661,10 @@ type KitsBookedElsewhereArgs = {
  * kit ids are resolved — {@link getKitIdsByBookingSlices} reads `sourceKitId`
  * first and would otherwise attribute it to the kit.
  *
- * The booking writes refuse on this through {@link assertKitsNotBookedElsewhere};
- * the check-out scanner reads it to raise the same refusal as a blocker before
- * the submit.
+ * The booking writes refuse on this through {@link assertKitsNotBookedElsewhere}.
+ * A check-out reads it through {@link findKitsBookedElsewhereAtCheckout}, which
+ * also covers the stretch before the planned start; the check-out scanner uses
+ * that one too, to raise the same refusal as a blocker before the submit.
  *
  * @param client - Pass the active `tx` when called inside a transaction
  * @returns The held kits, each with the asset ids this booking took from it
@@ -5302,11 +5304,12 @@ async function runCheckoutSideEffects({
 /**
  * The window a check-out validates and commits.
  *
- * Normally the booking's own stored dates. When an expired reservation is
- * checked out "with a new end date", it is the shifted window instead, so
- * every window-scoped guard (conflicts, kit holds, the pool availability
- * read) judges the dates the booking is about to hold rather than a window
- * that ended weeks ago and overlaps nothing.
+ * Normally the booking's own stored dates, which the guards judge from
+ * `departureStart` (now, while the start is ahead) to the end. When an expired
+ * reservation is checked out "with a new end date", it is the shifted window
+ * instead, so every window-scoped guard (conflicts, kit holds, the pool
+ * availability read) judges the dates the booking is about to hold rather than
+ * a window that ended weeks ago and overlaps nothing.
  */
 type CheckoutWindow = { from: Booking["from"]; to: Booking["to"] };
 
@@ -6307,8 +6310,8 @@ export async function fulfilModelRequestsAndCheckout({
     /**
      * The expired-reservation gate, as in `checkoutBooking`, but this path
      * never commits a new window: the scanned units join the booking inside
-     * the transaction against the stored dates, so a reschedule here could
-     * not judge them. A reschedule is refused and pointed at the header's
+     * the transaction against the stored dates (judged from now while the
+     * start is ahead), so a reschedule here could not judge them. A reschedule is refused and pointed at the header's
      * Check out.
      */
     // A check-out before the start takes the assets now; see `departureStart`.
@@ -6362,7 +6365,8 @@ export async function fulfilModelRequestsAndCheckout({
       });
 
     // This path never reschedules (`allowReschedule: false`), so every guard
-    // below judges the booking's stored window.
+    // below judges the stored window from `departureStart` (now, while the
+    // start is ahead) to the stored end.
     const { isExpired } = resolveExpiredCheckoutState({
       status: bookingFound.status,
       from: bookingFound.from,
@@ -12769,7 +12773,7 @@ function reservationsOverriddenOn<
       (other) =>
         other.id !== bookingId &&
         other.status === BookingStatus.RESERVED &&
-        !(earlyGap && other.from && other.from <= earlyGap.to)
+        !startsInEarlyGap(other, earlyGap)
     );
 }
 
@@ -13052,8 +13056,9 @@ export async function partialCheckoutBooking({
       from: bookingFound.from,
       to: bookingFound.to,
       intentChoice,
-      // A batch judges only its own items against the stored window; a new
-      // window for the whole booking is the full check-out's job.
+      // A batch judges only its own items, from `departureStart` (now, while
+      // the start is ahead) to the stored end; a new window for the whole
+      // booking is the full check-out's job.
       allowReschedule: false,
     });
 
@@ -13441,9 +13446,6 @@ export async function partialCheckoutBooking({
      * stretch, so the rule covers all it takes.
      */
     const inFlight = outranksReservations(bookingFound.status);
-    /** Whether another booking's reservation starts before the planned start. */
-    const startsInEarlyGap = (other: { from: Date | null }) =>
-      earlyGap != null && other.from != null && other.from <= earlyGap.to;
 
     /**
      * Reservations we are overriding by checking out anyway, deduped by booking
@@ -13483,7 +13485,7 @@ export async function partialCheckoutBooking({
               {
                 ...a,
                 bookingAssets: a.bookingAssets.filter((ba) =>
-                  startsInEarlyGap(ba.booking)
+                  startsInEarlyGap(ba.booking, earlyGap)
                 ),
               },
               id
@@ -24389,9 +24391,9 @@ export async function addScannedAssetsToBooking({
             status: result.booking.status,
           });
         }
-        // The first step of a check-out commits on its own: a request that
-        // is pending again since the caller's preflight is refused here,
-        // under the booking lock the add holds, and the add rolls back.
+        // The add is the first step of a check-out: a request that is
+        // pending again since the caller's preflight is refused here, under
+        // the booking lock the add holds, and the transaction rolls back.
         await assertRequestApprovedWithinTx(tx, {
           bookingId,
           organizationId,

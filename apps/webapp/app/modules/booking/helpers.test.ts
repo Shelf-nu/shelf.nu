@@ -20,6 +20,7 @@ import {
   shouldPromptEarlyCheckout,
   type PdfBookingAssetSlice,
   type SearchableBookingAsset,
+  startsInEarlyGap,
 } from "./helpers";
 
 // Helper to create test assets, shared across all describe blocks
@@ -1639,6 +1640,29 @@ describe("isReservationExpired", () => {
     expect(isReservationExpired(BookingStatus.RESERVED, "not a date")).toBe(
       false
     );
+  });
+});
+
+describe("startsInEarlyGap", () => {
+  const gap = { to: new Date("2026-06-10T08:59:59.999Z") };
+
+  it("counts a booking starting in the stretch or before it", () => {
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-10T08:59:59.999Z") }, gap)
+    ).toBe(true);
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-09T12:00:00Z") }, gap)
+    ).toBe(true);
+  });
+
+  it("leaves out a booking starting at the planned start, one with no start, and any booking when there is no stretch", () => {
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-10T09:00:00Z") }, gap)
+    ).toBe(false);
+    expect(startsInEarlyGap({ from: null }, gap)).toBe(false);
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-09T12:00:00Z") }, null)
+    ).toBe(false);
   });
 });
 

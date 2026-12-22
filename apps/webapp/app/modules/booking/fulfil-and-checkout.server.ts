@@ -123,10 +123,9 @@ export async function fulfilAndCheckOut({
   // them are resolved here rather than trusted from the client, so every
   // surface — web drawer, mobile endpoint, companion — books a kit the same
   // org-scoped way. See `.claude/rules/kit-members-via-kit-slices.md`.
-  // Before anything is written: the scanned-only path below commits the
-  // assignment of scanned units before its check-out, so a pending request
-  // must be refused here, not after. A pending request is never checked out,
-  // by anyone: it is approved first.
+  // A pending request is never checked out, by anyone: it is approved first.
+  // Asked here, before any transaction opens, so it is refused early; the
+  // add asks again under the booking lock.
   await assertRequestMayBeCheckedOut({
     bookingId: args.bookingId,
     organizationId: args.organizationId,
@@ -349,11 +348,9 @@ async function checkOutScannedUnits(
   }
   assertExpiredChoiceMade(booking, args.checkoutIntentChoice);
 
-  // Every scanned unit leaves below, in a later transaction than the one that
-  // assigns the new ones, and a scanned unit already on the booking is judged
-  // only there. So the whole scan is asked about here, before the first
-  // write: an out-of-service unit, or a scanned kit holding one that is still
-  // to go out, refuses it with nothing assigned.
+  // The whole scan is asked about here, before the transaction opens, so an
+  // out-of-service unit, or a scanned kit holding one that is still to go
+  // out, is refused early. The transaction judges it again under its locks.
   await assertBookingStartIsInService({
     assetIds: scannedKits.looseAssetIds,
     kitIds,

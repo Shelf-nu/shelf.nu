@@ -336,6 +336,65 @@ describe("early check-out conflicts (real database)", () => {
     ).toBe(0);
   }, 60_000);
 
+  it("assigns and checks out a free item a first scan adds, leaving the rest booked", async () => {
+    const now = Date.now();
+    const [bookedId, newId] = await Promise.all(
+      ["ZZ Booked tripod", "ZZ Scanned light"].map(
+        async (title) =>
+          (await db.asset.create({ data: { title, userId, organizationId } }))
+            .id
+      )
+    );
+    // Reserved from two hours ahead with the tripod; the light is not on it.
+    const booking = await db.booking.create({
+      data: {
+        name: "ZZ Studio shoot",
+        status: BookingStatus.RESERVED,
+        creatorId: userId,
+        organizationId,
+        custodianTeamMemberId: teamMemberId,
+        from: new Date(now + 2 * HOUR),
+        to: new Date(now + 6 * HOUR),
+        bookingAssets: { create: { assetId: bookedId } },
+      },
+    });
+
+    await expect(
+      fulfilAndCheckOut({
+        bookingId: booking.id,
+        organizationId,
+        userId,
+        assetIds: [newId],
+        kitIds: [],
+        hints: HINTS,
+        access: accessFor([OrganizationRoles.ADMIN]),
+        requireExplicitCheckout: true,
+        checkoutIntentChoice: CheckoutIntentEnum["without-adjusted-date"],
+      })
+    ).resolves.toBeTruthy();
+
+    const slices = await db.bookingAsset.findMany({
+      where: { bookingId: booking.id },
+      select: { assetId: true, checkedOutAt: true },
+    });
+    expect(
+      slices.map((slice) => ({
+        assetId: slice.assetId,
+        out: slice.checkedOutAt != null,
+      }))
+    ).toEqual(
+      expect.arrayContaining([
+        { assetId: newId, out: true },
+        { assetId: bookedId, out: false },
+      ])
+    );
+    expect(slices).toHaveLength(2);
+    expect(await stateOf(booking.id, newId)).toMatchObject({
+      bookingStatus: BookingStatus.ONGOING,
+      assetStatus: "CHECKED_OUT",
+    });
+  }, 60_000);
+
   it("lets a booking already out scan out an item a reservation holds inside its window, locking that reservation first", async () => {
     const now = Date.now();
     const [heldId, outId] = await Promise.all(
