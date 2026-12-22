@@ -129,7 +129,22 @@ export function useServiceActions({
     };
   }, []);
 
-  const performTakeOutOfService = async (
+  // The take-out in flight. A second Confirm in the same tick, before the
+  // sheet shows it is sending, shares its answer instead of sending another.
+  const takeOutInFlight = useRef<Promise<string | null> | null>(null);
+
+  const performTakeOutOfService = (
+    input: TakeOutOfServiceInput
+  ): Promise<string | null> => {
+    if (takeOutInFlight.current) return takeOutInFlight.current;
+    const sending = sendTakeOutOfService(input).finally(() => {
+      takeOutInFlight.current = null;
+    });
+    takeOutInFlight.current = sending;
+    return sending;
+  };
+
+  const sendTakeOutOfService = async (
     input: TakeOutOfServiceInput
   ): Promise<string | null> => {
     if (!currentOrg || !asset) return "Something went wrong.";

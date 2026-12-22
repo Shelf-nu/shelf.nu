@@ -295,6 +295,22 @@ describe("an asset in a kit, refused", () => {
   });
 });
 
+describe("taking an asset out of service twice in one tick", () => {
+  it("sends one request and both confirms get its answer", async () => {
+    const actions = renderActions();
+    act(() => actions.current!.setShowTakeOutSheet(true));
+    const answers: (string | null)[] = [];
+    await act(async () => {
+      const input = { reason: "Leg clamp broken", until: null };
+      const first = actions.current!.performTakeOutOfService(input);
+      const second = actions.current!.performTakeOutOfService(input);
+      answers.push(await first, await second);
+    });
+    assert.equal(log.filter((entry) => entry === "request").length, 1);
+    assert.deepEqual(answers, [null, null]);
+  });
+});
+
 describe("taking an asset out of service on Android", () => {
   it("shows the result right away, since Android reports no sheet close", async () => {
     platform.OS = "android";
