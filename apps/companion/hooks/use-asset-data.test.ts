@@ -116,7 +116,8 @@ describe("loading an asset across a workspace switch", () => {
       requests[1].answer("ZZ Asset in B");
       await settle();
     });
-    assert.equal(latest.current!.asset?.title, "ZZ Asset in B");
+    const shown = latest.current!.asset as { title: string } | null;
+    assert.equal(shown?.title, "ZZ Asset in B");
     assert.equal(latest.current!.isLoading, false);
   });
 
@@ -126,11 +127,9 @@ describe("loading an asset across a workspace switch", () => {
     switchTo("org_b");
     const sent = requests.length;
 
-    let applied: boolean | null = null;
     await act(async () => {
-      applied = await reloadFromA();
+      await reloadFromA();
     });
-    assert.equal(applied, false);
     assert.equal(requests.length, sent);
   });
 });

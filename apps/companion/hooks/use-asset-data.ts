@@ -12,13 +12,18 @@ interface UseAssetDataReturn {
   error: string | null;
   setError: React.Dispatch<React.SetStateAction<string | null>>;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
-  fetchAsset: () => Promise<boolean>;
+  fetchAsset: () => Promise<void>;
+  /**
+   * The error view's Retry: clears the error, shows the skeleton and loads
+   * again. Only the newest load ends the skeleton.
+   */
+  retryLoad: () => void;
   /**
    * Reloads the asset in place. On failure the asset on screen stays instead
    * of being swapped for the error state, so it suits a reload after an
    * action, where an error screen would hide the action's own alert.
    */
-  reloadAsset: () => Promise<boolean>;
+  reloadAsset: () => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -110,8 +115,12 @@ export function useAssetData(
     [assetId, orgId]
   );
 
-  const fetchAsset = useCallback(() => loadAsset(false), [loadAsset]);
-  const reloadAsset = useCallback(() => loadAsset(true), [loadAsset]);
+  const fetchAsset = useCallback(async () => {
+    await loadAsset(false);
+  }, [loadAsset]);
+  const reloadAsset = useCallback(async () => {
+    await loadAsset(true);
+  }, [loadAsset]);
 
   useEffect(() => {
     // why: when orgId is briefly undefined (org context still hydrating)
@@ -123,10 +132,18 @@ export function useAssetData(
     seenChangeVersion.current = assetChangeVersion(assetId);
     setIsLoading(true);
     // Only the newest load ends the skeleton.
-    void fetchAsset().then((newest) => {
+    void loadAsset(false).then((newest) => {
       if (newest) setIsLoading(false);
     });
-  }, [assetId, fetchAsset, orgId]);
+  }, [assetId, loadAsset, orgId]);
+
+  const retryLoad = useCallback(() => {
+    setError(null);
+    setIsLoading(true);
+    void loadAsset(false).then((newest) => {
+      if (newest) setIsLoading(false);
+    });
+  }, [loadAsset]);
 
   // While the screen is focused, a change another screen made to this asset
   // (the edit form, adding a code) refetches it in place. Quiet on failure:
@@ -174,6 +191,7 @@ export function useAssetData(
     setError,
     setIsLoading,
     fetchAsset,
+    retryLoad,
     reloadAsset,
     onRefresh,
   };

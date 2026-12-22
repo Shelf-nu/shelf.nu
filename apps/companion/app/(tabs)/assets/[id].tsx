@@ -170,9 +170,8 @@ export default function AssetDetailScreen() {
     isLoading,
     isRefreshing,
     error,
-    setError,
-    setIsLoading,
     fetchAsset,
+    retryLoad,
     reloadAsset,
     onRefresh,
   } = useAssetData(id, currentOrg?.id);
@@ -607,13 +606,7 @@ export default function AssetDetailScreen() {
           <Text style={styles.errorText}>{error || "Asset not found"}</Text>
           <TouchableOpacity
             style={styles.retryButton}
-            onPress={() => {
-              setError(null);
-              setIsLoading(true);
-              void fetchAsset().then((newest) => {
-                if (newest) setIsLoading(false);
-              });
-            }}
+            onPress={retryLoad}
             accessibilityLabel="Retry loading asset"
             accessibilityRole="button"
           >
