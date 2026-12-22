@@ -233,8 +233,9 @@ vi.mock("~/database/db.server", () => {
 
   // why: the interactive form runs its callback on the mock; the batch form
   // (a read snapshot) awaits its queries.
-  mockDb.$transaction.mockImplementation((cb: any) =>
-    Array.isArray(cb) ? Promise.all(cb) : cb(mockDb)
+  mockDb.$transaction.mockImplementation(
+    (cb: ((tx: typeof mockDb) => unknown) | Promise<unknown>[]) =>
+      Array.isArray(cb) ? Promise.all(cb) : cb(mockDb)
   );
 
   // why: the audit asset chunks insert with `createManyAndReturn` to learn

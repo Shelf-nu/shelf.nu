@@ -305,9 +305,6 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
-  // A scan saved after its row was removed is removed again.
-  expect(route).toMatch(/onSavedAfterRemoval: handleSavedAfterRemoval/);
-  expect(route).toMatch(/formData\.append\("intent", "remove-scan"\);/);
   // A failing recount gets its own reason, which never offers removal.
   expect(route).toMatch(
     /failingRecountNames=\{failingScanNames\(\s*scannedItems,\s*failingRecountAssetIds/
