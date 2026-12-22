@@ -14,6 +14,7 @@
  * @see {@link file://./backup-codes-panel.tsx}
  */
 import { useEffect, useId, useRef } from "react";
+import type { ReactNode } from "react";
 import { useFetcher } from "react-router";
 import { useZorm } from "react-zorm";
 import Input from "~/components/forms/input";
@@ -48,6 +49,12 @@ type EnrollAuthenticatorProps = {
   onDone: () => void;
   /** Called when the user leaves the flow before finishing; no button without it */
   onCancel?: () => void;
+  /**
+   * A way out shown under the name and scan steps, such as a skip link. It is
+   * gone once the authenticator is confirmed: from then on the backup codes
+   * have to be saved, and leaving would lose them.
+   */
+  wayOut?: ReactNode;
 };
 
 /**
@@ -60,6 +67,7 @@ export function EnrollAuthenticator({
   hasAuthenticator = false,
   onDone,
   onCancel,
+  wayOut,
 }: EnrollAuthenticatorProps) {
   const startFetcher = useFetcher<SecurityActionData>();
   const confirmFetcher = useFetcher<SecurityActionData>();
@@ -94,22 +102,28 @@ export function EnrollAuthenticator({
 
   if (enrollment) {
     return (
-      <ScanStep
-        action={action}
-        fetcher={confirmFetcher}
-        enrollment={enrollment}
-        onCancel={onCancel}
-      />
+      <>
+        <ScanStep
+          action={action}
+          fetcher={confirmFetcher}
+          enrollment={enrollment}
+          onCancel={onCancel}
+        />
+        {wayOut}
+      </>
     );
   }
 
   return (
-    <NameStep
-      action={action}
-      fetcher={startFetcher}
-      hasAuthenticator={hasAuthenticator}
-      onCancel={onCancel}
-    />
+    <>
+      <NameStep
+        action={action}
+        fetcher={startFetcher}
+        hasAuthenticator={hasAuthenticator}
+        onCancel={onCancel}
+      />
+      {wayOut}
+    </>
   );
 }
 

@@ -85,7 +85,7 @@ export function shouldRevalidate({
   return defaultShouldRevalidate;
 }
 
-/** The step's page: the enrollment flow with a way out at every point. */
+/** The step's page: the enrollment flow with a way out until the authenticator is confirmed. */
 export default function SecureAccount() {
   const { next } = useLoaderData<typeof loader>();
   const [done, setDone] = useState(false);
@@ -106,14 +106,16 @@ export default function SecureAccount() {
           <Button to={next}>Continue</Button>
         </div>
       ) : (
-        <>
-          <EnrollAuthenticator onDone={() => setDone(true)} />
-          <div className="mt-6">
-            <Button to={next} variant="secondary">
-              Skip for now
-            </Button>
-          </div>
-        </>
+        <EnrollAuthenticator
+          onDone={() => setDone(true)}
+          wayOut={
+            <div className="mt-6">
+              <Button to={next} variant="secondary">
+                Skip for now
+              </Button>
+            </div>
+          }
+        />
       )}
     </div>
   );

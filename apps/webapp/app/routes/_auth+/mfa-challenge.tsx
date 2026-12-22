@@ -113,7 +113,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
 
   return payload({
     title: "Two-factor authentication",
-    subHeading: "Enter the 6-digit code from your authenticator app.",
+    subHeading: "One more step to finish signing in.",
     email: pending.auth.email,
     lock: {
       locked: lock.locked,
@@ -427,6 +427,9 @@ export default function MfaChallengePage() {
           className="flex flex-col gap-5"
         >
           <input type="hidden" name="intent" value="verify-code" />
+          <p className="text-sm text-gray-600">
+            Enter the 6-digit code from your authenticator app.
+          </p>
           <ShelfOTP
             name={codeZo.fields.code()}
             inputRef={codeInputRef}
