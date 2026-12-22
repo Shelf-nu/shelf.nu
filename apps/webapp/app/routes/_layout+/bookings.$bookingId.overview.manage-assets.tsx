@@ -1509,9 +1509,16 @@ export default function AddAssetsToNewBooking() {
   );
 
   /** Checked-out items stay ticked: see `useKeepOutItemsTicked`. */
-  const { isLocked: isOutOnBooking } = useKeepOutItemsTicked(
-    booking.bookingAssets as unknown as PickerBookingRow[]
+  const pickerRows = useMemo<PickerBookingRow[]>(
+    () =>
+      booking.bookingAssets.map((ba) => ({
+        checkedOutAt: ba.checkedOutAt,
+        checkedInAt: ba.checkedInAt,
+        asset: ba.asset,
+      })),
+    [booking.bookingAssets]
   );
+  const { isLocked: isOutOnBooking } = useKeepOutItemsTicked(pickerRows);
 
   const removedAssets = useMemo(
     () =>

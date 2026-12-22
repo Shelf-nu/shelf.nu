@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
 
 import { db } from "~/database/db.server";
+import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import * as bookingService from "~/modules/booking/service.server";
 import * as modelRequestService from "~/modules/booking-model-request/service.server";
 import * as kitService from "~/modules/kit/service.server";
@@ -42,6 +43,12 @@ vi.mock("~/database/db.server", () => ({
       findMany: vi.fn().mockResolvedValue([]),
     },
   },
+}));
+
+// why: the booking-updated email reads the booking and sends mail; these
+// tests only need to see which changes it announces.
+vi.mock("~/modules/booking/email-helpers", () => ({
+  sendBookingUpdatedEmail: vi.fn(),
 }));
 
 vi.mock("~/modules/booking/service.server", () => ({
@@ -179,6 +186,13 @@ describe("manage-kits route validation", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // why: clearAllMocks keeps implementations; a case that stages an out
+    // slice, a membership or a refused removal must not answer later cases.
+    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
+    vi.mocked(db.assetKit.findMany).mockResolvedValue([]);
+    vi.mocked(bookingService.removeAssets).mockResolvedValue(
+      undefined as never
+    );
 
     // Setup default mocks
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
@@ -320,6 +334,68 @@ describe("manage-kits route validation", () => {
         })
       );
     });
+  });
+
+  it("keeps an added kit, announces it and says so when the removal is refused under the lock", async () => {
+    const addedKit = {
+      id: "kit-new",
+      name: "ZZ New Kit",
+      status: KitStatus.AVAILABLE,
+      assetKits: [{ id: "ak-new", quantity: 1, asset: { id: "asset-new" } }],
+    };
+    const removedKit = {
+      id: "kit-out",
+      name: "ZZ Out Kit",
+      status: KitStatus.CHECKED_OUT,
+      assetKits: [{ id: "ak-out", quantity: 1, asset: { id: "asset1" } }],
+    };
+    vi.mocked(httpServer.parseData).mockReturnValue({
+      kitIds: ["kit-new"],
+      removedKitIds: ["kit-out"],
+      redirectTo: null,
+    });
+    // why: each kit read is answered with the kits it names; the slice
+    // builder stand-in reads with no arguments and gets the added kit.
+    vi.mocked(db.kit.findMany).mockImplementation((async (args: any) => {
+      const ids: string[] | undefined = args?.where?.id?.in;
+      if (!ids) return [addedKit];
+      return [addedKit, removedKit].filter((kit) => ids.includes(kit.id));
+    }) as any);
+    // why: the early read saw the removed kit at rest; a check-out landed
+    // before the removal, so the locked re-check in removeAssets refuses.
+    vi.mocked(bookingService.removeAssets).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        status: 400,
+        label: "Booking",
+        message:
+          '"ZZ Kit Camera" is checked out on this booking, so it cannot be removed here. Check it in first, or use Remove on the booking page.',
+        shouldBeCaptured: false,
+      })
+    );
+
+    const response = await action(
+      createActionArgs({
+        context: mockContext,
+        request: mockRequest,
+        params: mockParams,
+      })
+    );
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(400);
+    expect((response.data as { message?: string })?.message).toEqual(
+      expect.stringContaining("The other changes in this save were saved.")
+    );
+    expect(bookingService.updateBookingAssets).toHaveBeenCalled();
+    expect(sendBookingUpdatedEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        changes: [
+          "Kits were added to the booking",
+          "View booking activity for full details",
+        ],
+      })
+    );
   });
 
   describe("archived kit members", () => {

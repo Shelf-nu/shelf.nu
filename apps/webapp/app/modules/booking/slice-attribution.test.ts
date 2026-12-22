@@ -11,6 +11,7 @@ import {
   hasCheckedInSlice,
   hasCheckedOutSlice,
   resolveSliceRowAttribution,
+  rowWasCheckedOut,
   sliceAttributionUserIds,
 } from "./slice-attribution";
 
@@ -515,5 +516,52 @@ describe("session records of an asset removed and added back", () => {
     );
 
     expect(row?.checkedOut?.at).toEqual(backOutAt);
+  });
+});
+
+describe("rowWasCheckedOut", () => {
+  const moment = { at: outAt, by: null };
+
+  it("answers from the slice markers when they answer for the row", () => {
+    expect(
+      rowWasCheckedOut({
+        sliceRow: { checkedOut: moment, checkedIn: null },
+        hasCheckoutSessions: true,
+        hasSessionRecord: false,
+      })
+    ).toBe(true);
+    expect(
+      rowWasCheckedOut({
+        sliceRow: { checkedOut: null, checkedIn: null },
+        hasCheckoutSessions: false,
+        hasSessionRecord: false,
+      })
+    ).toBe(false);
+  });
+
+  it("reads the session records for a row the markers do not answer for", () => {
+    // Sessions exist but none names this asset: it never went out.
+    expect(
+      rowWasCheckedOut({
+        sliceRow: undefined,
+        hasCheckoutSessions: true,
+        hasSessionRecord: false,
+      })
+    ).toBe(false);
+    expect(
+      rowWasCheckedOut({
+        sliceRow: undefined,
+        hasCheckoutSessions: true,
+        hasSessionRecord: true,
+      })
+    ).toBe(true);
+    // No session at all: the booking checked out all at once.
+    expect(
+      rowWasCheckedOut({
+        sliceRow: undefined,
+        hasCheckoutSessions: false,
+        hasSessionRecord: false,
+      })
+    ).toBe(true);
   });
 });

@@ -14,7 +14,10 @@ import type {
   PartialCheckinDetailsType,
   PartialCheckoutDetailsType,
 } from "~/modules/booking/service.server";
-import { resolveSliceRowAttribution } from "~/modules/booking/slice-attribution";
+import {
+  resolveSliceRowAttribution,
+  rowWasCheckedOut,
+} from "~/modules/booking/slice-attribution";
 import type { BookingSliceAttribution } from "~/modules/booking/slice-attribution";
 import type { PoolSourceCell } from "~/modules/booking/sources/pool-source-cell";
 import type { BookingWithCustodians } from "~/modules/booking/types";
@@ -349,11 +352,11 @@ export default function ListAssetContent({
   // the session records identify the checked-out assets when the booking used
   // progressive checkout; when it has no session (quick/all-at-once
   // checkout), every asset was checked out.
-  const wasCheckedOut = sliceRow
-    ? Boolean(
-        sliceRow.checkedOut || sliceRow.checkedIn || sliceRow.unrecordedCheckout
-      )
-    : !hasCheckoutSessions || Boolean(checkoutDetails);
+  const wasCheckedOut = rowWasCheckedOut({
+    sliceRow,
+    hasCheckoutSessions,
+    hasSessionRecord: Boolean(checkoutDetails),
+  });
 
   const isPartiallyCheckedIn =
     isQtyFullyCheckedIn ||

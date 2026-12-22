@@ -183,6 +183,57 @@ describe("KitRow Returned badge on a finished booking", () => {
 
     expect(screen.getByText("Returned")).toBeInTheDocument();
   });
+
+  it("shows Returned when the kit went out with the Check out button on a booking that also has sessions", () => {
+    // A session exists (for an asset removed since), but the kit itself left
+    // by the button: its members' slice markers say so.
+    mockRoles = [OrganizationRoles.ADMIN];
+    mockUseOrganizationRoles.mockReturnValue(mockRoles);
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: BookingStatus.COMPLETE,
+        assets: [],
+        custodianUser: null,
+      },
+      sliceAttribution: {
+        slices: {
+          "ba-kit-1": {
+            checkedOut: { at: "2026-12-21T07:27:00.000Z", byId: "user-1" },
+            checkedIn: { at: "2026-12-21T16:00:00.000Z", byId: "user-1" },
+          },
+        },
+        users: {},
+      },
+    });
+    render(
+      <table>
+        <tbody>
+          <KitRow
+            kit={kit}
+            isExpanded={false}
+            bookingStatus={BookingStatus.COMPLETE}
+            bookingId="booking-1"
+            assets={
+              [
+                {
+                  ...assets[0],
+                  bookingAssetId: "ba-kit-1",
+                },
+              ] as unknown as AssetWithBooking[]
+            }
+            partialCheckinDetails={{}}
+            shouldShowCheckinColumns={false}
+            partialCheckoutDetails={{}}
+            hasCheckoutSessions
+            shouldShowCheckoutColumns={false}
+          />
+        </tbody>
+      </table>
+    );
+
+    expect(screen.getByText("Returned")).toBeInTheDocument();
+  });
 });
 
 describe("KitRow bulk-selection checkbox", () => {

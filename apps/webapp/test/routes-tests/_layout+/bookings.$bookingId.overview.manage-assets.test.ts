@@ -69,14 +69,14 @@ vi.mock("~/database/db.server", () => ({
   },
 }));
 
-// why: the descendant lookup is a recursive SQL query against Postgres, which
-// the unit suite cannot reach. Tests stand in a location tree for it.
 // why: the booking-updated email reads the booking and sends mail; these
 // tests only need to see which changes it announces.
 vi.mock("~/modules/booking/email-helpers", () => ({
   sendBookingUpdatedEmail: vi.fn(),
 }));
 
+// why: the descendant lookup is a recursive SQL query against Postgres, which
+// the unit suite cannot reach. Tests stand in a location tree for it.
 vi.mock("~/modules/location/descendants.server", () => ({
   getDescendantIdsOfLocations: vi.fn(),
 }));
@@ -1174,6 +1174,44 @@ describe("manage-assets route validation", () => {
 
       // Crucially, the pivot row must NOT be updated when the guardrail trips.
       expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("says a quantity change was saved when the removal is refused under the lock", async () => {
+      vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([] as any);
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset-pens"],
+        removedAssetIds: ["asset-cam"],
+        redirectTo: null,
+        quantities: JSON.stringify({ "asset-pens": 12 }),
+      } as any);
+      // why: a check-out of the unticked item landed before the removal, so
+      // the locked re-check in removeAssets refuses it.
+      vi.mocked(bookingService.removeAssets).mockRejectedValue(
+        new ShelfError({
+          cause: null,
+          status: 400,
+          label: "Booking",
+          message: '"ZZ Camera" is checked out on this booking.',
+          shouldBeCaptured: false,
+        })
+      );
+
+      const response = await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      expect((response.data as { message?: string })?.message).toBe(
+        '"ZZ Camera" is checked out on this booking. The other changes in this save were saved.'
+      );
+      expect(bookingService.updateBookingAssets).toHaveBeenCalledWith(
+        expect.objectContaining({ quantities: { "asset-pens": 12 } })
+      );
     });
 
     it("allows reducing to the logged sum or increasing the quantity", async () => {

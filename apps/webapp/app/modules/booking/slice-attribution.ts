@@ -288,6 +288,39 @@ export function hasCheckedInSlice(
   );
 }
 
+/**
+ * Whether a booked row went out on its booking, for the "Returned" badge.
+ *
+ * The slice's own markers answer first (see {@link resolveSliceRowAttribution}).
+ * A row they do not answer for reads the session records: with any check-out
+ * session on the booking, it went out only if a session names its asset;
+ * with none, the booking checked out all at once and every row went out.
+ * Never decide "all at once" from the per-asset records being empty: they
+ * hold only assets whose slice left.
+ *
+ * @param args.sliceRow - The row's attribution, `undefined` when the markers
+ *   do not answer for it
+ * @param args.hasCheckoutSessions - Whether the booking has any check-out session
+ * @param args.hasSessionRecord - Whether a session record names the row's asset
+ * @returns true when the row went out
+ */
+export function rowWasCheckedOut({
+  sliceRow,
+  hasCheckoutSessions,
+  hasSessionRecord,
+}: {
+  sliceRow: SliceRowAttribution | undefined;
+  hasCheckoutSessions: boolean;
+  hasSessionRecord: boolean;
+}): boolean {
+  if (sliceRow) {
+    return Boolean(
+      sliceRow.checkedOut || sliceRow.checkedIn || sliceRow.unrecordedCheckout
+    );
+  }
+  return !hasCheckoutSessions || hasSessionRecord;
+}
+
 /** A booking slice's departure marker, as the session-record filters read it. */
 export type SliceDeparture = {
   assetId: string;

@@ -2081,14 +2081,28 @@ describe("partialCheckoutBooking", () => {
     (
       db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValue([{ assetIds: ["asset-1"] }]);
-
-    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
-
-    expect(db.partialBookingCheckout.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ assetIds: ["asset-1"] }),
-      })
+    // why: the session getter reads the slices' departure markers; the
+    // re-added slice of asset-1 has none, every other read keeps the default.
+    const findSlices = db.bookingAsset.findMany as ReturnType<typeof vitest.fn>;
+    findSlices.mockImplementation((args?: { select?: object }) =>
+      Promise.resolve(
+        args?.select && "checkedOutById" in args.select
+          ? [{ assetId: "asset-1", checkedOutAt: null, checkedOutById: null }]
+          : [{ quantity: 1 }]
+      )
     );
+
+    try {
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(db.partialBookingCheckout.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ assetIds: ["asset-1"] }),
+        })
+      );
+    } finally {
+      findSlices.mockResolvedValue([{ quantity: 1 }]);
+    }
   });
 
   it("rejects re-scanning an INDIVIDUAL asset the all-at-once checkout sent out (marker, no session)", async () => {
