@@ -6496,6 +6496,61 @@ describe("completeAuditSession, result", () => {
     vi.clearAllMocks();
   });
 
+  it("writes the session's missing count from the rows the result read", async () => {
+    mockDb.auditSession.findUnique.mockResolvedValue({
+      id: "audit-1",
+      status: "ACTIVE",
+      scopeMeta: null,
+    });
+    mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
+    mockDb.auditAsset.updateMany.mockResolvedValue({ count: 1 });
+    mockDb.auditAsset.findMany
+      // no pool row lacks its expected units
+      .mockResolvedValueOnce([])
+      // one asset found, one left unscanned and now MISSING
+      .mockResolvedValueOnce([
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: null,
+          foundQuantity: null,
+        },
+        {
+          expected: true,
+          status: "MISSING",
+          expectedQuantity: null,
+          foundQuantity: null,
+        },
+      ]);
+    // why: the completion email reads the completed audit; nothing is sent
+    // to assignees here.
+    mockDb.auditSession.findFirst.mockResolvedValue({
+      id: "audit-1",
+      name: "ZZ Test Audit",
+      description: null,
+      dueDate: null,
+      completedAt: new Date("2026-11-04T09:00:00Z"),
+      organizationId: "org-1",
+      organization: { name: "ZZ Test Org", customEmailFooter: null, owner: {} },
+      _count: { assets: 2 },
+      createdBy: { id: "creator-1", email: "creator@example.com" },
+      assignments: [],
+    });
+
+    await completeAuditSession({
+      sessionId: "audit-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      hints: { locale: "en-US", timeZone: "UTC" } as never,
+    });
+
+    expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ missingAssetCount: 1 }),
+      })
+    );
+  });
+
   it("writes the note, the email and the event from one result, with a pool counted at zero not found", async () => {
     mockDb.auditSession.findUnique.mockResolvedValue({
       id: "audit-1",

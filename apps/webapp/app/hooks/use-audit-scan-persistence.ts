@@ -508,9 +508,8 @@ export function useAuditScanPersistence({
   );
 
   // Scans whose save has failed for a transient reason and is being retried.
-  const failingAssetIds = [...retriesRef.current.keys()].filter(
-    (assetId) => !persistedItemsRef.current.has(assetId)
-  );
+  // A save, a final answer or removing the row clears the entry.
+  const failingAssetIds = [...retriesRef.current.keys()];
 
   return { refusedScans: refusedRef.current, resendSaved, failingAssetIds };
 }

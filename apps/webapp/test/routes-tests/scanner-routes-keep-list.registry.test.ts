@@ -312,6 +312,11 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
+  // A count prompt opened before its scan was refused cannot save a count
+  // that would never be sent (see refusedRecountMessage).
+  expect(route).toMatch(
+    /const refusal = refusedRecountMessage\(prompt\.assetId, refusedScans\);\s*if \(refusal\) \{/
+  );
   // The count the audit holds is read before the recount is written over
   // it, and handed to the hook, so a refused recount puts it back.
   expect(route).toMatch(
