@@ -589,6 +589,32 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
     expect((response as any).booking?.id).toBe("victim-booking");
   });
 
+  it("reads another user's booking for a Base user once the workspace lets Base users see all bookings", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
+        roles: ["BASE"],
+        organizationId: "org-attacker",
+        workspace: { baseUserCanSeeBookings: true },
+      })
+    );
+    vi.mocked(bookingService.getBooking).mockResolvedValue({
+      id: "victim-booking",
+      name: "Victim booking",
+      custodianUserId: "user-victim",
+      custodianTeamMember: { userId: "user-victim" },
+    } as any);
+
+    const response = await loader(
+      createLoaderArgs({
+        request: makeLoaderRequest(),
+        params: { bookingId: "victim-booking" },
+        context: mockContext,
+      })
+    );
+
+    expect((response as any).booking?.id).toBe("victim-booking");
+  });
+
   it("reads the titles of the links in the booking's notes once, for the session's workspace", async () => {
     // The workspace comes from the permission check, never from the URL.
     vi.mocked(rolesServer.requirePermission).mockResolvedValue(

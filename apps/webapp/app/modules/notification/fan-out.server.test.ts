@@ -225,6 +225,29 @@ describe("fanOutRoleMention", () => {
     expect(queueMentionJobs).not.toHaveBeenCalled();
   });
 
+  it("finishes quietly, reaching nobody, when the author has left the workspace", async () => {
+    // The author's membership is gone; the role's members are still there.
+    vi.mocked(db.userOrganization.findMany).mockResolvedValue(
+      members(3).filter((member) => member.userId !== AUTHOR) as never
+    );
+
+    expect(
+      await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+    ).toBe(0);
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(queueMentionJobs).not.toHaveBeenCalled();
+  });
+
+  it("finishes quietly, reaching nobody, when the booking is gone", async () => {
+    vi.mocked(db.booking.findFirst).mockResolvedValue(null);
+
+    expect(
+      await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+    ).toBe(0);
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(queueMentionJobs).not.toHaveBeenCalled();
+  });
+
   it("reaches nobody on a draft another person created, and queues no email", async () => {
     vi.mocked(db.booking.findFirst).mockResolvedValue({
       status: "DRAFT",

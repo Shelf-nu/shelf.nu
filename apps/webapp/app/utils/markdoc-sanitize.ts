@@ -24,12 +24,11 @@
 const DELIMITER = /\{%|%\}/g;
 
 /**
- * Removes Markdoc tag delimiters (`{%` and `%}`) from text, leaving its
- * whitespace alone. The building block of {@link stripMarkdocDelimiters}, for
- * callers that sanitize a piece of a longer string and must keep the spaces at
- * its edges (see `sanitizeStoredNoteContentKeepingMentions`).
+ * Removes Markdoc tag delimiters (`{%` and `%}`) from user-supplied text and
+ * trims it, so the text can neither open nor close a tag once concatenated
+ * into note content.
  *
- * Repeats until the string stops changing. A single pass is NOT enough: it
+ * Repeats until the string stops changing. A single pass is NOT enough — it
  * can *create* a delimiter out of the characters left behind:
  *
  * ```
@@ -39,11 +38,15 @@ const DELIMITER = /\{%|%\}/g;
  * so doubling the delimiters would slip a live tag past a single-pass strip.
  * Each pass strictly shortens the string, so the loop always terminates.
  *
+ * Nullish input yields `""` rather than throwing. Many call sites splice
+ * optional fields, and a sanitizer that can crash the mutation it guards
+ * invites being skipped — mirrors `sanitizeUnitOfMeasureLabel`.
+ *
  * @param raw - Untrusted user content
- * @returns The content with every `{%` / `%}` sequence removed, untrimmed
+ * @returns The content with every `{%` / `%}` sequence removed, trimmed
  */
-export function removeMarkdocDelimiters(raw: string): string {
-  let sanitized = raw;
+export function stripMarkdocDelimiters(raw: string | null | undefined): string {
+  let sanitized = raw ?? "";
   let previous: string;
 
   do {
@@ -51,22 +54,5 @@ export function removeMarkdocDelimiters(raw: string): string {
     sanitized = sanitized.replace(DELIMITER, "");
   } while (sanitized !== previous);
 
-  return sanitized;
-}
-
-/**
- * Removes Markdoc tag delimiters (`{%` and `%}`) from user-supplied text and
- * trims it, so the text can neither open nor close a tag once concatenated
- * into note content. See {@link removeMarkdocDelimiters} for why the removal
- * loops.
- *
- * Nullish input yields `""` rather than throwing. Many call sites splice
- * optional fields, and a sanitizer that can crash the mutation it guards
- * invites being skipped. Mirrors `sanitizeUnitOfMeasureLabel`.
- *
- * @param raw - Untrusted user content
- * @returns The content with every `{%` / `%}` sequence removed, trimmed
- */
-export function stripMarkdocDelimiters(raw: string | null | undefined): string {
-  return removeMarkdocDelimiters(raw ?? "").trim();
+  return sanitized.trim();
 }

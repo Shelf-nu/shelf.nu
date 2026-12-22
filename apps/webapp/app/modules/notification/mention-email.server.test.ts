@@ -320,6 +320,24 @@ describe("deliverMentionEmail", () => {
     });
   });
 
+  it("queues no next run when exactly 200 recipients are waiting", async () => {
+    const waiting = Array.from(
+      { length: MAX_RECIPIENTS_PER_EMAIL_JOB },
+      (_, n) => ({
+        recipientUserId: `user-${String(n).padStart(3, "0")}`,
+        authorUserId: "user-author",
+      })
+    );
+    arrange({ waiting, rows: [] });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
+      MAX_RECIPIENTS_PER_EMAIL_JOB
+    );
+    expect(queueMentionJobs).not.toHaveBeenCalled();
+  });
+
   it("throws, for a retry, when the next run cannot be queued, after handling this run's recipients", async () => {
     const waiting = Array.from(
       { length: MAX_RECIPIENTS_PER_EMAIL_JOB + 1 },

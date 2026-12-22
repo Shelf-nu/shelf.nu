@@ -235,6 +235,33 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
     expect((response as any).init?.status).toBe(403);
   });
 
+  it("exports another user's booking for a Base user once the workspace lets Base users see all bookings", async () => {
+    requirePermissionMock.mockResolvedValue({
+      ...permissionContext({
+        roles: ["BASE"],
+        organizationId: "org-9",
+        workspace: { baseUserCanSeeBookings: true },
+      }),
+    } as any);
+    dbMock.booking.findFirstOrThrow.mockResolvedValue({
+      id: "booking-789",
+      name: "Field Shoot",
+      custodianUserId: "someone-else",
+    });
+
+    const response = await loader(
+      createLoaderArgs({
+        context,
+        request: new Request(
+          "https://example.com/bookings/booking-789/activity.csv"
+        ),
+        params: { bookingId: "booking-789" },
+      })
+    );
+
+    expect(response instanceof Response).toBe(true);
+  });
+
   it("exports the caller's own booking when they cannot see all bookings", async () => {
     requirePermissionMock.mockResolvedValue({
       ...permissionContext({ roles: ["BASE"], organizationId: "org-9" }),

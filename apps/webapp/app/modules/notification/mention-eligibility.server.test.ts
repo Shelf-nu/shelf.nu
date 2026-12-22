@@ -15,6 +15,7 @@ import { ALL_TOGGLES_OFF, accessFor } from "@helpers/role-access";
 import {
   canBeMentioned,
   canMention,
+  canMentionRoles,
   canReadBookingActivity,
   filterSubmittedMentions,
   hasMentionRule,
@@ -550,5 +551,39 @@ describe("filterSubmittedMentions", () => {
     expect(
       filterSubmittedMentions({ submittedUserIds: ["a"], pickerUserIds: [] })
     ).toEqual([]);
+  });
+});
+
+describe("canMentionRoles", () => {
+  const admin = { userId: AUTHOR, roles: [OrganizationRoles.ADMIN] };
+
+  it("lets an administrator mention a role on a booking they may comment on", () => {
+    expect(
+      canMentionRoles({
+        author: admin,
+        record: booking(),
+        workspace: ALL_TOGGLES_OFF,
+      })
+    ).toBe(true);
+  });
+
+  it("refuses a Base user, whose policy does not allow role mentions", () => {
+    expect(
+      canMentionRoles({
+        author: { userId: AUTHOR, roles: [OrganizationRoles.BASE] },
+        record: booking({ custodianUserId: AUTHOR }),
+        workspace: ALL_TOGGLES_OFF,
+      })
+    ).toBe(false);
+  });
+
+  it("refuses even an administrator on a booking they may not comment on: someone else's draft", () => {
+    expect(
+      canMentionRoles({
+        author: admin,
+        record: booking({ status: "DRAFT" }),
+        workspace: ALL_TOGGLES_OFF,
+      })
+    ).toBe(false);
   });
 });

@@ -28,6 +28,7 @@ import {
   getUnreadNotificationCount,
   getUnreadNotificationIdsForNotes,
   getUnreadRecordNotificationCount,
+  loadBookingMentionContext,
   markNotificationsRead,
   markRecordNotificationsRead,
   mentionEmailJob,
@@ -1041,6 +1042,34 @@ describe("getBookingMentionPickerUserIds", () => {
         authorUserId: "user-not-a-member",
       })
     ).toEqual([]);
+  });
+
+  it("reads the author and the members of the picked roles when a comment is saved with role chips", async () => {
+    const context = await loadBookingMentionContext({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+      withCommentAuthors: false,
+      onlyRoles: [OrganizationRoles.BASE, OrganizationRoles.MANAGER],
+    });
+
+    expect(db.userOrganization.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: ORG,
+          OR: [
+            { userId: AUTHOR },
+            {
+              roles: {
+                hasSome: [OrganizationRoles.BASE, OrganizationRoles.MANAGER],
+              },
+            },
+          ],
+        },
+      })
+    );
+    // Without the author in the read, every role chip would be refused.
+    expect(context?.author.userId).toBe(AUTHOR);
   });
 });
 
