@@ -10,6 +10,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { buildThemeBaseStyles } from "~/config/theme-palette";
 
 // @vitest-environment node
 
@@ -32,6 +33,86 @@ function variables(declarations: string): Record<string, string> {
     ])
   );
 }
+
+/**
+ * The declarations of every rule outside `@media print` whose selector list
+ * names `selector`, whitespace ignored.
+ */
+function screenRules(selector: string): string {
+  const screen = css.slice(0, css.indexOf("@media print {"));
+  const normal = (text: string) => text.replace(/\s+/g, " ").trim();
+  const wanted = normal(selector);
+  return [...screen.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter((m) =>
+      selectorList(m[1].replace(/\/\*[\s\S]*?\*\//g, "")).some(
+        (s) => normal(s) === wanted
+      )
+    )
+    .map((m) => m[2])
+    .join("\n");
+}
+
+/** A selector list split at its top-level commas, not those inside `:is()`. */
+function selectorList(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === "(") depth++;
+    else if (list[i] === ")") depth--;
+    else if (list[i] === "," && depth === 0) {
+      parts.push(list.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(list.slice(start));
+  return parts;
+}
+
+describe("a dark page on screen", () => {
+  it("gives user-colour chips their dark text", () => {
+    expect(screenRules(".dark .user-color-chip")).toContain(
+      "color: var(--user-color-text-dark)"
+    );
+  });
+
+  it("shows one logo per theme", () => {
+    expect(screenRules(".dark .only-light-theme")).toContain("display: none");
+    expect(screenRules(":root:not(.dark) .only-dark-theme")).toContain(
+      "display: none"
+    );
+  });
+});
+
+describe("a light preview inside a dark page", () => {
+  const preview = ".dark :is(.theme-light, .pdf-wrapper)";
+
+  it("shows the light logo, not the dark one", () => {
+    expect(screenRules(`${preview} .only-light-theme`)).toContain(
+      "display: revert"
+    );
+    expect(screenRules(`${preview} .only-dark-theme`)).toContain(
+      "display: none"
+    );
+  });
+
+  it("keeps chips and placeholder pictures as they print", () => {
+    expect(screenRules(`${preview} .user-color-chip`)).toContain(
+      "color: var(--user-color-text-light)"
+    );
+    for (const image of ["asset-placeholder.jpg", "default_pfp.jpg"]) {
+      expect(
+        screenRules(`${preview} img[src$="/static/images/${image}"]`)
+      ).toContain("filter: none");
+    }
+  });
+
+  it("restates the light body text colour", () => {
+    expect(buildThemeBaseStyles()[".theme-light, .pdf-wrapper"]).toEqual({
+      color: "rgb(var(--color-gray-900))",
+    });
+  });
+});
 
 describe("a dark page prints light", () => {
   const print = css.slice(css.indexOf("@media print {"));

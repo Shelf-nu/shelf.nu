@@ -459,11 +459,11 @@ describe("account-details.general clientAction", () => {
       serverAction: () => Promise.reject(new TypeError("Failed to fetch")),
     } as unknown as Parameters<typeof clientAction>[0]);
 
-    const { getAppearanceSaveFailure } = await import(
-      "~/utils/appearance-save-failure"
+    const { getScanSubmitFailure } = await import(
+      "~/utils/scan-submit-failure"
     );
     const response = result as { data: unknown; init: { status: number } };
-    expect(getAppearanceSaveFailure(response.data)).not.toBeNull();
+    expect(getScanSubmitFailure(response.data)).not.toBeNull();
     expect(response.init.status).toBe(503);
   });
 });

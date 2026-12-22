@@ -23,8 +23,8 @@ import { Card } from "~/components/shared/card";
 import { useDisabled } from "~/hooks/use-disabled";
 import type { loader as rootLoader } from "~/root";
 import type { UserPageActionData } from "~/routes/_layout+/account-details.general";
-import { getAppearanceSaveFailure } from "~/utils/appearance-save-failure";
 import { getValidationErrors } from "~/utils/http";
+import { getScanSubmitFailure } from "~/utils/scan-submit-failure";
 import type { ThemePreference } from "~/utils/theme";
 import {
   APPEARANCE_FETCHER_KEY,
@@ -128,7 +128,7 @@ export function AppearanceForm() {
   // its own. Neither saved the pick.
   const saveFailed =
     fetcher.state === "idle" &&
-    (getAppearanceSaveFailure(answered) !== null ||
+    (getScanSubmitFailure(answered) !== null ||
       (Boolean(answered?.error) && !validationErrors));
   const errorId = validationErrors?.theme
     ? "appearance-error"

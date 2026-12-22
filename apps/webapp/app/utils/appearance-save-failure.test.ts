@@ -6,10 +6,8 @@
  * @see {@link file://./appearance-save-failure.ts}
  */
 import { describe, expect, it } from "vitest";
-import {
-  getAppearanceSaveFailure,
-  keepAppearanceOnSaveFailure,
-} from "./appearance-save-failure";
+import { keepAppearanceOnSaveFailure } from "./appearance-save-failure";
+import { getScanSubmitFailure } from "./scan-submit-failure";
 
 // @vitest-environment node
 
@@ -30,7 +28,7 @@ describe("keepAppearanceOnSaveFailure", () => {
       serverAction: dropped,
     })) as unknown as { data: unknown; init: { status: number } };
 
-    expect(getAppearanceSaveFailure(result.data)).toEqual({
+    expect(getScanSubmitFailure(result.data)).toEqual({
       kind: "network",
       status: null,
     });
