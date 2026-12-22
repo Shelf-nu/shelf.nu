@@ -63,7 +63,17 @@ mock.module(lib("api.ts"), {
         log.push("request");
         return server.refusal
           ? { data: null, error: server.refusal }
-          : { data: { ok: true }, error: null };
+          : {
+              data: {
+                asset: {
+                  id: "asset_1",
+                  title: "ZZ Tripod",
+                  status: "IN_CUSTODY",
+                  custody: { custodian: { id: "tm_1", name: "ZZ Holder" } },
+                },
+              },
+              error: null,
+            };
       },
     },
   },

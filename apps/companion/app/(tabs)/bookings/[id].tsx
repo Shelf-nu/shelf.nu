@@ -35,6 +35,8 @@ import {
   consumeBookingDirty,
   markBookingsListDirty,
   checkoutSelectionStillOffered,
+  selectModeAfterReload,
+  workspaceSwitched,
   shouldRefetchBookingOnFocus,
 } from "@/lib/booking-refresh";
 import { assetChangeVersion } from "@/lib/asset-refresh";
@@ -435,51 +437,40 @@ function BookingDetailScreen({ id }: { id: string }) {
     setCanQuickCheckout(canOfferQuickCheckout(data));
     setBookingActions(data.bookingActions);
     setSourceQuestions(data.checkoutSourceQuestions ?? []);
-    // A booking that no longer offers progressive check-out (a request pending
-    // approval again, a status change, nothing left to go out) leaves
-    // check-out selection, whose toggle the screen no longer shows. An
-    // out-of-service row alone does not: keepSelectableSelection drops it.
-    const mode =
-      selectModeRef.current === "checkout" &&
-      !checkoutSelectionStillOffered({
+    // A booking that no longer offers the selection's action (check-out,
+    // removal or check-in) leaves that mode, whose toggle the screen no
+    // longer shows (lib/booking-refresh.ts). An out-of-service row alone
+    // does not end check-out: keepSelectableSelection drops it.
+    const writesBooking = canWriteBooking({
+      ...callerRef.current,
+      booking: writeFactsOf(data.booking),
+    });
+    const mode = selectModeAfterReload({
+      mode: selectModeRef.current,
+      checkoutStillOffered: checkoutSelectionStillOffered({
         mayCheckOut:
           userHasPermission({
             roles: currentOrg.roles,
             workspace: currentOrg,
             entity: "booking",
             action: "checkout",
-          }) &&
-          canWriteBooking({
-            ...callerRef.current,
-            booking: writeFactsOf(data.booking),
-          }),
+          }) && writesBooking,
         status: data.booking.status,
         mayCheckOutNow: bookingApprovalView(data.booking).mayCheckOutNow,
         hasUnitsLeftToCheckOut: hasAssetsLeftToCheckOut(
           data.booking.assets,
           new Set(data.checkedInAssetIds)
         ),
-      })
-        ? null
-        : // Removal mode ends the same way once the reloaded booking no longer
-        // lets this member remove items (a status change, a lost write right).
-        selectModeRef.current === "remove" &&
-          !(
-            canWriteBooking({
-              ...callerRef.current,
-              booking: writeFactsOf(data.booking),
-            }) &&
-            canRemoveItemsFromBooking(
-              callerRef.current.access,
-              data.booking.status,
-              currentOrg.roles
-            )
-          )
-        ? null
-        : // Check-in mode ends once the server no longer offers check-in.
-        selectModeRef.current === "checkin" && !data.canCheckin
-        ? null
-        : selectModeRef.current;
+      }),
+      mayRemoveItems:
+        writesBooking &&
+        canRemoveItemsFromBooking(
+          callerRef.current.access,
+          data.booking.status,
+          currentOrg.roles
+        ),
+      canCheckin: data.canCheckin,
+    });
     if (mode !== selectModeRef.current) setSelectMode(mode);
     // Keep what the operator picked, minus rows that can no longer be acted
     // on, so a reload after a change elsewhere or a refusal does not wipe a
@@ -535,7 +526,7 @@ function BookingDetailScreen({ id }: { id: string }) {
   const currentOrgId = currentOrg?.id;
   const lastOrgId = useRef(currentOrgId);
   useEffect(() => {
-    if (lastOrgId.current === currentOrgId) return;
+    if (!workspaceSwitched(lastOrgId.current, currentOrgId)) return;
     lastOrgId.current = currentOrgId;
     setError(null);
     lastFetchedAt.current = 0;

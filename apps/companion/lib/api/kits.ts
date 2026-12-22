@@ -51,8 +51,19 @@ export const kitsApi = {
   },
 
   /** Full kit detail including contained assets. */
-  kit: (kitId: string, orgId: string) =>
-    apiFetch<KitDetailResponse>(mobilePaths.kit(kitId, orgId)),
+  kit: (
+    kitId: string,
+    orgId: string,
+    /**
+     * Lets the screen abandon this request when a newer load supersedes it.
+     *
+     * @see {@link file://./../latest-request.ts}
+     */
+    options?: { signal?: AbortSignal }
+  ) =>
+    apiFetch<KitDetailResponse>(mobilePaths.kit(kitId, orgId), {
+      signal: options?.signal,
+    }),
 
   /** Assign custody of the given kits (cascades to contained assets). */
   bulkAssignKitCustody: (

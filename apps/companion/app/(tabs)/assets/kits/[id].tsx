@@ -62,6 +62,7 @@ import {
   kitAssignCustodyBlockedReason,
 } from "@/lib/archived-assets";
 import { activeOutOfServiceMembers } from "@/lib/out-of-service";
+import { createLatestRequest, runNewest } from "@/lib/latest-request";
 
 /**
  * Kit detail screen, resolved from the `id` route param scoped to the current
@@ -122,10 +123,11 @@ export default function KitDetailScreen() {
   // marks it seen only on success, so a change saved while a request runs,
   // or a refetch that failed, still triggers a refetch.
   const seenChangeVersion = useRef(id ? kitChangeVersion(id) : 0);
-  // Number of the newest load. Loads overlap (a focus reload, a pull to
-  // refresh, the refresh after a custody or location change, a refetch after
-  // another screen changed the kit), and they can answer in any order.
-  const latestLoadRef = useRef(0);
+  // Loads overlap (a focus reload, a pull to refresh, the refresh after a
+  // custody or location change, a refetch after another screen changed the
+  // kit) and can answer in any order. Each new load abandons the one in
+  // flight, so only the newest writes the screen's state.
+  const kitRequest = useRef(createLatestRequest()).current;
 
   /**
    * Loads the kit. `initial` swaps the screen for the spinner while it runs,
@@ -139,14 +141,20 @@ export default function KitDetailScreen() {
   const fetchKit = useCallback(
     async (mode: "initial" | "refresh" | "focus" = "initial") => {
       if (!id || !currentOrg) return;
-      const load = ++latestLoadRef.current;
       const version = kitChangeVersion(id);
       if (mode === "initial") setIsLoading(true);
       if (mode === "refresh") setIsRefreshing(true);
       setError(null);
 
-      const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
-      if (load !== latestLoadRef.current) return;
+      const {
+        newest,
+        value: { data, error: fetchErr },
+      } = await runNewest(kitRequest, (signal) =>
+        api.kit(id, currentOrg.id, { signal })
+      );
+      if (!newest) return;
+      // Request cancelled (navigation): ignore
+      if (!data && !fetchErr) return;
       if (fetchErr || !data) {
         setError(fetchErr || "Failed to load kit");
       } else {
@@ -158,7 +166,7 @@ export default function KitDetailScreen() {
       setIsLoading(false);
       setIsRefreshing(false);
     },
-    [id, currentOrg]
+    [id, currentOrg, kitRequest]
   );
 
   // Loads each time the screen comes into view. It stays mounted under a

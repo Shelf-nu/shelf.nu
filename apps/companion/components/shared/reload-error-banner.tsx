@@ -37,7 +37,12 @@ export const ReloadErrorBanner = memo(function ReloadErrorBanner({
 }) {
   const styles = useStyles();
   return (
-    <View style={styles.banner} testID={testID}>
+    <View
+      style={styles.banner}
+      testID={testID}
+      accessibilityRole="alert"
+      accessibilityLiveRegion="polite"
+    >
       <Text style={styles.text}>{message}</Text>
       <TouchableOpacity
         onPress={onRetry}

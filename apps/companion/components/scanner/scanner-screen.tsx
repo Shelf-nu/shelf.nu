@@ -86,10 +86,8 @@ import {
   archivedIdsFromError,
   archivedLeftOutNote,
   archivedScanNote,
-  isArchivedAsset,
   markArchivedRows,
 } from "@/lib/archived-assets";
-import { isOutOfService } from "@shelf/labels";
 import {
   assetStateWords,
   flagOutOfServiceRefusal,
@@ -107,6 +105,7 @@ import {
 import {
   computeBlockers,
   blockedQrIds,
+  assetBlockerFacts,
   kitBlockerFacts,
   type BatchScanAction,
   type BlockerGroup,
@@ -1709,8 +1708,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             category: asset.category?.name || null,
             kitId: asset.kitId ?? null,
             availableToBook: asset.availableToBook,
-            archived: isArchivedAsset(asset),
-            outOfService: isOutOfService(asset),
+            ...assetBlockerFacts(asset),
             assetModelId: asset.assetModelId ?? null,
             assetType: asset.type,
             unitOfMeasure: asset.unitOfMeasure ?? null,
@@ -1970,8 +1968,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           mainImage: asset.mainImage,
           category: asset.category?.name || null,
           kitId: asset.kitId ?? null,
-          archived: isArchivedAsset(asset),
-          outOfService: isOutOfService(asset),
+          ...assetBlockerFacts(asset),
           assetType: asset.type,
           quantityFacts,
         };

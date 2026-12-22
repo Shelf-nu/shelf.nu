@@ -121,3 +121,53 @@ export function checkoutSelectionStillOffered({
     hasUnitsLeftToCheckOut
   );
 }
+
+/**
+ * Whether the selected workspace changed since the booking screen last
+ * looked. Any switch, back to the booking's own workspace included, clears
+ * the load error (it answered for the workspace left behind) and marks the
+ * booking stale (`lastFetchedAt` 0), so {@link shouldRefetchBookingOnFocus}
+ * reloads it for the workspace now selected.
+ *
+ * @param previousOrgId - The workspace the screen last saw
+ * @param currentOrgId - The workspace selected now
+ * @returns True when the screen must reset for a new workspace
+ */
+export function workspaceSwitched(
+  previousOrgId: string | undefined,
+  currentOrgId: string | undefined
+): boolean {
+  return previousOrgId !== currentOrgId;
+}
+
+/**
+ * The selection mode a reloaded booking keeps. A mode ends when the reloaded
+ * booking no longer offers its action to this member, since its toggle then
+ * leaves the screen and its submit would be refused:
+ * - check-out, when {@link checkoutSelectionStillOffered} says no;
+ * - removal, when the member may no longer write the booking or remove its
+ *   items (a status change, a lost write right);
+ * - check-in, when the server no longer offers check-in.
+ *
+ * @param args.mode - The mode before the reload
+ * @param args.checkoutStillOffered - From {@link checkoutSelectionStillOffered}
+ * @param args.mayRemoveItems - The write rule and the removal rule, as reloaded
+ * @param args.canCheckin - The server's `canCheckin`, as reloaded
+ * @returns The mode after the reload
+ */
+export function selectModeAfterReload({
+  mode,
+  checkoutStillOffered,
+  mayRemoveItems,
+  canCheckin,
+}: {
+  mode: "checkin" | "checkout" | "remove" | null;
+  checkoutStillOffered: boolean;
+  mayRemoveItems: boolean;
+  canCheckin: boolean;
+}): "checkin" | "checkout" | "remove" | null {
+  if (mode === "checkout" && !checkoutStillOffered) return null;
+  if (mode === "remove" && !mayRemoveItems) return null;
+  if (mode === "checkin" && !canCheckin) return null;
+  return mode;
+}

@@ -16,6 +16,7 @@ import { test } from "node:test";
 
 import {
   blockerKeysFor,
+  assetBlockerFacts,
   kitBlockerFacts,
   computeBlockers,
   type BlockableItem,
@@ -509,6 +510,30 @@ test("releasing, moving or fulfilling does not flag a kit holding only archived 
     computeBlockers("booking_fulfil", [onlyArchivedKit], ctx),
     []
   );
+});
+
+test("a scanned out-of-service asset's row raises the out-of-service blocker", () => {
+  const facts = assetBlockerFacts({
+    archivedAt: null,
+    outOfServiceAt: "2026-12-17T09:00:00.000Z",
+  });
+  assert.deepEqual(facts, { archived: false, outOfService: true });
+  assert.deepEqual(idsFor("assign_custody", [asset(facts)]), [
+    "asset-out-of-service",
+  ]);
+});
+
+test("a scanned asset in service and active raises neither state blocker", () => {
+  const facts = assetBlockerFacts({ archivedAt: null, outOfServiceAt: null });
+  assert.deepEqual(facts, { archived: false, outOfService: false });
+  assert.deepEqual(idsFor("assign_custody", [asset(facts)]), []);
+});
+
+test("a scanned asset from a server without the state raises nothing for it", () => {
+  assert.deepEqual(assetBlockerFacts({}), {
+    archived: false,
+    outOfService: false,
+  });
 });
 
 test("a scanned kit's row carries the counts and flags the kit blockers read", () => {

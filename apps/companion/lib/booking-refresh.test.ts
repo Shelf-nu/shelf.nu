@@ -13,6 +13,8 @@ import {
   checkoutSelectionStillOffered,
   BOOKING_FRESH_MS,
   shouldRefetchBookingOnFocus,
+  selectModeAfterReload,
+  workspaceSwitched,
 } from "./booking-refresh";
 
 /** A loaded, clean, fresh booking with no asset change: nothing to do. */
@@ -108,5 +110,88 @@ test("check-out selection ends when the caller may no longer check the booking o
       hasUnitsLeftToCheckOut: true,
     }),
     false
+  );
+});
+
+// ---------------------------------------------------------------------------
+// A workspace round trip
+// ---------------------------------------------------------------------------
+
+test("switching to another workspace and back resets the screen both times", () => {
+  assert.equal(workspaceSwitched("org-a", "org-b"), true);
+  // Back to the booking's own workspace: B's error must not stay over A's
+  // booking, so this is a switch too.
+  assert.equal(workspaceSwitched("org-b", "org-a"), true);
+  assert.equal(workspaceSwitched("org-a", "org-a"), false);
+});
+
+test("a booking reset by a switch is reloaded on focus though it loaded seconds ago", () => {
+  // The reset marks it stale (`lastFetchedAt` 0), so its age is the whole
+  // clock, past the freshness window.
+  assert.equal(
+    shouldRefetchBookingOnFocus({
+      loaded: true,
+      dirty: false,
+      ageMs: Date.now() - 0,
+      assetChanged: false,
+    }),
+    true
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The selection mode a reload keeps
+// ---------------------------------------------------------------------------
+
+const offered = {
+  checkoutStillOffered: true,
+  mayRemoveItems: true,
+  canCheckin: true,
+};
+
+test("a reload keeps a mode the booking still offers", () => {
+  for (const mode of ["checkout", "remove", "checkin", null] as const) {
+    assert.equal(selectModeAfterReload({ ...offered, mode }), mode);
+  }
+});
+
+test("a reload ends check-out selection the booking no longer offers", () => {
+  assert.equal(
+    selectModeAfterReload({
+      ...offered,
+      mode: "checkout",
+      checkoutStillOffered: false,
+    }),
+    null
+  );
+});
+
+test("a reload ends removal once the member may no longer remove items", () => {
+  assert.equal(
+    selectModeAfterReload({
+      ...offered,
+      mode: "remove",
+      mayRemoveItems: false,
+    }),
+    null
+  );
+});
+
+test("a reload ends check-in selection once the server no longer offers check-in", () => {
+  assert.equal(
+    selectModeAfterReload({ ...offered, mode: "checkin", canCheckin: false }),
+    null
+  );
+});
+
+test("one action going away does not end another mode", () => {
+  assert.equal(
+    selectModeAfterReload({
+      mode: "checkin",
+      checkoutStillOffered: false,
+      mayRemoveItems: false,
+      canCheckin: true,
+    }),
+    "checkin"
   );
 });

@@ -63,7 +63,7 @@ mock.module(lib("api.ts"), {
         log.push("request");
         return server.refusal
           ? { data: null, error: server.refusal }
-          : { data: { ok: true }, error: null };
+          : { data: { success: true }, error: null };
       },
     },
   },

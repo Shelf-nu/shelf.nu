@@ -535,6 +535,7 @@ type BookingRowFacts = {
  * `apps/webapp/app/modules/booking/unavailable-assets.ts`: same sentences,
  * and kits grouped by name as there, so two kits of one name read as one on
  * both surfaces.
+ * Extraction target: `@shelf/labels`.
  *
  * @param args.assets - The booking's rows
  * @param args.action - "reserve" or "checkout"

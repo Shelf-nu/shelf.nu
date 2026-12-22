@@ -68,8 +68,11 @@
  * @see {@link file://./../app/(tabs)/scanner.tsx} integration
  */
 
+import { isOutOfService } from "@shelf/labels";
+
 import type { AssetType, ScannedKit } from "./api/types";
 import { unitsFor, type ScanQuantityFacts } from "./custody-scan-quantities";
+import { isArchivedAsset } from "./archived-assets";
 import { kitOutOfServiceAssets } from "./out-of-service";
 
 /** Batch actions that submit a scanned list (the "view" action is excluded). */
@@ -155,6 +158,27 @@ export function kitBlockerFacts(kit: ScannedKit): KitBlockerFacts {
     hasAssetsInCustody: kit.assets.some((a) => a.status === "IN_CUSTODY"),
     hasUnavailableAssets: kit.assets.some((a) => !a.availableToBook),
     hasOutOfServiceAssets: kitOutOfServiceAssets(kit).length > 0,
+  };
+}
+
+/** The fields of a scanned asset's row that the asset state blockers read. */
+type AssetBlockerFacts = Pick<BlockableItem, "archived" | "outOfService">;
+
+/**
+ * What the archived and out-of-service blockers need from a scanned asset,
+ * for its scan-list row. Every scan mode builds its asset row through this,
+ * so none can leave a state out and let the row through to a refused submit.
+ *
+ * @param asset - The asset from the QR or barcode resolver
+ * @returns The facts to spread into the asset's row
+ */
+export function assetBlockerFacts(asset: {
+  archivedAt?: string | null;
+  outOfServiceAt?: string | null;
+}): AssetBlockerFacts {
+  return {
+    archived: isArchivedAsset(asset),
+    outOfService: isOutOfService(asset),
   };
 }
 

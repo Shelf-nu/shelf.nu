@@ -94,7 +94,10 @@ mock.module(lib("api.ts"), {
         if (server.throwOnPutBack) throw new Error("socket closed");
         return server.refusal
           ? { data: null, error: server.refusal }
-          : { data: { asset: { id: "asset_1" } }, error: null };
+          : {
+              data: { asset: { id: "asset_1", outOfServiceAt: null } },
+              error: null,
+            };
       },
     },
   },
@@ -219,6 +222,33 @@ describe("taking an asset out of service", () => {
 
 describe("an asset in a kit", () => {
   it("taking it out or putting it back tells the kit too", async () => {
+    const kitBefore = kitChangeVersion("kit_1");
+    const actions = renderActions({ id: "kit_1" });
+    await act(async () => {
+      await actions.current!.performTakeOutOfService({
+        reason: "Leg clamp broken",
+        until: null,
+      });
+    });
+    const afterTakeOut = kitChangeVersion("kit_1");
+    assert.ok(afterTakeOut > kitBefore);
+
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts
+      .filter((alert) => alert.buttons)
+      .at(-1)!
+      .buttons!.find((b) => b.text === "Put back in service")!;
+    await act(async () => {
+      confirm.onPress!();
+      await settle();
+    });
+    assert.ok(kitChangeVersion("kit_1") > afterTakeOut);
+  });
+});
+
+describe("an asset in a kit, refused", () => {
+  it("a refused take-out or put-back still tells the kit", async () => {
+    server.refusal = "It changed elsewhere.";
     const kitBefore = kitChangeVersion("kit_1");
     const actions = renderActions({ id: "kit_1" });
     await act(async () => {
