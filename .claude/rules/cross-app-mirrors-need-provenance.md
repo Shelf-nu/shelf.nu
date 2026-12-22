@@ -63,6 +63,7 @@ Existing mirrors:
 | `lib/workspace-access.ts` → `WORKSPACE_INACTIVE_REASON`                                        | `apps/webapp/app/modules/api/mobile-auth.server.ts` → `MOBILE_WORKSPACE_INACTIVE_REASON`                                           | a pure `packages/*` mobile-contract module (none yet) |
 | `lib/add-barcode.ts` → `SHELF_QR_MESSAGE` + `SHELF_QR_LINK`                                    | `apps/webapp/app/modules/barcode/add-barcode.server.ts` (the refusal text) and `apps/webapp/app/utils/qr-code.ts` → `getShelfQrId` | a pure `packages/*` scanner module (none yet)         |
 | `components/add-barcode/shared.tsx` → `TYPE_LABELS`                                            | `apps/webapp/app/modules/barcode/constants.ts` → the `label` of each `BARCODE_TYPE_OPTIONS` entry                                  | `@shelf/barcodes`                                     |
+| `lib/problem-report.ts` → `problemReportTextError`                                             | `apps/webapp/app/modules/problem-report/schema.ts` → `problemReportContentSchema`, minus its Markdoc delimiter strip               | a pure `packages/*` text module (none yet)            |
 
 The permissions mirror is gone — it was extracted to `@shelf/permissions`
 (packages/permissions). If you create a new mirror, add it to this table; when
