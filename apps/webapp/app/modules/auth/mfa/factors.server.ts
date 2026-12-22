@@ -27,6 +27,7 @@
  */
 import type { Factor } from "@supabase/supabase-js";
 import { isAuthApiError, isAuthError } from "@supabase/supabase-js";
+import QRCode from "qrcode-generator";
 import type { AuthSession } from "@server/session";
 import {
   getSupabaseAdmin,
@@ -52,10 +53,29 @@ const REJECTED_CODE_ERRORS = new Set([
 ]);
 
 /**
- * The prefix the client library puts before the SVG markup of an enrollment QR
- * code. The service returns the bare SVG; the UI encodes it into an image URL.
+ * Pixels per QR module and blank modules around the code. The quiet zone is
+ * part of the image, so a scanner that reads the image alone still finds the
+ * code.
  */
-const QR_CODE_DATA_URL_PREFIX = "data:image/svg+xml;utf-8,";
+const QR_CELL_SIZE = 6;
+const QR_QUIET_ZONE_MODULES = 4;
+
+/**
+ * Draws the enrollment QR code as a raster image.
+ *
+ * why: a pixel image with its own quiet zone is what in-page scanners of
+ * password managers and screenshots read reliably. The SVG that Supabase
+ * returns is not used for that reason.
+ *
+ * @param uri - The `otpauth://` URI of the new factor
+ * @returns A `data:image/gif` URL of the QR code
+ */
+function qrCodeImageFor(uri: string): string {
+  const code = QRCode(0, "M");
+  code.addData(uri);
+  code.make();
+  return code.createDataURL(QR_CELL_SIZE, QR_CELL_SIZE * QR_QUIET_ZONE_MODULES);
+}
 
 /** A verified authenticator-app factor, as the app shows it. */
 export type MfaFactor = {
@@ -241,7 +261,7 @@ const TOTP_ISSUER = "Shelf";
  * @param args.authSession - The user's current session
  * @param args.friendlyName - The name the user gives the authenticator
  * @param args.clientIp - The visitor's IP
- * @returns The new (unverified) factor id, the QR code as bare SVG markup, the
+ * @returns The new (unverified) factor id, the QR code as an image `data:` URL, the
  *   secret for manual entry, and the session the caller must store
  * @throws {ShelfError} If Supabase refuses the session or the enrollment
  */
@@ -254,7 +274,7 @@ export async function startEnrollment({
   friendlyName: string;
 } & ClientIpOption): Promise<{
   factorId: string;
-  qrCodeSvg: string;
+  qrCodeImage: string;
   secret: string;
   authSession: AuthSession;
 }> {
@@ -272,12 +292,9 @@ export async function startEnrollment({
     });
     if (error) throw error;
 
-    const qrCode = data.totp.qr_code;
     return {
       factorId: data.id,
-      qrCodeSvg: qrCode.startsWith(QR_CODE_DATA_URL_PREFIX)
-        ? qrCode.slice(QR_CODE_DATA_URL_PREFIX.length)
-        : qrCode,
+      qrCodeImage: qrCodeImageFor(data.totp.uri),
       secret: data.totp.secret,
       authSession: session.authSession,
     };

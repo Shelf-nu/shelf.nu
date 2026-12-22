@@ -336,7 +336,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
         return payload({
           factorId: enrollment.factorId,
-          qrCodeSvg: enrollment.qrCodeSvg,
+          qrCodeImage: enrollment.qrCodeImage,
           secret: enrollment.secret,
         });
       }

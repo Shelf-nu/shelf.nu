@@ -386,7 +386,7 @@ describe("startEnrollment", () => {
 
     expect(result).toEqual({
       factorId: "factor-new",
-      qrCodeSvg: "<svg>qr</svg>",
+      qrCodeImage: expect.stringMatching(/^data:image\/gif;base64,/),
       secret: "SECRET",
       authSession: { ...AUTH_SESSION, accessToken: "access-rotated" },
     });

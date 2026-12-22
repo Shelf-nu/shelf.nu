@@ -30,7 +30,6 @@ import {
   ConfirmEnrollmentSchema,
   FRIENDLY_NAME_MAX_LENGTH,
   isCodeEntryLocked,
-  qrCodeImageSrc,
   SECURITY_ACTION_PATH,
   StartEnrollmentSchema,
 } from "./security-forms";
@@ -73,10 +72,10 @@ export function EnrollAuthenticator({
 
   const started = startFetcher.data;
   const enrollment =
-    started?.factorId && started.qrCodeSvg && started.secret
+    started?.factorId && started.qrCodeImage && started.secret
       ? {
           factorId: started.factorId,
-          qrCodeSvg: started.qrCodeSvg,
+          qrCodeImage: started.qrCodeImage,
           secret: started.secret,
         }
       : null;
@@ -254,7 +253,7 @@ function ScanStep({
 }: {
   action: string;
   fetcher: SecurityFetcher;
-  enrollment: { factorId: string; qrCodeSvg: string; secret: string };
+  enrollment: { factorId: string; qrCodeImage: string; secret: string };
   onCancel?: () => void;
 }) {
   const zo = useZorm("mfaConfirmEnrollment", ConfirmEnrollmentSchema);
@@ -280,11 +279,11 @@ function ScanStep({
         </p>
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
           <img
-            src={qrCodeImageSrc(enrollment.qrCodeSvg)}
+            src={enrollment.qrCodeImage}
             alt="QR code to scan with your authenticator app"
-            width={180}
-            height={180}
-            className="rounded border border-gray-200 bg-white p-2"
+            width={200}
+            height={200}
+            className="rounded border border-gray-200 bg-white"
           />
           <div className="text-sm text-gray-600">
             <p>Can&apos;t scan? Enter this key instead:</p>

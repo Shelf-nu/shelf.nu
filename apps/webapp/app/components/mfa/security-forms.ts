@@ -86,8 +86,8 @@ export type SecurityActionError = {
 export type SecurityActionData = SecurityActionError & {
   /** start-enrollment: the new, unverified factor */
   factorId?: string;
-  /** start-enrollment: the QR code as bare SVG markup */
-  qrCodeSvg?: string;
+  /** start-enrollment: the QR code as an image `data:` URL */
+  qrCodeImage?: string;
   /** start-enrollment: the secret for typing in by hand */
   secret?: string;
   /** confirm-enrollment: the authenticator was added */
@@ -97,18 +97,6 @@ export type SecurityActionData = SecurityActionError & {
   /** confirm-enrollment (first authenticator) and regenerate-backup-codes */
   backupCodes?: string[];
 };
-
-/**
- * Builds an image URL for the enrollment QR code from its bare SVG markup.
- * The markup is URI-encoded into a `data:` URL so it is shown as an image and
- * never parsed as part of the page.
- *
- * @param svg - The SVG markup Supabase returned
- * @returns A `data:image/svg+xml` URL
- */
-export function qrCodeImageSrc(svg: string): string {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
 
 /**
  * Whether a code-entry lock from the action is still in force.

@@ -252,7 +252,7 @@ describe("account-details.security action: start-enrollment", () => {
     const rotated = { ...signedIn, accessToken: "rotated-access" };
     vi.mocked(startEnrollment).mockResolvedValue({
       factorId: "factor-new",
-      qrCodeSvg: "<svg></svg>",
+      qrCodeImage: "data:image/gif;base64,AAAA",
       secret: "SECRET",
       authSession: rotated,
     });
@@ -273,7 +273,7 @@ describe("account-details.security action: start-enrollment", () => {
     expect(store.get(authSessionKey)).toEqual(rotated);
     expect(read(result).body).toMatchObject({
       factorId: "factor-new",
-      qrCodeSvg: "<svg></svg>",
+      qrCodeImage: "data:image/gif;base64,AAAA",
       secret: "SECRET",
     });
   });
@@ -357,7 +357,7 @@ describe("account-details.security action: start-enrollment", () => {
     vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
     vi.mocked(startEnrollment).mockResolvedValue({
       factorId: "factor-new",
-      qrCodeSvg: "<svg></svg>",
+      qrCodeImage: "data:image/gif;base64,AAAA",
       secret: "SECRET",
       authSession: verifiedSession,
     });
