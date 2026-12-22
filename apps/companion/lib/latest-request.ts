@@ -132,13 +132,21 @@ export function createLatestRequest(): LatestRequest {
  *
  * @param latest - The screen's {@link LatestRequest}
  * @param load - Starts the request with the signal it is given
- * @returns Whether this load was still the newest, and what it answered
+ * @returns What the load answered, and whether it is still the newest, read
+ *   live each time `newest` is checked
  */
 export async function runNewest<T>(
   latest: LatestRequest,
   load: (signal: AbortSignal) => Promise<T>
-): Promise<{ newest: boolean; value: T }> {
+): Promise<{ readonly newest: boolean; value: T }> {
   const signal = latest.begin();
   const value = await load(signal);
-  return { newest: !signal.aborted, value };
+  return {
+    // Read live, when the caller checks it after its await, so a load that
+    // starts in between still overtakes this one.
+    get newest() {
+      return !signal.aborted;
+    },
+    value,
+  };
 }

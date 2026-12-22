@@ -77,11 +77,11 @@ beforeEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** Renders the hook for one asset and lets the test switch workspace. */
-function renderLoader(orgId: string) {
+function renderLoader(orgId: string | undefined) {
   const latest: { current: ReturnType<typeof useAssetData> | null } = {
     current: null,
   };
-  function Probe({ org }: { org: string }) {
+  function Probe({ org }: { org: string | undefined }) {
     latest.current = useAssetData("asset_1", org);
     return null;
   }
@@ -91,7 +91,7 @@ function renderLoader(orgId: string) {
   });
   return {
     latest,
-    switchTo: (org: string) =>
+    switchTo: (org: string | undefined) =>
       act(() => {
         tree!.update(createElement(Probe, { org }));
       }),
@@ -121,6 +121,18 @@ describe("loading an asset across a workspace switch", () => {
     const shown = latest.current!.asset as { title: string } | null;
     assert.equal(shown?.title, "ZZ Asset in B");
     assert.equal(latest.current!.isLoading, false);
+  });
+
+  it("drops a late answer when the next workspace has not loaded yet", async () => {
+    const { latest, switchTo } = renderLoader("org_a");
+    // The org context is still hydrating: no load for the next workspace
+    // has claimed a newer request number.
+    switchTo(undefined);
+    await act(async () => {
+      requests[0].answer("ZZ Asset in A");
+      await settle();
+    });
+    assert.equal(latest.current!.asset, null);
   });
 
   it("starts no request for a reload kept from the workspace left behind", async () => {

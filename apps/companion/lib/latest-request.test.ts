@@ -215,3 +215,11 @@ it("runNewest hands the load the signal it claimed and reports its answer", asyn
   assert.deepEqual(result, { newest: true, value: 42 });
   assert.equal((seen as AbortSignal | null)?.aborted, false);
 });
+
+it("a load that starts after an older one answers still overtakes it", async () => {
+  const latest = createLatestRequest();
+  const older = await runNewest(latest, async () => "old");
+  // Another load begins before the older load's caller reads `newest`.
+  void runNewest(latest, () => new Promise<string>(() => {}));
+  assert.equal(older.newest, false);
+});

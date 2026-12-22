@@ -113,6 +113,10 @@ export function useAssetData(
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
       if (request !== latestRequest.current) return;
+      // The workspace may have changed while the request ran, with no newer
+      // load claimed yet (the org context still hydrating): an answer about
+      // the workspace left behind is never applied.
+      if (orgId !== currentOrgId.current) return;
       // Request cancelled (navigation): ignore
       if (!data && !fetchErr) return;
       setIsLoading(false);

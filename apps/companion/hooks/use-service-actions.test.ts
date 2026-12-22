@@ -12,9 +12,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { before, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import { act, createElement } from "react";
-import { create } from "react-test-renderer";
+import { create, type ReactTestRenderer } from "react-test-renderer";
 import { assetChangeVersion } from "../lib/asset-refresh";
 import { kitChangeVersion } from "../lib/kit-refresh";
 
@@ -122,6 +122,18 @@ let versionAtStart = 0;
 const markedState = () =>
   assetChangeVersion("asset_1") > versionAtStart ? "marked" : "not marked";
 
+/** Every tree a test rendered, unmounted after it. */
+const rendered: ReactTestRenderer[] = [];
+
+// Unmounting runs the hook's cleanup, which cancels a take-out result still
+// waiting for its sheet to close, so its fallback timer cannot add an alert
+// to a later test's log.
+afterEach(() => {
+  act(() => {
+    for (const tree of rendered.splice(0)) tree.unmount();
+  });
+});
+
 beforeEach(() => {
   versionAtStart = assetChangeVersion("asset_1");
   log.length = 0;
@@ -147,7 +159,7 @@ function renderActions(kit: { id: string } | null = null) {
     return null;
   }
   act(() => {
-    create(createElement(Probe));
+    rendered.push(create(createElement(Probe)));
   });
   return latest;
 }
