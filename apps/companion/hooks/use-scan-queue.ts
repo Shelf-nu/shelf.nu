@@ -284,9 +284,13 @@ export function useScanQueue({
         queued,
         false
       );
-      // A first scan that never reached the server makes this one a first
-      // scan too.
+      // A first scan that may not reach the server (replaced here, or the
+      // request still in flight) marks this count as possibly the first.
+      const inFlight = isProcessingQueueRef.current
+        ? scanQueueRef.current.slice(0, 1)
+        : [];
       const entry = carryFirstScan(queued, [
+        ...inFlight,
         ...scanQueueRef.current.filter((old) => !keptQueue.includes(old)),
         ...failedQueueRef.current.filter((old) => !keptFailed.includes(old)),
       ]);

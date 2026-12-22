@@ -38,6 +38,12 @@ export type ScanResult = {
    * natively yet, like kits). Only meaningful when `secondaryAction` is set.
    */
   tertiaryAction?: ScanResultAction;
+  /**
+   * The next scan replaces this card: it does not hold the camera while it is
+   * up (the View-mode item card, whose Open is optional). Cards that ask for
+   * a choice leave it unset and hold the camera until they are dismissed.
+   */
+  replaceable?: boolean;
 };
 
 type ScanResultCardProps = {

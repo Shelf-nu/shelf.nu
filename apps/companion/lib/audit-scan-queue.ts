@@ -30,6 +30,12 @@ export type CountedQueueEntry = {
   queuedAt?: number;
   /** True for a recount of a scan already recorded. */
   recount?: boolean;
+  /**
+   * True when the count replaced a first scan the server may not have yet,
+   * so a failure may mean the asset was never recorded. Only the failure
+   * report reads it; a recount with it still replays after a crash.
+   */
+  mayBeFirst?: boolean;
 };
 
 function sameAsset(a: CountedQueueEntry, b: CountedQueueEntry): boolean {
@@ -64,10 +70,10 @@ export function dropSupersededCounts<T extends CountedQueueEntry>(
 
 /**
  * The entry to queue in place of `replaced`: when any of them was a first
- * scan (not a recount), the server may not have the scan yet, so the newest
- * count must be sent as a first scan too. Otherwise a lost first scan would
- * be reported, if it failed, as a lost count correction while the server
- * never recorded the asset.
+ * scan (not a recount), or itself replaced one, the server may not have the
+ * scan yet, so the newest count is marked `mayBeFirst`. A failure is then
+ * reported as a scan that may not be recorded, not as a lost correction. The
+ * entry keeps its `recount` mark, so crash recovery still replays it.
  *
  * @param entry - the newer entry for the asset
  * @param replaced - the older counted entries for the same asset it replaces
@@ -77,9 +83,12 @@ export function carryFirstScan<T extends CountedQueueEntry>(
   replaced: readonly CountedQueueEntry[]
 ): T {
   const replacesFirstScan = replaced.some(
-    (old) => isCounted(old) && sameAsset(old, entry) && old.recount !== true
+    (old) =>
+      isCounted(old) &&
+      sameAsset(old, entry) &&
+      (old.recount !== true || old.mayBeFirst === true)
   );
-  return replacesFirstScan ? { ...entry, recount: false } : entry;
+  return replacesFirstScan ? { ...entry, mayBeFirst: true } : entry;
 }
 
 /**
@@ -108,7 +117,7 @@ export function isSupersededCount(
  * recount: a first scan that reached the server before the crash would
  * otherwise be replayed as a recount and could overwrite a count corrected
  * since, on this device or another. Of several counts for one asset only the
- * newest is kept.
+ * newest is kept, marked `mayBeFirst` when it outlives a first scan.
  *
  * @param pending - the live queue as saved
  * @param failed - entries that exhausted their retries
@@ -119,10 +128,24 @@ export function entriesToResync<T extends CountedQueueEntry>(
   failed: readonly T[],
   serverScannedIds: ReadonlySet<string>
 ): T[] {
-  const candidates = [...failed, ...pending].filter(
-    (entry) => !serverScannedIds.has(entry.assetId) || entry.recount === true
+  const candidates = [...failed, ...pending]
+    .filter(
+      (entry) => !serverScannedIds.has(entry.assetId) || entry.recount === true
+    )
+    // The server has the asset's scan: a count for it is not the only record.
+    .map((entry) =>
+      entry.mayBeFirst && serverScannedIds.has(entry.assetId)
+        ? { ...entry, mayBeFirst: false }
+        : entry
+    );
+  const dropped = candidates.filter((entry) =>
+    isSupersededCount(entry, candidates)
   );
-  return candidates.filter((entry) => !isSupersededCount(entry, candidates));
+  // A newer count that outlives an unsent first scan may be the asset's only
+  // record: it carries that, as when the queue itself replaced the scan.
+  return candidates
+    .filter((entry) => !dropped.includes(entry))
+    .map((entry) => carryFirstScan(entry, dropped));
 }
 
 /**
@@ -231,7 +254,7 @@ export const countSheetDefault = countPromptDefault;
 
 /** What a scan of an asset in an audit leads to. */
 export type AuditScanDecision =
-  /** A listed quantity-tracked asset scanned again: correct its count. */
+  /** A quantity-tracked asset scanned again: its count goes up by 1. */
   | {
       kind: "recount";
       expectedQuantity: number;
@@ -239,7 +262,7 @@ export type AuditScanDecision =
       isExpected: boolean;
       unitOfMeasure: string | null;
     }
-  /** A quantity-tracked asset scanned for the first time: ask for a count. */
+  /** A quantity-tracked asset scanned for the first time: it counts 1. */
   | {
       kind: "first";
       expectedQuantity: number;
@@ -305,6 +328,22 @@ export function auditScanDecision({
 }
 
 /**
+ * The toast line for a counted scan: "Counted 8 of 10" for an asset on the
+ * list with units expected, "Counted 8" otherwise (nothing to fall short of).
+ *
+ * @param foundQuantity - The count after the scan.
+ * @param prompt - Whether the asset is on the list, and its expected units.
+ */
+export function countedScanToast(
+  foundQuantity: number,
+  prompt: { isExpected: boolean; expectedQuantity: number }
+): string {
+  return countExpectation(prompt) === "expected"
+    ? `Counted ${foundQuantity} of ${prompt.expectedQuantity}`
+    : `Counted ${foundQuantity}`;
+}
+
+/**
  * The queue entry for a recount: marked `recount` so crash recovery replays it
  * even though the server already has the scan (see `entriesToResync`).
  */
@@ -321,10 +360,15 @@ export function recountQueueEntry(args: {
 /** A recount the auditor confirmed, waiting for the server's answer. */
 export type PendingRecount = {
   assetTitle: string;
-  /** The count the auditor typed. */
+  /** The count the auditor typed, or the count a repeat scan made. */
   entered: number;
   expectedQuantity: number;
   isExpected: boolean;
+  /**
+   * True when a repeat scan made the count: the scan already said
+   * "Counted 8 of 10", so only a count the server did not keep is reported.
+   */
+  fromScan?: boolean;
 };
 
 /**
@@ -343,6 +387,7 @@ export function recountAnswerToast(
 ): { type: "found" | "error"; title: string; subtitle: string } | null {
   if (storedCount === undefined) return null;
   const title = pending.assetTitle;
+  if (storedCount === pending.entered && pending.fromScan) return null;
   if (storedCount === pending.entered) {
     return {
       type: "found",
@@ -467,6 +512,18 @@ export async function drainScanQueue<
 
     if (data) {
       queue.current.shift();
+      // The server has this asset's scan now (it answered with its row): no
+      // waiting count for it can be its only record any more. An answer with
+      // no row (the scan was removed) settles nothing.
+      for (const list of data.auditAssetId
+        ? [queue.current, failed.current]
+        : []) {
+        list.forEach((other, index) => {
+          if (other.mayBeFirst && sameAsset(other, entry)) {
+            list[index] = { ...other, mayBeFirst: false };
+          }
+        });
+      }
       // The count the server stored, unless a newer count for this asset is
       // still queued and will settle the row itself.
       const storedCount = storedCountFor(

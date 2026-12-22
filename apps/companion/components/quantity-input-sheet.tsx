@@ -10,8 +10,12 @@
  * clean, white background, gray300 1px border. React Native has no usable
  * prompt (Alert.prompt is iOS-only and unused in the app), hence this sheet.
  *
- * The sheet's explicit confirm button IS the confirmation step — callers must
+ * The sheet's explicit confirm button IS the confirmation step: callers must
  * not stack a second Alert on top of `onSubmit`.
+ *
+ * With `entry="pad"` the number is set with -/+ and on-screen number buttons
+ * instead of a text field. The scan screens use it for counts: no keyboard
+ * opens, and a hardware scanner's typed label can never land in the count.
  *
  * Confirming does not close the sheet. The caller sends the request with the
  * sheet still open and passes `isSubmitting` while it runs; the inputs lock,
@@ -41,6 +45,7 @@ import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { formatQuantity } from "@/lib/quantity-format";
+import { applyCountPadKey, type CountPadKey } from "@/lib/scan-count";
 import type { SourcePickerOption } from "@/lib/custody-source-options";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
 import { HardwareScanCatcher } from "@/components/scanner/hardware-scan-catcher";
@@ -152,6 +157,12 @@ type Props = {
    */
   focusOnOpen?: boolean;
   /**
+   * How the number is entered. "field" (default) is a number text field;
+   * "pad" is a display with on-screen number buttons, Clear and delete, and
+   * never opens a keyboard. The pad does not combine with `secondary`.
+   */
+  entry?: "field" | "pad";
+  /**
    * The scan screen's hardware scan queue. When set, the sheet catches
    * hardware scans while its fields are not being typed in and passes them
    * on, so a trigger press never types into the units field.
@@ -206,6 +217,7 @@ export function QuantityInputSheet({
   destructive,
   isSubmitting = false,
   focusOnOpen = true,
+  entry = "field",
   onHardwareScan,
   hardwareScanScope,
   onSubmit,
@@ -220,6 +232,9 @@ export function QuantityInputSheet({
   const inputRef = useRef<TextInputInstance>(null);
   /** Bumped when the sheet has presented, so its catcher takes focus. */
   const [shownCount, setShownCount] = useState(0);
+  /** Pad only: true until the first key press, which replaces the seed. */
+  const [padReplaces, setPadReplaces] = useState(true);
+  const isPad = entry === "pad";
 
   const hasSecondaryField = secondary != null;
 
@@ -235,6 +250,7 @@ export function QuantityInputSheet({
     setSeededOpen(visible);
     setSeenMax(max);
     if (visible) {
+      setPadReplaces(true);
       const seed = Math.min(
         Math.max(defaultValue ?? min, min),
         Math.max(max, min)
@@ -304,7 +320,14 @@ export function QuantityInputSheet({
     const current = hasValue ? parsed : 0;
     const next = Math.min(Math.max(current + delta, min), Math.max(max, min));
     setValue(String(next));
+    setPadReplaces(false);
     clampSecondaryTo(next);
+  };
+
+  /** Pad only: one number button, Clear or delete. */
+  const pressPadKey = (key: CountPadKey) => {
+    setValue((prev) => applyCountPadKey(prev, key, padReplaces));
+    setPadReplaces(false);
   };
 
   const maxLabel = formatQuantity(max, unitOfMeasure) ?? String(max);
@@ -338,7 +361,7 @@ export function QuantityInputSheet({
       // keyboard (and jsx-a11y/no-autofocus flags it). With focusOnOpen off,
       // the hardware scan catcher takes focus instead.
       onShow={() => {
-        if (focusOnOpen) inputRef.current?.focus();
+        if (focusOnOpen && !isPad) inputRef.current?.focus();
         else setShownCount((count) => count + 1);
       }}
     >
@@ -446,44 +469,62 @@ export function QuantityInputSheet({
             >
               <Ionicons name="remove" size={22} color={colors.foreground} />
             </TouchableOpacity>
-            <TextInput
-              ref={inputRef}
-              style={styles.input}
-              value={value}
-              onChangeText={(text) => {
-                // Digits only — quantities are positive integers
-                // (valuation-field.tsx pattern, minus the decimal point).
-                const cleaned = text.replace(/[^0-9]/g, "");
-                setValue(cleaned);
-                // Guard on finite: clearing the field must not write "NaN"
-                // into the secondary input. An empty primary already blocks
-                // Confirm via `isValid`.
-                const next = cleaned ? parseInt(cleaned, 10) : NaN;
-                if (Number.isFinite(next)) clampSecondaryTo(next);
-              }}
-              placeholder={
-                target !== undefined
-                  ? `Expected: ${target}`
-                  : placeholder !== undefined
-                  ? placeholder
-                  : min > 1
-                  ? `${min} to ${max}`
-                  : `Max: ${max}`
-              }
-              placeholderTextColor={colors.placeholderText}
-              editable={!isSubmitting}
-              keyboardType="number-pad"
-              returnKeyType="done"
-              accessibilityLabel={
-                targetLabel
-                  ? `Quantity counted, ${targetLabel} expected`
-                  : placeholder !== undefined
-                  ? "Quantity counted"
-                  : min > 1
-                  ? `Quantity, between ${minLabel} and ${maxLabel}`
-                  : `Quantity, maximum ${maxLabel}`
-              }
-            />
+            {isPad ? (
+              <View
+                style={styles.padValue}
+                accessible={true}
+                accessibilityRole="text"
+                accessibilityLiveRegion="polite"
+                accessibilityLabel={
+                  hasValue
+                    ? `Quantity ${echo ?? parsed}${
+                        targetLabel ? `, ${targetLabel} expected` : ""
+                      }`
+                    : "Quantity empty"
+                }
+              >
+                <Text style={styles.padValueText}>{value || " "}</Text>
+              </View>
+            ) : (
+              <TextInput
+                ref={inputRef}
+                style={styles.input}
+                value={value}
+                onChangeText={(text) => {
+                  // Digits only — quantities are positive integers
+                  // (valuation-field.tsx pattern, minus the decimal point).
+                  const cleaned = text.replace(/[^0-9]/g, "");
+                  setValue(cleaned);
+                  // Guard on finite: clearing the field must not write "NaN"
+                  // into the secondary input. An empty primary already blocks
+                  // Confirm via `isValid`.
+                  const next = cleaned ? parseInt(cleaned, 10) : NaN;
+                  if (Number.isFinite(next)) clampSecondaryTo(next);
+                }}
+                placeholder={
+                  target !== undefined
+                    ? `Expected: ${target}`
+                    : placeholder !== undefined
+                    ? placeholder
+                    : min > 1
+                    ? `${min} to ${max}`
+                    : `Max: ${max}`
+                }
+                placeholderTextColor={colors.placeholderText}
+                editable={!isSubmitting}
+                keyboardType="number-pad"
+                returnKeyType="done"
+                accessibilityLabel={
+                  targetLabel
+                    ? `Quantity counted, ${targetLabel} expected`
+                    : placeholder !== undefined
+                    ? "Quantity counted"
+                    : min > 1
+                    ? `Quantity, between ${minLabel} and ${maxLabel}`
+                    : `Quantity, maximum ${maxLabel}`
+                }
+              />
+            )}
             <TouchableOpacity
               style={[
                 styles.stepButton,
@@ -521,6 +562,48 @@ export function QuantityInputSheet({
                 : `Up to ${maxLabel}`}
             </Text>
           )}
+
+          {isPad ? (
+            <View style={styles.padGrid}>
+              {PAD_ROWS.map((row) => (
+                <View key={row.join("")} style={styles.padRow}>
+                  {row.map((key) => (
+                    <TouchableOpacity
+                      key={key}
+                      testID={`count-pad-${key}`}
+                      style={[
+                        styles.padKey,
+                        isSubmitting && styles.stepButtonDisabled,
+                      ]}
+                      onPress={() => pressPadKey(key)}
+                      disabled={isSubmitting}
+                      activeOpacity={0.6}
+                      accessibilityRole="button"
+                      accessibilityLabel={PAD_KEY_LABELS[key] ?? key}
+                    >
+                      {key === "back" ? (
+                        <Ionicons
+                          name="backspace-outline"
+                          size={22}
+                          color={colors.foreground}
+                        />
+                      ) : (
+                        <Text
+                          style={
+                            key === "clear"
+                              ? styles.padKeyWord
+                              : styles.padKeyDigit
+                          }
+                        >
+                          {key === "clear" ? "Clear" : key}
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ))}
+            </View>
+          ) : null}
 
           {/* Optional second field, e.g. how many released units were used up */}
           {secondary ? (
@@ -608,6 +691,20 @@ export function QuantityInputSheet({
     </Modal>
   );
 }
+
+/** The count pad's keys, row by row. */
+const PAD_ROWS: CountPadKey[][] = [
+  ["1", "2", "3"],
+  ["4", "5", "6"],
+  ["7", "8", "9"],
+  ["clear", "0", "back"],
+];
+
+/** Spoken names for the pad keys that are not digits. */
+const PAD_KEY_LABELS: Partial<Record<CountPadKey, string>> = {
+  clear: "Clear",
+  back: "Delete last digit",
+};
 
 const useStyles = createStyles((colors, shadows) => ({
   container: {
@@ -724,6 +821,49 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.foreground,
     textAlign: "center",
     ...shadows.sm,
+  },
+  padValue: {
+    flex: 1,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    borderRadius: borderRadius.sm,
+    paddingVertical: 8,
+    alignItems: "center",
+    ...shadows.sm,
+  },
+  padValueText: {
+    fontSize: fontSize.xxl,
+    fontWeight: "700",
+    color: colors.foreground,
+  },
+  padGrid: {
+    gap: spacing.sm,
+  },
+  padRow: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  padKey: {
+    flex: 1,
+    height: 52,
+    borderRadius: borderRadius.md,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    justifyContent: "center",
+    alignItems: "center",
+    ...shadows.sm,
+  },
+  padKeyDigit: {
+    fontSize: fontSize.xl,
+    fontWeight: "600",
+    color: colors.foreground,
+  },
+  padKeyWord: {
+    fontSize: fontSize.md,
+    fontWeight: "600",
+    color: colors.foreground,
   },
   echoHint: {
     fontSize: fontSize.sm,

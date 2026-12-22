@@ -101,7 +101,7 @@ tags:
 - extendedWaitUntil:
     visible: "Units for ${SHELF_TEST_QT_TITLE}: 3 of 3.*"
     timeout: 5000
-- tapOn: "Release All"
+- tapOn: "Release Custody"
 - tapOn: "^Release$"
 - extendedWaitUntil:
     visible: "Released custody of .*3 .*\\."

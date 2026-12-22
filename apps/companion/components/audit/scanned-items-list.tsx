@@ -18,6 +18,9 @@
  *   the scan list stays newest-first so a fresh scan confirms itself. The
  *   exception count on the tab is the filter instead (see the scan screen).
  *
+ * A counted row's count is its own button: it opens the count pad, while the
+ * rest of the row opens the evidence sheet.
+ *
  * @see {@link file://./evidence-modal.tsx} what a row opens
  * @see {@link file://./evidence-coachmark.tsx} the one-time hint above the list
  */
@@ -31,6 +34,8 @@ import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import type { ScannedItem } from "@/hooks/use-audit-init";
 
 const SCANNED_ITEM_HEIGHT = 58;
+/** Widens the small count chip's touch area to a comfortable target. */
+const COUNT_CHIP_HIT_SLOP = { top: 12, bottom: 12, left: 8, right: 8 };
 // A scan whose asset was deleted has an empty `assetId`, so every such row
 // would share one key. The scan row id is the identity that survives the
 // asset; `scannedAt` is a last resort for servers that do not send it.
@@ -41,11 +46,14 @@ type ScannedItemsListProps = {
   items: ScannedItem[];
   /** Called when a scanned item is tapped to open evidence modal */
   onItemPress?: (item: ScannedItem) => void;
+  /** Called when a counted row's count is tapped, to change the count. */
+  onCountPress?: (item: ScannedItem) => void;
 };
 
 export function ScannedItemsList({
   items,
   onItemPress,
+  onCountPress,
 }: ScannedItemsListProps) {
   const { colors } = useTheme();
   const styles = useStyles();
@@ -110,6 +118,22 @@ export function ScannedItemsList({
                 onPress: () => onItemPress?.(item),
                 activeOpacity: 0.7,
                 accessibilityRole: "button" as const,
+                // The row reads as one element, so its count chip is offered
+                // to screen readers as an action of the row.
+                ...(countLabel && onCountPress
+                  ? {
+                      accessibilityActions: [
+                        { name: "activate" },
+                        { name: "changeCount", label: "Change count" },
+                      ],
+                      onAccessibilityAction: (event: {
+                        nativeEvent: { actionName: string };
+                      }) =>
+                        event.nativeEvent.actionName === "changeCount"
+                          ? onCountPress(item)
+                          : onItemPress?.(item),
+                    }
+                  : {}),
               })}
           // why: the visible "Found" label was removed as redundant, but a
           // screen reader has no tab context and no colour, so the state stays
@@ -148,14 +172,43 @@ export function ScannedItemsList({
                 line: the row has a fixed height (SCANNED_ITEM_HEIGHT). */}
             {countLabel ? (
               <View style={styles.scannedItemMetaRow}>
-                <Text
-                  style={
-                    isShort ? styles.scannedItemShort : styles.scannedItemCount
-                  }
-                  numberOfLines={1}
-                >
-                  {countLabel}
-                </Text>
+                {onCountPress && !isDeleted ? (
+                  <TouchableOpacity
+                    testID={`audit-count-${item.assetId}`}
+                    style={styles.countChip}
+                    onPress={() => onCountPress(item)}
+                    hitSlop={COUNT_CHIP_HIT_SLOP}
+                    activeOpacity={0.6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Count for ${
+                      item.name?.trim() || "Untitled asset"
+                    }: ${countLabel}`}
+                    accessibilityHint="Opens number buttons to change the count"
+                  >
+                    <Text
+                      style={
+                        isShort
+                          ? styles.scannedItemShort
+                          : styles.scannedItemCount
+                      }
+                      numberOfLines={1}
+                    >
+                      {countLabel}
+                    </Text>
+                    <Ionicons name="pencil" size={10} color={colors.muted} />
+                  </TouchableOpacity>
+                ) : (
+                  <Text
+                    style={
+                      isShort
+                        ? styles.scannedItemShort
+                        : styles.scannedItemCount
+                    }
+                    numberOfLines={1}
+                  >
+                    {countLabel}
+                  </Text>
+                )}
                 {item.isExpected ? (
                   item.locationName ? (
                     <Text style={styles.scannedItemMeta} numberOfLines={1}>
@@ -246,7 +299,7 @@ export function ScannedItemsList({
         </Row>
       );
     },
-    [colors, styles, onItemPress]
+    [colors, styles, onItemPress, onCountPress]
   );
 
   const getItemLayout = useCallback(
@@ -346,6 +399,18 @@ const useStyles = createStyles((colors) => ({
   // The count and the text after it share one line of fixed height: on a
   // narrow phone or at a large font size both may truncate, so neither pushes
   // the other out of the row.
+  countChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    backgroundColor: colors.white,
+  },
   scannedItemCount: {
     flexShrink: 1,
     fontSize: fontSize.xs,
