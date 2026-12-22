@@ -348,6 +348,21 @@ describe("taking an asset out of service on Android", () => {
 });
 
 describe("putting an asset back in service", () => {
+  it("shows no error once the screen is gone before a dropped request fails", async () => {
+    server.throwOnPutBack = true;
+    const actions = renderActions();
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts[0].buttons!.find(
+      (b) => b.text === "Put back in service"
+    )!;
+    act(() => {
+      confirm.onPress!();
+      for (const tree of rendered.splice(0)) tree.unmount();
+    });
+    await settle();
+    assert.equal(log.includes("alert: Couldn't put it back in service"), false);
+  });
+
   it("shows no refusal once the screen is gone before the server answers", async () => {
     server.refusal = '"ZZ Tripod" is already in service.';
     let finishReload: () => void = () => {};
