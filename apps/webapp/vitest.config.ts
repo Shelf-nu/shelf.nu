@@ -49,6 +49,8 @@ export default defineConfig({
       "**/app/routes/api+/mobile+/**",
       // app/modules/problem-report/service.server.test.ts
       "**/prisma/migrations/20261125120100_backfill_problem_reports/migration.sql",
+      // test/routes-tests/api+/mobile+/asset.report-problem.test.ts
+      "**/companion/lib/api/contracts/problem-report.json",
     ],
     // Route tests live in `test/routes-tests/`, NEVER under `app/routes/` —
     // the dev server warms every file under `app/routes/` as a client module,

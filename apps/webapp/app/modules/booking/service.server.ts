@@ -84,6 +84,7 @@ import {
   RESERVATION_REDUCING_CATEGORIES,
 } from "~/modules/asset/availability.server";
 import {
+  kitPlacementReductions,
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
@@ -237,6 +238,10 @@ import {
   type RoleAccess,
 } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import {
+  SELECT_ALL_TAKE,
+  assertWithinSelectAllLimit,
+} from "~/utils/select-all-limit";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
 import { planSliceNaming } from "./booking-slice-unit-counts.server";
@@ -366,6 +371,7 @@ import type { DispatchedSlice } from "./sources/booking-sources.server";
 import {
   destroyedUnitsBySlice,
   remainingInSettlement,
+  kitRowUnitsDestroyed,
   settledPlacementSlice,
   settleUnits,
   slicesUnderLock,
@@ -4268,6 +4274,15 @@ async function checkoutBookingWritesWithinTx(
     : [];
 
   const committedWindow = windowAfterUpdate(dataToUpdate, storedWindow);
+  /**
+   * An early check-out with an adjusted date: the booking takes the time from
+   * now to its stored start, which it never held and nothing has measured.
+   */
+  const startsEarlier =
+    committedWindow.from.getTime() < storedWindow.from.getTime();
+  /** Whether the model-reservation guard further down measures anything. */
+  const measuresOpenModelRequests =
+    bookingStatus === BookingStatus.DRAFT || startsEarlier;
   const admissionKind = !sourcesInPlay
     ? null
     : bookingStatus === BookingStatus.DRAFT
@@ -4344,14 +4359,13 @@ async function checkoutBookingWritesWithinTx(
     },
     {
       assetIds: [...bookingAssetIds, ...poolLockIds],
-      lockModels:
-        bookingStatus === BookingStatus.DRAFT
-          ? () =>
-              lockModelsForOutstandingRequests(tx, {
-                bookingId,
-                organizationId,
-              })
-          : undefined,
+      lockModels: measuresOpenModelRequests
+        ? () =>
+            lockModelsForOutstandingRequests(tx, {
+              bookingId,
+              organizationId,
+            })
+        : undefined,
     }
   );
 
@@ -4394,7 +4408,7 @@ async function checkoutBookingWritesWithinTx(
    * Windowed by `committedWindow`, the dates this check-out writes, via
    * {@link getAssetAvailability}, not a global all-time sum: three
    * non-overlapping bookings of 7 against a 10-qty asset do not block each
-   * other's checkout (#2724). Peak-concurrent sweeping (inside
+   * other's checkout. Peak-concurrent sweeping (inside
    * {@link getAssetAvailability}) only counts reservations that overlap that
    * window. An early check-out with an adjusted date starts the window now,
    * so a reservation between now and the planned start counts against it; a
@@ -4495,28 +4509,39 @@ async function checkoutBookingWritesWithinTx(
   }
 
   /**
-   * A booking may reach ONGOING straight from DRAFT, which skips
-   * {@link reserveBooking} and with it the only other point that measures what
-   * the booking still owes by model. A draft's reservations claim nothing, so
-   * two drafts can each promise a model's whole pool; this transition is where
-   * those promises start competing, and it has to hold the units it is about to
-   * send out.
+   * The units the booking still owes by model, measured against their pools
+   * over the time this check-out newly claims for them.
    *
-   * DRAFT only. A booking that came through RESERVED was measured there, and
-   * refusing it here would strand an operator over a pool that shrank for
-   * reasons the booking did not cause. The units it owes stay open on the
-   * ongoing booking either way.
+   * A DRAFT claims its whole window here. A booking may reach ONGOING
+   * straight from DRAFT, which skips {@link reserveBooking} and with it the
+   * only other point that measures those units. A draft's reservations claim
+   * nothing, so two drafts can each promise a model's whole pool; this
+   * transition is where those promises start competing.
    *
-   * The window is `committedWindow`, the one this check-out writes and the
-   * quantity-tracked guard above is scoped by: an early check-out with an
-   * adjusted date claims the units from now.
+   * A booking that came through RESERVED was measured there, over its stored
+   * window, and is not measured over that window again: refusing it would
+   * strand an operator over a pool that shrank for reasons the booking did
+   * not cause. Only an earlier start is new. An early check-out with an
+   * adjusted date takes the time from now to the stored start, where the
+   * open units have never been measured and can meet another booking's
+   * reservation, so that span alone is measured.
+   *
+   * The window comes from `committedWindow`, the one this check-out writes
+   * and the quantity-tracked guard above is scoped by. The units the booking
+   * owes stay open on the ongoing booking either way.
    */
-  if (bookingStatus === BookingStatus.DRAFT) {
+  const newlyClaimed =
+    bookingStatus === BookingStatus.DRAFT
+      ? committedWindow
+      : startsEarlier
+      ? { from: committedWindow.from, to: storedWindow.from }
+      : null;
+  if (newlyClaimed) {
     await assertOutstandingModelRequestsFit({
       bookingId,
       organizationId,
-      from: committedWindow.from,
-      to: committedWindow.to,
+      from: newlyClaimed.from,
+      to: newlyClaimed.to,
       action: "check out booking",
       tx,
       hints,
@@ -7820,6 +7845,96 @@ async function notifyLowStockForDecrementedAssets({
 /* -------------------------------------------------------------------------- */
 
 /**
+ * One pool's destroyed units over a whole check-in: the totals before and
+ * after the drop, the units per recorded source and per kit membership, and
+ * the ledger events of every slice that used units up, before the reconcile
+ * says where they came off.
+ */
+type PoolPlacementDrop = {
+  previousTotal: number;
+  newTotal: number;
+  sources: Array<{ locationId: string; quantity: number }>;
+  kitSlices: Array<{ assetKitId: string; quantity: number }>;
+  events: Array<Omit<Parameters<typeof checkinStockEvents>[0], "kitPlacement">>;
+};
+
+/**
+ * Reconciles one pool's manual placements once for a whole check-in and
+ * returns its ledger events, each landing where the reconcile took the units.
+ *
+ * Destroyed units lower the total the location-axis invariant is measured
+ * against (`SUM(AssetLocation.quantity WHERE assetKitId IS NULL) <=
+ * Asset.quantity`), so the placements are brought back inside it in the same
+ * tx. Both check-in paths call this once per pool after all its slices or
+ * dispositions, against the stock from before the check-in, so the kit step
+ * sees the whole drop.
+ *
+ * @param args.drop - The pool's gathered drop, see {@link PoolPlacementDrop}
+ * @param args.context - Names the path in the ambiguous-reconcile report
+ * @returns The pool's ledger events
+ */
+async function reconcilePoolPlacementDrop({
+  tx,
+  assetId,
+  bookingId,
+  drop,
+  context,
+}: {
+  tx: Parameters<typeof reconcileManualPlacementsForStockDecrease>[0]["tx"];
+  assetId: string;
+  bookingId: string;
+  drop: PoolPlacementDrop;
+  context: "Check-in" | "Partial check-in";
+}): Promise<ReturnType<typeof checkinStockEvents>> {
+  const reconcile = await reconcileManualPlacementsForStockDecrease({
+    assetId,
+    previousTotal: drop.previousTotal,
+    newTotal: drop.newTotal,
+    tx,
+    sources: drop.sources,
+    kitSlices: drop.kitSlices,
+  });
+  reportAmbiguousPlacementReconcile({
+    result: reconcile,
+    context,
+    additionalData: { assetId, bookingId },
+  });
+  // Each membership's reduction is shared by its events in order: two events
+  // of one kit slice must not each claim the whole of it.
+  const kitReductions = kitPlacementReductions(reconcile);
+  const kitUnitsLeft = new Map(
+    [...kitReductions].map(([assetKitId, reduction]) => [
+      assetKitId,
+      reduction.units,
+    ])
+  );
+  const events = drop.events.flatMap((event) => {
+    const assetKitId = event.slice?.assetKitId;
+    const reduction = assetKitId ? kitReductions.get(assetKitId) : undefined;
+    if (!assetKitId || !reduction) {
+      return checkinStockEvents({ ...event, kitPlacement: undefined });
+    }
+    const destroyed =
+      (event.disposition.consumed ?? 0) +
+      (event.disposition.lost ?? 0) +
+      (event.disposition.damaged ?? 0);
+    const units = Math.min(destroyed, kitUnitsLeft.get(assetKitId) ?? 0);
+    kitUnitsLeft.set(assetKitId, (kitUnitsLeft.get(assetKitId) ?? 0) - units);
+    return checkinStockEvents({
+      ...event,
+      kitPlacement:
+        units > 0 ? { locationId: reduction.locationId, units } : undefined,
+    });
+  });
+  // Located rows first: the ledger gives a row with no location the first
+  // place that moved, so an unplaced loose loss listed before a kit's row
+  // would take the kit's location and push the kit's units elsewhere.
+  return [...events].sort(
+    (a, b) => Number(!a.locationId) - Number(!b.locationId)
+  );
+}
+
+/**
  * Notes for the kit memberships a check-in emptied, written after the
  * transaction commits.
  *
@@ -8002,6 +8117,53 @@ async function assertCheckinSlicesUnchangedSinceRead(
       additionalData: { bookingId, sliceId: changed.id },
     });
   }
+}
+
+/**
+ * Refuses a partial check-in when the slices of the assets it checks in, read
+ * under the booking lock, are not the ones the read before the transaction
+ * saw.
+ *
+ * A partial check-in works over the slice list it read before the
+ * transaction: it tags each return to a slice, caps it by what that slice
+ * sent, and frees an individual asset as back from this booking. A slice
+ * removed in between would still be tagged or freed; a slice added would be
+ * left out of the spread. An insert waits on the booking row lock through its
+ * foreign key, and every path that removes a slice locks the booking first
+ * (`removeAssets`, and kit detachment through `lockForKitSliceRemoval`), so the
+ * read under that lock is the set the writes below act on. Slices of other
+ * assets are not compared: completion is read again under the lock.
+ *
+ * @param args.bookingId - The booking, for the error's context
+ * @param args.readSliceIds - Slices of the session's assets as read before
+ *   the transaction
+ * @param args.lockedSliceIds - The same assets' slices as read under the lock
+ * @throws {ShelfError} 400 when the two sets differ
+ */
+function assertSessionSlicesStillOnBooking({
+  bookingId,
+  readSliceIds,
+  lockedSliceIds,
+}: {
+  bookingId: string;
+  readSliceIds: string[];
+  lockedSliceIds: string[];
+}): void {
+  const read = new Set(readSliceIds);
+  const locked = new Set(lockedSliceIds);
+  const changedSliceId =
+    readSliceIds.find((sliceId) => !locked.has(sliceId)) ??
+    lockedSliceIds.find((sliceId) => !read.has(sliceId));
+  if (changedSliceId === undefined) return;
+  throw new ShelfError({
+    cause: null,
+    label: "Booking",
+    status: 400,
+    shouldBeCaptured: false,
+    message:
+      "The booking changed while you were checking it in. Reload it and try again.",
+    additionalData: { bookingId, sliceId: changedSliceId },
+  });
 }
 
 /**
@@ -8658,13 +8820,17 @@ async function checkinBookingAndCountUnits({
         /**
          * Each pool's stock before this loop's first write to it, and the
          * ledger events of every slice that used up its units. Recorded once
-         * after the loop, so a check-in of many slices reads each pool twice
-         * in all, not twice per slice. Safe here because each slice is
-         * visited once and caps itself on its own rows plus the in-memory
-         * `assetRemainingSoFar`; `partialCheckinBooking` re-reads the
-         * booking's rows per disposition and so writes per disposition.
+         * per pool after the loop, against that stock, so a check-in of many
+         * slices reads each pool twice in all, not twice per slice.
          */
         const stockChangesByAssetId = new Map<string, StockChangeInput>();
+
+        /**
+         * Each pool's destroyed units over all its slices: one reconcile and
+         * one ledger write per pool after the loop, against the stock from
+         * before the check-in (see {@link reconcilePoolPlacementDrop}).
+         */
+        const placementDropsByAssetId = new Map<string, PoolPlacementDrop>();
 
         /**
          * Units already accounted for on each slice, from every disposition
@@ -8866,6 +9032,7 @@ async function checkinBookingAndCountUnits({
 
           // Settled on the source rows before any log is written; LEGACY
           // groups come back `legacy` and keep the slice's recorded source.
+          const plannedBefore = settlement.planned.length;
           const settled = settleUnits(settlement, {
             sliceId: dispBookingAssetId,
             assetId: slice.assetId,
@@ -8952,49 +9119,69 @@ async function checkinBookingAndCountUnits({
             });
 
             /**
-             * Consumed / lost / damaged units are destroyed, which lowers the
-             * total the PRD's location-axis invariant is measured against
-             * (`SUM(AssetLocation.quantity WHERE assetKitId IS NULL) <=
-             * Asset.quantity`). Reconcile in the same tx, or a placement sum
-             * that was valid before check-in silently exceeds the total and
-             * blocks the next legitimate placement edit.
+             * Gather the drop for the asset's one reconcile after the loop:
+             * the units left from the location recorded at check-out, so that
+             * placement loses them (none recorded, or a kit slice: the
+             * unplaced units absorb the drop); a kit slice's units leave the
+             * kit, and a manual placement at the kit's location loses them
+             * only if it also claims them.
              */
-            const reconcile = await reconcileManualPlacementsForStockDecrease({
-              assetId: slice.assetId,
-              newTotal: beforeQuantity - poolDecrement,
-              tx,
-              // The units left from the location recorded at check-out, so
-              // that placement loses them. None recorded (or a kit slice):
-              // the unplaced units absorb the drop, as before.
-              sources: settled.legacy
+            const drop = placementDropsByAssetId.get(slice.assetId) ?? {
+              previousTotal: beforeQuantity,
+              newTotal: beforeQuantity,
+              sources: [],
+              kitSlices: [],
+              events: [],
+            };
+            drop.newTotal -= poolDecrement;
+            // A converted group settled its units on the source rows they
+            // were out from; a LEGACY group keeps the slice's recorded source.
+            drop.sources.push(
+              ...(settled.legacy
                 ? checkinPlacementSources({
                     slice,
                     consumed: disposition.consumed,
                     lost: disposition.lost,
                     damaged: disposition.damaged,
                   })
-                : settled.destroyedFromLocations,
-            });
-
-            reportAmbiguousPlacementReconcile({
-              result: reconcile,
-              context: "Check-in",
-              additionalData: { assetId: slice.assetId, bookingId: id },
-            });
-
-            /**
-             * Ledger events for the destroyed units, tried first at the
-             * slice's source. The rows land where the reconcile actually
-             * took them from.
-             */
-            stockChangesByAssetId.get(slice.assetId)?.events?.push(
-              ...checkinStockEvents({
-                slice: placementSlice,
-                disposition,
-                bookingId: id,
-                bookingAssetId: dispBookingAssetId,
-              })
+                : settled.destroyedFromLocations)
             );
+            // A kit slice's units leave the kit, and the kit step decides
+            // whether a hand placement at the kit's location loses them: in a
+            // LEGACY group all of them, in a converted one those settled on
+            // its KIT rows (the rest name the LOCATION rows they came off).
+            const kitUnits = !slice.assetKitId
+              ? 0
+              : settled.legacy
+              ? poolDecrement
+              : kitRowUnitsDestroyed(
+                  settlement.planned.slice(plannedBefore),
+                  slice.id
+                );
+            if (slice.assetKitId && kitUnits > 0) {
+              drop.kitSlices.push({
+                assetKitId: slice.assetKitId,
+                quantity: kitUnits,
+              });
+            }
+            drop.events.push({
+              slice:
+                !settled.legacy &&
+                slice.assetKitId &&
+                kitUnits > 0 &&
+                placementSlice.sourceLocationId === null
+                  ? {
+                      assetKitId: slice.assetKitId,
+                      sourceKitId: null,
+                      sourceLocationId: null,
+                    }
+                  : placementSlice,
+              disposition,
+              bookingId: id,
+              bookingAssetId: dispBookingAssetId,
+            });
+            placementDropsByAssetId.set(slice.assetId, drop);
+
             if (slice.assetKitId) {
               destroyedUnitsByAssetKitId.set(
                 slice.assetKitId,
@@ -9024,6 +9211,18 @@ async function checkinBookingAndCountUnits({
           existing.lost += disposition.lost ?? 0;
           existing.damaged += disposition.damaged ?? 0;
           summaryByAssetId.set(slice.assetId, existing);
+        }
+
+        for (const [assetId, drop] of placementDropsByAssetId) {
+          stockChangesByAssetId.get(assetId)?.events?.push(
+            ...(await reconcilePoolPlacementDrop({
+              tx,
+              assetId,
+              bookingId: id,
+              drop,
+              context: "Check-in",
+            }))
+          );
         }
 
         if (stockChangesByAssetId.size > 0) {
@@ -10506,6 +10705,17 @@ export async function partialCheckinBooking({
        * to serialize concurrent check-in sessions on the same asset.
        */
       const qtySummaries: QtyDispositionSummary[] = [];
+
+      /**
+       * Each pool's destroyed units over all of this check-in's dispositions
+       * (the drawer sends one per slice): one reconcile and one ledger write
+       * per pool after the loop, against the stock read before the pool's
+       * first write (see {@link reconcilePoolPlacementDrop}).
+       */
+      const placementDropsByAssetId = new Map<
+        string,
+        PoolPlacementDrop & { stockBefore: StockChangeInput["before"] }
+      >();
       const fullyReconciledQtyAssetIds: string[] = [];
 
       // Structured `ASSET_QUANTITY_CHANGED` events for the pool decrements
@@ -10552,6 +10762,10 @@ export async function partialCheckinBooking({
             )
             .map((d) => d.assetId)
         ),
+      ].sort();
+      /** Every asset this session checks in, whatever its type. */
+      const sessionAssetIds = [
+        ...new Set(dispositions.map((d) => d.assetId)),
       ].sort();
 
       /**
@@ -10603,11 +10817,12 @@ export async function partialCheckinBooking({
        * settles a slice reads these rows.
        */
       const dispatchBySliceId = new Map(
-        (qtyAssetIdsInSession.length > 0
+        (sessionAssetIds.length > 0
           ? await tx.bookingAsset.findMany({
-              where: { bookingId: id, assetId: { in: qtyAssetIdsInSession } },
+              where: { bookingId: id, assetId: { in: sessionAssetIds } },
               select: {
                 id: true,
+                assetId: true,
                 quantity: true,
                 checkedOutAt: true,
                 checkedOutQuantity: true,
@@ -10619,6 +10834,15 @@ export async function partialCheckinBooking({
           : []
         ).map((row) => [row.id, row])
       );
+      assertSessionSlicesStillOnBooking({
+        bookingId: id,
+        readSliceIds: bookingFound.bookingAssets
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
+        lockedSliceIds: [...dispatchBySliceId.values()]
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
+      });
       const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
         ...slice,
         ...dispatchBySliceId.get(slice.id),
@@ -10879,9 +11103,9 @@ export async function partialCheckinBooking({
         const poolDecrement =
           (disp.consumed ?? 0) + (disp.lost ?? 0) + (disp.damaged ?? 0);
 
-        /** The pool's stock before this disposition's write, for the ledger. */
+        /** The pool's stock before this check-in's first write, for the ledger. */
         const stockBefore =
-          poolDecrement > 0
+          poolDecrement > 0 && !placementDropsByAssetId.has(disp.assetId)
             ? await readStockState(tx, {
                 assetId: disp.assetId,
                 organizationId,
@@ -11069,50 +11293,58 @@ export async function partialCheckinBooking({
           });
 
           /**
-           * Same reconcile as the full check-in path above: destroyed units
-           * lower the total the location-axis invariant is measured against,
-           * so bring the placement sum back inside it within this tx.
+           * Gather the drop for the pool's one reconcile after the loop:
+           * destroyed units lower the total the location-axis invariant is
+           * measured against, so the placement sum is brought back inside it
+           * within this tx.
            */
-          const reconcile = await reconcileManualPlacementsForStockDecrease({
-            assetId: disp.assetId,
-            newTotal: beforeQuantity - poolDecrement,
-            tx,
-            sources: placementSources,
-          });
-
-          reportAmbiguousPlacementReconcile({
-            result: reconcile,
-            context: "Partial check-in",
-            additionalData: { assetId: disp.assetId, bookingId: id },
-          });
-
-          /**
-           * Written per disposition, with the stock read before it
-           * (`stockBefore`), so each change is recorded against the stock it
-           * started from.
-           */
-          await recordStockChanges(tx, {
-            organizationId,
-            userId,
-            changes: [
-              {
-                assetId: disp.assetId,
-                before: stockBefore,
-                events: shares.flatMap((share) =>
-                  checkinStockEvents({
-                    slice:
-                      convertedShares.size > 0
-                        ? convertedShares.get(share.bookingAssetId ?? "")
-                            ?.placementSlice ?? null
-                        : share.slice,
-                    disposition: share,
-                    bookingId: id,
-                    bookingAssetId: share.bookingAssetId,
-                  })
-                ),
-              },
-            ],
-          });
+          const drop = placementDropsByAssetId.get(disp.assetId) ?? {
+            stockBefore: stockBefore!,
+            previousTotal: beforeQuantity,
+            newTotal: beforeQuantity,
+            sources: [],
+            kitSlices: [],
+            events: [],
+          };
+          drop.newTotal -= poolDecrement;
+          drop.sources.push(...placementSources);
+          // A kit share's units leave the kit: in a LEGACY group all of them
+          // go to the kit step, in a converted one those settled on the
+          // slice's KIT rows (the rest name the LOCATION rows they came off).
+          const plannedHere = settlement.planned.slice(plannedBefore);
+          for (const share of shares) {
+            const kitId = share.slice?.assetKitId ?? null;
+            const kitUnits = !kitId
+              ? 0
+              : settled.legacy
+              ? share.consumed + share.lost + share.damaged
+              : kitRowUnitsDestroyed(plannedHere, share.bookingAssetId ?? "");
+            if (kitId && kitUnits > 0) {
+              drop.kitSlices.push({ assetKitId: kitId, quantity: kitUnits });
+            }
+            const settledSlice =
+              convertedShares.size > 0
+                ? convertedShares.get(share.bookingAssetId ?? "")
+                    ?.placementSlice ?? null
+                : share.slice;
+            drop.events.push({
+              slice:
+                !settled.legacy &&
+                kitId &&
+                kitUnits > 0 &&
+                !settledSlice?.sourceLocationId
+                  ? {
+                      assetKitId: kitId,
+                      sourceKitId: null,
+                      sourceLocationId: null,
+                    }
+                  : settledSlice,
+              disposition: share,
+              bookingId: id,
+              bookingAssetId: share.bookingAssetId,
+            });
+          }
+          placementDropsByAssetId.set(disp.assetId, drop);
         }
 
         // A converted group is fully reconciled when its rows hold nothing
@@ -11145,6 +11377,31 @@ export async function partialCheckinBooking({
           lost: disp.lost ?? 0,
           damaged: disp.damaged ?? 0,
           pendingAfter,
+        });
+      }
+
+      /**
+       * One reconcile per pool over every disposition's drop, then its ledger
+       * rows, recorded against the stock the check-in found and landing where
+       * the reconcile took the units.
+       */
+      for (const [assetId, drop] of placementDropsByAssetId) {
+        await recordStockChanges(tx, {
+          organizationId,
+          userId,
+          changes: [
+            {
+              assetId,
+              before: drop.stockBefore,
+              events: await reconcilePoolPlacementDrop({
+                tx,
+                assetId,
+                bookingId: id,
+                drop,
+                context: "Partial check-in",
+              }),
+            },
+          ],
         });
       }
 
@@ -13078,8 +13335,39 @@ export async function partialCheckoutBooking({
             // Lock-only: every pool an adjusted first scan admits, so its
             // rows are taken here in order and not by a later statement.
             assetIds: admissionPoolSlices.map((slice) => slice.assetId),
+            // The models the guard below measures, in their place in the
+            // lock order: after the kits and before the asset rows.
+            lockModels: adjustedFrom
+              ? () =>
+                  lockModelsForOutstandingRequests(tx, {
+                    bookingId: id,
+                    organizationId,
+                  })
+              : undefined,
           }
         );
+
+        /**
+         * An adjusted first scan starts the booking now. The units it still
+         * owes by model were measured over the reserved window only, so the
+         * time from now to the stored start is measured here, where they can
+         * meet another booking's reservation. The reserved window itself is
+         * not measured again. Same rule as the full check-out
+         * ({@link checkoutBookingWritesWithinTx}).
+         */
+        if (adjustedFrom) {
+          await assertOutstandingModelRequestsFit({
+            bookingId: id,
+            organizationId,
+            from: adjustedFrom,
+            to: storedWindow.from,
+            action: "check out booking",
+            tx,
+            hints,
+            userId,
+            revealOtherBookings: access.bookings.seeAll,
+          });
+        }
 
         /**
          * Wave B: per-disposition qty-tracked loop. Mirrors the partial-checkin
@@ -20661,7 +20949,7 @@ export async function getBookingFlags(
    * `Asset.status = CHECKED_OUT` only means at least ONE unit is out
    * somewhere — the rest of the pool is still allocatable. The
    * per-booking quantity availability is enforced at the service layer
-   * via `computeBookingAvailableQuantity()` when assets are added /
+   * via `assertAssetQuantitiesAvailable` when assets are added /
    * quantities adjusted. Matches the logic in `hasAssetBookingConflicts`
    * which already returns false for qty-tracked.
    */
@@ -21005,6 +21293,47 @@ export async function assertSelectAllWithinOwnership({
 }
 
 /**
+ * The `take` a bulk booking read adds for "Select all".
+ *
+ * Select-all stands for every booking a list's filters match, and the bulk
+ * action then writes all of them in one request: delete and cancel inside
+ * one transaction that may run for {@link BULK_BOOKING_TX_OPTIONS}, archive
+ * as guarded updates over the whole selection. Hand-picked ids are capped at
+ * the same number by the request schema, so select-all reads one row past
+ * the cap and {@link assertSelectAllWithinLimit} refuses the overflow.
+ *
+ * @param bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
+ * @returns `{ take }` for select-all, nothing for explicit ids
+ */
+function selectAllTake(bookingIds: Booking["id"][]): { take?: number } {
+  return bookingIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {};
+}
+
+/**
+ * Refuses a "Select all" that matched more bookings than one bulk action
+ * works on. Called on the rows read with {@link selectAllTake}, before any
+ * other check counts them: past the cap the read is cut short, so its length
+ * is no longer the size of the selection.
+ *
+ * @param params.bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
+ * @param params.matchedCount - How many rows the capped read returned
+ * @param params.organizationId - The caller's workspace
+ * @throws {ShelfError} 400 when select-all matched more than the cap
+ */
+function assertSelectAllWithinLimit({
+  bookingIds,
+  matchedCount,
+  organizationId,
+}: {
+  bookingIds: Booking["id"][];
+  matchedCount: number;
+  organizationId: Organization["id"];
+}): void {
+  if (!bookingIds.includes(ALL_SELECTED_KEY)) return;
+  assertWithinSelectAllLimit(matchedCount, { organizationId });
+}
+
+/**
  * Deletes a selection of bookings in one request.
  *
  * The selection is the explicit ids, or with select-all every booking the
@@ -21064,6 +21393,7 @@ export async function bulkDeleteBookings({
     const [bookings, user] = await Promise.all([
       db.booking.findMany({
         where,
+        ...selectAllTake(bookingIds),
         include: {
           ...BOOKING_INCLUDE_FOR_EMAIL,
           bookingAssets: {
@@ -21090,6 +21420,12 @@ export async function bulkDeleteBookings({
         } satisfies Prisma.UserSelect,
       }),
     ]);
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: bookings.length,
+      organizationId,
+    });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
     // selection instead of acting on the rest and reporting success.
@@ -21363,6 +21699,7 @@ export async function bulkArchiveBookings({
 
     const selectedBookings = await db.booking.findMany({
       where,
+      ...selectAllTake(bookingIds),
       select: {
         id: true,
         status: true,
@@ -21371,6 +21708,12 @@ export async function bulkArchiveBookings({
         custodianUserId: true,
         activeSchedulerReference: true,
       },
+    });
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: selectedBookings.length,
+      organizationId,
     });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
@@ -21599,6 +21942,7 @@ export async function bulkCancelBookings({
     const [bookings, user] = await Promise.all([
       db.booking.findMany({
         where,
+        ...selectAllTake(bookingIds),
         include: {
           ...BOOKING_INCLUDE_FOR_EMAIL,
           bookingAssets: {
@@ -21625,6 +21969,12 @@ export async function bulkCancelBookings({
         } satisfies Prisma.UserSelect,
       }),
     ]);
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: bookings.length,
+      organizationId,
+    });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
     // selection instead of acting on the rest and reporting success.

@@ -20,12 +20,12 @@
 
 import type { ReactNode } from "react";
 import { AssetStatus, BookingStatus } from "@prisma/client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
 import { useLoaderData, useRouteLoaderData } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type BookingExpectedAsset,
@@ -973,6 +973,79 @@ describe("PartialCheckoutDrawer", () => {
       expect(
         screen.getByRole("button", { name: "Check out assets" })
       ).toBeDisabled();
+    });
+  });
+
+  /**
+   * A keyboard barcode scanner types into whatever has focus. A scanned
+   * pool's row must leave focus in the scan box, or the next scan lands in
+   * its quantity field. Only a row added without scanning takes focus.
+   */
+  describe("focus after a row is added", () => {
+    /** Waits for the frame `useAutoFocus` defers its focus to. */
+    async function nextFrame() {
+      await act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    }
+
+    /** The stand-in scan box a test added, removed even when it fails. */
+    let scanBox: HTMLInputElement | null = null;
+
+    afterEach(() => {
+      scanBox?.remove();
+      scanBox = null;
+    });
+
+    /** Stands in for the scanner's text field, focused like after a scan. */
+    function focusScanBox() {
+      scanBox = document.createElement("input");
+      scanBox.setAttribute("aria-label", "Scan box");
+      document.body.appendChild(scanBox);
+      scanBox.focus();
+      return scanBox;
+    }
+
+    it("keeps focus in the scan box when a scanned pool's row appears", async () => {
+      const battery: ScannedAssetFixture = {
+        id: "asset-qty-focus",
+        title: "Battery pack",
+        kind: "QUANTITY_TRACKED",
+        bookedQuantity: 8,
+        unitOfMeasure: "pcs",
+      };
+      useLoaderDataMock.mockReturnValue(makeLoaderData([battery]));
+      const focusedScanBox = focusScanBox();
+
+      renderDrawer(seedStore({ "qr-qty-focus": scannedAsset(battery) }));
+      await nextFrame();
+
+      expect(screen.getByLabelText(/check out quantity/i)).toBeInTheDocument();
+      expect(document.activeElement).toBe(focusedScanBox);
+    });
+
+    it("focuses the quantity of a row checked out without scanning", async () => {
+      const assets: BookingExpectedAsset[] = [
+        qtyExpected({
+          id: "asset-qty-quick-focus",
+          title: "Tripod",
+          booked: 5,
+          remaining: 5,
+        }),
+      ];
+      useLoaderDataMock.mockReturnValue(makeLoaderDataFromExpected(assets));
+      renderDrawer(seedStore({}, assets));
+
+      await userEvent
+        .setup()
+        .click(
+          screen.getByRole("button", { name: /check out without scanning/i })
+        );
+      await nextFrame();
+
+      expect(document.activeElement).toBe(
+        screen.getByLabelText(/check out quantity/i)
+      );
     });
   });
 

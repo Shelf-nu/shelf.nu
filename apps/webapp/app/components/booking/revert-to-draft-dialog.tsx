@@ -25,9 +25,24 @@ export const RevertToDraftSchema = z.object({
 
 type RevertToDraftProps = {
   booking: Pick<Booking, "name" | "status">;
+  /**
+   * Whether the viewer loses sight of the booking once it is a draft: a draft
+   * is visible only to its creator. The dialog says so before they confirm.
+   */
+  hidesBooking?: boolean;
 };
 
-export default function RevertToDraftDialog({ booking }: RevertToDraftProps) {
+/**
+ * The "Revert to Draft" menu entry and its confirmation dialog.
+ *
+ * @param props.booking - The booking's name and status
+ * @param props.hidesBooking - Whether the revert takes the booking out of the
+ *   viewer's sight (someone else's draft)
+ */
+export default function RevertToDraftDialog({
+  booking,
+  hidesBooking = false,
+}: RevertToDraftProps) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const disabled = useDisabled();
   const actionData = useActionData<DataOrErrorResponse>();
@@ -80,6 +95,13 @@ export default function RevertToDraftDialog({ booking }: RevertToDraftProps) {
               <span className="font-bold">{booking.name}</span> booking back to
               draft?
             </p>
+            {hidesBooking ? (
+              <p className="mb-4 text-gray-600">
+                Only the person who created this booking can see it as a draft.
+                Once it is reverted, it leaves your bookings list until they
+                reserve it again.
+              </p>
+            ) : null}
 
             <form method="post" className="flex w-full flex-col gap-4">
               <input type="hidden" name="intent" value="revert-to-draft" />

@@ -33,6 +33,10 @@ import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
 import {
+  MAX_SELECT_ALL_ITEMS,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
+import {
   bulkArchiveBookings,
   bulkCancelBookings,
   bulkDeleteBookings,
@@ -710,6 +714,86 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       });
 
       expect(countMock).not.toHaveBeenCalled();
+    });
+  }
+);
+
+describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
+  "a %s select all larger than one bulk action works on",
+  (action) => {
+    afterEach(() => {
+      findManyMock.mockResolvedValue([]);
+    });
+
+    it("reads one row past the cap, so an oversized selection shows", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: [ALL_SELECTED_KEY],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // An empty selection may be refused further on; only the read matters.
+      });
+
+      expect(findManyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ take: SELECT_ALL_TAKE })
+      );
+    });
+
+    it("is refused whole, before any other check and before anything is written", async () => {
+      const countMock = vitest.mocked(db.booking.count);
+      // One booking more than the cap: the read came back cut short. The
+      // caller sees every booking but writes only their own, and the list
+      // holds more rows than the read matched, so the ownership check that
+      // follows would refuse this selection with a 403 of its own.
+      findManyMock.mockResolvedValue(
+        Array.from({ length: SELECT_ALL_TAKE }, (_, index) => ({
+          id: `b-${index}`,
+          status: BookingStatus.RESERVED,
+          creatorId: ME,
+        }))
+      );
+      countMock.mockResolvedValue(SELECT_ALL_TAKE + 5);
+
+      await expect(
+        BULK_ACTIONS[action]({
+          bookingIds: [ALL_SELECTED_KEY],
+          organizationId: ORG,
+          userId: ME,
+          access: accessFor([OrganizationRoles.BASE], {
+            baseUserCanSeeBookings: true,
+          }),
+          currentSearchParams: "",
+          list: { kind: "index" },
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(
+          `up to ${MAX_SELECT_ALL_ITEMS.toLocaleString("en-US")} items`
+        ),
+      });
+      // The size refusal is the first thing after the read: the ownership
+      // check never counted the list, and the read is the only statement.
+      expect(countMock).not.toHaveBeenCalled();
+      expect(findManyMock).toHaveBeenCalledTimes(1);
+      countMock.mockResolvedValue(0);
+    });
+
+    it("leaves a hand-picked selection uncapped by the read: the request schema caps it", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: ["b-1", "b-2"],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // Two ids that match nothing may be refused; only the read matters.
+      });
+
+      expect(findManyMock.mock.calls[0][0]).not.toHaveProperty("take");
     });
   }
 );

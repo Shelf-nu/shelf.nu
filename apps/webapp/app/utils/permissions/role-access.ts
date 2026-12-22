@@ -22,6 +22,7 @@ export {
   canPartialCheckInOut,
   canRemoveBookingItems,
   canWriteBooking as canWriteBookingRule,
+  describeRoleAudience,
   isExplicitScanRequired,
   isInRoleGroup,
   isOrganizationRole,

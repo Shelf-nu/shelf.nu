@@ -223,7 +223,8 @@ export const csvDataFromRequest = async ({
  * @param args.settings - The asset index settings (mode + column config).
  * @param args.currentOrganization - The active workspace; scopes the fetch.
  * @param args.assetIndexCurrentSearchParams - The index's current URL search
- *   params, used instead of cookie filters when select-all is active.
+ *   params. Required when select-all is active: the export refuses a
+ *   select-all request without them.
  * @param args.timeZone - Acting user's IANA timezone; forwarded to the fetch so
  *   date-column filters truncate the day in the user's tz, matching the rows
  *   the index showed. Both exports pass it; "UTC" is only a fallback.
@@ -262,22 +263,36 @@ async function resolveExportAssets({
   const takeAll = ids.includes(ALL_SELECTED_KEY);
 
   /**
-   * When taking all (select all button), use the current page's search params —
-   * even an empty string, which means "no filters". Only fall back to the
-   * cookie-based filters when the param was not sent at all (`null`); a
-   * truthiness check would treat an unfiltered index (`""`) as "not sent" and
-   * wrongly reapply stale cookie filters.
+   * A select-all export covers the rows of one index view, so the request has
+   * to say which view: the index's search params, where an empty string means
+   * "no filters". Without them (`null`) there is no view to reproduce, and
+   * the remembered filters are no substitute: they drop any filter the query
+   * refuses, which would export more rows than any view the user saw.
    */
-  const filtersToUse =
-    takeAll && assetIndexCurrentSearchParams !== null
-      ? assetIndexCurrentSearchParams
-      : (
-          await getAdvancedFiltersFromRequest(
-            request,
-            currentOrganization.id,
-            settings
-          )
-        ).filters;
+  if (takeAll && assetIndexCurrentSearchParams === null) {
+    throw new ShelfError({
+      cause: null,
+      title: "Nothing was exported",
+      message:
+        "This export did not say which assets to include. Go back to the asset list, select the assets again and export from there.",
+      label: "CSV",
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+
+  // Hand-picked rows: the query keeps the picked ids that also match these
+  // filters. They are read from the export request's own URL, which always
+  // has params, so the remembered view is never consulted here.
+  const filtersToUse = takeAll
+    ? assetIndexCurrentSearchParams ?? undefined
+    : (
+        await getAdvancedFiltersFromRequest(
+          request,
+          currentOrganization.id,
+          settings
+        )
+      ).filters;
 
   const { assets } = await getAdvancedPaginatedAndFilterableAssets({
     request,
