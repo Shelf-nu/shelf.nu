@@ -73,6 +73,36 @@ export function canSeeBooking({
 }
 
 /**
+ * Whether reverting this booking to DRAFT takes it out of the caller's sight.
+ *
+ * A draft is visible only to its creator (`isOthersDraft`), so a member who
+ * may revert any booking, such as an owner or admin sending a request back,
+ * can no longer open it once it is a draft. The booking page warns before the
+ * revert and moves the caller to the bookings list after it, instead of
+ * reloading a page that now refuses them.
+ *
+ * @param params.access - The caller's access
+ * @param params.booking - The booking's creator and both custody links
+ * @param params.userId - The caller
+ * @returns `true` when the caller could not see the booking as a draft
+ */
+export function revertToDraftHidesBooking({
+  access,
+  booking,
+  userId,
+}: {
+  access: RoleAccess;
+  booking: BookingCustodyLinks & Pick<BookingDraftFields, "creatorId">;
+  userId: string;
+}): boolean {
+  return !canSeeBooking({
+    access,
+    booking: { ...booking, status: "DRAFT" },
+    userId,
+  });
+}
+
+/**
  * Whether the caller holds a booking, through EITHER custody link.
  *
  * A booking assigned by picking a team member can carry
