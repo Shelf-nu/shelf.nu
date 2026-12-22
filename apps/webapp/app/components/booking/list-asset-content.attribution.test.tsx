@@ -119,8 +119,11 @@ function renderRow({
   item = camera,
   partialCheckinDetails = {},
   partialCheckoutDetails = {},
+  hasCheckoutSessions = false,
 }: {
   item?: AssetWithBooking;
+  /** Whether the booking has any check-out session; stated by each case. */
+  hasCheckoutSessions?: boolean;
   partialCheckinDetails?: Parameters<
     typeof ListAssetContent
   >[0]["partialCheckinDetails"];
@@ -138,6 +141,7 @@ function renderRow({
               partialCheckinDetails={partialCheckinDetails}
               shouldShowCheckinColumns
               partialCheckoutDetails={partialCheckoutDetails}
+              hasCheckoutSessions={hasCheckoutSessions}
               shouldShowCheckoutColumns
             />
           </tr>
@@ -187,6 +191,7 @@ describe("ListAssetContent attribution cells", () => {
     });
 
     const row = renderRow({
+      hasCheckoutSessions: true,
       partialCheckoutDetails: {
         "asset-camera": {
           checkoutDate: "2026-11-20T08:00:00.000Z",
@@ -254,6 +259,7 @@ describe("ListAssetContent attribution cells", () => {
     });
 
     const row = renderRow({
+      hasCheckoutSessions: true,
       partialCheckoutDetails: {
         "asset-camera": {
           checkoutDate: "2026-11-20T08:00:00.000Z",
@@ -306,6 +312,7 @@ describe("ListAssetContent attribution cells", () => {
     });
 
     const row = renderRow({
+      hasCheckoutSessions: true,
       partialCheckoutDetails: {
         "asset-camera": {
           checkoutDate: "2026-12-01T09:00:00.000Z",
@@ -339,6 +346,7 @@ describe("ListAssetContent attribution cells", () => {
     });
 
     const row = renderRow({
+      hasCheckoutSessions: true,
       partialCheckoutDetails: {
         "asset-camera": {
           checkoutDate: "2026-11-20T08:00:00.000Z",
@@ -368,6 +376,7 @@ describe("ListAssetContent attribution cells", () => {
     // Another asset was scanned out progressively; the camera went out with
     // the header button, which records no session.
     const row = renderRow({
+      hasCheckoutSessions: true,
       partialCheckoutDetails: {
         "asset-other": {
           checkoutDate: "2026-12-01T08:00:00.000Z",
@@ -431,6 +440,7 @@ describe("ListAssetContent attribution cells", () => {
 
     const row = renderRow({
       item: { ...camera, bookingAssetId: "ba-camera-kit" },
+      hasCheckoutSessions: true,
       partialCheckoutDetails: {
         "asset-camera": {
           checkoutDate: "2026-12-01T09:00:00.000Z",

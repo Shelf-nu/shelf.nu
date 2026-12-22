@@ -2511,7 +2511,7 @@ describe("partialCheckoutBooking", () => {
   });
 
   it("rejects and writes no duplicate record when re-scanning an already-checked-out INDIVIDUAL asset", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
 
     // why: this covers ONLY the INDIVIDUAL case — "fully out" is a per-asset
     // boolean (status === CHECKED_OUT or recorded in a PBC session). The
@@ -2519,26 +2519,95 @@ describe("partialCheckoutBooking", () => {
     // covered by a dedicated test in the qty-tracked describe block — see
     // "rejects re-scan of a QUANTITY_TRACKED asset when remaining === 0".
     // A QT asset with units still left to claim must be acceptable for top-off.
+    // asset-1 (INDIVIDUAL, implicit quantity = 1) was already checked out for
+    // this booking in a prior session, which stamped its slice's marker.
     (
       db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
-    ).mockResolvedValue(reservedBooking);
-
-    // asset-1 (INDIVIDUAL, implicit quantity = 1) was already checked out for
-    // this booking in a prior session.
+    ).mockResolvedValue({
+      ...reservedBooking,
+      bookingAssets: reservedBooking.bookingAssets.map((ba) =>
+        ba.asset.id === "asset-1"
+          ? { ...ba, checkedOutAt: new Date("2026-10-01T09:00:00Z") }
+          : ba
+      ),
+    });
     (
       db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValue([{ assetIds: ["asset-1"] }]);
+    // why: the session getter reads the slices' departure markers to keep
+    // only records of slices still on the booking; answer that read with
+    // asset-1's departed slice, every other read with the default slice.
+    const findSlices = db.bookingAsset.findMany as ReturnType<typeof vitest.fn>;
+    findSlices.mockImplementation((args?: { select?: object }) =>
+      Promise.resolve(
+        args?.select && "checkedOutById" in args.select
+          ? [
+              {
+                assetId: "asset-1",
+                checkedOutAt: new Date("2026-10-01T09:00:00Z"),
+                checkedOutById: "user-1",
+              },
+            ]
+          : [{ quantity: 1 }]
+      )
+    );
 
     // Re-scan only asset-1 (already recorded) → nothing left to check out, so
     // the idempotency guard rejects before creating any new record.
-    await expect(
-      partialCheckoutBooking({
-        ...baseParams,
-        assetIds: ["asset-1"],
-      })
-    ).rejects.toThrow("already checked out for this booking");
+    try {
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          assetIds: ["asset-1"],
+        })
+      ).rejects.toThrow("already checked out for this booking");
+      // The departures are read inside the caller's workspace.
+      expect(findSlices).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            bookingId: baseParams.id,
+            booking: { organizationId: baseParams.organizationId },
+          },
+        })
+      );
+    } finally {
+      findSlices.mockResolvedValue([{ quantity: 1 }]);
+    }
 
     expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+  });
+
+  it("checks out an INDIVIDUAL asset whose old session names it but whose slice never left (removed and added back)", async () => {
+    // The asset was checked out, removed from the booking and added back: the
+    // new slice has no marker, while the old session still names the asset.
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue(reservedBooking);
+    (
+      db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue([{ assetIds: ["asset-1"] }]);
+    // why: the session getter reads the slices' departure markers; the
+    // re-added slice of asset-1 has none, every other read keeps the default.
+    const findSlices = db.bookingAsset.findMany as ReturnType<typeof vitest.fn>;
+    findSlices.mockImplementation((args?: { select?: object }) =>
+      Promise.resolve(
+        args?.select && "checkedOutById" in args.select
+          ? [{ assetId: "asset-1", checkedOutAt: null, checkedOutById: null }]
+          : [{ quantity: 1 }]
+      )
+    );
+
+    try {
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(db.partialBookingCheckout.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ assetIds: ["asset-1"] }),
+        })
+      );
+    } finally {
+      findSlices.mockResolvedValue([{ quantity: 1 }]);
+    }
   });
 
   it("rejects re-scanning an INDIVIDUAL asset the all-at-once checkout sent out (marker, no session)", async () => {
