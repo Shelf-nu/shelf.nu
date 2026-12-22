@@ -96,9 +96,9 @@ export type PickerQuantityRow = SliceMarkerDates & {
  * quantity the input would read 1 for a row that books more. An entry the
  * picker already holds always wins, so an unsaved edit is kept.
  *
- * For display and change detection only. Submit the picker's own quantities:
- * a row the user did not edit must send nothing, so it cannot overwrite a
- * quantity someone else changed.
+ * For display only. Submit the picker's own quantities: a row with no entry
+ * of its own must send nothing, so it cannot overwrite a quantity someone
+ * else changed. Detect edits with {@link hasPickerQuantityEdits}.
  *
  * @param quantities - The picker's quantities, keyed by asset id
  * @param rows - The booking's quantity-tracked rows, as last loaded
@@ -117,4 +117,37 @@ export function withOutQuantitiesShown(
     ...quantities,
     ...Object.fromEntries(missing.map((row) => [row.assetId, row.quantity])),
   };
+}
+
+/**
+ * Whether the picker holds a quantity the user changed.
+ *
+ * Compares what each row booked when the picker opened with what it shows
+ * now, a row with no quantity on either side counting as 1. A quantity shown
+ * only because the row is out ({@link withOutQuantitiesShown}) is the
+ * booking's own, as last loaded, and is never an edit, whatever the row
+ * booked when the picker opened: someone else may have changed it since.
+ *
+ * @param args.initial - The booked quantities when the picker opened
+ * @param args.quantities - The picker's own quantities
+ * @param args.shown - `quantities` with the out rows filled in
+ * @returns true when a row's quantity differs from the one it opened with
+ */
+export function hasPickerQuantityEdits({
+  initial,
+  quantities,
+  shown,
+}: {
+  initial: Record<string, number>;
+  quantities: Record<string, number>;
+  shown: Record<string, number>;
+}): boolean {
+  const assetIds = new Set([...Object.keys(initial), ...Object.keys(shown)]);
+  for (const assetId of assetIds) {
+    const isFilledIn =
+      quantities[assetId] === undefined && shown[assetId] !== undefined;
+    if (isFilledIn) continue;
+    if ((initial[assetId] ?? 1) !== (shown[assetId] ?? 1)) return true;
+  }
+  return false;
 }

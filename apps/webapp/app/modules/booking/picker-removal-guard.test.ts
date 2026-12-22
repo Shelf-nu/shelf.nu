@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   describePickerRemovalBlock,
+  hasPickerQuantityEdits,
   withOutItemsTicked,
   withOutQuantitiesShown,
 } from "./picker-removal-guard";
@@ -108,5 +109,61 @@ describe("withOutQuantitiesShown", () => {
         { ...gloves, assetId: "asset-back", checkedInAt: backAt },
       ])
     ).toBe(quantities);
+  });
+});
+
+describe("hasPickerQuantityEdits", () => {
+  it("does not count a filled-in quantity as an edit, even when someone else changed it", () => {
+    // Opened at 1, unticked (entry dropped), then booked at 5 and checked out
+    // by someone else: the row shows the booking's 5.
+    expect(
+      hasPickerQuantityEdits({
+        initial: { "asset-gloves": 1 },
+        quantities: {},
+        shown: { "asset-gloves": 5 },
+      })
+    ).toBe(false);
+  });
+
+  it("does not count an out row added by someone else after the picker opened", () => {
+    expect(
+      hasPickerQuantityEdits({
+        initial: {},
+        quantities: {},
+        shown: { "asset-gloves": 5 },
+      })
+    ).toBe(false);
+  });
+
+  it("counts a quantity the user changed", () => {
+    expect(
+      hasPickerQuantityEdits({
+        initial: { "asset-gloves": 5 },
+        quantities: { "asset-gloves": 3 },
+        shown: { "asset-gloves": 3 },
+      })
+    ).toBe(true);
+  });
+
+  it("counts an unticked row that is not out, whose quantity is gone", () => {
+    // Unticked and swapped for another asset: the selection count is the
+    // same, so the dropped quantity is what reports the change.
+    expect(
+      hasPickerQuantityEdits({
+        initial: { "asset-gloves": 5 },
+        quantities: {},
+        shown: {},
+      })
+    ).toBe(true);
+  });
+
+  it("reports nothing when every row shows what it opened with", () => {
+    expect(
+      hasPickerQuantityEdits({
+        initial: { "asset-gloves": 5 },
+        quantities: { "asset-gloves": 5 },
+        shown: { "asset-gloves": 5 },
+      })
+    ).toBe(false);
   });
 });
