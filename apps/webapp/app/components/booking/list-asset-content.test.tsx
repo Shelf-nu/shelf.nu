@@ -227,6 +227,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -266,6 +267,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -300,6 +302,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -344,6 +347,7 @@ describe("ListAssetContent", () => {
                   },
                 },
               }}
+              hasCheckoutSessions
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -353,6 +357,39 @@ describe("ListAssetContent", () => {
 
     expect(screen.queryByText("Returned")).not.toBeInTheDocument();
     expect(assetStatusBadgeMock).toHaveBeenCalled();
+  });
+
+  it("does not show Returned for a never-scanned asset when the only check-out session names an asset no longer on the booking", () => {
+    // The booking checked out by session, but the one asset that session sent
+    // out was removed since, so the per-asset records are empty. The asset
+    // here was never scanned: it must not read as returned.
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: "COMPLETE",
+        assets: [],
+        custodianUser: null,
+      },
+    });
+
+    render(
+      <table>
+        <tbody>
+          <tr>
+            <ListAssetContent
+              item={baseAsset}
+              partialCheckinDetails={basePartialDetails}
+              shouldShowCheckinColumns={false}
+              partialCheckoutDetails={{}}
+              hasCheckoutSessions
+              shouldShowCheckoutColumns={false}
+            />
+          </tr>
+        </tbody>
+      </table>
+    );
+
+    expect(screen.queryByText("Returned")).not.toBeInTheDocument();
   });
 
   it("shows the returned badge for a checked-out asset on a complete booking with progressive checkout", () => {
@@ -386,6 +423,7 @@ describe("ListAssetContent", () => {
                   },
                 },
               }}
+              hasCheckoutSessions
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -416,6 +454,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -446,6 +485,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -536,6 +576,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -575,6 +616,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -617,6 +659,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -672,6 +715,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -708,6 +752,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -751,6 +796,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -793,6 +839,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -854,6 +901,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -920,6 +968,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -957,6 +1006,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -998,6 +1048,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -1251,6 +1302,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -1351,6 +1403,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>

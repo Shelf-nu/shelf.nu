@@ -410,9 +410,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // Fetch the partial-checkout records whenever the booking could have them.
     // This MUST include COMPLETE/ARCHIVED: once a booking is finished all assets
     // are back to AVAILABLE, so a status check alone (`hasCheckedOutAssets`)
-    // would miss them, and then never-checked-out assets would wrongly render
-    // the "Returned" badge again (hasProgressiveCheckout would be false because
-    // checkedOutAssetIds came back empty). DRAFT/CANCELLED never have records.
+    // would miss them. The rows decide "progressive or all at once" from
+    // `hasCheckoutSessions`, never from the per-asset records being empty: those
+    // are limited to assets whose slice left, so they can be empty on a booking
+    // that did check out by sessions, and every never-scanned item would then
+    // show "Returned". DRAFT/CANCELLED never have records.
     // `booking.assets` no longer exists post-pivot; derive the CHECKED_OUT
     // probe from `booking.bookingAssets` (whose `asset.status` is selected via
     // BOOKING_WITH_ASSETS_INCLUDE).
@@ -429,7 +431,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     const [
       { checkedInAssetIds, partialCheckinDetails },
-      { checkedOutAssetIds, partialCheckoutDetails },
+      { checkedOutAssetIds, partialCheckoutDetails, hasCheckoutSessions },
       sliceAttribution,
     ] = await Promise.all([
       // Fetch partial check-in data if there are already partial check-ins OR
@@ -442,7 +444,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             bookingId: booking.id,
             organizationId,
           })
-        : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} },
+        : {
+            checkedOutAssetIds: [] as string[],
+            partialCheckoutDetails: {},
+            hasCheckoutSessions: false,
+          },
       // Who checked each row out and in, and when, from the slice markers
       // that every check-out and check-in path writes. Feeds the "Checked out
       // on/by" and "Checked in on/by" cells; the session details above remain
@@ -1538,6 +1544,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          */
         sourceLocationsBySlice,
         partialCheckoutDetails,
+        // Whether the booking checked out by sessions at all; the rows read
+        // it to tell a progressive check-out from an all-at-once one.
+        hasCheckoutSessions,
         sliceAttribution,
         // Pivot-projected, view-ready raw assets + raw kits + shaping inputs
         // so clientLoader can re-shape without a server round-trip on

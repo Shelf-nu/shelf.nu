@@ -6,9 +6,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSliceAttribution,
+  firstCheckinRecordsOfCurrentSlices,
+  keepCheckoutRecordsOfCurrentSlices,
   hasCheckedInSlice,
   hasCheckedOutSlice,
   resolveSliceRowAttribution,
+  rowWasCheckedOut,
   sliceAttributionUserIds,
 } from "./slice-attribution";
 
@@ -368,5 +371,203 @@ describe("hasCheckedOutSlice and hasCheckedInSlice", () => {
       hasCheckedOutSlice(untouched),
       hasCheckedInSlice(untouched),
     ]).toEqual([false, false]);
+  });
+});
+
+describe("session records of an asset removed and added back", () => {
+  const session = {
+    bookingAssetIds: [""],
+    assetIds: ["asset-light"],
+    at: outAt,
+    byId: "user-out",
+  };
+
+  it("does not date a re-added slice that never left from an older untagged session", () => {
+    const attribution = buildSliceAttribution(
+      [untouchedSlice],
+      [operator],
+      [session]
+    );
+    expect(attribution.slices["ba-untouched"]).toBeUndefined();
+  });
+
+  it("keeps check-out records only for assets with a departed slice", () => {
+    expect(
+      keepCheckoutRecordsOfCurrentSlices([untouchedSlice, outSlice], {
+        "asset-light": 1,
+        "asset-tripod": 2,
+      })
+    ).toEqual({ "asset-tripod": 2 });
+  });
+
+  it("skips a check-in older than the asset's recorded departure and keeps the first one after it", () => {
+    const leftAgain = { ...outSlice, checkedOutAt: inAt };
+    const earlier = { checkinDate: outAt };
+    const later = { checkinDate: new Date(inAt.getTime() + 60_000) };
+
+    expect(
+      firstCheckinRecordsOfCurrentSlices([leftAgain], {
+        "asset-tripod": [earlier],
+      })
+    ).toEqual({});
+    expect(
+      firstCheckinRecordsOfCurrentSlices([leftAgain], {
+        "asset-tripod": [earlier, later],
+      })
+    ).toEqual({ "asset-tripod": later });
+  });
+
+  it("keeps the first check-in when the departure is a placeholder that names no one", () => {
+    const placeholder = {
+      ...outSlice,
+      checkedOutAt: inAt,
+      checkedOutById: null,
+    };
+    const record = { checkinDate: outAt };
+
+    expect(
+      firstCheckinRecordsOfCurrentSlices([placeholder], {
+        "asset-tripod": [record],
+      })
+    ).toEqual({ "asset-tripod": record });
+  });
+
+  it("dates an asset with two departed slices from the earlier departure", () => {
+    const kitSlice = {
+      ...outSlice,
+      id: "ba-kit",
+      checkedOutAt: new Date("2026-12-01T10:00:00.000Z"),
+    };
+    const looseSlice = {
+      ...outSlice,
+      id: "ba-loose",
+      checkedOutAt: new Date("2026-12-01T14:00:00.000Z"),
+    };
+    // Returned between the two departures: it answers the kit slice's trip.
+    const between = { checkinDate: new Date("2026-12-01T12:00:00.000Z") };
+
+    // Whatever order the slices are read in: the read has no ordering.
+    for (const slices of [
+      [kitSlice, looseSlice],
+      [looseSlice, kitSlice],
+    ]) {
+      expect(
+        firstCheckinRecordsOfCurrentSlices(slices, {
+          "asset-tripod": [between],
+        })
+      ).toEqual({ "asset-tripod": between });
+    }
+  });
+
+  it("drops the check-ins of an asset whose current slice never left", () => {
+    expect(
+      firstCheckinRecordsOfCurrentSlices([untouchedSlice], {
+        "asset-light": [{ checkinDate: outAt }],
+      })
+    ).toEqual({});
+  });
+
+  it("dates a re-added slice checked out again from its new trip, not the old session", () => {
+    const backOutAt = new Date("2026-12-04T10:00:00.000Z");
+    const readded = {
+      ...untouchedSlice,
+      checkedOutAt: backOutAt,
+      checkedOutById: "user-out",
+    };
+    const sessions = [
+      {
+        bookingAssetIds: [""],
+        assetIds: ["asset-light"],
+        at: outAt,
+        byId: "user-out",
+      },
+      {
+        bookingAssetIds: [""],
+        assetIds: ["asset-light"],
+        at: backOutAt,
+        byId: "user-out",
+      },
+    ];
+
+    const row = resolveSliceRowAttribution(
+      buildSliceAttribution([readded], [operator], sessions),
+      "ba-untouched"
+    );
+
+    expect(row?.checkedOut?.at).toEqual(backOutAt);
+  });
+
+  it("keeps the marker's new time when only the old session names the re-added slice", () => {
+    const backOutAt = new Date("2026-12-04T10:00:00.000Z");
+    const readded = {
+      ...untouchedSlice,
+      checkedOutAt: backOutAt,
+      checkedOutById: "user-out",
+    };
+
+    const row = resolveSliceRowAttribution(
+      buildSliceAttribution(
+        [readded],
+        [operator],
+        [
+          {
+            bookingAssetIds: [""],
+            assetIds: ["asset-light"],
+            at: outAt,
+            byId: "user-out",
+          },
+        ]
+      ),
+      "ba-untouched"
+    );
+
+    expect(row?.checkedOut?.at).toEqual(backOutAt);
+  });
+});
+
+describe("rowWasCheckedOut", () => {
+  const moment = { at: outAt, by: null };
+
+  it("answers from the slice markers when they answer for the row", () => {
+    expect(
+      rowWasCheckedOut({
+        sliceRow: { checkedOut: moment, checkedIn: null },
+        hasCheckoutSessions: true,
+        hasSessionRecord: false,
+      })
+    ).toBe(true);
+    expect(
+      rowWasCheckedOut({
+        sliceRow: { checkedOut: null, checkedIn: null },
+        hasCheckoutSessions: false,
+        hasSessionRecord: false,
+      })
+    ).toBe(false);
+  });
+
+  it("reads the session records for a row the markers do not answer for", () => {
+    // Sessions exist but none names this asset: it never went out.
+    expect(
+      rowWasCheckedOut({
+        sliceRow: undefined,
+        hasCheckoutSessions: true,
+        hasSessionRecord: false,
+      })
+    ).toBe(false);
+    expect(
+      rowWasCheckedOut({
+        sliceRow: undefined,
+        hasCheckoutSessions: true,
+        hasSessionRecord: true,
+      })
+    ).toBe(true);
+    // No session at all: the booking checked out all at once.
+    expect(
+      rowWasCheckedOut({
+        sliceRow: undefined,
+        hasCheckoutSessions: false,
+        hasSessionRecord: false,
+      })
+    ).toBe(true);
   });
 });
