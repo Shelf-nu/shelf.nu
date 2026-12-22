@@ -200,6 +200,29 @@ export function kitOutOfServiceAssets<T>(kit: {
 }
 
 /**
+ * Whether the booking picker holds a row back from being picked: an asset
+ * that is out of service or has no units free, or a kit holding an
+ * out-of-service member (a kit is booked whole). A row already selected is
+ * never held back, so it can still be deselected.
+ *
+ * @param row.selected - Whether the row is in the selection
+ * @param row.outOfService - The asset is out of service, or the kit holds one
+ * @param row.noneFree - A quantity-tracked asset has no units free
+ * @returns True when the row is shown disabled
+ */
+export function heldBackInPicker({
+  selected,
+  outOfService,
+  noneFree = false,
+}: {
+  selected: boolean;
+  outOfService: boolean;
+  noneFree?: boolean;
+}): boolean {
+  return !selected && (outOfService || noneFree);
+}
+
+/**
  * A kit's active members that are out of service, for a kit payload that lists
  * every member with its stamps (the kit detail screen). Archived members never
  * count: a kit leaves them out of custody and bookings.

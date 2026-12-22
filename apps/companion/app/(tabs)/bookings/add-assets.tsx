@@ -60,7 +60,7 @@ import { markBookingDirty } from "@/lib/booking-refresh";
 import { archivedLeftOutNote } from "@/lib/archived-assets";
 import { ASSET_CHIP_LABELS, isOutOfService } from "@shelf/labels";
 import { OutOfServiceChip } from "@/components/asset-status-badge";
-import { kitOutOfServiceAssets } from "@/lib/out-of-service";
+import { heldBackInPicker, kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
@@ -552,7 +552,11 @@ export default function AddBookingAssetsScreen() {
       const outOfService = isOutOfService(item);
       // Nothing free for these dates and none held: shown, never selectable.
       const noneFree = qtyTracked && !selected && qtyCap(item) <= 0;
-      const unavailable = !selected && (outOfService || noneFree);
+      const unavailable = heldBackInPicker({
+        selected,
+        outOfService,
+        noneFree,
+      });
       return (
         <TouchableOpacity
           style={[
@@ -690,7 +694,10 @@ export default function AddBookingAssetsScreen() {
       );
       // Shown selected or not; only an unselected kit is held back from a tap.
       const hasOutOfService = outOfServiceTitles.length > 0;
-      const blocked = !selected && hasOutOfService;
+      const blocked = heldBackInPicker({
+        selected,
+        outOfService: hasOutOfService,
+      });
       return (
         <TouchableOpacity
           style={[

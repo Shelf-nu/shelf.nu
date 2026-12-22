@@ -27,6 +27,7 @@ import {
   bookingsHoldingAssetSentence,
   flagOutOfServiceRefusal,
   fullCheckoutButton,
+  heldBackInPicker,
   progressiveCheckoutView,
   kitOutOfServiceAssets,
   listCarriesOutOfService,
@@ -234,6 +235,32 @@ describe("kits", () => {
       drone,
     ]);
     assert.deepEqual(kitOutOfServiceAssets({}), []);
+  });
+
+  test("the booking picker holds back an out-of-service asset or kit, and an asset with no units free", () => {
+    assert.equal(
+      heldBackInPicker({ selected: false, outOfService: true }),
+      true
+    );
+    assert.equal(
+      heldBackInPicker({
+        selected: false,
+        outOfService: false,
+        noneFree: true,
+      }),
+      true
+    );
+    assert.equal(
+      heldBackInPicker({ selected: false, outOfService: false }),
+      false
+    );
+  });
+
+  test("the booking picker never holds back a selected row, so it can be deselected", () => {
+    assert.equal(
+      heldBackInPicker({ selected: true, outOfService: true, noneFree: true }),
+      false
+    );
   });
 
   test("a kit's archived members never count as out of service", () => {
