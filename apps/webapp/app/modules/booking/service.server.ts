@@ -13722,6 +13722,13 @@ export async function partialCheckoutBooking({
         }
         const locked = await lockBookingWithWindow(tx, id, organizationId);
         const lockedStatus = locked.status;
+        /**
+         * Whether the booking is out, as the lock reads it. A scan that
+         * committed since the read above can have sent it out, so the rules
+         * below (which pool limit applies, and whose units are already off
+         * the shelf before the start) follow this, not the earlier read.
+         */
+        const lockedInFlight = outranksReservations(lockedStatus);
         assertBookingIsOpen({
           status: lockedStatus,
           operation: "check out",
@@ -13929,7 +13936,7 @@ export async function partialCheckoutBooking({
         await assertEarlyDepartureLeavesModelReservations(tx, {
           assetIds: offShelfAssetIds,
           bookingId: id,
-          bookingStatus: bookingFound.status,
+          bookingStatus: lockedStatus,
           organizationId,
           departure: lockedScanFrom,
           plannedFrom: locked.from,
@@ -14072,7 +14079,7 @@ export async function partialCheckoutBooking({
          * while those inside its planned window do not.
          */
         const availabilityBeforeStartByAsset =
-          inFlight && lockedEarlyGap && locked.from
+          lockedInFlight && lockedEarlyGap && locked.from
             ? await getAssetAvailabilityBatch(qtyDispositionAssetIds, {
                 organizationId,
                 // The read is half-open, so it ends at the planned start
@@ -14682,7 +14689,7 @@ export async function partialCheckoutBooking({
           const physicalFree = availability?.physicalAvailable ?? 0;
           const earlyBookable =
             availabilityBeforeStartByAsset?.get(assetId)?.bookable;
-          const free = inFlight
+          const free = lockedInFlight
             ? Math.min(
                 physicalFree,
                 earlyBookable === undefined

@@ -4830,6 +4830,11 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
       ).mockResolvedValue(qtyOnlyBooking);
+      // why: the booking row lock answers RESERVED too: nothing has sent the
+      // booking out since the read
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
       freeStock({ "asset-qty-1": { physical: 10, bookable: 3 } });
 
       await expect(
@@ -5034,6 +5039,51 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       // 10 in stock. This booking already has 2 out, so 8 are on the shelf.
       // Another booking reserved 3 before the planned start, which leaves 7
       // for this booking over that stretch, 2 of them already in its hands.
+      freeStock({ "asset-qty-1": { physical: 8 } });
+      freeStock({ "asset-qty-1": { physical: 8, bookable: 7 } });
+      (
+        computeCheckedOutByBookingBatch as ReturnType<typeof vitest.fn>
+      ).mockResolvedValueOnce(
+        new Map([
+          [
+            "asset-qty-1",
+            new Map([["booking-1", { total: 2, standalone: 2 }]]),
+          ],
+        ])
+      );
+
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          checkouts: [
+            { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 6 },
+          ],
+        })
+      ).rejects.toThrow(/"Pens": requested 6, only 5 available in this window/);
+      expect(checkedOutIncrements()).toEqual([]);
+    });
+    it("applies the rule of a booking already out when a scan sent it out after this one read it", async () => {
+      expect.assertions(2);
+      // why: the stretch before the planned start runs from the scan instant
+      const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+
+      // Read while still reserved; another scan then sent 2 units out with
+      // the start kept, so the booking row lock answers ONGOING.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      // why: the booking row lock answers with the status as it is now
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.ONGOING),
+      ]);
+      // 10 in stock, 2 out on this booking, 8 on the shelf. Another booking
+      // reserved 3 before the planned start: 7 for this booking over that
+      // stretch, 2 of them already in its hands.
       freeStock({ "asset-qty-1": { physical: 8 } });
       freeStock({ "asset-qty-1": { physical: 8, bookable: 7 } });
       (
