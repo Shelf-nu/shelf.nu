@@ -19,7 +19,10 @@ import {
   computeCheckedOutByBookingBatch,
   getAssetAvailabilityBatch,
 } from "~/modules/asset/availability.server";
-import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import {
+  LockSetChangedError,
+  lockAndAssertBookingStartIsInService,
+} from "~/modules/booking/out-of-service-guard.server";
 import type * as ModelRequestService from "~/modules/booking-model-request/service.server";
 import {
   assertModelUnitsNotReservedElsewhere,
@@ -2231,6 +2234,62 @@ describe("partialCheckoutBooking", () => {
 
       await expect(
         partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] })
+      ).resolves.toBeTruthy();
+    });
+
+    /** The suite's db stub as a caller's transaction, with the acting user. */
+    function outerTx() {
+      return {
+        ...db,
+        user: {
+          findUniqueOrThrow: vitest.fn().mockResolvedValue({
+            id: "user-1",
+            firstName: "ZZ",
+            lastName: "Tester",
+            displayName: null,
+          }),
+        },
+      } as never;
+    }
+
+    it("refuses, for the caller to run again, an override its caller did not lock", async () => {
+      expect.assertions(1);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...reservedBooking,
+        status: BookingStatus.ONGOING,
+      });
+      mockReservedElsewhere(futureFrom, futureTo);
+
+      // The caller locked only this booking; the override is `other-booking`.
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          assetIds: ["asset-1"],
+          tx: outerTx(),
+          lockedBookingIds: new Set(["booking-1"]),
+        })
+      ).rejects.toBeInstanceOf(LockSetChangedError);
+    });
+
+    it("takes an override its caller locked with this booking", async () => {
+      expect.assertions(1);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...reservedBooking,
+        status: BookingStatus.ONGOING,
+      });
+      mockReservedElsewhere(futureFrom, futureTo);
+
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          assetIds: ["asset-1"],
+          tx: outerTx(),
+          lockedBookingIds: new Set(["booking-1", "other-booking"]),
+        })
       ).resolves.toBeTruthy();
     });
 

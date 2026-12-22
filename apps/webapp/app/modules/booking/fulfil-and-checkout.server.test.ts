@@ -10,21 +10,28 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
-import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import type * as OutOfServiceGuard from "~/modules/booking/out-of-service-guard.server";
+import {
+  LockSetChangedError,
+  lockAndAssertBookingStartIsInService,
+  lockBookingsForUpdate,
+} from "~/modules/booking/out-of-service-guard.server";
 import {
   addScannedAssetsToBooking,
   assertRequestApprovedWithinTx,
   assertRequestMayBeCheckedOut,
   buildKitSlicesForBooking,
   computeBookingAssetSliceRemainingToCheckOut,
+  findReservationsAScanOverrides,
   fulfilModelRequestsAndCheckout,
   partialCheckoutBooking,
   resolveExpiredCheckoutState,
 } from "~/modules/booking/service.server";
+import { lockBookingForStatusCheck } from "~/modules/booking/utils.server";
 import {
   claimUnstampedBookingRows,
   findAssetModelIdsOfAssets,
-  lockAssetModelsForReservation,
+  lockModelsForOutstandingRequests,
 } from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -62,7 +69,21 @@ vi.mock("~/database/db.server", () => {
 // (out-of-service-guard.server.test.ts and the booking start and end tables in
 // test/routes-tests). It reads kits and assets, which the model-shaped stubs
 // above are not staged for; here no scanned unit is out of service.
-vi.mock("~/modules/booking/out-of-service-guard.server", () => ({
+vi.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The retry loop and its error stay real: they run on the db stub below.
+  lockOrderedTransaction: (
+    await vi.importActual<typeof OutOfServiceGuard>(
+      "~/modules/booking/out-of-service-guard.server"
+    )
+  ).lockOrderedTransaction,
+  LockSetChangedError: (
+    await vi.importActual<typeof OutOfServiceGuard>(
+      "~/modules/booking/out-of-service-guard.server"
+    )
+  ).LockSetChangedError,
+  // why: the booking row locks are a raw `SELECT … FOR UPDATE`; here only
+  // which bookings are locked, and when, matters.
+  lockBookingsForUpdate: vi.fn().mockResolvedValue(new Map()),
   assertBookingStartIsInService: vi.fn(),
   // why: the shared transaction's first lock pass; its lock order is pinned in
   // its own suite. Here it only takes the model locks it is handed.
@@ -106,6 +127,9 @@ vi.mock("~/modules/booking/service.server", () => ({
   // `buildKitSlicesForBooking`'s own suite; here only the shape it returns
   // matters, so each case stages the memberships it needs.
   buildKitSlicesForBooking: vi.fn(),
+  // why: the reservations a scan overrides are a conflict read the service
+  // suite covers; here only which bookings the scan locks with its own.
+  findReservationsAScanOverrides: vi.fn().mockResolvedValue([]),
   // why: per-slice remaining is derived from ConsumptionLog and partial
   // checkout sessions and is covered where that math lives; this module only
   // has to ask for it per kit-driven row and pass the answer through.
@@ -126,7 +150,7 @@ vi.mock("~/modules/booking-model-request/service.server", () => ({
   // why: the model locks of the shared transaction's first pass are raw
   // `FOR UPDATE` reads; here only which models it is asked for matters.
   findAssetModelIdsOfAssets: vi.fn().mockResolvedValue([]),
-  lockAssetModelsForReservation: vi.fn().mockResolvedValue(undefined),
+  lockModelsForOutstandingRequests: vi.fn().mockResolvedValue(undefined),
 }));
 
 const hints = { timeZone: "Europe/Sofia", locale: "en-US" } as never;
@@ -423,6 +447,7 @@ describe("fulfilAndCheckOut", () => {
       hints,
       intentChoice: undefined,
       tx: db,
+      lockedBookingIds: new Set(["booking-1"]),
     });
     // Assigned before checked out: the check-out reads the assigned rows.
     expect(
@@ -635,10 +660,10 @@ describe("fulfilAndCheckOut", () => {
     // A refusal from the check-out step comes after the assign and the claim
     // in the same transaction, so the database rolls them back with it (pinned
     // on a real database in test/db/early-checkout-conflict.db.test.ts).
-    it("locks every kit, model and item first, before the assign takes any row", async () => {
+    it("locks the overridden reservations with this booking, before any kit, model or item", async () => {
       primeMixedScan();
-      vi.mocked(findAssetModelIdsOfAssets).mockResolvedValueOnce([
-        "model-laptop",
+      vi.mocked(findReservationsAScanOverrides).mockResolvedValueOnce([
+        "booking-other",
       ]);
 
       await fulfilAndCheckOut({
@@ -647,27 +672,131 @@ describe("fulfilAndCheckOut", () => {
         requireExplicitCheckout: true,
       });
 
-      expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
-        db,
-        expect.objectContaining({ assetIds: ["dell-1", "dell-2"] }),
-        expect.objectContaining({ assetIds: ["dell-1"] })
-      );
-      // The booking's items and the scanned ones, in one model lock.
-      expect(findAssetModelIdsOfAssets).toHaveBeenCalledWith(db, {
-        assetIds: ["dell-1", "dell-1", "dell-2"],
+      expect(lockBookingsForUpdate).toHaveBeenCalledWith(db, {
+        bookingIds: ["booking-1", "booking-other"],
         organizationId: "org-1",
       });
-      expect(lockAssetModelsForReservation).toHaveBeenCalledWith(
-        db,
-        ["model-laptop"],
-        "org-1"
+      expect(
+        vi.mocked(lockBookingsForUpdate).mock.invocationCallOrder[0]
+      ).toBeLessThan(
+        vi.mocked(lockAndAssertBookingStartIsInService).mock
+          .invocationCallOrder[0]
       );
+      // Every lock before the assign takes any row.
       expect(
         vi.mocked(lockAndAssertBookingStartIsInService).mock
           .invocationCallOrder[0]
       ).toBeLessThan(
         vi.mocked(addScannedAssetsToBooking).mock.invocationCallOrder[0]
       );
+      // The check-out refuses an override outside this set.
+      expect(partialCheckoutBooking).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lockedBookingIds: new Set(["booking-1", "booking-other"]),
+        })
+      );
+    });
+
+    it("runs again when the check-out finds an override the lock did not take", async () => {
+      primeMixedScan();
+      vi.mocked(partialCheckoutBooking).mockRejectedValueOnce(
+        new LockSetChangedError()
+      );
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: ["dell-1", "dell-2"],
+        requireExplicitCheckout: true,
+      });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(2);
+      expect(partialCheckoutBooking).toHaveBeenCalledTimes(2);
+    });
+
+    it("locks the whole booking on a first scan of a reservation", async () => {
+      primeRulePath();
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          assetId: "dell-1",
+          assetKitId: null,
+          sourceKitId: null,
+          asset: { type: "INDIVIDUAL" },
+        },
+        {
+          assetId: "hp-9",
+          assetKitId: "ak-case",
+          sourceKitId: "kit-case",
+          asset: { type: "INDIVIDUAL" },
+        },
+      ] as never);
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: ["dell-1"],
+        requireExplicitCheckout: true,
+      });
+
+      expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ assetIds: ["dell-1"] }),
+        expect.objectContaining({
+          kitIds: ["kit-case"],
+          assetIds: ["dell-1", "hp-9"],
+        })
+      );
+    });
+
+    it("locks only what a later scan names and the units already out", async () => {
+      primeRulePath();
+      vi.mocked(lockBookingForStatusCheck).mockResolvedValue(
+        "ONGOING" as never
+      );
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          assetId: "dell-1",
+          assetKitId: null,
+          sourceKitId: null,
+          asset: { type: "INDIVIDUAL" },
+        },
+        // Held for later in a case nobody scanned: left alone.
+        {
+          assetId: "hp-9",
+          assetKitId: "ak-case",
+          sourceKitId: "kit-case",
+          asset: { type: "INDIVIDUAL" },
+        },
+        // Out since an earlier scan: its model is measured, so it is locked.
+        {
+          assetId: "lens-1",
+          assetKitId: null,
+          sourceKitId: null,
+          checkedOutAt: new Date("2026-12-20T09:00:00Z"),
+          checkedInAt: null,
+          asset: { type: "INDIVIDUAL" },
+        },
+      ] as never);
+      onTestFinished(() => {
+        vi.mocked(lockBookingForStatusCheck).mockResolvedValue(
+          "RESERVED" as never
+        );
+      });
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: ["dell-1"],
+        requireExplicitCheckout: true,
+      });
+
+      expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ assetIds: ["dell-1"] }),
+        expect.objectContaining({ kitIds: [], assetIds: ["dell-1", "lens-1"] })
+      );
+      expect(findAssetModelIdsOfAssets).toHaveBeenCalledWith(db, {
+        assetIds: ["dell-1", "lens-1", "dell-1"],
+        organizationId: "org-1",
+      });
+      expect(lockModelsForOutstandingRequests).toHaveBeenCalled();
     });
 
     it("still runs the check-out's after-commit work when the assign's notes fail, and reports the check-out", async () => {

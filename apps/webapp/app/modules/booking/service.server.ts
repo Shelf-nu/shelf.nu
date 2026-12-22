@@ -111,6 +111,7 @@ import {
   assertNoSliceAddedSinceRead,
   lockAndAssertBookingStartIsInService,
   lockBookingsForUpdate,
+  LockSetChangedError,
   lockForKitSliceRemoval,
   lockOrderedTransaction,
 } from "~/modules/booking/out-of-service-guard.server";
@@ -12662,6 +12663,75 @@ export async function partialCheckinBooking({
 }
 
 /**
+ * The reservations a scan of `assetIds` on a booking already out would
+ * override: the same conflict read and the same rule `partialCheckoutBooking`
+ * applies. A booking already out outranks a reservation of an individual item
+ * inside its planned window, but not one that starts before that window.
+ *
+ * For a caller that must lock those bookings' rows with its own before any
+ * kit, model or item row: `partialCheckoutBooking` refuses, with
+ * `LockSetChangedError`, an override this read did not find.
+ *
+ * @param client - The caller's transaction
+ * @param args.assetIds - The items the scan names; a superset is fine
+ * @returns The ids of the reservations it overrides, sorted
+ */
+export async function findReservationsAScanOverrides(
+  client: Pick<ExtendedPrismaClient, "booking" | "asset">,
+  {
+    bookingId,
+    organizationId,
+    assetIds,
+  }: {
+    bookingId: Booking["id"];
+    organizationId: Organization["id"];
+    assetIds: Asset["id"][];
+  }
+): Promise<string[]> {
+  if (assetIds.length === 0) return [];
+  const booking = await client.booking.findFirst({
+    where: { id: bookingId, organizationId },
+    select: { status: true, from: true, to: true },
+  });
+  if (
+    !booking ||
+    !outranksReservations(booking.status) ||
+    !booking.from ||
+    !booking.to
+  ) {
+    return [];
+  }
+  const scanFrom = departureStart(booking.from);
+  const earlyGap = earlyDepartureGap(booking.from, scanFrom);
+  const assets = await client.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: the same conflict read the check-out makes for the items it names, archived ones included
+    where: { id: { in: [...new Set(assetIds)] }, organizationId },
+    select: {
+      type: true,
+      bookingAssets: {
+        ...createBookingConflictConditions({
+          currentBookingId: bookingId,
+          fromDate: scanFrom,
+          toDate: booking.to,
+        }),
+        select: { booking: { select: { id: true, status: true, from: true } } },
+      },
+    },
+  });
+  const overridden = new Set<string>();
+  for (const asset of assets) {
+    if (isQuantityTracked(asset)) continue;
+    for (const { booking: other } of asset.bookingAssets) {
+      if (other.id === bookingId) continue;
+      if (other.status !== BookingStatus.RESERVED) continue;
+      if (earlyGap && other.from && other.from <= earlyGap.to) continue;
+      overridden.add(other.id);
+    }
+  }
+  return [...overridden].sort();
+}
+
+/**
  * Runs `body` in the caller's transaction when there is one, otherwise in a
  * transaction of its own with `options`.
  *
@@ -12720,7 +12790,15 @@ export async function partialCheckoutBooking({
   clientSupportsSources,
   onDispatched,
   tx: outerTx,
+  lockedBookingIds,
 }: Pick<Booking, "id" | "organizationId"> & {
+  /**
+   * With `tx`: the bookings the caller locked with this one before any kit,
+   * model or item row, from {@link findReservationsAScanOverrides}. An
+   * override outside them would take a booking lock after item locks, so it
+   * is refused with `LockSetChangedError` and the caller runs again.
+   */
+  lockedBookingIds?: ReadonlySet<string>;
   /**
    * A transaction the caller has opened, for a check-out that must commit or
    * roll back with the caller's own writes (scan to check out, whose add and
@@ -13589,6 +13667,12 @@ export async function partialCheckoutBooking({
         const overriddenBookingIds = [...overriddenReservations.keys()].filter(
           (otherId) => otherId !== id
         );
+        if (
+          lockedBookingIds &&
+          overriddenBookingIds.some((otherId) => !lockedBookingIds.has(otherId))
+        ) {
+          throw new LockSetChangedError();
+        }
         if (overriddenBookingIds.length > 0) {
           await lockBookingsForUpdate(tx, {
             bookingIds: [id, ...overriddenBookingIds],
@@ -15161,6 +15245,8 @@ export async function partialCheckoutBooking({
     await runAfterCommit();
     return publicResult;
   } catch (cause) {
+    // The caller's retry loop reads it: it runs the transaction again.
+    if (cause instanceof LockSetChangedError) throw cause;
     throw new ShelfError({
       cause,
       label,

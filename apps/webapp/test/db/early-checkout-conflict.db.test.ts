@@ -335,4 +335,60 @@ describe("early check-out conflicts (real database)", () => {
       })
     ).toBe(0);
   }, 60_000);
+
+  it("lets a booking already out scan out an item a reservation holds inside its window, locking that reservation first", async () => {
+    const now = Date.now();
+    const [heldId, outId] = await Promise.all(
+      ["ZZ Held mixer", "ZZ Out speaker"].map(
+        async (title) =>
+          (await db.asset.create({ data: { title, userId, organizationId } }))
+            .id
+      )
+    );
+    // Out since an hour ago with the speaker; the mixer is still to go.
+    const outBooking = await db.booking.create({
+      data: {
+        name: "ZZ Running gig",
+        status: BookingStatus.ONGOING,
+        creatorId: userId,
+        organizationId,
+        custodianTeamMemberId: teamMemberId,
+        from: new Date(now - HOUR),
+        to: new Date(now + 5 * HOUR),
+        bookingAssets: {
+          create: [
+            { assetId: outId, checkedOutAt: new Date(now - HOUR) },
+            { assetId: heldId },
+          ],
+        },
+      },
+    });
+    // A reservation of the mixer inside the running gig's window, which the
+    // gig outranks: the scan overrides it.
+    await reservation(
+      "ZZ Later rehearsal",
+      heldId,
+      new Date(now + HOUR),
+      new Date(now + 2 * HOUR)
+    );
+
+    await expect(
+      fulfilAndCheckOut({
+        bookingId: outBooking.id,
+        organizationId,
+        userId,
+        assetIds: [heldId],
+        kitIds: [],
+        hints: HINTS,
+        access: accessFor([OrganizationRoles.ADMIN]),
+        requireExplicitCheckout: true,
+      })
+    ).resolves.toBeTruthy();
+
+    const slice = await db.bookingAsset.findFirstOrThrow({
+      where: { bookingId: outBooking.id, assetId: heldId },
+      select: { checkedOutAt: true },
+    });
+    expect(slice.checkedOutAt).not.toBeNull();
+  }, 60_000);
 });

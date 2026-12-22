@@ -43,12 +43,15 @@ import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member
 import {
   assertBookingStartIsInService,
   lockAndAssertBookingStartIsInService,
+  lockBookingsForUpdate,
+  lockOrderedTransaction,
 } from "~/modules/booking/out-of-service-guard.server";
 import {
   addScannedAssetsToBooking,
   assertRequestApprovedWithinTx,
   assertRequestMayBeCheckedOut,
   buildKitSlicesForBooking,
+  findReservationsAScanOverrides,
   computeBookingAssetSliceRemainingToCheckOut,
   fulfilModelRequestsAndCheckout,
   partialCheckoutBooking,
@@ -65,7 +68,7 @@ import {
 import {
   claimUnstampedBookingRows,
   findAssetModelIdsOfAssets,
-  lockAssetModelsForReservation,
+  lockModelsForOutstandingRequests,
 } from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -415,27 +418,73 @@ async function checkOutScannedUnits(
    */
   let addAfterCommit: (() => Promise<unknown>) | undefined;
   let checkoutAfterCommit: (() => Promise<unknown>) | undefined;
-  const result = await db.$transaction(async (tx) => {
+  const result = await lockOrderedTransaction(async (tx) => {
     /**
      * Every row the assign, the claim and the check-out below lock is locked
-     * here first, in the order every booking start takes: this booking, then
+     * here first, in the order every booking start takes: bookings, then
      * kits, then models, then asset rows. The steps below then only re-take
-     * rows this transaction already holds. The scanned items are judged
-     * here; the booking's other kits, models and items are only locked, since
-     * a scan sends out only what it names.
+     * rows this transaction already holds.
+     *
+     * Bookings: this one and every reservation the check-out will override,
+     * in one sorted pass. The check-out refuses an override this read did not
+     * find (`LockSetChangedError`), and the transaction runs again.
      */
-    await lockBookingForStatusCheck(tx, bookingId, organizationId);
     const bookingRows = await tx.bookingAsset.findMany({
       where: { bookingId, booking: { organizationId } },
-      select: { assetId: true, sourceKitId: true },
+      select: {
+        assetId: true,
+        assetKitId: true,
+        sourceKitId: true,
+        checkedOutAt: true,
+        checkedInAt: true,
+      },
     });
     const scannedAssetIds = [
       ...new Set([
         ...scannedKits.looseAssetIds,
         ...scannedKits.newSlices.map((slice) => slice.assetId),
+        // Members of a scanned kit already on the booking leave too.
+        ...bookingRows
+          .filter(
+            (row) =>
+              row.assetKitId != null &&
+              scannedKits.assetKitIds.includes(row.assetKitId)
+          )
+          .map((row) => row.assetId),
       ]),
     ];
-    const bookingAssetIds = [...new Set(bookingRows.map((row) => row.assetId))];
+    const overriddenBookingIds = await findReservationsAScanOverrides(tx, {
+      bookingId,
+      organizationId,
+      assetIds: scannedAssetIds,
+    });
+    await lockBookingsForUpdate(tx, {
+      bookingIds: [bookingId, ...overriddenBookingIds],
+      organizationId,
+    });
+    const lockedStatus = await lockBookingForStatusCheck(
+      tx,
+      bookingId,
+      organizationId
+    );
+
+    /**
+     * Kits, models and items. A first scan of a reservation can move the
+     * booking's window, and the check-out then measures every slice of it,
+     * so the whole booking is locked. A later scan sends out only what it
+     * names: the scanned items, the kits they can take and their models, and
+     * the units already out, whose models the early model guard measures.
+     */
+    const lockWholeBooking = lockedStatus === BookingStatus.RESERVED;
+    const scannedSet = new Set(scannedAssetIds);
+    const lockedRows = lockWholeBooking
+      ? bookingRows
+      : bookingRows.filter(
+          (row) =>
+            scannedSet.has(row.assetId) ||
+            (Boolean(row.checkedOutAt) && !row.checkedInAt)
+        );
+    const lockedAssetIds = [...new Set(lockedRows.map((row) => row.assetId))];
     await lockAndAssertBookingStartIsInService(
       tx,
       {
@@ -450,21 +499,24 @@ async function checkOutScannedUnits(
       {
         kitIds: [
           ...new Set(
-            bookingRows
+            lockedRows
+              .filter((row) => lockWholeBooking || scannedSet.has(row.assetId))
               .map((row) => row.sourceKitId)
               .filter((kitId): kitId is string => Boolean(kitId))
           ),
         ],
-        assetIds: bookingAssetIds,
+        assetIds: lockedAssetIds,
+        // The open reservations an adjusted start measures, and the models of
+        // every unit locked, in one sorted lock.
         lockModels: async () =>
-          lockAssetModelsForReservation(
-            tx,
-            await findAssetModelIdsOfAssets(tx, {
-              assetIds: [...bookingAssetIds, ...scannedAssetIds],
+          lockModelsForOutstandingRequests(tx, {
+            bookingId,
+            organizationId,
+            alsoLockAssetModelIds: await findAssetModelIdsOfAssets(tx, {
+              assetIds: [...lockedAssetIds, ...scannedAssetIds],
               organizationId,
             }),
-            organizationId
-          ),
+          }),
       }
     );
 
@@ -648,6 +700,7 @@ async function checkOutScannedUnits(
       clientSupportsSources: args.clientSupportsSources,
       onDispatched: args.onDispatched,
       tx,
+      lockedBookingIds: new Set([bookingId, ...overriddenBookingIds]),
     });
     if ("afterCommit" in result) checkoutAfterCommit = result.afterCommit;
     return result;
