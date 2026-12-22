@@ -1476,9 +1476,11 @@ type BookingCheckinInfo = {
  * queries whatever their number.
  *
  * Reads every {@link PartialBookingCheckin} for the given bookings in one query
- * and folds them into a per-booking lookup. For each asset only the earliest
- * check-in is kept (an asset can in principle appear in more than one check-in
- * session), matching {@link getPartialCheckinDetails}'s "first wins" rule.
+ * and folds them into a per-booking lookup. For each asset the earliest
+ * check-in is kept (an asset can appear in more than one check-in session).
+ * Unlike {@link getPartialCheckinDetails}, the export does not limit records to
+ * the current trip of the booking's current slices, so an asset removed and
+ * added back still exports its earlier check-in.
  *
  * A session that closed an earlier trip still names a pool sent out again,
  * so each booking's list is then narrowed to the assets fully checked in. A COMPLETE or ARCHIVED booking reads every asset as checked in whatever

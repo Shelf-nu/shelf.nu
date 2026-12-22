@@ -168,10 +168,15 @@ export function buildSliceAttribution(
    * The newest session that sent this slice out. An entry tagged with a slice
    * answers by slice id; an entry with no tag (`""`, or a session that
    * predates the column) names only the asset, which says which slice it
-   * means only when the asset has one slice on the booking.
+   * means only when the asset has one slice on the booking, and only when
+   * that slice has left: every slice a session sent out carries a departure
+   * marker.
    */
   const latestSessionFor = (slice: SliceMarkers): SliceMove | null => {
     const isSoleSlice = (sliceCountByAssetId.get(slice.assetId) ?? 0) === 1;
+    // A slice that never left has no trip for an asset-keyed entry to date:
+    // such an entry describes an earlier slice of the asset, removed since.
+    const takesUntaggedEntries = isSoleSlice && slice.checkedOutAt !== null;
     let latest: CheckoutSessionMove | null = null;
     for (const session of checkoutSessions) {
       const namesSlice =
@@ -180,7 +185,7 @@ export function buildSliceAttribution(
           (assetId, index) =>
             assetId === slice.assetId &&
             !session.bookingAssetIds[index] &&
-            isSoleSlice
+            takesUntaggedEntries
         );
       if (namesSlice && (!latest || session.at > latest.at)) {
         latest = session;
@@ -281,4 +286,130 @@ export function hasCheckedInSlice(
   return Object.values(attribution.slices).some(
     (slice) => slice.checkedIn !== null
   );
+}
+
+/**
+ * Whether a booked row went out on its booking, for the "Returned" badge.
+ *
+ * The slice's own markers answer first (see {@link resolveSliceRowAttribution}).
+ * A row they do not answer for reads the session records: with any check-out
+ * session on the booking, it went out only if a session names its asset;
+ * with none, the booking checked out all at once and every row went out.
+ * Never decide "all at once" from the per-asset records being empty: they
+ * hold only assets whose slice left.
+ *
+ * @param args.sliceRow - The row's attribution, `undefined` when the markers
+ *   do not answer for it
+ * @param args.hasCheckoutSessions - Whether the booking has any check-out session
+ * @param args.hasSessionRecord - Whether a session record names the row's asset
+ * @returns true when the row went out
+ */
+export function rowWasCheckedOut({
+  sliceRow,
+  hasCheckoutSessions,
+  hasSessionRecord,
+}: {
+  sliceRow: SliceRowAttribution | undefined;
+  hasCheckoutSessions: boolean;
+  hasSessionRecord: boolean;
+}): boolean {
+  if (sliceRow) {
+    return Boolean(
+      sliceRow.checkedOut || sliceRow.checkedIn || sliceRow.unrecordedCheckout
+    );
+  }
+  return !hasCheckoutSessions || hasSessionRecord;
+}
+
+/** A booking slice's departure marker, as the session-record filters read it. */
+export type SliceDeparture = {
+  assetId: string;
+  checkedOutAt: Date | string | null;
+  checkedOutById: string | null;
+};
+
+/**
+ * Assets with at least one slice on the booking that has left
+ * (`checkedOutAt` set, placeholder markers included).
+ *
+ * The session records (`PartialBookingCheckout` / `PartialBookingCheckin`)
+ * name assets, not slices, and outlive the slices they describe: an asset
+ * removed from a booking and added back gets a new slice that never left,
+ * while the old sessions still name it. Every slice a session sent out carries
+ * a departure marker, so a session entry for an asset none of whose slices
+ * left describes a slice that is gone, and is read as nothing.
+ *
+ * @param slices - Every slice of the booking, kit-driven ones included
+ * @returns The ids of assets whose session records may describe a current slice
+ */
+export function assetIdsWithDepartedSlice(
+  slices: Array<Pick<SliceDeparture, "assetId" | "checkedOutAt">>
+): Set<string> {
+  return new Set(
+    slices.filter((slice) => slice.checkedOutAt).map((slice) => slice.assetId)
+  );
+}
+
+/**
+ * Keeps the check-out session records that may describe a slice on the
+ * booking now: those of assets with a departed slice
+ * ({@link assetIdsWithDepartedSlice}).
+ *
+ * @param slices - Every slice of the booking, with its departure marker
+ * @param details - Per-asset check-out records keyed by asset id
+ * @returns `details` without the assets whose current slices never left
+ */
+export function keepCheckoutRecordsOfCurrentSlices<T>(
+  slices: Array<Pick<SliceDeparture, "assetId" | "checkedOutAt">>,
+  details: Record<string, T>
+): Record<string, T> {
+  const departed = assetIdsWithDepartedSlice(slices);
+  return Object.fromEntries(
+    Object.entries(details).filter(([assetId]) => departed.has(assetId))
+  );
+}
+
+/**
+ * The first check-in record of each asset that may describe a slice on the
+ * booking now.
+ *
+ * An asset's records count only when one of its slices has left. When its
+ * slices carry recorded departures (a marker naming who moved it), a record
+ * older than the earliest of them answers a trip of a slice since removed
+ * from the booking and is skipped, so the first record from the current trip
+ * is the one kept. Placeholder markers (a time with no user) date nothing, so
+ * an asset with only those keeps its first record.
+ *
+ * @param slices - Every slice of the booking, with its departure marker
+ * @param recordsByAsset - Each asset's check-in records, oldest first
+ * @returns The first current record per asset; assets with none are left out
+ */
+export function firstCheckinRecordsOfCurrentSlices<
+  T extends { checkinDate: Date | string },
+>(
+  slices: SliceDeparture[],
+  recordsByAsset: Record<string, T[]>
+): Record<string, T> {
+  const departed = assetIdsWithDepartedSlice(slices);
+  const earliestRecordedDeparture = new Map<string, number>();
+  for (const slice of slices) {
+    if (!slice.checkedOutAt || !slice.checkedOutById) continue;
+    const at = new Date(slice.checkedOutAt).getTime();
+    const known = earliestRecordedDeparture.get(slice.assetId);
+    if (known === undefined || at < known) {
+      earliestRecordedDeparture.set(slice.assetId, at);
+    }
+  }
+  const kept: Record<string, T> = {};
+  for (const [assetId, records] of Object.entries(recordsByAsset)) {
+    if (!departed.has(assetId)) continue;
+    const departure = earliestRecordedDeparture.get(assetId);
+    const current = records.find(
+      (record) =>
+        departure === undefined ||
+        new Date(record.checkinDate).getTime() >= departure
+    );
+    if (current) kept[assetId] = current;
+  }
+  return kept;
 }
