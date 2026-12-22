@@ -742,8 +742,12 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       );
     });
 
-    it("is refused whole, before anything is written", async () => {
-      // One booking more than the cap: the read came back cut short.
+    it("is refused whole, before any other check and before anything is written", async () => {
+      const countMock = vitest.mocked(db.booking.count);
+      // One booking more than the cap: the read came back cut short. The
+      // caller sees every booking but writes only their own, and the list
+      // holds more rows than the read matched, so the ownership check that
+      // follows would refuse this selection with a 403 of its own.
       findManyMock.mockResolvedValue(
         Array.from({ length: SELECT_ALL_TAKE }, (_, index) => ({
           id: `b-${index}`,
@@ -751,13 +755,16 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
           creatorId: ME,
         }))
       );
+      countMock.mockResolvedValue(SELECT_ALL_TAKE + 5);
 
       await expect(
         BULK_ACTIONS[action]({
           bookingIds: [ALL_SELECTED_KEY],
           organizationId: ORG,
           userId: ME,
-          access: ADMIN,
+          access: accessFor([OrganizationRoles.BASE], {
+            baseUserCanSeeBookings: true,
+          }),
           currentSearchParams: "",
           list: { kind: "index" },
         })
@@ -767,8 +774,11 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
           `up to ${MAX_SELECT_ALL_ITEMS.toLocaleString("en-US")} items`
         ),
       });
-      // The refusal comes from the read alone: one statement, no write.
+      // The size refusal is the first thing after the read: the ownership
+      // check never counted the list, and the read is the only statement.
+      expect(countMock).not.toHaveBeenCalled();
       expect(findManyMock).toHaveBeenCalledTimes(1);
+      countMock.mockResolvedValue(0);
     });
 
     it("leaves a hand-picked selection uncapped by the read: the request schema caps it", async () => {
