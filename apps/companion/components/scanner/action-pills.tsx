@@ -37,6 +37,10 @@ export function ActionPills({
     <View>
       <ScrollView
         horizontal
+        // The scan screen's hidden scanner field is focused, and on Android
+        // 10 and older React Native then treats every tap here as closing a
+        // keyboard: taps must reach the controls.
+        keyboardShouldPersistTaps="always"
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.actionPickerScroll}
       >

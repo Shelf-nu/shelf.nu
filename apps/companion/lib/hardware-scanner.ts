@@ -97,21 +97,26 @@ export type KeystrokeCollector = {
  * where each earlier Enter arrived, and characters that arrive after the last
  * Enter belong to the last code.
  *
- * @param onCode - Receives each finished code, trimmed and non-empty.
+ * @param onCode - Receives each finished code, trimmed and non-empty, with the
+ *   time its Enter (or line break) arrived: two codes handed over together
+ *   still carry the moments they were pressed.
  * @param clearField - Empties the field.
  * @param settleMs - The quiet time after Enter.
  * @param staleMs - How long text may wait for an Enter.
+ * @param now - Clock, for tests.
  */
 export function createKeystrokeCollector({
   onCode,
   clearField,
   settleMs = KEYSTROKE_SETTLE_MS,
   staleMs = KEYSTROKE_STALE_MS,
+  now = Date.now,
 }: {
-  onCode: (code: string) => void;
+  onCode: (code: string, at: number) => void;
   clearField: () => void;
   settleMs?: number;
   staleMs?: number;
+  now?: () => number;
 }): KeystrokeCollector {
   /** Text typed after a line break, kept when the field was cleared. */
   let carry = "";
@@ -121,7 +126,7 @@ export function createKeystrokeCollector({
    * Where each Enter arrived in `carry + field`, while a settle wait runs.
    * Every mark but the last splits two codes.
    */
-  let marks: number[] = [];
+  let marks: { pos: number; at: number }[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   let staleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -147,13 +152,18 @@ export function createKeystrokeCollector({
     timer = null;
     clearStale();
     const text = carry + field;
-    const bounds = [0, ...marks.slice(0, -1), text.length];
+    const ends = marks.map((mark, i) => ({
+      pos: i === marks.length - 1 ? text.length : mark.pos,
+      at: mark.at,
+    }));
     marks = [];
     carry = "";
     emptyField();
-    for (let i = 0; i < bounds.length - 1; i++) {
-      const code = text.slice(bounds[i], bounds[i + 1]).trim();
-      if (code) onCode(code);
+    let start = 0;
+    for (const end of ends) {
+      const code = text.slice(start, end.pos).trim();
+      start = end.pos;
+      if (code) onCode(code, end.at);
     }
   }
 
@@ -172,14 +182,15 @@ export function createKeystrokeCollector({
         carry = rest;
         marks = [];
         emptyField();
-        scans.forEach(onCode);
+        const at = now();
+        for (const scan of scans) onCode(scan, at);
       }
       if (timer) restartTimer();
       clearStale();
       if (carry + field !== "") staleTimer = setTimeout(dropStale, staleMs);
     },
     submit() {
-      marks.push((carry + field).length);
+      marks.push({ pos: (carry + field).length, at: now() });
       restartTimer();
     },
     flush() {
@@ -202,8 +213,24 @@ export function createKeystrokeCollector({
 
 /** What createHardwareScanQueue returns: where catchers hand over codes. */
 export type HardwareScanQueue = {
-  /** Adds a typed code. Blank codes and double sends are dropped. */
-  push: (raw: string) => void;
+  /**
+   * Adds a typed code. Blank codes and double sends are dropped.
+   *
+   * @param raw - The code as typed.
+   * @param at - When its Enter arrived (default: now); the double-send check
+   *   compares these.
+   */
+  push: (raw: string, at?: number) => void;
+  /**
+   * Registers something that may still hold a finished code, such as a
+   * catcher's collector settling after Enter. Returns its unregister.
+   */
+  registerSource: (flush: () => void) => () => void;
+  /**
+   * Asks every registered source to hand over a finished code now. Call it
+   * before deciding on `backlog()`, so a code still settling is counted.
+   */
+  flushSources: () => void;
   /** Tries to send waiting codes now, e.g. when a sheet has closed. */
   wake: () => void;
   /** Drops waiting codes and the double-send memory (workspace or action switch). */
@@ -232,10 +259,13 @@ export const HARDWARE_RETRY_MS = 200;
  *
  * After each scan the queue pauses briefly, so a sheet that scan opens is on
  * screen, and `canSubmit` says no, before the next code is considered. While
- * `canSubmit` says no, it checks again every `retryMs`.
+ * `canSubmit` says no, it checks again every `retryMs`. While `isActive` says
+ * no (a sheet or picker is in front, the screen is not), it does not check at
+ * all: `wake()` starts it again.
  *
  * @param submit - The screen's scan handler.
  * @param canSubmit - True when the screen can take a scan now.
+ * @param isActive - True while the screen wants scans at all.
  * @param now - Clock, for tests.
  * @param settleMs - The pause after each scan.
  * @param retryMs - The interval between checks while the screen is busy.
@@ -243,17 +273,20 @@ export const HARDWARE_RETRY_MS = 200;
 export function createHardwareScanQueue({
   submit,
   canSubmit,
+  isActive = () => true,
   now = Date.now,
   settleMs = HARDWARE_SETTLE_MS,
   retryMs = HARDWARE_RETRY_MS,
 }: {
   submit: (code: string) => unknown;
   canSubmit: () => boolean;
+  isActive?: () => boolean;
   now?: () => number;
   settleMs?: number;
   retryMs?: number;
 }): HardwareScanQueue {
   const pending: string[] = [];
+  const sources = new Set<() => void>();
   let draining = false;
   let submitting = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -269,6 +302,7 @@ export function createHardwareScanQueue({
     draining = true;
     try {
       while (pending.length > 0) {
+        if (!isActive()) return;
         if (!canSubmit()) {
           retry ??= setTimeout(() => {
             retry = null;
@@ -293,11 +327,10 @@ export function createHardwareScanQueue({
   }
 
   return {
-    push(raw) {
+    push(raw, at = now()) {
       if (disposed) return;
       const code = raw.trim();
       if (!code) return;
-      const at = now();
       if (last && last.code === code && at - last.at < HARDWARE_REPEAT_MS) {
         return;
       }
@@ -308,6 +341,15 @@ export function createHardwareScanQueue({
     wake() {
       void drain();
     },
+    registerSource(flush) {
+      sources.add(flush);
+      return () => {
+        sources.delete(flush);
+      };
+    },
+    flushSources() {
+      for (const flush of sources) flush();
+    },
     clear() {
       pending.length = 0;
       // A press in the new workspace or action is a new press, even of the
@@ -316,6 +358,7 @@ export function createHardwareScanQueue({
     },
     dispose() {
       disposed = true;
+      sources.clear();
       last = null;
       pending.length = 0;
       if (retry) clearTimeout(retry);
@@ -333,10 +376,20 @@ export function createHardwareScanQueue({
 export type FocusKeeper = {
   /** The screen wants scans (focused, no sheet, manual entry closed). */
   setActive: (active: boolean) => void;
-  /** The hidden input lost focus, the app came to the foreground, or the
-   *  keyboard of another field closed: take focus back if nothing else has
-   *  it. */
+  /** The app came to the foreground or the keyboard of another field
+   *  closed: take focus back if nothing else has it. */
   reclaim: () => void;
+  /**
+   * The hidden input lost focus. After a touch (a tap elsewhere, a list that
+   * blurred it) focus is taken back. Without one, focus moved by keyboard or
+   * D-pad navigation to a button: the keeper parks and leaves it there until
+   * the next touch, so the button keeps focus and Enter presses it.
+   */
+  blurred: (afterTouch: boolean) => void;
+  /** The screen was touched: a parked keeper takes focus back. */
+  touched: () => void;
+  /** The hidden input has focus again (it is no longer parked). */
+  focused: () => void;
   /** Cancels a pending reclaim. */
   dispose: () => void;
 };
@@ -347,7 +400,8 @@ export type FocusKeeper = {
  *
  * Reclaims are deferred: a sheet that just closed, or a screen that just came
  * back, is still animating, and a field focused during that is not the one
- * that gets the keys. The check runs when the delay ends.
+ * that gets the keys. The check runs when the delay ends. While parked (focus
+ * moved by keyboard navigation) no reclaim runs until a touch.
  *
  * @param focus - Focuses the hidden input.
  * @param blur - Blurs the hidden input (no-op if it is not focused).
@@ -366,10 +420,11 @@ export function createFocusKeeper({
   defer: (run: () => void) => () => void;
 }): FocusKeeper {
   let active = false;
+  let parked = false;
   let cancel: (() => void) | null = null;
 
   function reclaim() {
-    if (!active) return;
+    if (!active || parked) return;
     cancel?.();
     cancel = defer(() => {
       cancel = null;
@@ -382,6 +437,7 @@ export function createFocusKeeper({
       if (next === active) return;
       active = next;
       if (active) {
+        parked = false;
         reclaim();
       } else {
         cancel?.();
@@ -392,9 +448,72 @@ export function createFocusKeeper({
       }
     },
     reclaim,
+    blurred(afterTouch) {
+      if (!active) return;
+      if (afterTouch) {
+        reclaim();
+        return;
+      }
+      parked = true;
+      cancel?.();
+      cancel = null;
+    },
+    touched() {
+      if (!parked) return;
+      parked = false;
+      reclaim();
+    },
+    focused() {
+      parked = false;
+    },
     dispose() {
       cancel?.();
       cancel = null;
+    },
+  };
+}
+
+// ── Touch signal ────────────────────────────────────────
+
+/**
+ * How recent a touch must be for a blur to count as caused by it. Longer than
+ * a tap, shorter than a pause before a keyboard Tab.
+ */
+export const TOUCH_BLUR_WINDOW_MS = 600;
+
+/** What createTouchSignal returns. */
+export type TouchSignal = {
+  /** A touch started on the screen (`onTouchStartCapture`). */
+  touched: () => void;
+  /** True when a touch started within `TOUCH_BLUR_WINDOW_MS`. */
+  recentlyTouched: () => boolean;
+  /** Calls `listener` on every touch; returns the unsubscribe. */
+  subscribe: (listener: () => void) => () => void;
+};
+
+/**
+ * Tells the hidden field whether a blur came from a touch or from keyboard
+ * navigation. A screen calls `touched` from its root `onTouchStartCapture`.
+ *
+ * @param now - Clock, for tests.
+ * @returns The signal.
+ */
+export function createTouchSignal(now: () => number = Date.now): TouchSignal {
+  let lastAt = -Infinity;
+  const listeners = new Set<() => void>();
+  return {
+    touched() {
+      lastAt = now();
+      for (const listener of listeners) listener();
+    },
+    recentlyTouched() {
+      return now() - lastAt < TOUCH_BLUR_WINDOW_MS;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }

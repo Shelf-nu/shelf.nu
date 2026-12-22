@@ -16,6 +16,10 @@
  * catchers feed the same queue, so a trigger press while the sheet is open is
  * held until the screen can take it, instead of typing into the units field.
  *
+ * Each screen also passes a touch signal from its root view: a blur right
+ * after a touch is taken back, while a blur without one is keyboard or D-pad
+ * navigation, and the field leaves that focus alone until the next touch.
+ *
  * @see {@link file://./../../lib/hardware-scanner.ts}
  * @see {@link file://./scanner-screen.tsx}
  * @see {@link file://./../../app/(tabs)/audits/scan.tsx}
@@ -35,7 +39,9 @@ import {
   createHardwareScanQueue,
   createKeystrokeCollector,
   type HardwareScanQueue,
+  type TouchSignal,
 } from "@/lib/hardware-scanner";
+import { clearSameCodeMemory } from "@/lib/hardware-scan-gates";
 
 /**
  * How long a reclaim waits: long enough for a closing sheet or a returning
@@ -47,44 +53,74 @@ const RECLAIM_DELAY_MS = 150;
 /**
  * The screen's hardware scan queue.
  *
+ * Owns what both scan screens share: codes are sent one at a time to
+ * `onScan`, after clearing the camera's same-code memory (a scanner press is
+ * deliberate); waiting codes are dropped when `scope` changes (workspace or
+ * action) or the screen loses focus; and nothing is retried while `active`
+ * is false, `wake` starts it again when it turns true.
+ *
  * @param active - True while the screen wants scans (focused, nothing in
- *   front of it). Waiting codes are sent when it turns true again.
+ *   front of it).
+ * @param screenFocused - True while the screen is the one in front.
  * @param canScan - True when the screen can take a scan now: no lookup holds
  *   its processing lock and nothing the last scan started is still opening.
  *   Read on every attempt, so it must read refs, not state.
  * @param onScan - The screen's scan handler. The next code waits until the
  *   returned promise settles.
+ * @param scope - Any value; when it changes, waiting codes are dropped.
+ * @param sameCode - The screen's same-code memory and its cooldown cancel
+ *   (`useScanCooldown`).
  * @returns The queue: catchers `push` codes into it; `backlog` counts codes
  *   not looked up yet.
  */
 export function useHardwareScanQueue({
   active,
+  screenFocused,
   canScan,
   onScan,
+  scope,
+  sameCode,
 }: {
   active: boolean;
+  screenFocused: boolean;
   canScan: () => boolean;
   onScan: (code: string) => unknown;
+  scope: string;
+  sameCode: { lastScanRef: { current: string }; cancel: () => void };
 }): HardwareScanQueue {
   const activeRef = useRef(active);
-  const latest = useRef({ canScan, onScan });
+  const latest = useRef({ canScan, onScan, sameCode });
   // Layout effects run before the screen paints and before any timer the
   // queue set, so a sheet a scan just opened is seen by the next attempt.
   useLayoutEffect(() => {
     activeRef.current = active;
-    latest.current = { canScan, onScan };
-  }, [active, canScan, onScan]);
+    latest.current = { canScan, onScan, sameCode };
+  }, [active, canScan, onScan, sameCode]);
 
   const [queue] = useState(() =>
     createHardwareScanQueue({
-      submit: (code) => latest.current.onScan(code),
-      canSubmit: () => activeRef.current && latest.current.canScan(),
+      submit: (code) => {
+        const { sameCode: memory, onScan: scan } = latest.current;
+        clearSameCodeMemory(memory.lastScanRef, memory.cancel);
+        return scan(code);
+      },
+      canSubmit: () => latest.current.canScan(),
+      isActive: () => activeRef.current,
     })
   );
 
   useEffect(() => {
     if (active) queue.wake();
   }, [active, queue]);
+
+  // A waiting code belongs to the workspace and action it was typed in, and
+  // to the visit to this screen: it never runs after a switch or a return.
+  useEffect(() => {
+    queue.clear();
+  }, [scope, queue]);
+  useEffect(() => {
+    if (!screenFocused) queue.clear();
+  }, [screenFocused, queue]);
 
   useEffect(
     () => () => {
@@ -100,8 +136,14 @@ export function useHardwareScanQueue({
 type CatcherProps = {
   /** True while this catcher should hold focus. */
   active: boolean;
-  /** Receives each whole code the scanner typed. */
-  onCode: (code: string) => void;
+  /** Where each whole code goes (the screen's queue). */
+  queue: HardwareScanQueue;
+  /**
+   * Touches on the screen around the catcher, so a blur after a touch is
+   * told apart from keyboard navigation. Without one, every blur is taken
+   * back.
+   */
+  touches?: TouchSignal;
   /**
    * Any value; when it changes the catcher takes focus back (for moments the
    * focus may have moved without a blur reaching it, e.g. a sheet shown or a
@@ -132,23 +174,27 @@ type CatcherProps = {
  */
 export function HardwareScanCatcher({
   active,
-  onCode,
+  queue,
+  touches,
   reclaimKey,
   resetKey,
   testID = "hardware-scan-catcher",
 }: CatcherProps) {
   const inputRef = useRef<TextInputInstance>(null);
-  const onCodeRef = useRef(onCode);
+  const queueRef = useRef(queue);
   useLayoutEffect(() => {
-    onCodeRef.current = onCode;
-  }, [onCode]);
+    queueRef.current = queue;
+  }, [queue]);
 
   const [collector] = useState(() =>
     createKeystrokeCollector({
-      onCode: (code) => onCodeRef.current(code),
+      onCode: (code, at) => queueRef.current.push(code, at),
       clearField: () => inputRef.current?.clear(),
     })
   );
+  // The queue can ask for a code still settling after Enter before it
+  // decides (leaving after a send, completing an audit).
+  useEffect(() => queue.registerSource(collector.flush), [queue, collector]);
   const [keeper] = useState(() =>
     createFocusKeeper({
       focus: () => {
@@ -231,11 +277,7 @@ export function HardwareScanCatcher({
       setTimeout(() => {
         const field = inputRef.current;
         if (!field || !holdsFocusRef.current) return;
-        if (TextInput.State.currentlyFocusedInput() !== field) {
-          keeper.reclaim();
-          return;
-        }
-        field.blur();
+        if (TextInput.State.currentlyFocusedInput() === field) field.blur();
         field.focus();
       }, RECLAIM_DELAY_MS);
     });
@@ -249,6 +291,9 @@ export function HardwareScanCatcher({
     };
   }, [keeper, collector]);
 
+  // A touch ends keyboard navigation: a parked field takes focus back.
+  useEffect(() => touches?.subscribe(keeper.touched), [touches, keeper]);
+
   return (
     <TextInput
       ref={inputRef}
@@ -261,7 +306,8 @@ export function HardwareScanCatcher({
       submitBehavior="submit"
       onSubmitEditing={collector.submit}
       onChangeText={collector.change}
-      onBlur={keeper.reclaim}
+      onBlur={() => keeper.blurred(touches ? touches.recentlyTouched() : true)}
+      onFocus={keeper.focused}
       autoCapitalize="none"
       autoCorrect={false}
       autoComplete="off"

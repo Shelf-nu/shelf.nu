@@ -44,6 +44,10 @@ import { formatQuantity } from "@/lib/quantity-format";
 import type { SourcePickerOption } from "@/lib/custody-source-options";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
 import { HardwareScanCatcher } from "@/components/scanner/hardware-scan-catcher";
+import {
+  createTouchSignal,
+  type HardwareScanQueue,
+} from "@/lib/hardware-scanner";
 
 type Props = {
   /** Whether the sheet is shown. */
@@ -153,10 +157,10 @@ type Props = {
   focusOnOpen?: boolean;
   /**
    * The scan screen's hardware scan queue. When set, the sheet catches
-   * hardware scans while its fields are not being typed in and passes them
-   * on, so a trigger press never types into the units field.
+   * hardware scans while its fields are not being typed in and holds them in
+   * the queue, so a trigger press never types into the units field.
    */
-  onHardwareScan?: (code: string) => void;
+  hardwareScanQueue?: HardwareScanQueue;
   /**
    * The scan screen's scope (workspace, and action on the Scan tab). When it
    * changes, a code still being typed into the sheet is dropped, so a code
@@ -206,7 +210,7 @@ export function QuantityInputSheet({
   destructive,
   isSubmitting = false,
   focusOnOpen = true,
-  onHardwareScan,
+  hardwareScanQueue,
   hardwareScanScope,
   onSubmit,
   onClose,
@@ -220,6 +224,8 @@ export function QuantityInputSheet({
   const inputRef = useRef<TextInputInstance>(null);
   /** Bumped when the sheet has presented, so its catcher takes focus. */
   const [shownCount, setShownCount] = useState(0);
+  /** Touches inside the sheet, so its catcher tells them from Tab or D-pad. */
+  const [touches] = useState(createTouchSignal);
 
   const hasSecondaryField = secondary != null;
 
@@ -342,16 +348,18 @@ export function QuantityInputSheet({
         else setShownCount((count) => count + 1);
       }}
     >
-      {onHardwareScan ? (
+      {hardwareScanQueue ? (
         <HardwareScanCatcher
           testID="quantity-sheet-scan-catcher"
           active={visible && !isSubmitting}
-          onCode={onHardwareScan}
+          queue={hardwareScanQueue}
+          touches={touches}
           reclaimKey={shownCount}
           resetKey={hardwareScanScope}
         />
       ) : null}
       <SafeAreaView
+        onTouchStartCapture={touches.touched}
         style={[styles.container, sheetColumn]}
         accessibilityViewIsModal={true}
       >

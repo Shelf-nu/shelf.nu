@@ -1,10 +1,16 @@
 /**
- * Source checks for where hardware scans are caught. The screens cannot be
- * mounted under Node's test runner, so this reads their source: each scan
- * screen mounts one catcher, sends hardware scans through its own scan
- * handler marked as hardware, and hands its queue to every units or count
- * sheet a scan can open, so a trigger press never types into those fields.
+ * Wiring checks for hardware scans on the scan screens.
  *
+ * The decisions (when a screen's hidden field may hold focus, when it may
+ * take a waiting code, why a booking submit waits, what follows a post-send
+ * read) are pure functions with behaviour tests in `hardware-scan-gates.test.ts`
+ * and `hardware-scanner.test.ts`. The screens cannot be mounted under Node's
+ * test runner, so this file checks only that they are wired to those
+ * decisions where a missing line would lose a scan silently: each check names
+ * a function, a JSX element or a button's `onPress`, and reads that node's
+ * own statements or attributes from the TypeScript syntax tree.
+ *
+ * @see {@link file://./hardware-scan-gates.ts}
  * @see {@link file://./hardware-scanner.ts}
  * @see {@link file://../components/scanner/hardware-scan-catcher.tsx}
  */
@@ -12,158 +18,253 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import ts from "typescript";
 
-/** Reads a companion source file by its path from the app root. */
-function read(relativePath: string): string {
-  return readFileSync(path.resolve(__dirname, "..", relativePath), "utf8");
+/** Parses a companion source file by its path from the app root. */
+function parse(relativePath: string): ts.SourceFile {
+  const file = path.resolve(__dirname, "..", relativePath);
+  return ts.createSourceFile(
+    file,
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX
+  );
 }
 
-/** Every `<QuantityInputSheet ... />` element in a file, as text. */
-function quantitySheets(source: string): string[] {
-  return source.match(/<QuantityInputSheet\b[\s\S]*?\/>/g) ?? [];
+/** Every node in the tree that passes `match`. */
+function findAll<T extends ts.Node>(
+  root: ts.Node,
+  match: (node: ts.Node) => node is T
+): T[] {
+  const found: T[] = [];
+  const visit = (node: ts.Node) => {
+    if (match(node)) found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
 }
 
-const SCREENS = [
-  "components/scanner/scanner-screen.tsx",
-  "app/(tabs)/audits/scan.tsx",
-];
+/** Collapses whitespace, so checks do not depend on line breaks. */
+function flat(node: ts.Node): string {
+  return node.getText().replace(/\s+/g, " ");
+}
 
-describe("hardware scan catchers on the scan screens", () => {
-  for (const file of SCREENS) {
+/** The initializer of the variable declared as `name` (exactly one). */
+function constNamed(root: ts.Node, name: string): ts.Expression {
+  const decls = findAll(
+    root,
+    (n): n is ts.VariableDeclaration =>
+      ts.isVariableDeclaration(n) && n.name.getText() === name
+  );
+  assert.equal(decls.length, 1, `one declaration of ${name}`);
+  assert.ok(decls[0].initializer, `${name} has a value`);
+  return decls[0].initializer;
+}
+
+/** The body of a function value, unwrapping `useCallback(fn, deps)`. */
+function functionBody(value: ts.Expression): ts.ConciseBody {
+  let fn: ts.Node = value;
+  if (ts.isCallExpression(fn)) fn = fn.arguments[0];
+  assert.ok(
+    ts.isArrowFunction(fn) || ts.isFunctionExpression(fn),
+    "a function value"
+  );
+  return fn.body;
+}
+
+/** The statements of a function value's block body, flattened. */
+function statementsOf(value: ts.Expression): string[] {
+  const body = functionBody(value);
+  assert.ok(ts.isBlock(body), "a block body");
+  return body.statements.map(flat);
+}
+
+/** The `onPress` function of the Alert button labelled `text`. */
+function onPressOf(root: ts.Node, text: string): ts.Expression {
+  const buttons = findAll(
+    root,
+    (n): n is ts.ObjectLiteralExpression =>
+      ts.isObjectLiteralExpression(n) &&
+      n.properties.some(
+        (p) =>
+          ts.isPropertyAssignment(p) &&
+          p.name.getText() === "text" &&
+          p.initializer.getText() === `"${text}"`
+      )
+  );
+  assert.equal(buttons.length, 1, `one "${text}" button`);
+  const onPress = buttons[0].properties.find(
+    (p): p is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(p) && p.name.getText() === "onPress"
+  );
+  assert.ok(onPress, `"${text}" has an onPress`);
+  return onPress.initializer;
+}
+
+/** Every JSX element (opening or self-closing) named `tag`. */
+function elements(
+  root: ts.Node,
+  tag: string
+): (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[] {
+  return findAll(
+    root,
+    (n): n is ts.JsxOpeningElement | ts.JsxSelfClosingElement =>
+      (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) &&
+      n.tagName.getText() === tag
+  );
+}
+
+/** The flattened value of attribute `name` on a JSX element, or null. */
+function attr(
+  el: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+  name: string
+): string | null {
+  for (const a of el.attributes.properties) {
+    if (ts.isJsxAttribute(a) && a.name.getText() === name) {
+      return a.initializer ? flat(a.initializer) : "true";
+    }
+  }
+  return null;
+}
+
+/** The statement right before `node` in its block. */
+function previousStatement(node: ts.Node): string | null {
+  let stmt: ts.Node = node;
+  while (stmt.parent && !ts.isBlock(stmt.parent)) stmt = stmt.parent;
+  const block = stmt.parent as ts.Block | undefined;
+  if (!block) return null;
+  const i = block.statements.indexOf(stmt as ts.Statement);
+  return i > 0 ? flat(block.statements[i - 1]) : null;
+}
+
+const BOOKING = "components/scanner/scanner-screen.tsx";
+const AUDIT = "app/(tabs)/audits/scan.tsx";
+
+describe("both scan screens", () => {
+  for (const file of [BOOKING, AUDIT]) {
     describe(file, () => {
-      const source = read(file);
+      const source = parse(file);
 
-      it("mounts one catcher fed by the screen's queue", () => {
-        assert.equal(source.match(/<HardwareScanCatcher\b/g)?.length, 1);
-        assert.match(source, /onCode=\{hardwareScans\.push\}/);
-        assert.match(source, /useHardwareScanQueue\(/);
-      });
-
-      it("drops typed text on a workspace switch", () => {
-        assert.match(source, /resetKey=\{/);
-      });
-
-      it("sends hardware scans through the scan handler marked as hardware", () => {
-        assert.match(
+      it("mount a catcher fed by the screen's queue and touch signal", () => {
+        const [catcher, ...more] = elements(source, "HardwareScanCatcher");
+        assert.ok(catcher, "a catcher is mounted");
+        assert.deepEqual(more, [], "and only one");
+        assert.equal(attr(catcher, "active"), "{hardwareScanActive}");
+        assert.equal(attr(catcher, "queue"), "{hardwareScans}");
+        assert.equal(attr(catcher, "touches"), "{hardwareTouches}");
+        const roots = findAll(
           source,
+          (n): n is ts.JsxOpeningElement =>
+            ts.isJsxOpeningElement(n) &&
+            attr(n, "onTouchStartCapture") === "{hardwareTouches.touched}"
+        );
+        assert.ok(roots.length > 0, "the screen root reports touches");
+      });
+
+      it("send hardware scans through the scan handler marked as hardware", () => {
+        assert.match(
+          flat(constNamed(source, "handleHardwareScan")),
           /handleBarCodeScanned\(\{ data: code, source: "hardware" \}\)/
         );
       });
 
-      it("hands the queue to every units or count sheet", () => {
-        const sheets = quantitySheets(source);
+      it("give the queue the screen's state, scope and same-code memory", () => {
+        const call = flat(constNamed(source, "hardwareScans"));
+        for (const wiring of [
+          "active: hardwareScanActive",
+          "screenFocused: isFocused",
+          "canScan: canTakeHardwareScan",
+          "onScan: handleHardwareScan",
+          "sameCode: sameCodeMemory",
+        ]) {
+          assert.ok(call.includes(wiring), wiring);
+        }
+        assert.match(call, /scope: /);
+        assert.match(
+          flat(constNamed(source, "sameCodeMemory")),
+          /lastScanRef, cancel: cancelCooldown/
+        );
+      });
+
+      it("hand the queue and scope to every units or count sheet", () => {
+        const sheets = elements(source, "QuantityInputSheet");
         assert.ok(sheets.length > 0);
         for (const sheet of sheets) {
-          assert.match(sheet, /onHardwareScan=\{hardwareScans\.push\}/);
-          // A switch must reach the sheet's catcher too, before it unmounts.
-          assert.match(sheet, /hardwareScanScope=\{/);
+          assert.equal(attr(sheet, "hardwareScanQueue"), "{hardwareScans}");
+          assert.ok(attr(sheet, "hardwareScanScope"), "a scope");
         }
       });
     });
   }
 });
 
-describe("sheets a hardware scan opens", () => {
-  it("leave the units field unfocused on the booking scanner", () => {
-    const source = read("components/scanner/scanner-screen.tsx");
-    assert.match(source, /focusOnOpen=\{!qtyPrompt\.fromHardware\}/);
-    assert.match(source, /fromHardware: source === "hardware"/);
+describe("booking scanner wiring", () => {
+  const source = parse(BOOKING);
+
+  it("switches the catcher off by the shared decision", () => {
+    const active = flat(constNamed(source, "hardwareScanActive"));
+    assert.match(active, /^bookingScannerCatcherActive\(/);
+    // The "Enter code" field blocks only while it is on screen: a result
+    // card hides it, and a trigger press during that card must still land.
+    assert.ok(
+      active.includes("manualEntryShown: devScanVisible && !scanResult")
+    );
+  });
+
+  it("decides when a code may start by the shared decision", () => {
     assert.match(
+      flat(constNamed(source, "canTakeHardwareScan")),
+      /bookingScannerCanTakeScan\(/
+    );
+  });
+
+  it("leaves a units sheet a hardware scan opened unfocused", () => {
+    const sheets = elements(source, "QuantityInputSheet").filter(
+      (s) => attr(s, "focusOnOpen") !== null
+    );
+    assert.ok(
+      sheets.some((s) => attr(s, "focusOnOpen") === "{!qtyPrompt.fromHardware}")
+    );
+    const prompts = findAll(
       source,
-      /promptQuantityForScan\(\s*newItem,\s*asset\.quantity \?\? null,\s*source === "hardware"\s*\)/
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "promptQuantityForScan"
     );
-  });
-
-  it("leave the count field unfocused on the audit scanner", () => {
-    const source = read("app/(tabs)/audits/scan.tsx");
-    assert.match(source, /focusOnOpen=\{!countFromHardware\}/);
-    assert.equal(
-      source.match(/setCountFromHardware\(source === "hardware"\);/g)?.length,
-      2
-    );
-  });
-});
-
-describe("audit completion", () => {
-  const source = read("app/(tabs)/audits/scan.tsx");
-
-  it("counts scanner codes not looked up yet in both completion guards", () => {
-    assert.match(source, /const hardwarePending = hardwareScans\.backlog\(\);/);
-    assert.match(
-      source,
-      /scanQueueRef\.current\.length > 0 \|\| hardwarePending > 0/
-    );
-    assert.match(
-      source,
-      /const pendingCount =\s*scanQueueRef\.current\.length \+ hardwareScans\.backlog\(\);/
-    );
-  });
-});
-
-describe("waiting codes and switches", () => {
-  it("are cleared on a workspace or action switch", () => {
-    const scan = read("components/scanner/scanner-screen.tsx");
-    assert.match(
-      scan,
-      /hardwareScans\.clear\(\);\s*\}, \[currentOrg\?\.id, action, hardwareScans\]\);/
-    );
-    assert.match(scan, /resetKey=\{hardwareScanScope\}/);
-    assert.match(
-      scan,
-      /const hardwareScanScope = `\$\{currentOrg\?\.id \?\? ""\}:\$\{action\}`;/
-    );
-    const audit = read("app/(tabs)/audits/scan.tsx");
-    assert.match(
-      audit,
-      /hardwareScans\.clear\(\);\s*\}, \[currentOrg\?\.id, hardwareScans\]\);/
-    );
-  });
-});
-
-describe("booking submits on the scan screen", () => {
-  const source = read("components/scanner/scanner-screen.tsx");
-
-  it("holds scanner codes while a send or its result dialog is open", () => {
-    const start = source.indexOf("const canTakeHardwareScan = useCallback(");
-    const predicate = source.slice(start, start + 600);
-    for (const guard of [
-      "!isProcessingRef.current",
-      "qtyPromptLookupsRef.current === 0",
-      "!qtyPromptOpeningRef.current",
-      "!ackPendingRef.current",
-      "!sendingRef.current",
-      "!bookingRefreshPendingRef.current",
-    ]) {
-      assert.ok(predicate.includes(guard), guard);
+    assert.ok(prompts.length > 0);
+    for (const call of prompts) {
+      assert.ok(flat(call).includes('source === "hardware"'));
     }
-    // Each booking result dialog sets the hold before it shows and its OK
-    // releases it: four dialogs, four pairs.
-    assert.equal(source.match(/ackPendingRef\.current = true;/g)?.length, 4);
-    assert.equal(source.match(/ackPendingRef\.current = false;/g)?.length, 4);
-    // The send hold is set in the commit that starts the send.
-    assert.match(
-      source,
-      /useLayoutEffect\(\(\) => \{\s*sendingRef\.current = isSubmitting \|\| isBookingSubmitting;/
-    );
   });
 
-  it("drops camera frames while the post-send refresh is pending", () => {
-    assert.match(
+  it("marks a scan's units sheet as opening before it is set", () => {
+    // Every setQtyPrompt a scan can reach carries fromHardware from the scan;
+    // each must say the sheet is opening first, or a waiting code can start
+    // between the lookup ending and the sheet appearing.
+    const calls = findAll(
       source,
-      /if \(bookingRefreshPendingRef\.current\) return;\s*if \(!tryBeginScan/
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "setQtyPrompt" &&
+        /fromHardware(,| ?\}|: (?!false))/.test(flat(n))
     );
+    assert.ok(calls.length > 0);
+    for (const call of calls) {
+      assert.equal(
+        previousStatement(call),
+        "qtyPromptOpeningRef.current = true;",
+        flat(call).slice(0, 80)
+      );
+    }
   });
 
-  it("reads again when a later read owns the booking", () => {
-    // The hold lifts only after a post-send read applied; a superseded one
-    // is re-issued as the newest read instead of lifting it.
+  it("refuses each booking submit by the shared decision", () => {
     assert.match(
-      source,
-      /if \(result === "superseded"\) \{[\s\S]{0,300}refreshAfterSend\(\);\s*return;/
+      flat(constNamed(source, "refuseWhileScanning")),
+      /bookingSubmitRefusal\(/
     );
-  });
-
-  it("refuses every booking submit while a scan is still looked up", () => {
     for (const handler of [
       "handleBookingAdd",
       "handleBookingFulfil",
@@ -172,134 +273,323 @@ describe("booking submits on the scan screen", () => {
       "submitBookingFulfil",
       "submitBookingCheckout",
     ]) {
-      const start = source.indexOf(`const ${handler} = `);
-      assert.ok(start >= 0, handler);
-      const head = source.slice(start, start + 600);
-      assert.match(head, /refuseWhileScanning\(\)/, handler);
+      assert.ok(
+        statementsOf(constNamed(source, handler)).includes(
+          "if (refuseWhileScanning()) return;"
+        ),
+        handler
+      );
+    }
+    // Again when the confirm is tapped: a scan may have started meanwhile.
+    for (const [handler, button] of [
+      ["handleBookingAdd", "Add"],
+      ["handleBookingCheckin", "Check In"],
+    ]) {
+      const onPress = onPressOf(constNamed(source, handler), button);
+      assert.equal(
+        statementsOf(onPress)[0],
+        "if (refuseWhileScanning()) return;",
+        `${handler} ${button}`
+      );
     }
   });
 
-  it("counts every units sheet still being prepared", () => {
-    // Two camera scans can each prepare a sheet; the first to finish must not
-    // reopen submits or scanner input while the second is still pending.
-    assert.match(source, /qtyPromptLookupsRef\.current \+= 1/);
-    assert.match(source, /qtyPromptLookupsRef\.current -= 1/);
+  it("holds scanner codes from each booking result until its OK", () => {
+    // The OK clears the list: a code looked up while the dialog is up would
+    // be added and then dropped unsent.
+    const sets = findAll(
+      source,
+      (n): n is ts.ExpressionStatement =>
+        ts.isExpressionStatement(n) &&
+        flat(n) === "ackPendingRef.current = true;"
+    );
+    assert.ok(sets.length > 0);
+    for (const set of sets) {
+      const block = set.parent as ts.Block;
+      const next = block.statements[block.statements.indexOf(set) + 1];
+      assert.match(flat(next), /^Alert\.alert\(/);
+      assert.equal(
+        statementsOf(onPressOf(next, "OK"))[0],
+        "ackPendingRef.current = false;"
+      );
+    }
   });
 
-  it("stays on the scanner while scanner codes are still waiting", () => {
-    // Every finished flow leaves through leaveAfterSubmit
-    // (booking-scan-route.test.ts), so the check lives there.
-    const start = source.indexOf("const leaveAfterSubmit = ");
-    const body = source.slice(start, source.indexOf("returnToBooking", start));
-    assert.match(body, /queue\.backlog\(\) > 0/);
-    assert.match(source, /hardwareQueueRef\.current = hardwareScans;/);
+  it("holds scanner codes in the commit that starts a send", () => {
+    const effects = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "useLayoutEffect" &&
+        flat(n).includes(
+          "sendingRef.current = isSubmitting || isBookingSubmitting"
+        )
+    );
+    assert.equal(effects.length, 1);
   });
 
-  it("holds waiting codes until the refreshed booking is applied", () => {
-    const start = source.indexOf("const leaveAfterSubmit = ");
-    const body = source.slice(start, source.indexOf("\n  };\n", start));
-    assert.match(body, /bookingRefreshPendingRef\.current = true;/);
-    assert.match(source, /!bookingRefreshPendingRef\.current,/);
-    // Submits are held too, and the wait is visible.
-    assert.match(
-      source,
-      /const refuseWhileScanning = \(\) => \{\s*if \(bookingRefreshPendingRef\.current\)/
+  it("drops camera frames while the post-send refresh is pending", () => {
+    const statements = statementsOf(constNamed(source, "handleBarCodeScanned"));
+    const hold = statements.indexOf(
+      "if (bookingRefreshPendingRef.current) return;"
     );
-    assert.match(source, /Refreshing booking\.\.\./);
-    // Only the post-send refresh itself lifts the hold, not an older read.
-    assert.match(
-      source,
-      /if \(!postSendBookingAppliedRef\.current\) return;\s*postSendBookingAppliedRef\.current = false;\s*bookingRefreshPendingRef\.current = false;/
-    );
-    // The failed-refresh alert cannot be dismissed without a choice.
-    assert.match(source, /\{ cancelable: false \}/);
+    const lock = statements.findIndex((s) => s.includes("tryBeginScan("));
+    assert.ok(hold !== -1 && hold < lock);
   });
 
-  it("applies only the newest booking read", () => {
-    // Every read takes a number; an older answer never replaces a newer one.
-    assert.equal(source.match(/= \+\+bookingReadSeqRef\.current;/g)?.length, 3);
-    assert.match(
-      source,
-      /if \(read !== bookingReadSeqRef\.current\) return "superseded";/
+  it("counts settling codes and keeps the post-send hold until a booking applies", () => {
+    const leave = constNamed(source, "leaveAfterSubmit");
+    const statements = statementsOf(leave);
+    const flush = statements.indexOf("queue?.flushSources();");
+    const check = statements.findIndex((s) =>
+      s.includes("queue.backlog() > 0")
     );
+    assert.ok(flush !== -1 && flush < check, "flush before the backlog check");
+
+    const text = flat(leave);
+    assert.ok(text.includes("const step = postSendNextStep(result);"));
+    assert.ok(text.includes("if (!scannerMountedRef.current) return;"));
+    assert.ok(
+      !text.includes("queue.clear()"),
+      "waiting codes are never dropped up front"
+    );
+    assert.equal(flat(onPressOf(leave, "Try again")), "refreshAfterSend");
+    assert.ok(
+      text.includes("{ cancelable: false }"),
+      "no dismiss without a choice"
+    );
+
+    const releases = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "useEffect" &&
+        n.arguments[1]?.getText() === "[bookingCtx]"
+    );
+    assert.equal(releases.length, 1);
     assert.equal(
-      source.match(/if \(freshRead === bookingReadSeqRef\.current\) \{/g)
-        ?.length,
-      2
+      statementsOf(releases[0])[0],
+      "if (!postSendBookingAppliedRef.current) return;"
     );
   });
 
   it("drops the post-send hold on a workspace switch", () => {
-    const start = source.indexOf("activeOrgIdRef.current = currentOrg?.id;");
-    const effect = source.slice(start - 1200, start);
-    assert.match(effect, /bookingRefreshPendingRef\.current = false;/);
-    assert.match(effect, /postSendBookingAppliedRef\.current = false;/);
+    const effects = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "useEffect" &&
+        flat(n).includes("activeOrgIdRef.current = currentOrg?.id;")
+    );
+    assert.equal(effects.length, 1);
+    const statements = statementsOf(effects[0]);
+    assert.ok(statements.includes("bookingRefreshPendingRef.current = false;"));
+    assert.ok(
+      statements.includes("postSendBookingAppliedRef.current = false;")
+    );
   });
 
-  it("never leaves the scanner open on the pre-send booking", () => {
-    // A failed refresh offers only a retry (the same refresh again) or going
-    // back; it does not drop the waiting codes and reopen scanning.
-    const start = source.indexOf("const leaveAfterSubmit = ");
-    const body = source.slice(start, source.indexOf("\n  };\n", start));
-    assert.match(body, /\{ text: "Try again", onPress: refreshAfterSend \}/);
-    assert.doesNotMatch(body, /queue\.clear\(\)/);
-    assert.match(body, /if \(!scannerMountedRef\.current\) return;/);
-    assert.match(body, /activeOrgIdRef\.current !== originOrgId/);
+  it("applies only the newest booking read", () => {
+    const fetch = flat(constNamed(source, "fetchBookingCtx"));
+    assert.ok(fetch.includes("bookingReads.begin()"));
+    assert.ok(fetch.includes("bookingReads.abandon(read)"));
+    assert.ok(
+      fetch.includes('if (!bookingReads.isLatest(read)) return "superseded";')
+    );
+    // A send whose result the screen patched in itself outranks every read
+    // started before it (check-in and check-out stay on the scanner).
+    for (const handler of ["handleBookingCheckin", "submitBookingCheckout"]) {
+      assert.ok(
+        flat(constNamed(source, handler)).includes(
+          "bookingReads.supersedeAll(); "
+        ),
+        handler
+      );
+    }
+    for (const handler of ["handleBookingFulfil", "handleBookingCheckout"]) {
+      const text = flat(constNamed(source, handler));
+      assert.ok(
+        text.includes("if (!fresh) bookingReads.abandon(freshRead);"),
+        handler
+      );
+      assert.ok(
+        text.includes("if (bookingReads.isLatest(freshRead)) {"),
+        handler
+      );
+    }
   });
 });
 
-describe("QuantityInputSheet", () => {
-  const source = read("components/quantity-input-sheet.tsx");
+describe("audit scanner wiring", () => {
+  const source = parse(AUDIT);
 
-  it("focuses its field on open only when asked to", () => {
-    assert.match(source, /if \(focusOnOpen\) inputRef\.current\?\.focus\(\)/);
-  });
-
-  it("drops a code still settling in the sheet when the scope changes", () => {
-    assert.match(source, /resetKey=\{hardwareScanScope\}/);
-  });
-
-  it("catches hardware scans inside the sheet when given a queue", () => {
+  it("switches the catcher off and holds codes by the shared decisions", () => {
     assert.match(
+      flat(constNamed(source, "hardwareScanActive")),
+      /^auditCatcherActive\(/
+    );
+    assert.match(
+      flat(constNamed(source, "canTakeHardwareScan")),
+      /auditCanTakeScan\(/
+    );
+  });
+
+  it("leaves the count field unfocused when a hardware scan opened it", () => {
+    const sheet = elements(source, "QuantityInputSheet")[0];
+    assert.equal(attr(sheet, "focusOnOpen"), "{!countFromHardware}");
+    const requests = findAll(
       source,
-      /<HardwareScanCatcher\b[\s\S]*?onCode=\{onHardwareScan\}/
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "setCountRequest" &&
+        n.arguments[0] !== undefined &&
+        ts.isObjectLiteralExpression(n.arguments[0])
+    );
+    assert.ok(requests.length > 0);
+    for (const call of requests) {
+      assert.equal(
+        previousStatement(call),
+        'setCountFromHardware(source === "hardware");'
+      );
+    }
+  });
+
+  it("counts settling and waiting scanner codes in both completion guards", () => {
+    // Completing with codes not looked up yet would mark those assets missing.
+    const run = statementsOf(constNamed(source, "runCompletion"));
+    const complete = statementsOf(constNamed(source, "handleComplete"));
+    for (const statements of [run, complete]) {
+      const flush = statements.indexOf("hardwareScans.flushSources();");
+      const backlog = statements.findIndex((s) =>
+        s.includes("hardwareScans.backlog()")
+      );
+      assert.ok(flush !== -1 && flush < backlog);
+    }
+    assert.ok(
+      run.some((s) =>
+        s.includes("scanQueueRef.current.length > 0 || hardwarePending > 0")
+      )
+    );
+    assert.ok(
+      complete.some((s) =>
+        s.includes("scanQueueRef.current.length + hardwareScans.backlog()")
+      )
     );
   });
 });
 
+describe("scroll containers on the scan screens", () => {
+  // The hidden field is focused there; on Android 10 and older React Native
+  // treats a focused field as an open keyboard, and a list without this
+  // swallows the tap that should reach a control.
+  for (const [file, tag] of [
+    ["components/scanner/action-pills.tsx", "ScrollView"],
+    ["components/scanner/batch-drawer.tsx", "FlatList"],
+    ["components/scanner/batch-drawer.tsx", "ScrollView"],
+    ["components/scanner/scanner-screen.tsx", "ScrollView"],
+    ["components/audit/remaining-assets-list.tsx", "FlatList"],
+    ["components/audit/scanned-items-list.tsx", "FlatList"],
+  ]) {
+    it(`${file} ${tag} keeps taps`, () => {
+      const lists = elements(parse(file), tag);
+      assert.ok(lists.length > 0);
+      for (const list of lists) {
+        assert.equal(attr(list, "keyboardShouldPersistTaps"), '"always"');
+      }
+    });
+  }
+});
+
+describe("QuantityInputSheet", () => {
+  const source = parse("components/quantity-input-sheet.tsx");
+
+  it("focuses its field on open only when asked to", () => {
+    assert.match(
+      flat(source),
+      /if \(focusOnOpen\) inputRef\.current\?\.focus\(\)/
+    );
+  });
+
+  it("catches hardware scans inside the sheet while it is open", () => {
+    const [catcher] = elements(source, "HardwareScanCatcher");
+    assert.ok(catcher);
+    assert.equal(attr(catcher, "active"), "{visible && !isSubmitting}");
+    assert.equal(attr(catcher, "queue"), "{hardwareScanQueue}");
+    assert.equal(attr(catcher, "reclaimKey"), "{shownCount}");
+    assert.equal(attr(catcher, "resetKey"), "{hardwareScanScope}");
+    assert.equal(attr(catcher, "touches"), "{touches}");
+    const [root] = elements(source, "SafeAreaView");
+    assert.equal(attr(root, "onTouchStartCapture"), "{touches.touched}");
+  });
+});
+
 describe("HardwareScanCatcher", () => {
-  const source = read("components/scanner/hardware-scan-catcher.tsx");
+  const source = parse("components/scanner/hardware-scan-catcher.tsx");
+  const catcher = findAll(
+    source,
+    (n): n is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(n) && n.name?.getText() === "HardwareScanCatcher"
+  )[0];
 
-  it("never opens the on-screen keyboard and keeps focus after Enter", () => {
-    assert.match(source, /showSoftInputOnFocus=\{false\}/);
-    assert.match(source, /submitBehavior="submit"/);
+  it("feeds the collector from the field and never opens a keyboard", () => {
+    const [field] = elements(source, "TextInput");
+    assert.equal(attr(field, "showSoftInputOnFocus"), "{false}");
+    assert.equal(attr(field, "submitBehavior"), '"submit"');
+    assert.equal(attr(field, "onSubmitEditing"), "{collector.submit}");
+    assert.equal(attr(field, "onChangeText"), "{collector.change}");
+    assert.equal(attr(field, "onFocus"), "{keeper.focused}");
+    assert.match(attr(field, "onBlur") ?? "", /keeper\.blurred\(/);
   });
 
-  it("lets go of focus while the app is in the background", () => {
-    // A focused field gets the on-screen keyboard when the app returns.
-    assert.match(source, /setAppActive\(next === "active"\)/);
-    assert.match(source, /const holdsFocus = active && appActive;/);
-    assert.match(source, /keeper\.setActive\(holdsFocus\)/);
+  it("hands codes to the queue with their Enter time and lets it flush them", () => {
+    const text = flat(catcher);
+    assert.ok(text.includes("queueRef.current.push(code, at)"));
+    assert.ok(text.includes("queue.registerSource(collector.flush)"));
   });
 
-  it("hands over a finished code when keys stop arriving", () => {
-    // A sheet closing or the screen going inactive must not lose a code
-    // whose Enter already arrived.
-    assert.match(source, /if \(!holdsFocus\) collector\.flush\(\);/);
-  });
-
-  it("releases the field when Android shows a keyboard for it anyway", () => {
-    assert.match(source, /Keyboard\.addListener\(\s*"keyboardDidShow"/);
-    assert.match(source, /now - lastRelease < 1_000/);
+  it("follows its keys, the app state, touches and other keyboards", () => {
+    const text = flat(catcher);
+    for (const wiring of [
+      "collector.reset();", // resetKey changed
+      "keeper.reclaim();", // reclaimKey changed
+      "touches?.subscribe(keeper.touched)",
+      'setAppActive(next === "active")',
+      "if (!holdsFocus) collector.flush();",
+      "keeper.setActive(holdsFocus);",
+      'Keyboard.addListener( "keyboardDidHide", keeper.reclaim )',
+      'Keyboard.addListener("keyboardDidShow"',
+    ]) {
+      assert.ok(text.includes(wiring), wiring);
+    }
   });
 
   it("reopens the input connection after releasing an unwanted keyboard", () => {
-    // Android can refocus the field natively without a connection; a JS
-    // blur and focus afterwards opens a fresh one.
-    assert.match(source, /field\.blur\(\);\s*field\.focus\(\);/);
+    assert.match(flat(catcher), /field\.blur\(\); field\.focus\(\);/);
+  });
+});
+
+describe("useHardwareScanQueue", () => {
+  const source = parse("components/scanner/hardware-scan-catcher.tsx");
+  const hook = findAll(
+    source,
+    (n): n is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(n) &&
+      n.name?.getText() === "useHardwareScanQueue"
+  )[0];
+
+  it("holds codes while the screen is inactive and resets same-code memory first", () => {
+    const text = flat(hook);
+    assert.ok(text.includes("isActive: () => activeRef.current"));
+    const submit = text.indexOf(
+      "clearSameCodeMemory(memory.lastScanRef, memory.cancel);"
+    );
+    const scan = text.indexOf("return scan(code);");
+    assert.ok(submit !== -1 && submit < scan);
   });
 
-  it("takes focus back when another field's keyboard closes", () => {
-    assert.match(source, /Keyboard\.addListener\(\s*"keyboardDidHide"/);
+  it("drops waiting codes on a scope change and when the screen loses focus", () => {
+    const text = flat(hook);
+    assert.ok(text.includes("queue.clear(); }, [scope, queue]);"));
+    assert.ok(text.includes("if (!screenFocused) queue.clear();"));
   });
 });

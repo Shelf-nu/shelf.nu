@@ -167,6 +167,10 @@ export function RemainingAssetsList({ items }: RemainingAssetsListProps) {
     <>
       <FlatList
         data={items}
+        // The scan screen's hidden scanner field is focused, and on Android
+        // 10 and older React Native then treats every tap here as closing a
+        // keyboard: taps must reach the controls.
+        keyboardShouldPersistTaps="always"
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         getItemLayout={getItemLayout}

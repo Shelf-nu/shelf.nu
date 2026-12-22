@@ -175,6 +175,47 @@ describe("createKeystrokeCollector", () => {
     assert.deepEqual(rig.codes, []);
     assert.equal(rig.clears(), 0);
   });
+
+  it("restarts the settle wait when characters arrive after Enter", async () => {
+    // Enter, then the tail of the same code arrives before the settle time
+    // ends: the wait starts again, so the code is not cut at the old deadline.
+    const codes: string[] = [];
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code) => codes.push(code),
+      clearField: () => {},
+      settleMs: 60,
+    });
+    collector.change("http://localhost/q");
+    collector.submit();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    collector.change("http://localhost/qr/abc123");
+    // Past the first deadline (60 ms after Enter) but inside the restarted one.
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    assert.deepEqual(codes, []);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.deepEqual(codes, ["http://localhost/qr/abc123"]);
+  });
+
+  it("hands each code over with the time its Enter arrived", async () => {
+    let t = 1_000;
+    const codes: [string, number][] = [];
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code, at) => codes.push([code, at]),
+      clearField: () => {},
+      settleMs: 5,
+      now: () => t,
+    });
+    collector.change("SAME");
+    collector.submit();
+    t = 1_600;
+    collector.change("SAMESAME");
+    collector.submit();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(codes, [
+      ["SAME", 1_000],
+      ["SAME", 1_600],
+    ]);
+  });
 });
 
 describe("createHardwareScanQueue", () => {
@@ -373,6 +414,62 @@ describe("createHardwareScanQueue", () => {
     assert.deepEqual(calls, ["X", "X"]);
   });
 
+  it("judges double sends by when each press happened", async () => {
+    // Two presses of the same label 600 ms apart, handed over together by the
+    // collector: both count, because their Enter times are 600 ms apart.
+    const calls: string[] = [];
+    const queue = queueFor((code) => calls.push(code));
+    queue.push("SAME", 1_000);
+    queue.push("SAME", 1_600);
+    await tick();
+    await tick();
+    assert.deepEqual(calls, ["SAME", "SAME"]);
+  });
+
+  it("does not keep retrying while the screen is inactive", async () => {
+    let active = false;
+    let checks = 0;
+    const calls: string[] = [];
+    const queue = hw.createHardwareScanQueue({
+      submit: (code) => calls.push(code),
+      canSubmit: () => {
+        checks += 1;
+        return true;
+      },
+      isActive: () => active,
+      settleMs: 0,
+      retryMs: 5,
+    });
+    queue.push("A");
+    await tick();
+    assert.equal(checks, 0, "no checks while inactive");
+    assert.deepEqual(calls, []);
+    active = true;
+    queue.wake();
+    await tick();
+    assert.deepEqual(calls, ["A"]);
+  });
+
+  it("collects finished codes from its sources before a decision", () => {
+    const queue = queueFor(
+      () => new Promise(() => {}),
+      () => false
+    );
+    let held: string | null = "SETTLING";
+    const unregister = queue.registerSource(() => {
+      if (held) queue.push(held);
+      held = null;
+    });
+    assert.equal(queue.backlog(), 0);
+    queue.flushSources();
+    assert.equal(queue.backlog(), 1);
+    unregister();
+    held = "LATER";
+    queue.flushSources();
+    assert.equal(queue.backlog(), 1);
+    queue.dispose();
+  });
+
   it("drops waiting codes on a switch and takes new ones after", async () => {
     // A workspace or action switch: a code typed before it must not run in
     // the new context, and the queue keeps working for the next press.
@@ -390,6 +487,31 @@ describe("createHardwareScanQueue", () => {
     queue.push("NEW");
     await tick();
     assert.deepEqual(calls, ["NEW"]);
+  });
+});
+
+describe("createTouchSignal", () => {
+  it("says a blur came from a touch only right after one", () => {
+    let t = 0;
+    const touches = hw.createTouchSignal(() => t);
+    assert.equal(touches.recentlyTouched(), false);
+    touches.touched();
+    t = hw.TOUCH_BLUR_WINDOW_MS - 1;
+    assert.equal(touches.recentlyTouched(), true);
+    t = hw.TOUCH_BLUR_WINDOW_MS + 1;
+    assert.equal(touches.recentlyTouched(), false);
+  });
+
+  it("tells subscribers about each touch until they unsubscribe", () => {
+    const touches = hw.createTouchSignal();
+    let seen = 0;
+    const off = touches.subscribe(() => {
+      seen += 1;
+    });
+    touches.touched();
+    off();
+    touches.touched();
+    assert.equal(seen, 1);
   });
 });
 
@@ -432,14 +554,55 @@ describe("createFocusKeeper", () => {
     assert.deepEqual(rig.events, ["focus"]);
   });
 
-  it("takes focus back after a blur while active", () => {
+  it("takes focus back after a blur that a touch caused", () => {
     const rig = keeperRig();
     rig.keeper.setActive(true);
     rig.flush();
 
+    rig.keeper.blurred(true);
+    rig.flush();
+    assert.deepEqual(rig.events, ["focus", "focus"]);
+  });
+
+  it("leaves focus on a button reached by keyboard navigation", () => {
+    // A blur with no touch: Tab or the D-pad moved focus to a button. The
+    // keeper parks, so Enter presses that button instead of a scan.
+    const rig = keeperRig();
+    rig.keeper.setActive(true);
+    rig.flush();
+
+    rig.keeper.blurred(false);
+    rig.flush();
+    rig.keeper.reclaim(); // e.g. a result card cleared meanwhile
+    rig.flush();
+    assert.deepEqual(rig.events, ["focus"]);
+
+    // The next touch ends keyboard navigation and the field takes focus back.
+    rig.keeper.touched();
+    rig.flush();
+    assert.deepEqual(rig.events, ["focus", "focus"]);
+  });
+
+  it("is no longer parked once the field has focus again", () => {
+    const rig = keeperRig();
+    rig.keeper.setActive(true);
+    rig.flush();
+    rig.keeper.blurred(false);
+    rig.keeper.focused();
     rig.keeper.reclaim();
     rig.flush();
     assert.deepEqual(rig.events, ["focus", "focus"]);
+  });
+
+  it("is no longer parked after the screen comes back", () => {
+    const rig = keeperRig();
+    rig.keeper.setActive(true);
+    rig.flush();
+    rig.keeper.blurred(false);
+    rig.keeper.setActive(false);
+    rig.keeper.setActive(true);
+    rig.flush();
+    assert.deepEqual(rig.events, ["focus", "blur", "focus"]);
   });
 
   it("leaves focus with a field the user is typing in", () => {

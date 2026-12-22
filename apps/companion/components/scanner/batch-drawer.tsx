@@ -188,6 +188,10 @@ export function BatchDrawer({
       {!collapsed && (
         <FlatList
           data={items}
+          // The scan screen's hidden scanner field is focused, and on Android
+          // 10 and older React Native then treats every tap here as closing a
+          // keyboard: taps must reach the controls.
+          keyboardShouldPersistTaps="always"
           keyExtractor={(item) => item[keyField]}
           style={styles.drawerList}
           renderItem={({ item }) => (
@@ -279,7 +283,14 @@ export function BatchDrawer({
           when the window cap leaves less room than they need, so every
           "Remove" and the submit button below stay inside the drawer. */}
       {hasBlockers && onResolveBlocker && onResolveAllBlockers && (
-        <ScrollView style={styles.blockersScroll} bounces={false}>
+        <ScrollView
+          style={styles.blockersScroll}
+          bounces={false}
+          // The scan screen's hidden scanner field is focused, and on Android
+          // 10 and older React Native then treats every tap here as closing a
+          // keyboard: taps must reach the controls.
+          keyboardShouldPersistTaps="always"
+        >
           <BatchBlockers
             blockers={blockers}
             onResolve={onResolveBlocker}
