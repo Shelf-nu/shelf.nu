@@ -2267,6 +2267,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     sourcePromptOpen: sourcePrompt !== null,
   });
 
+  // A row that leaves the list (a save, a removal) hides its units sheet
+  // without closing it: the sheet is closed for good then, so scanning that
+  // code again later starts a new row instead of reopening the old sheet.
+  useEffect(() => {
+    if (
+      quantityEditQrId !== null &&
+      !scannedItems.some((item) => item.qrId === quantityEditQrId)
+    ) {
+      setQuantityEditQrId(null);
+    }
+  }, [quantityEditQrId, scannedItems]);
+
   /** Workspace and action: a code typed in one never runs in another. */
   const hardwareScanScope = `${currentOrg?.id ?? ""}:${action}`;
 

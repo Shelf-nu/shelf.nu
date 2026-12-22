@@ -256,6 +256,13 @@ describe("booking scanner wiring", () => {
         "quantityEditOpen: quantityEditQrId !== null && scannedItems.some((item) => item.qrId === quantityEditQrId)"
       )
     );
+    // And a sheet whose row left the list is closed for good, so a later scan
+    // of that code cannot bring it back unasked.
+    assert.ok(
+      flat(source).includes(
+        "if ( quantityEditQrId !== null && !scannedItems.some((item) => item.qrId === quantityEditQrId) ) { setQuantityEditQrId(null); }"
+      )
+    );
   });
 
   it("decides when a code may start by the shared decision", () => {
