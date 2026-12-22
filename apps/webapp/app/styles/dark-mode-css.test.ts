@@ -66,34 +66,49 @@ describe("a dark page prints light", () => {
   });
 });
 
+/**
+ * Every Markdown container must invert on screen only.
+ *
+ * Scope: every string literal and template text written in app/ .ts and .tsx
+ * files (className values, `cn()` arguments, constants, imported constants
+ * defined under app/). A string holding a `prose` class (bare or behind a
+ * variant) must hold the invert class itself, so both sit in the same branch.
+ * Out of scope: classes assembled at runtime from pieces, values from outside
+ * app/ (packages, node_modules) and JSX text.
+ */
 describe("Markdown text in dark mode", () => {
   const INVERT = "[@media_screen]:dark:prose-invert";
 
-  /** Every .tsx file under app/, outside tests. */
+  /** Every .ts and .tsx file under app/, outside tests and type declarations. */
   function sourceFiles(dir: string): string[] {
     return readdirSync(dir).flatMap((name) => {
       const path = join(dir, name);
       if (statSync(path).isDirectory()) return sourceFiles(path);
-      return path.endsWith(".tsx") && !path.includes(".test.") ? [path] : [];
+      return /\.tsx?$/.test(path) &&
+        !path.endsWith(".d.ts") &&
+        !path.includes(".test.")
+        ? [path]
+        : [];
     });
   }
 
   /**
-   * Every string written inside a `className` attribute of `source`: the
-   * attribute's own string, and each string literal or template text in its
-   * expression (`cn(...)`, `tw(...)`, a ternary). Parsed by TypeScript, so
-   * quotes, escapes and braces inside strings are read as the compiler does.
+   * Every string literal and template text in `source`, wherever it is
+   * written: a className attribute, a `cn()` argument, a constant, a helper's
+   * return value. Parsed by TypeScript, so quotes, escapes and braces inside
+   * strings are read as the compiler reads them. JSX text is not a string
+   * literal, so copy that mentions the word is left alone.
    */
-  function classNameStrings(source: string): string[] {
+  function sourceStrings(source: string): string[] {
     const file = ts.createSourceFile(
       "source.tsx",
       source,
       ts.ScriptTarget.Latest,
-      true,
+      false,
       ts.ScriptKind.TSX
     );
     const strings: string[] = [];
-    const collect = (node: ts.Node) => {
+    const visit = (node: ts.Node) => {
       if (
         ts.isStringLiteral(node) ||
         ts.isNoSubstitutionTemplateLiteral(node) ||
@@ -102,16 +117,6 @@ describe("Markdown text in dark mode", () => {
         ts.isTemplateTail(node)
       ) {
         strings.push(node.text);
-      }
-      ts.forEachChild(node, collect);
-    };
-    const visit = (node: ts.Node) => {
-      if (
-        ts.isJsxAttribute(node) &&
-        node.name.getText(file) === "className" &&
-        node.initializer
-      ) {
-        collect(node.initializer);
       }
       ts.forEachChild(node, visit);
     };
@@ -136,9 +141,9 @@ describe("Markdown text in dark mode", () => {
   const missesInvert = (classes: string) =>
     hasProse(classes) && !classTokens(classes).includes(INVERT);
 
-  it("reads className strings in every form and flags prose without the invert", () => {
+  it("reads class strings in every form and flags prose without the invert", () => {
     const flagged = (jsx: string) =>
-      classNameStrings(jsx).filter(missesInvert).length;
+      sourceStrings(jsx).filter(missesInvert).length;
 
     expect(flagged(`<div className="prose ${INVERT}" />`)).toBe(0);
     expect(
@@ -160,12 +165,18 @@ describe("Markdown text in dark mode", () => {
     expect(flagged(`<div className="prose dark:prose-invert" />`)).toBe(1);
     expect(flagged(`<div className="md:prose text-sm" />`)).toBe(1);
     expect(flagged(`<div className="md:prose ${INVERT}" />`)).toBe(0);
+    expect(
+      flagged(
+        `const PROSE = "prose";\nconst C = () => <div className={PROSE} />;`
+      )
+    ).toBe(1);
+    expect(flagged(`<p>Plain prose reads well.</p>`)).toBe(0);
     expect(flagged(`<div className="prose-gray text-sm" />`)).toBe(0);
   });
 
   it("inverts every prose container on screen only: its colours are fixed light-theme values and paper stays light", () => {
     const prose = sourceFiles(APP_DIR).flatMap((file) =>
-      classNameStrings(readFileSync(file, "utf8"))
+      sourceStrings(readFileSync(file, "utf8"))
         .filter(hasProse)
         .map((classes) => ({ file, classes }))
     );
@@ -177,5 +188,6 @@ describe("Markdown text in dark mode", () => {
         missesInvert: false,
       });
     }
-  });
+    // why: parsing every source file takes several seconds on a busy runner
+  }, 30_000);
 });
