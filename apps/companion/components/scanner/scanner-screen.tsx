@@ -527,18 +527,20 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       postSendBookingAppliedRef.current = false;
       setRefreshingBooking(true);
       const originOrgId = activeOrgIdRef.current;
-      void fetchBookingCtx().then((result) => {
+      // Marked right before the booking is set, so the effect on bookingCtx
+      // that lifts the hold sees it in the commit that shows that booking,
+      // however soon React commits it.
+      const onApply = () => {
+        postSendBookingAppliedRef.current = true;
+      };
+      void fetchBookingCtx({ onApply }).then((result) => {
         // The scanner closed meanwhile: its queue is gone and a message would
         // land on another screen.
         if (!scannerMountedRef.current) return;
         setRefreshingBooking(false);
         const step = postSendNextStep(result);
-        if (step === "await-commit") {
-          // The effect on bookingCtx lifts the hold in the commit that
-          // applies this booking.
-          postSendBookingAppliedRef.current = true;
-          return;
-        }
+        // Applied: the effect on bookingCtx lifts the hold.
+        if (step === "await-commit") return;
         if (step === "read-again") {
           refreshAfterSend();
           return;
@@ -705,28 +707,33 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    *   "superseded" when a read issued after it owns the context, "failed"
    *   when not in booking mode, on a failed read, or when the workspace
    *   changed meanwhile.
+   * @param options.onApply - Runs right before an applied answer is set.
    */
-  const fetchBookingCtx = useCallback((): Promise<BookingReadResult> => {
-    if (!isBookingMode || !bookingId || !currentOrg) {
-      return Promise.resolve("failed");
-    }
-    const originOrgId = currentOrg.id;
-    const read = bookingReads.begin();
-    const failed = (): BookingReadResult => {
-      // A failed fetch leaves the previous context in place.
-      bookingReads.abandon(read);
-      return "failed";
-    };
-    return api.booking(bookingId, currentOrg.id).then(({ data }) => {
-      if (!data) return failed();
-      if (activeOrgIdRef.current !== originOrgId) return failed();
-      // A read issued later owns the context: this answer is older and is
-      // not applied.
-      if (!bookingReads.isLatest(read)) return "superseded";
-      applyBookingCtx(data, originOrgId);
-      return "applied";
-    }, failed);
-  }, [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingReads]);
+  const fetchBookingCtx = useCallback(
+    (options?: { onApply?: () => void }): Promise<BookingReadResult> => {
+      if (!isBookingMode || !bookingId || !currentOrg) {
+        return Promise.resolve("failed");
+      }
+      const originOrgId = currentOrg.id;
+      const read = bookingReads.begin();
+      const failed = (): BookingReadResult => {
+        // A failed fetch leaves the previous context in place.
+        bookingReads.abandon(read);
+        return "failed";
+      };
+      return api.booking(bookingId, currentOrg.id).then(({ data }) => {
+        if (!data) return failed();
+        if (activeOrgIdRef.current !== originOrgId) return failed();
+        // A read issued later owns the context: this answer is older and is
+        // not applied.
+        if (!bookingReads.isLatest(read)) return "superseded";
+        options?.onApply?.();
+        applyBookingCtx(data, originOrgId);
+        return "applied";
+      }, failed);
+    },
+    [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingReads]
+  );
 
   useEffect(() => {
     fetchBookingCtx();
@@ -858,6 +865,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCtx(null);
     // A quantity sheet open for the previous workspace's asset closes with it.
     setQtyPrompt(null);
+    setQuantityEditQrId(null);
     // A post-send hold belongs to the previous workspace's booking.
     bookingRefreshPendingRef.current = false;
     postSendBookingAppliedRef.current = false;
@@ -2247,7 +2255,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     showCustodyPicker,
     showLocationPicker,
     qtyPromptOpen: qtyPrompt !== null,
-    quantityEditOpen: quantityEditQrId !== null,
+    // Only while its row is still listed: a row that leaves the list (a
+    // workspace switch, a save) hides the sheet without closing it.
+    quantityEditOpen:
+      quantityEditQrId !== null &&
+      scannedItems.some((item) => item.qrId === quantityEditQrId),
     sourcePromptOpen: sourcePrompt !== null,
   });
 

@@ -210,6 +210,11 @@ export type ReadSequence = {
 /**
  * Creates the read sequence for one screen.
  *
+ * `lib/read-tracker.ts` answers the same "newest read applies" question for
+ * the workspace context and also owns its loading state; this one has no
+ * loading state but lets a failed read give its number back and lets a
+ * screen outrank every read in flight after it applied a send itself.
+ *
  * @returns The sequence.
  */
 export function createReadSequence(): ReadSequence {

@@ -129,6 +129,31 @@ function attr(
   return null;
 }
 
+/** The `Alert.alert(...)` statement titled `title` inside `root`. */
+function alertTitled(root: ts.Node, title: string): ts.ExpressionStatement {
+  const alerts = findAll(
+    root,
+    (n): n is ts.ExpressionStatement =>
+      ts.isExpressionStatement(n) &&
+      ts.isCallExpression(n.expression) &&
+      n.expression.expression.getText() === "Alert.alert" &&
+      n.expression.arguments[0]?.getText() === `"${title}"`
+  );
+  assert.equal(alerts.length, 1, `one "${title}" alert`);
+  return alerts[0];
+}
+
+/** The function declared as `name` (a `function` statement). */
+function functionNamed(root: ts.Node, name: string): ts.FunctionDeclaration {
+  const found = findAll(
+    root,
+    (n): n is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(n) && n.name?.getText() === name
+  );
+  assert.equal(found.length, 1, `one function ${name}`);
+  return found[0];
+}
+
 /** The statement right before `node` in its block. */
 function previousStatement(node: ts.Node): string | null {
   let stmt: ts.Node = node;
@@ -154,6 +179,8 @@ describe("both scan screens", () => {
         assert.equal(attr(catcher, "active"), "{hardwareScanActive}");
         assert.equal(attr(catcher, "queue"), "{hardwareScans}");
         assert.equal(attr(catcher, "touches"), "{hardwareTouches}");
+        // Text typed before a workspace (or action) switch never runs after.
+        assert.ok(attr(catcher, "resetKey"), "a reset key");
         const roots = findAll(
           source,
           (n): n is ts.JsxOpeningElement =>
@@ -203,6 +230,17 @@ describe("both scan screens", () => {
 describe("booking scanner wiring", () => {
   const source = parse(BOOKING);
 
+  it("resets on a workspace or action switch and refocuses after a card", () => {
+    const [catcher] = elements(source, "HardwareScanCatcher");
+    assert.equal(attr(catcher, "resetKey"), "{hardwareScanScope}");
+    assert.equal(attr(catcher, "reclaimKey"), "{scanResult === null}");
+    assert.ok(
+      flat(constNamed(source, "hardwareScanScope")).includes(
+        '`${currentOrg?.id ?? ""}:${action}`'
+      )
+    );
+  });
+
   it("switches the catcher off by the shared decision", () => {
     const active = flat(constNamed(source, "hardwareScanActive"));
     assert.match(active, /^bookingScannerCatcherActive\(/);
@@ -210,6 +248,13 @@ describe("booking scanner wiring", () => {
     // card hides it, and a trigger press during that card must still land.
     assert.ok(
       active.includes("manualEntryShown: devScanVisible && !scanResult")
+    );
+    // The row units sheet counts only while its row is listed: a row that
+    // leaves the list hides the sheet without closing it.
+    assert.ok(
+      active.includes(
+        "quantityEditOpen: quantityEditQrId !== null && scannedItems.some((item) => item.qrId === quantityEditQrId)"
+      )
     );
   });
 
@@ -260,6 +305,49 @@ describe("booking scanner wiring", () => {
     }
   });
 
+  it("counts a units sheet's lookup until it settles", () => {
+    const prompt = constNamed(source, "promptQuantityForScan");
+    assert.ok(
+      statementsOf(prompt).includes("qtyPromptLookupsRef.current += 1;")
+    );
+    assert.ok(
+      flat(prompt).includes(
+        ".finally(() => { qtyPromptLookupsRef.current -= 1; })"
+      )
+    );
+  });
+
+  it("clears the opening flag in the commit that shows the sheet", () => {
+    const resets = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "useLayoutEffect" &&
+        n.arguments[1]?.getText() === "[qtyPrompt]"
+    );
+    assert.equal(resets.length, 1);
+    assert.deepEqual(statementsOf(resets[0]), [
+      "qtyPromptOpeningRef.current = false;",
+    ]);
+  });
+
+  it("marks only the drawer chip's units sheet as not opened by a scan", () => {
+    // A scan's sheet carries the scan's source; only a chip tap passes false.
+    const scanSheets = findAll(
+      constNamed(source, "handleBarCodeScanned"),
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) && n.expression.getText() === "setQtyPrompt"
+    );
+    assert.ok(scanSheets.length > 0);
+    for (const call of scanSheets) {
+      assert.ok(flat(call).includes('fromHardware: source === "hardware"'));
+    }
+    const promptSheet = flat(constNamed(source, "promptQuantityForScan"));
+    assert.match(promptSheet, /fromHardware(,| \})/);
+    const chip = flat(constNamed(source, "editBookingItemQuantity"));
+    assert.ok(chip.includes("fromHardware: false"));
+  });
+
   it("refuses each booking submit by the shared decision", () => {
     assert.match(
       flat(constNamed(source, "refuseWhileScanning")),
@@ -297,20 +385,22 @@ describe("booking scanner wiring", () => {
   it("holds scanner codes from each booking result until its OK", () => {
     // The OK clears the list: a code looked up while the dialog is up would
     // be added and then dropped unsent.
-    const sets = findAll(
-      source,
-      (n): n is ts.ExpressionStatement =>
-        ts.isExpressionStatement(n) &&
-        flat(n) === "ackPendingRef.current = true;"
-    );
-    assert.ok(sets.length > 0);
-    for (const set of sets) {
-      const block = set.parent as ts.Block;
-      const next = block.statements[block.statements.indexOf(set) + 1];
-      assert.match(flat(next), /^Alert\.alert\(/);
+    for (const [handler, title] of [
+      ["handleBookingAdd", "Done"],
+      ["submitBookingFulfil", "Checked out"],
+      ["handleBookingCheckin", "Checked In"],
+      ["submitBookingCheckout", "Checked Out"],
+    ]) {
+      const dialog = alertTitled(constNamed(source, handler), title);
       assert.equal(
-        statementsOf(onPressOf(next, "OK"))[0],
-        "ackPendingRef.current = false;"
+        previousStatement(dialog.expression),
+        "ackPendingRef.current = true;",
+        title
+      );
+      assert.equal(
+        statementsOf(onPressOf(dialog, "OK"))[0],
+        "ackPendingRef.current = false;",
+        title
       );
     }
   });
@@ -347,6 +437,33 @@ describe("booking scanner wiring", () => {
     assert.ok(flush !== -1 && flush < check, "flush before the backlog check");
 
     const text = flat(leave);
+    const refresh = functionNamed(leave, "refreshAfterSend");
+    const body = refresh.body!.statements.map(flat);
+    assert.equal(body[0], "bookingRefreshPendingRef.current = true;");
+    // Marked applied right before the booking is set, never after.
+    const refreshText = flat(refresh);
+    assert.ok(
+      refreshText.includes(
+        "const onApply = () => { postSendBookingAppliedRef.current = true; };"
+      )
+    );
+    assert.ok(refreshText.includes("fetchBookingCtx({ onApply })"));
+    assert.ok(
+      refreshText.includes(
+        'if (step === "read-again") { refreshAfterSend(); return; }'
+      )
+    );
+    assert.ok(
+      refreshText.includes(
+        "if (activeOrgIdRef.current !== originOrgId) { bookingRefreshPendingRef.current = false; return; }"
+      )
+    );
+    const fetchText = flat(constNamed(source, "fetchBookingCtx"));
+    const apply = fetchText.indexOf("options?.onApply?.();");
+    assert.ok(
+      apply !== -1 &&
+        apply < fetchText.indexOf("applyBookingCtx(data, originOrgId);")
+    );
     assert.ok(text.includes("const step = postSendNextStep(result);"));
     assert.ok(text.includes("if (!scannerMountedRef.current) return;"));
     assert.ok(
@@ -367,10 +484,11 @@ describe("booking scanner wiring", () => {
         n.arguments[1]?.getText() === "[bookingCtx]"
     );
     assert.equal(releases.length, 1);
-    assert.equal(
-      statementsOf(releases[0])[0],
-      "if (!postSendBookingAppliedRef.current) return;"
-    );
+    assert.deepEqual(statementsOf(releases[0]), [
+      "if (!postSendBookingAppliedRef.current) return;",
+      "postSendBookingAppliedRef.current = false;",
+      "bookingRefreshPendingRef.current = false;",
+    ]);
   });
 
   it("drops the post-send hold on a workspace switch", () => {
@@ -387,6 +505,8 @@ describe("booking scanner wiring", () => {
     assert.ok(
       statements.includes("postSendBookingAppliedRef.current = false;")
     );
+    // An open row units sheet belongs to the previous workspace's list.
+    assert.ok(statements.includes("setQuantityEditQrId(null);"));
   });
 
   it("applies only the newest booking read", () => {
@@ -520,6 +640,11 @@ describe("QuantityInputSheet", () => {
     assert.equal(attr(catcher, "touches"), "{touches}");
     const [root] = elements(source, "SafeAreaView");
     assert.equal(attr(root, "onTouchStartCapture"), "{touches.touched}");
+    // Its catcher takes focus once the sheet is on screen.
+    assert.match(
+      flat(source),
+      /else setShownCount\(\(count\) => count \+ 1\);/
+    );
   });
 });
 
@@ -563,6 +688,17 @@ describe("HardwareScanCatcher", () => {
     }
   });
 
+  it("releases an unwanted keyboard on Android only, at most once a second", () => {
+    const text = flat(catcher);
+    for (const guard of [
+      'if (Platform.OS !== "android") return;',
+      "if (!input?.isFocused() || now - lastRelease < 1_000) return;",
+      "if (!field || !holdsFocusRef.current) return;",
+    ]) {
+      assert.ok(text.includes(guard), guard);
+    }
+  });
+
   it("reopens the input connection after releasing an unwanted keyboard", () => {
     assert.match(flat(catcher), /field\.blur\(\); field\.focus\(\);/);
   });
@@ -580,6 +716,10 @@ describe("useHardwareScanQueue", () => {
   it("holds codes while the screen is inactive and resets same-code memory first", () => {
     const text = flat(hook);
     assert.ok(text.includes("isActive: () => activeRef.current"));
+    // A code held while a sheet was open runs when the screen is active again.
+    assert.ok(text.includes("if (active) queue.wake();"));
+    // Nothing runs against a screen that is gone.
+    assert.ok(text.includes("activeRef.current = false; queue.dispose();"));
     const submit = text.indexOf(
       "clearSameCodeMemory(memory.lastScanRef, memory.cancel);"
     );

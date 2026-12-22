@@ -104,6 +104,8 @@ export type KeystrokeCollector = {
  * @param settleMs - The quiet time after Enter.
  * @param staleMs - How long text may wait for an Enter.
  * @param now - Clock, for tests.
+ * @returns The field's handlers: `change`, `submit`, `flush`, `reset` and
+ *   `dispose`.
  */
 export function createKeystrokeCollector({
   onCode,
@@ -269,6 +271,8 @@ export const HARDWARE_RETRY_MS = 200;
  * @param now - Clock, for tests.
  * @param settleMs - The pause after each scan.
  * @param retryMs - The interval between checks while the screen is busy.
+ * @returns The queue: `push` codes in, `backlog` to count them, sources to
+ *   flush, `wake`, `clear` and `dispose`.
  */
 export function createHardwareScanQueue({
   submit,
@@ -407,6 +411,8 @@ export type FocusKeeper = {
  * @param blur - Blurs the hidden input (no-op if it is not focused).
  * @param otherInputFocused - True while another text field has focus.
  * @param defer - Runs a callback after the settle delay; returns a cancel.
+ * @returns The keeper's decisions: `setActive`, `reclaim`, `blurred`,
+ *   `touched`, `focused` and `dispose`.
  */
 export function createFocusKeeper({
   focus,
