@@ -1,0 +1,136 @@
+/**
+ * Tests for the asset screen's loader across a workspace switch: a load or a
+ * reload that belongs to the workspace left behind writes nothing and starts
+ * no request for it.
+ *
+ * Runs under `node --test` with module mocks, so the hook renders in a plain
+ * React test tree without native modules.
+ *
+ * @see {@link file://./use-asset-data.ts}
+ */
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { before, beforeEach, describe, it, mock } from "node:test";
+import { act, createElement } from "react";
+import { create, type ReactTestRenderer } from "react-test-renderer";
+
+const lib = (path: string) =>
+  pathToFileURL(join(__dirname, "..", "lib", path)).href;
+
+/** One request the fake server holds until the test answers it. */
+type HeldRequest = {
+  orgId: string;
+  answer: (assetTitle: string) => void;
+};
+
+/** Every asset request, in the order the hook sent them. */
+const requests: HeldRequest[] = [];
+
+// why: the API layer reaches the network through Supabase. The fake holds
+// each request so the test decides when, and in what order, they answer.
+mock.module(lib("api.ts"), {
+  namedExports: {
+    api: {
+      asset: (assetId: string, orgId: string) =>
+        new Promise((resolve) => {
+          requests.push({
+            orgId,
+            answer: (title) =>
+              resolve({
+                data: { asset: { id: assetId, title } },
+                error: null,
+              }),
+          });
+        }),
+    },
+  },
+});
+
+// why: announcements go to the native screen reader.
+mock.module(lib("a11y.ts"), {
+  namedExports: { announce: () => {} },
+});
+
+// why: focus belongs to the native navigator; this test drives loads by
+// workspace only.
+mock.module("expo-router", {
+  namedExports: { useFocusEffect: () => {} },
+});
+
+let useAssetData: typeof import("./use-asset-data").useAssetData;
+
+before(async () => {
+  ({ useAssetData } = await import("./use-asset-data"));
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+beforeEach(() => {
+  requests.length = 0;
+});
+
+/** Lets pending promise callbacks run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Renders the hook for one asset and lets the test switch workspace. */
+function renderLoader(orgId: string) {
+  const latest: { current: ReturnType<typeof useAssetData> | null } = {
+    current: null,
+  };
+  function Probe({ org }: { org: string }) {
+    latest.current = useAssetData("asset_1", org);
+    return null;
+  }
+  let tree: ReactTestRenderer | null = null;
+  act(() => {
+    tree = create(createElement(Probe, { org: orgId }));
+  });
+  return {
+    latest,
+    switchTo: (org: string) =>
+      act(() => {
+        tree!.update(createElement(Probe, { org }));
+      }),
+  };
+}
+
+describe("loading an asset across a workspace switch", () => {
+  it("drops the answer of a load from the workspace left behind", async () => {
+    const { latest, switchTo } = renderLoader("org_a");
+    switchTo("org_b");
+    assert.deepEqual(
+      requests.map((request) => request.orgId),
+      ["org_a", "org_b"]
+    );
+
+    await act(async () => {
+      requests[0].answer("ZZ Asset in A");
+      await settle();
+    });
+    assert.equal(latest.current!.asset, null);
+    assert.equal(latest.current!.isLoading, true);
+
+    await act(async () => {
+      requests[1].answer("ZZ Asset in B");
+      await settle();
+    });
+    assert.equal(latest.current!.asset?.title, "ZZ Asset in B");
+    assert.equal(latest.current!.isLoading, false);
+  });
+
+  it("starts no request for a reload kept from the workspace left behind", async () => {
+    const { latest, switchTo } = renderLoader("org_a");
+    const reloadFromA = latest.current!.reloadAsset;
+    switchTo("org_b");
+    const sent = requests.length;
+
+    let applied: boolean | null = null;
+    await act(async () => {
+      applied = await reloadFromA();
+    });
+    assert.equal(applied, false);
+    assert.equal(requests.length, sent);
+  });
+});
