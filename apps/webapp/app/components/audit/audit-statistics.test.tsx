@@ -12,6 +12,7 @@ import { summarizeAudit } from "~/modules/audit/quantity";
 import {
   AuditStatistics,
   auditOverviewResult,
+  readsStraddleCompletion,
   STAT_FILTERS,
 } from "./audit-statistics";
 
@@ -49,7 +50,7 @@ describe("auditOverviewResult", () => {
     ).toBe(POOL_SHORT);
   });
 
-  it("falls back to the session's counters when the layout's read straddles a completion", () => {
+  it("keeps the layout's split when the page's read straddles a completion", () => {
     // The layout read the audit open; this page's read finds it completed.
     expect(
       auditOverviewResult({
@@ -57,9 +58,13 @@ describe("auditOverviewResult", () => {
         counts: COUNTERS,
         isAuditCompleted: true,
       })
-    ).toEqual(
-      expect.objectContaining({ countedShort: 0, isAuditCompleted: true })
-    );
+    ).toBe(POOL_SHORT);
+  });
+
+  it("tells when the two reads straddle a completion, so both are read again", () => {
+    expect(readsStraddleCompletion(POOL_SHORT, true)).toBe(true);
+    expect(readsStraddleCompletion(POOL_SHORT, false)).toBe(false);
+    expect(readsStraddleCompletion(undefined, true)).toBe(false);
   });
 
   it("falls back to the session's counters, every located line found and no units", () => {

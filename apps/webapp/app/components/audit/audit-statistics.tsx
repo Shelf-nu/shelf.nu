@@ -38,15 +38,14 @@ export const STAT_FILTERS: Record<AuditResultFigure["key"], AuditFilterType> = {
 
 /**
  * The result the overview shows: the audit layout's result, read from the
- * audit's rows, or the session's line counts on their own when the layout has
- * none, or when its read and the page's own read disagree on whether the
- * audit is completed (a completion committed between the two). The page then
- * shows one read throughout: its figures, labels, filter and list. Without
- * rows every located line reads as found and there is no units line.
+ * audit's rows, or, when the layout has none, the session's line counts on
+ * their own. Without rows every located line reads as found and there is no
+ * units line. The overview labels the result with its own
+ * `isAuditCompleted`, the state of the read it comes from.
  *
  * @param args.layoutResult - `auditResult` from the audit layout's loader
  * @param args.counts - the session's counters, for the fallback
- * @param args.isAuditCompleted - whether the audit is completed, in the page's own read
+ * @param args.isAuditCompleted - whether the audit is completed, for the fallback
  * @returns the result to show
  */
 export function auditOverviewResult({
@@ -63,9 +62,7 @@ export function auditOverviewResult({
   };
   isAuditCompleted: boolean;
 }): AuditResult {
-  if (layoutResult && layoutResult.isAuditCompleted === isAuditCompleted) {
-    return layoutResult;
-  }
+  if (layoutResult) return layoutResult;
   const lines: AuditLineCounts = {
     expected: counts.expectedAssetCount || 0,
     found: counts.foundAssetCount || 0,
@@ -73,6 +70,23 @@ export function auditOverviewResult({
     unexpected: counts.unexpectedAssetCount || 0,
   };
   return summarizeAudit({ lines, rows: [], isAuditCompleted });
+}
+
+/**
+ * Whether the layout's result and the page's own read disagree on whether the
+ * audit is completed: a completion committed between the two reads. The
+ * overview then reads both again; completing cannot be undone, so the next
+ * pair agrees.
+ *
+ * @param layoutResult - `auditResult` from the audit layout's loader
+ * @param isAuditCompleted - whether the page's own read found it completed
+ * @returns true when the two reads straddle a completion
+ */
+export function readsStraddleCompletion(
+  layoutResult: AuditResult | null | undefined,
+  isAuditCompleted: boolean
+): boolean {
+  return !!layoutResult && layoutResult.isAuditCompleted !== isAuditCompleted;
 }
 
 /** Props for {@link AuditStatistics}. */

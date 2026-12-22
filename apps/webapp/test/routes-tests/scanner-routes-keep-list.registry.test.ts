@@ -346,3 +346,28 @@ it("the audit scanner keeps a row whose save is on its way from being removed", 
   expect(rows).toMatch(/removeDisabledReason=\{removeDisabledReason\}/);
   expect(route).toMatch(/isSavingScan=\{isSavingScan\}/);
 });
+
+/**
+ * The overview labels its statistics with the result's own read and, when
+ * that read and the page's straddle a completion, reads both again.
+ * `readsStraddleCompletion` is tested in audit-statistics.test.tsx; this pins
+ * that the overview uses it.
+ */
+it("the audit overview reads again when its two reads straddle a completion", () => {
+  const overview = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.overview.tsx"
+    ),
+    "utf8"
+  );
+  expect(overview).toMatch(
+    /readsStraddleCompletion\(\s*layoutResult,\s*auditIsCompleted\s*\)/
+  );
+  expect(overview).toMatch(
+    /if \(straddlesCompletion && revalidator\.state === "idle"\) \{\s*void revalidator\.revalidate\(\);/
+  );
+  expect(overview).toMatch(
+    /<AuditStatistics\s+result=\{result\}\s+isAuditCompleted=\{result\.isAuditCompleted\}/
+  );
+});

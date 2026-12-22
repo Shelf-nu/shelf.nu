@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { AUDIT_UNASSIGNED_LABELS, isAuditCompleted } from "@shelf/labels";
 import type {
   ActionFunctionArgs,
@@ -9,6 +9,7 @@ import {
   data,
   redirect,
   useLoaderData,
+  useRevalidator,
   useRouteLoaderData,
 } from "react-router";
 import { z } from "zod";
@@ -19,6 +20,7 @@ import { findingsListKey } from "~/components/audit/audit-findings-helpers";
 import {
   AuditStatistics,
   auditOverviewResult,
+  readsStraddleCompletion,
 } from "~/components/audit/audit-statistics";
 import { AuditStatusBadgeWithOverdue } from "~/components/audit/audit-status-badge-with-overdue";
 import { AuditStatusFilter } from "~/components/audit/audit-status-filter";
@@ -343,6 +345,20 @@ export default function AuditOverview() {
     isAuditCompleted: auditIsCompleted,
   });
 
+  // The layout's result and this page's read are two reads; a completion that
+  // commits between them makes them disagree. Both are read again then: the
+  // next pair agrees, as completing cannot be undone.
+  const revalidator = useRevalidator();
+  const straddlesCompletion = readsStraddleCompletion(
+    layoutResult,
+    auditIsCompleted
+  );
+  useEffect(() => {
+    if (straddlesCompletion && revalidator.state === "idle") {
+      void revalidator.revalidate();
+    }
+  }, [straddlesCompletion, revalidator]);
+
   const filterMetadata = getAuditFilterMetadata(
     currentFilter,
     auditIsCompleted
@@ -368,7 +384,7 @@ export default function AuditOverview() {
             </div>
             <AuditStatistics
               result={result}
-              isAuditCompleted={auditIsCompleted}
+              isAuditCompleted={result.isAuditCompleted}
               currentFilter={currentFilter}
               onSelectFilter={(filter) =>
                 setSearchParams((prev) => {
