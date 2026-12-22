@@ -80,7 +80,7 @@ import {
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
-import { getUnitsOutOnHolderBookingsByAsset } from "~/modules/asset/quantity-breakdown.server";
+import { attachUnitsOutOnHolderBookings } from "~/modules/asset/quantity-breakdown.server";
 import {
   canDuplicateAsset,
   getPrimaryLocation,
@@ -10188,48 +10188,6 @@ export async function relinkAssetQrCode({
 }
 
 /**
- * Gives each quantity-tracked asset on a person's Assets tab the units of it
- * still out on that person's own active bookings, as
- * `unitsOutOnHolderBookings`, for the Quantity cell. Display data only, so a
- * failed read is logged and the tab still renders with custody units alone.
- *
- * @param args.assets - The page's asset rows, mutated in place
- * @param args.organizationId - Caller's organization. Scopes every read
- * @param args.holderUserId - The person whose tab this is
- */
-async function attachUnitsOutOnHolderBookings({
-  assets,
-  organizationId,
-  holderUserId,
-}: {
-  assets: Array<{ id: string; type: string }>;
-  organizationId: string;
-  holderUserId: string;
-}) {
-  try {
-    const unitsByAsset = await getUnitsOutOnHolderBookingsByAsset(db, {
-      assets,
-      organizationId,
-      holderUserId,
-    });
-    for (const asset of assets) {
-      const units = unitsByAsset.get(asset.id);
-      if (units) Object.assign(asset, { unitsOutOnHolderBookings: units });
-    }
-  } catch (cause) {
-    Logger.error(
-      new ShelfError({
-        cause,
-        message: "Failed to compute booking units for a person's Assets tab",
-        label: "Assets",
-        additionalData: { organizationId, holderUserId },
-        shouldBeCaptured: true,
-      })
-    );
-  }
-}
-
-/**
  * Payload for the two user Assets tabs (`/me/assets` and a team member's
  * profile), which list the assets a given user holds.
  *
@@ -10302,7 +10260,7 @@ export async function getUserAssetsTabLoaderData({
       filters: filtersSearchParams.toString(),
     });
 
-    await attachUnitsOutOnHolderBookings({
+    await attachUnitsOutOnHolderBookings(db, {
       assets,
       organizationId,
       holderUserId: userId,

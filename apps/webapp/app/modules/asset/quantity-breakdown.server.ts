@@ -21,6 +21,7 @@
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { computeCheckedOutByBookingForAsset } from "~/modules/booking/checked-out.server";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 import {
   computeCheckedOutByBookingBatch,
   getAssetAvailabilityBatch,
@@ -392,4 +393,51 @@ export async function getUnitsOutOnHolderBookingsByAsset(
     if (units > 0) byAsset.set(assetId, units);
   }
   return byAsset;
+}
+
+/**
+ * Gives each quantity-tracked asset on a person's Assets tab the units of it
+ * still out on that person's own active bookings, as
+ * `unitsOutOnHolderBookings`, for the Quantity cell. Display data only, so a
+ * failed read is logged and the rows are left as they were: the tab still
+ * renders, with custody units alone.
+ *
+ * @param db - Prisma client to read through.
+ * @param args.assets - The page's asset rows, mutated in place
+ * @param args.organizationId - Caller's organization. Scopes every read
+ * @param args.holderUserId - The person whose tab this is
+ */
+export async function attachUnitsOutOnHolderBookings(
+  db: ExtendedPrismaClient,
+  {
+    assets,
+    organizationId,
+    holderUserId,
+  }: {
+    assets: Array<{ id: string; type: string }>;
+    organizationId: string;
+    holderUserId: string;
+  }
+): Promise<void> {
+  try {
+    const unitsByAsset = await getUnitsOutOnHolderBookingsByAsset(db, {
+      assets,
+      organizationId,
+      holderUserId,
+    });
+    for (const asset of assets) {
+      const units = unitsByAsset.get(asset.id);
+      if (units) Object.assign(asset, { unitsOutOnHolderBookings: units });
+    }
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to compute booking units for a person's Assets tab",
+        label: "Assets",
+        additionalData: { organizationId, holderUserId },
+        shouldBeCaptured: true,
+      })
+    );
+  }
 }
