@@ -559,6 +559,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     checkoutSourceQuestions: CheckoutSourceQuestion[];
   } | null>(null);
   const bookingName = bookingCtx?.name;
+  // Counts every write to the context: a stored read, a submit's local patch
+  // (what it just sent out, checked in or saw refused), the workspace reset.
+  // A read that started before a write answers from older data, so it is not
+  // stored over it (see `applyBookingCtx`).
+  const bookingCtxWrites = useRef(0);
+  const patchBookingCtx: typeof setBookingCtx = (update) => {
+    bookingCtxWrites.current += 1;
+    setBookingCtx(update);
+  };
 
   // Also called from the scan paths when a code arrives before the first
   // fetch lands (or after it failed) — a scan-while-loading retries it. A
@@ -574,10 +583,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @param data A booking detail response for the booking this screen is on.
    * @param originOrgId The workspace the request was made for: a response that
    *   outlived its workspace must not replace the current context.
+   * @param writesAtStart `bookingCtxWrites` when the request started: a
+   *   response that a later write overtook is not stored.
+   * @returns The stored context, or null when nothing was stored
    */
   const applyBookingCtx = useCallback(
-    (data: BookingDetailResponse, originOrgId: string) => {
+    (
+      data: BookingDetailResponse,
+      originOrgId: string,
+      writesAtStart: number
+    ) => {
       if (activeOrgIdRef.current !== originOrgId) return null;
+      if (bookingCtxWrites.current !== writesAtStart) return null;
+      bookingCtxWrites.current += 1;
       const ctx: NonNullable<typeof bookingCtx> = {
         name: data.booking.name,
         bookedAssetIds: new Set(data.booking.assets.map((a) => a.id)),
@@ -599,25 +617,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const fetchBookingCtx = useCallback(() => {
     if (!isBookingMode || !bookingId || !currentOrg) return;
     const originOrgId = currentOrg.id;
+    const writesAtStart = bookingCtxWrites.current;
     api.booking(bookingId, currentOrg.id).then(({ data }) => {
       // A failed fetch leaves the previous context in place.
       if (!data) return;
-      applyBookingCtx(data, originOrgId);
+      applyBookingCtx(data, originOrgId, writesAtStart);
     });
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
 
   useEffect(() => {
     fetchBookingCtx();
   }, [fetchBookingCtx]);
-
-  // Counts the local patches a submit makes to the context (what it just sent
-  // out, checked in or saw refused). A reread that started before one of them
-  // answers from older data, so it is not stored.
-  const bookingCtxPatches = useRef(0);
-  const patchBookingCtx: typeof setBookingCtx = (update) => {
-    bookingCtxPatches.current += 1;
-    setBookingCtx(update);
-  };
 
   // One reread at a time: scans that arrive while it runs share its answer.
   const bookingCtxReread = useRef<Promise<NonNullable<
@@ -628,19 +638,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * refused as out of service (see `checkoutBlockerAfterReread`).
    *
    * @returns The new context, or null when the read failed, answered for a
-   *   workspace left behind, or started before a submit patched the context
+   *   workspace left behind, or was overtaken by a later write
    */
   const rereadBookingCtx = useCallback(() => {
     if (!bookingId || !currentOrg) return Promise.resolve(null);
     if (bookingCtxReread.current) return bookingCtxReread.current;
     const originOrgId = currentOrg.id;
-    const patchesAtStart = bookingCtxPatches.current;
+    const writesAtStart = bookingCtxWrites.current;
     const reread = api
       .booking(bookingId, originOrgId)
       .then(({ data }) =>
-        data && bookingCtxPatches.current === patchesAtStart
-          ? applyBookingCtx(data, originOrgId)
-          : null
+        data ? applyBookingCtx(data, originOrgId, writesAtStart) : null
       )
       .catch(() => null)
       .finally(() => {
@@ -775,7 +783,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCheckinItems([]);
     // The booking belongs to the workspace that was open. Its refetch bails
     // on failure, so without this a stale context would survive the switch.
-    setBookingCtx(null);
+    patchBookingCtx(null);
     // A quantity sheet open for the previous workspace's asset closes with it.
     setQtyPrompt(null);
     // Also invalidates any in-flight claim continuation: claimQrAndProceed
@@ -2821,6 +2829,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      * the snapshot, and the response also refreshes what is on screen.
      */
     setIsBookingSubmitting(true);
+    const writesAtStart = bookingCtxWrites.current;
     const { data: fresh } = await api.booking(bookingId, currentOrg.id);
     setIsBookingSubmitting(false);
 
@@ -2830,7 +2839,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         bookingCheckinItems,
         toOutstandingReservations(fresh.booking.modelRequests)
       );
-      applyBookingCtx(fresh, currentOrg.id);
+      applyBookingCtx(fresh, currentOrg.id, writesAtStart);
     }
 
     // The "From location" questions this check-out reaches, mirroring the web
@@ -3201,10 +3210,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     let allQuestions = bookingCtx?.checkoutSourceQuestions ?? [];
     if (bookingCtx?.bookingStatus === "RESERVED") {
       setIsBookingSubmitting(true);
+      const writesAtStart = bookingCtxWrites.current;
       const { data: fresh } = await api.booking(bookingId, currentOrg.id);
       setIsBookingSubmitting(false);
       if (fresh) {
-        applyBookingCtx(fresh, currentOrg.id);
+        applyBookingCtx(fresh, currentOrg.id, writesAtStart);
         allQuestions = fresh.checkoutSourceQuestions ?? [];
       }
       unassignedConfirm = unassignedCheckoutConfirm(
