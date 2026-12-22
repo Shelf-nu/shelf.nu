@@ -610,6 +610,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     fetchBookingCtx();
   }, [fetchBookingCtx]);
 
+  // Counts the local patches a submit makes to the context (what it just sent
+  // out, checked in or saw refused). A reread that started before one of them
+  // answers from older data, so it is not stored.
+  const bookingCtxPatches = useRef(0);
+  const patchBookingCtx: typeof setBookingCtx = (update) => {
+    bookingCtxPatches.current += 1;
+    setBookingCtx(update);
+  };
+
   // One reread at a time: scans that arrive while it runs share its answer.
   const bookingCtxReread = useRef<Promise<NonNullable<
     typeof bookingCtx
@@ -618,16 +627,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * Reads the booking context again and stores it, for a check-out scan
    * refused as out of service (see `checkoutBlockerAfterReread`).
    *
-   * @returns The new context, or null when the read failed or answered for
-   *   a workspace left behind
+   * @returns The new context, or null when the read failed, answered for a
+   *   workspace left behind, or started before a submit patched the context
    */
   const rereadBookingCtx = useCallback(() => {
     if (!bookingId || !currentOrg) return Promise.resolve(null);
     if (bookingCtxReread.current) return bookingCtxReread.current;
     const originOrgId = currentOrg.id;
+    const patchesAtStart = bookingCtxPatches.current;
     const reread = api
       .booking(bookingId, originOrgId)
-      .then(({ data }) => (data ? applyBookingCtx(data, originOrgId) : null))
+      .then(({ data }) =>
+        data && bookingCtxPatches.current === patchesAtStart
+          ? applyBookingCtx(data, originOrgId)
+          : null
+      )
       .catch(() => null)
       .finally(() => {
         bookingCtxReread.current = null;
@@ -635,6 +649,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     bookingCtxReread.current = reread;
     return reread;
   }, [bookingId, currentOrg, applyBookingCtx]);
+
+  /** {@link rereadBookingCtx} as a check-out scan judges it, with the put-back right. */
+  const rereadCheckoutCtx = useCallback(async () => {
+    const fresh = await rereadBookingCtx();
+    return fresh && { ...fresh, canPutBack: canManageService };
+  }, [rereadBookingCtx, canManageService]);
 
   // Blockers for the add-to-booking list (the check-in flow has its own
   // eligibility rule at scan time and no blockers). Computed before the
@@ -1297,10 +1317,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 },
                 { ...bookingCtx, canPutBack: canManageService },
                 new Set(bookingCheckinItems.map((item) => item.targetId)),
-                async () => {
-                  const fresh = await rereadBookingCtx();
-                  return fresh && { ...fresh, canPutBack: canManageService };
-                }
+                rereadCheckoutCtx
               );
               if (isStaleScan()) {
                 finalizeScan();
@@ -1839,10 +1856,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             const checked = await checkoutBlockerAfterReread(
               asset,
               { ...bookingCtx, canPutBack: canManageService },
-              async () => {
-                const fresh = await rereadBookingCtx();
-                return fresh && { ...fresh, canPutBack: canManageService };
-              }
+              rereadCheckoutCtx
             );
             // The reread may have outlived its workspace.
             if (isStaleScan()) {
@@ -2967,7 +2981,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // Keep the scan-time gates honest for follow-up scans: the
             // assets just submitted are now checked in, but the fetched
             // context predates the submit.
-            setBookingCtx((prev) =>
+            patchBookingCtx((prev) =>
               prev
                 ? {
                     ...prev,
@@ -3072,7 +3086,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       const refusedIds = new Set(refused.assetIds);
       const refusedAt = new Date().toISOString();
       if (refusedIds.size > 0) {
-        setBookingCtx((prev) =>
+        patchBookingCtx((prev) =>
           prev
             ? {
                 ...prev,
@@ -3100,7 +3114,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // submitted are now out, and the booking may have left RESERVED, but the
     // fetched context predates the submit.
     const submittedIds = new Set(assetIds);
-    setBookingCtx((prev) =>
+    patchBookingCtx((prev) =>
       prev
         ? {
             ...prev,
