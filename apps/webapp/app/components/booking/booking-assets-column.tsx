@@ -117,8 +117,9 @@ export function BookingAssetsColumn() {
 
   // Whether to show the check-OUT columns: once anything on the booking has
   // gone out. A slice's check-out marker is written by every check-out path,
-  // including the header button, which writes no session record; the session
-  // records (`checkedOutAssetIds`) still count for slices without markers.
+  // including the header button, which writes no session record.
+  // `checkedOutAssetIds` holds the assets a session names that have a slice
+  // on the booking that left (see `getDetailedPartialCheckoutData`).
   // The gate reads these recorded facts rather than asset status, which is
   // global and can be CHECKED_OUT by another booking. RESERVED is a valid
   // status here (assets can be checked out while the booking is still

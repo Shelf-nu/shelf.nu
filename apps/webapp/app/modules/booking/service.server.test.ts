@@ -2795,6 +2795,37 @@ describe("session records of an asset removed from the booking and added back", 
     );
   });
 
+  it("still reports check-out sessions when none of them names an asset whose slice left", async () => {
+    expect.assertions(3);
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckout.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-readded"],
+        checkoutTimestamp: new Date("2026-12-21T07:27:00Z"),
+        checkedOutBy: user,
+      },
+    ]);
+    // The only asset the session names was removed and added back: its slice
+    // never left, and another item on the booking was never scanned.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      { assetId: "asset-readded", checkedOutAt: null, checkedOutById: null },
+      { assetId: "asset-never", checkedOutAt: null, checkedOutById: null },
+    ]);
+
+    const result = await getDetailedPartialCheckoutData({
+      bookingId: "booking-1",
+      organizationId: "org-1",
+    });
+
+    expect(result.checkedOutAssetIds).toEqual([]);
+    expect(result.partialCheckoutDetails).toEqual({});
+    // An empty record is not an all-at-once check-out: the rows read this
+    // flag to tell the two apart.
+    expect(result.hasCheckoutSessions).toBe(true);
+  });
+
   it("drops a check-in from before the re-added slice left again", async () => {
     expect.assertions(1);
     //@ts-expect-error missing vitest type

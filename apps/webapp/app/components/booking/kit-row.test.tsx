@@ -234,6 +234,57 @@ describe("KitRow Returned badge on a finished booking", () => {
 
     expect(screen.getByText("Returned")).toBeInTheDocument();
   });
+
+  it("does not show Returned when only some of the kit's members went out", () => {
+    // Every member must have gone out for the kit to read as returned: the
+    // camera was scanned out, the lens never was.
+    mockRoles = [OrganizationRoles.ADMIN];
+    mockUseOrganizationRoles.mockReturnValue(mockRoles);
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: BookingStatus.COMPLETE,
+        assets: [],
+        custodianUser: null,
+      },
+    });
+    render(
+      <table>
+        <tbody>
+          <KitRow
+            kit={kit}
+            isExpanded={false}
+            bookingStatus={BookingStatus.COMPLETE}
+            bookingId="booking-1"
+            assets={
+              [
+                assets[0],
+                { ...assets[0], id: "asset-2", title: "Lens" },
+              ] as unknown as AssetWithBooking[]
+            }
+            partialCheckinDetails={{}}
+            shouldShowCheckinColumns={false}
+            partialCheckoutDetails={{
+              "asset-1": {
+                checkoutDate: "2026-12-21T07:27:00.000Z",
+                checkedOutBy: {
+                  id: "user-1",
+                  firstName: "Test",
+                  lastName: "User",
+                  displayName: null,
+                  profilePicture: null,
+                },
+              },
+            }}
+            hasCheckoutSessions
+            shouldShowCheckoutColumns={false}
+          />
+        </tbody>
+      </table>
+    );
+
+    expect(screen.queryByText("Returned")).not.toBeInTheDocument();
+  });
 });
 
 describe("KitRow bulk-selection checkbox", () => {

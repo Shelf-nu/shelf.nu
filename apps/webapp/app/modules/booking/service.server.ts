@@ -25303,6 +25303,10 @@ export async function checkinAssets({
  * direction; this is the per-booking source of truth for what has been scanned
  * out so far (progress bar + completion detection).
  *
+ * Limited to assets with a slice on the booking that left: sessions name
+ * assets and outlive their slices, so an asset removed from the booking, or
+ * removed and added back, is not listed. It is not the history of every scan.
+ *
  * Org-scoped: the query filters on `booking.organizationId` via the relation so
  * a caller can only read partial-checkout records whose booking belongs to the
  * supplied organization (cross-org IDOR guard enforced in the query itself, not
@@ -25311,7 +25315,8 @@ export async function checkinAssets({
  * @param params.bookingId - Booking id to read partial check-out records for
  * @param params.organizationId - Caller's validated organization id; the
  *   booking must belong to it for any records to be returned
- * @returns Deduplicated list of asset ids checked out for this booking
+ * @returns Deduplicated ids of the session-named assets that have a slice on
+ *   the booking whose `checkedOutAt` is set
  */
 export async function getPartiallyCheckedOutAssetIds({
   bookingId,

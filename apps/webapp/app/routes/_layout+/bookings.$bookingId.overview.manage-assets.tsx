@@ -25,6 +25,7 @@ import type {
   ActionFunctionArgs,
   LinksFunction,
   LoaderFunctionArgs,
+  ShouldRevalidateFunctionArgs,
 } from "react-router";
 import {
   data,
@@ -302,6 +303,29 @@ export type AssetWithBooking = Asset & {
 export const meta = () => [{ title: appendToMetaTitle("Manage assets") }];
 
 export const links: LinksFunction = () => [{ rel: "stylesheet", href: styles }];
+
+/**
+ * Reloads the picker's rows after a refused save (a 4xx from the action),
+ * which React Router skips by default.
+ *
+ * A save can be refused because the booking changed under the open dialog: an
+ * item the user unticked was checked out by someone else. The dialog stays
+ * open, so it needs the booking as it is now for that item to be ticked and
+ * locked again (`useKeepOutItemsTicked`), and for anything the save did write
+ * to read as attached. The reload runs inside the action's own navigation, so
+ * the refusal message in the footer stays.
+ *
+ * @returns true after a refused save, else React Router's default
+ */
+export function shouldRevalidate({
+  actionStatus,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  if (actionStatus !== undefined && actionStatus >= 400 && actionStatus < 500) {
+    return true;
+  }
+  return defaultShouldRevalidate;
+}
 
 /**
  * Loads the booking's "Add assets" drawer.
@@ -1321,9 +1345,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     }
 
     /**
-     * What the removal threw, if it was refused. The additions and quantity
-     * changes above are already written; they stay, their update email still
-     * goes out, and the refusal says they were saved.
+     * What the removal threw, if it failed. The additions and quantity
+     * changes above are already written; they stay and their update email
+     * still goes out. A refusal (a 400) then says they were saved; any other
+     * error is rethrown as it is (see `refusalAfterSavedChanges`).
      */
     let removalError: unknown = null;
 

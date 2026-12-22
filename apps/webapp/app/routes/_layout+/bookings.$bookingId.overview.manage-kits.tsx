@@ -724,9 +724,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     }
 
     /**
-     * What the removal threw, if it was refused. The kits added above are
-     * already written; they stay, their update email still goes out, and the
-     * refusal says they were saved.
+     * What the removal threw, if it failed. The kits added above are already
+     * written; they stay and their update email still goes out. A refusal (a
+     * 400) then says they were saved; any other error is rethrown as it is
+     * (see `refusalAfterSavedChanges`).
      */
     let removalError: unknown = null;
 

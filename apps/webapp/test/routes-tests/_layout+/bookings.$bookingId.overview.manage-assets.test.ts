@@ -2642,3 +2642,33 @@ describe("manage-assets: include assets from child locations", () => {
     expect(db.location.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe("manage-assets: reloading the picker after a refused save", () => {
+  /** The arguments React Router hands `shouldRevalidate`, for one action status. */
+  const argsFor = (actionStatus: number | undefined, fallback: boolean) =>
+    ({
+      actionStatus,
+      defaultShouldRevalidate: fallback,
+    }) as Parameters<
+      typeof import("~/routes/_layout+/bookings.$bookingId.overview.manage-assets").shouldRevalidate
+    >[0];
+
+  it("reloads after a refusal, which React Router would skip", async () => {
+    const { shouldRevalidate } = await import(
+      "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+    );
+
+    // The booking changed under the open dialog: its rows must be read again.
+    expect(shouldRevalidate(argsFor(400, false))).toBe(true);
+  });
+
+  it("keeps the default for a server error and for everything else", async () => {
+    const { shouldRevalidate } = await import(
+      "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+    );
+
+    expect(shouldRevalidate(argsFor(500, false))).toBe(false);
+    expect(shouldRevalidate(argsFor(undefined, true))).toBe(true);
+    expect(shouldRevalidate(argsFor(undefined, false))).toBe(false);
+  });
+});

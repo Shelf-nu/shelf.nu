@@ -446,11 +446,17 @@ describe("session records of an asset removed and added back", () => {
     // Returned between the two departures: it answers the kit slice's trip.
     const between = { checkinDate: new Date("2026-12-01T12:00:00.000Z") };
 
-    expect(
-      firstCheckinRecordsOfCurrentSlices([kitSlice, looseSlice], {
-        "asset-tripod": [between],
-      })
-    ).toEqual({ "asset-tripod": between });
+    // Whatever order the slices are read in: the read has no ordering.
+    for (const slices of [
+      [kitSlice, looseSlice],
+      [looseSlice, kitSlice],
+    ]) {
+      expect(
+        firstCheckinRecordsOfCurrentSlices(slices, {
+          "asset-tripod": [between],
+        })
+      ).toEqual({ "asset-tripod": between });
+    }
   });
 
   it("drops the check-ins of an asset whose current slice never left", () => {
