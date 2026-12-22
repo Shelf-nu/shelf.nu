@@ -32,19 +32,16 @@ import { pushIntoTab } from "@/lib/navigation";
 import { formatPersonName } from "@/lib/person-name";
 import { TagChip } from "@/components/tag-chip";
 import {
-  consumeBookingDirty,
   markBookingsListDirty,
   checkoutSelectionStillOffered,
   selectModeAfterReload,
-  workspaceSwitched,
-  shouldRefetchBookingOnFocus,
 } from "@/lib/booking-refresh";
-import { assetChangeVersion } from "@/lib/asset-refresh";
 import { Ionicons } from "@expo/vector-icons";
 import {
   api,
   type BookingDetail,
   type BookingDetailResponse,
+  type Organization,
   type AdjustBookingSourcesInput,
   type BookingAsset,
   type BookingAssetSlice,
@@ -75,8 +72,8 @@ import {
   canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
-import { createLatestRequest, runNewest } from "@/lib/latest-request";
-import { detailScreenView, recordLoadedHere } from "@/lib/refresh-on-refusal";
+import { useBookingData } from "@/hooks/use-booking-data";
+import { detailScreenView } from "@/lib/refresh-on-refusal";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { FORM_MAX_WIDTH } from "@/lib/content-column";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -91,7 +88,6 @@ import {
   CheckinDispositionSheet,
   type CheckinDispositionValue,
 } from "@/components/checkin-disposition-sheet";
-import { announce } from "@/lib/a11y";
 import { submitFromSheet } from "@/lib/sheet-submit";
 import { maybeAskForReview } from "@/lib/review-prompt";
 import { canOfferQuickCheckout } from "@/lib/booking-quick-actions";
@@ -216,12 +212,6 @@ function BookingDetailScreen({ id }: { id: string }) {
   const styles = useStyles();
   const { formatDateTime, prefs } = useDateFormatter();
 
-  const [booking, setBooking] = useState<BookingDetail | null>(null);
-  // The workspace the booking on screen was loaded in. After a workspace
-  // switch the booking counts as loaded only once a reload in the new
-  // workspace answers, so a failed reload never leaves the other workspace's
-  // booking on screen.
-  const [bookingOrgId, setBookingOrgId] = useState<string | null>(null);
   const [checkedInAssetIds, setCheckedInAssetIds] = useState<string[]>([]);
   // Which assets this booking sent out, from the per-slice check-out markers.
   // Empty when the server does not send the field — an older one does not — and
@@ -273,12 +263,6 @@ function BookingDetailScreen({ id }: { id: string }) {
   const [showDeleteSheet, setShowDeleteSheet] = useState(false);
   // The new-end picker (see ExtendBookingSheet).
   const [showExtendSheet, setShowExtendSheet] = useState(false);
-  // One Date per stored end: the sheet hands it to the native picker as its
-  // floor, and a fresh object on every render would re-key that picker.
-  const bookingEnd = useMemo(
-    () => (booking?.to ? new Date(booking.to) : null),
-    [booking?.to]
-  );
 
   /**
    * The member's access; booking item rules below read
@@ -293,8 +277,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     entity: "asset",
     action: "out-of-service",
   });
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isActioning, setIsActioning] = useState(false);
   /**
    * The quantity-tracked row whose booked quantity is being changed (null =
@@ -311,7 +293,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     unitOfMeasure: string | null;
     sources: ReturnType<typeof adjustSheetSources>;
   } | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   // The asset ids picked in the current selection mode. A kit enters as the
   // members its header picked; a member's own row never adds itself.
@@ -377,12 +358,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     batch: SelectionCounts;
   } | null>(null);
 
-  const lastFetchedAt = useRef(0);
-  // The asset change version the loaded booking reflects (see
-  // lib/asset-refresh.ts). Recorded only once a load succeeds, so a failed
-  // refetch after an asset change is retried on the next focus.
-  const seenAssetVersion = useRef(assetChangeVersion());
-
   /**
    * Held while a check-in or check-out request runs, so a second tap cannot
    * send it twice. A ref rather than state: a state flag cannot block a tap
@@ -390,103 +365,92 @@ function BookingDetailScreen({ id }: { id: string }) {
    */
   const bookingSubmitLock = useRef(false);
 
-  // Loads overlap (a focus reload, a pull, the reloads after a refused action,
-  // a workspace switch) and can answer in any order. Each new load abandons
-  // the one in flight, so only the newest writes the screen's state.
-  const bookingRequest = useRef(createLatestRequest()).current;
-
   /**
-   * Loads the booking.
-   *
-   * @returns True when this load was the newest and answered (with the
-   *   booking or an error), so the caller may end its spinner; false when a
-   *   newer load overtook it or it was cancelled
+   * Applies a load's answer beyond the booking itself (which the hook
+   * stores): what went out and came back, the action flags, and the
+   * selection, kept to the rows still selectable.
    */
-  const fetchBooking = useCallback(async (): Promise<boolean> => {
-    if (!id || !currentOrg) return false;
-    const assetVersion = assetChangeVersion();
-    const {
-      newest,
-      value: { data, error: fetchErr },
-    } = await runNewest(bookingRequest, (signal) =>
-      api.booking(id, currentOrg.id, { signal })
-    );
-    if (!newest) return false;
-    // Request cancelled (navigation): ignore
-    if (!data && !fetchErr) return false;
-    // The newest load to answer ends the skeleton, whichever path started
-    // it: a reload after an action can overtake the focus load.
-    setIsLoading(false);
-    if (fetchErr || !data) {
-      setError(fetchErr || "Failed to load booking");
-      return true;
-    }
-    setError(null);
-    setBooking(data.booking);
-    setBookingOrgId(currentOrg.id);
-    setCheckedInAssetIds(data.checkedInAssetIds);
-    setCheckedOutAssetIds(data.checkedOutAssetIds ?? []);
-    setCanCheckout(data.canCheckout);
-    setCanCheckin(data.canCheckin);
-    // An older server gates the quick check-in on `canCheckin` too, so read
-    // its absence as that server's own answer rather than hiding the button.
-    setCanCheckinAll(
-      data.canCheckinAll ?? (data.canCheckin && data.canQuickCheckin)
-    );
-    setCanQuickCheckin(data.canQuickCheckin ?? true);
-    setCanQuickCheckout(canOfferQuickCheckout(data));
-    setBookingActions(data.bookingActions);
-    setSourceQuestions(data.checkoutSourceQuestions ?? []);
-    // A booking that no longer offers the selection's action (check-out,
-    // removal or check-in) leaves that mode, whose toggle the screen no
-    // longer shows (lib/booking-refresh.ts). An out-of-service row alone
-    // does not end check-out: keepSelectableSelection drops it.
-    const writesBooking = canWriteBooking({
-      ...callerRef.current,
-      booking: writeFactsOf(data.booking),
-    });
-    const mode = selectModeAfterReload({
-      mode: selectModeRef.current,
-      checkoutStillOffered: checkoutSelectionStillOffered({
-        mayCheckOut:
-          userHasPermission({
-            roles: currentOrg.roles,
-            workspace: currentOrg,
-            entity: "booking",
-            action: "checkout",
-          }) && writesBooking,
-        status: data.booking.status,
-        mayCheckOutNow: bookingApprovalView(data.booking).mayCheckOutNow,
-        hasUnitsLeftToCheckOut: hasAssetsLeftToCheckOut(
+  const applyLoaded = useCallback(
+    (data: BookingDetailResponse, currentOrg: Organization) => {
+      setCheckedInAssetIds(data.checkedInAssetIds);
+      setCheckedOutAssetIds(data.checkedOutAssetIds ?? []);
+      setCanCheckout(data.canCheckout);
+      setCanCheckin(data.canCheckin);
+      // An older server gates the quick check-in on `canCheckin` too, so read
+      // its absence as that server's own answer rather than hiding the button.
+      setCanCheckinAll(
+        data.canCheckinAll ?? (data.canCheckin && data.canQuickCheckin)
+      );
+      setCanQuickCheckin(data.canQuickCheckin ?? true);
+      setCanQuickCheckout(canOfferQuickCheckout(data));
+      setBookingActions(data.bookingActions);
+      setSourceQuestions(data.checkoutSourceQuestions ?? []);
+      // A booking that no longer offers the selection's action (check-out,
+      // removal or check-in) leaves that mode, whose toggle the screen no
+      // longer shows (lib/booking-refresh.ts). An out-of-service row alone
+      // does not end check-out: keepSelectableSelection drops it.
+      const writesBooking = canWriteBooking({
+        ...callerRef.current,
+        booking: writeFactsOf(data.booking),
+      });
+      const mode = selectModeAfterReload({
+        mode: selectModeRef.current,
+        checkoutStillOffered: checkoutSelectionStillOffered({
+          mayCheckOut:
+            userHasPermission({
+              roles: currentOrg.roles,
+              workspace: currentOrg,
+              entity: "booking",
+              action: "checkout",
+            }) && writesBooking,
+          status: data.booking.status,
+          mayCheckOutNow: bookingApprovalView(data.booking).mayCheckOutNow,
+          hasUnitsLeftToCheckOut: hasAssetsLeftToCheckOut(
+            data.booking.assets,
+            new Set(data.checkedInAssetIds)
+          ),
+        }),
+        mayRemoveItems:
+          writesBooking &&
+          canRemoveItemsFromBooking(
+            callerRef.current.access,
+            data.booking.status,
+            currentOrg.roles
+          ),
+        canCheckin: data.canCheckin,
+      });
+      if (mode !== selectModeRef.current) setSelectMode(mode);
+      // Keep what the operator picked, minus rows that can no longer be acted
+      // on, so a reload after a change elsewhere or a refusal does not wipe a
+      // selection in progress.
+      setSelectedAssetIds((prev) =>
+        keepSelectableSelection(
+          prev,
           data.booking.assets,
-          new Set(data.checkedInAssetIds)
-        ),
-      }),
-      mayRemoveItems:
-        writesBooking &&
-        canRemoveItemsFromBooking(
-          callerRef.current.access,
-          data.booking.status,
-          currentOrg.roles
-        ),
-      canCheckin: data.canCheckin,
-    });
-    if (mode !== selectModeRef.current) setSelectMode(mode);
-    // Keep what the operator picked, minus rows that can no longer be acted
-    // on, so a reload after a change elsewhere or a refusal does not wipe a
-    // selection in progress.
-    setSelectedAssetIds((prev) =>
-      keepSelectableSelection(
-        prev,
-        data.booking.assets,
-        mode,
-        data.checkedInAssetIds
-      )
-    );
-    lastFetchedAt.current = Date.now();
-    seenAssetVersion.current = assetVersion;
-    return true;
-  }, [id, currentOrg, bookingRequest]);
+          mode,
+          data.checkedInAssetIds
+        )
+      );
+    },
+    []
+  );
+
+  const {
+    booking,
+    isLoading,
+    isRefreshing,
+    error,
+    heldBooking,
+    fetchBooking,
+    onRefresh,
+  } = useBookingData({ id, currentOrg, applyLoaded });
+
+  // One Date per stored end: the sheet hands it to the native picker as its
+  // floor, and a fresh object on every render would re-key that picker.
+  const bookingEnd = useMemo(
+    () => (booking?.to ? new Date(booking.to) : null),
+    [booking?.to]
+  );
 
   /**
    * The booking's model reservations as they stand right now, for a
@@ -508,49 +472,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     return data?.booking.modelRequests ?? null;
   }, [id, currentOrg]);
 
-  // Whether the booking held is one of the workspace now selected. After a
-  // workspace switch it is not, so the focus reload always runs and the
-  // screen shows nothing from the other workspace (lib/refresh-on-refusal.ts).
-  const heldBooking = {
-    hasRecord: booking !== null,
-    recordOrgId: bookingOrgId,
-    currentOrgId: currentOrg?.id,
-  };
-  const bookingLoadedHere = recordLoadedHere(heldBooking);
-
-  // Every workspace switch, back to the booking's own workspace included,
-  // drops the load error (it answered for the workspace left behind) and
-  // marks the booking stale, so the focus reload below always runs for the
-  // workspace now selected. Declared before that reload on purpose: React
-  // runs effects in declaration order.
-  const currentOrgId = currentOrg?.id;
-  const lastOrgId = useRef(currentOrgId);
-  useEffect(() => {
-    if (!workspaceSwitched(lastOrgId.current, currentOrgId)) return;
-    lastOrgId.current = currentOrgId;
-    setError(null);
-    lastFetchedAt.current = 0;
-  }, [currentOrgId]);
-
-  // Stale-while-revalidate on focus. The rules (dirty flag, asset changed
-  // elsewhere, age) live in lib/booking-refresh.ts.
-  useFocusEffect(
-    useCallback(() => {
-      const refetch = shouldRefetchBookingOnFocus({
-        loaded: bookingLoadedHere,
-        dirty: consumeBookingDirty(id),
-        ageMs: Date.now() - lastFetchedAt.current,
-        assetChanged: assetChangeVersion() !== seenAssetVersion.current,
-      });
-      if (!refetch) return;
-      // The skeleton shows only while no booking of this workspace is held.
-      setIsLoading(!bookingLoadedHere);
-      // The newest load to answer ends the skeleton (see fetchBooking), so an
-      // overtaken one never drops it while the newer answer is on its way.
-      void fetchBooking();
-    }, [fetchBooking, bookingLoadedHere, id])
-  );
-
   // True while a push to the booking scanner is in flight, so a second fast
   // tap on a Scan button is ignored instead of stacking a second scanner.
   // Cleared whenever this screen gains focus again.
@@ -569,14 +490,6 @@ function BookingDetailScreen({ id }: { id: string }) {
       scannerOpening.current = false;
       throw error;
     }
-  };
-
-  const onRefresh = async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsRefreshing(true);
-    await fetchBooking();
-    setIsRefreshing(false);
-    announce("Content refreshed");
   };
 
   /**
