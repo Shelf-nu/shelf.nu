@@ -27,6 +27,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { userHasPermission } from "~/utils/permissions/permission.validator.client";
 import { tw } from "~/utils/tw";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { Dialog, DialogPortal } from "../layout/dialog";
 import { LazyLoadBoundary } from "../shared/lazy-load-boundary";
 import { Spinner } from "../shared/spinner";
@@ -272,32 +273,66 @@ function ConditionalDropdown() {
         />
       )}
       <When truthy={canBulkUpdateLocation}>
-        <BulkLocationUpdateDialog />
+        <BulkDialogSession type="location">
+          <BulkLocationUpdateDialog />
+        </BulkDialogSession>
       </When>
       <When truthy={canBulkEdit}>
-        <BulkAssignTagsDialog />
-        <BulkRemoveTagsDialog />
-        <BulkCategoryUpdateDialog />
-        <BulkCustomFieldUpdateDialog />
-        <BulkSetReorderPointDialog />
-        <BulkAssetModelUpdateDialog />
-        <BulkAssetModelRemoveDialog />
-        <BulkMarkAvailabilityDialog type="available" />
-        <BulkMarkAvailabilityDialog type="unavailable" />
-        <BulkAddToKitDialog />
-        <BulkRemoveFromKits />
+        <BulkDialogSession type="tag-add">
+          <BulkAssignTagsDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="tag-remove">
+          <BulkRemoveTagsDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="category">
+          <BulkCategoryUpdateDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="custom-field">
+          <BulkCustomFieldUpdateDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="reorder-point">
+          <BulkSetReorderPointDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="asset-model">
+          <BulkAssetModelUpdateDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="asset-model-remove">
+          <BulkAssetModelRemoveDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="available">
+          <BulkMarkAvailabilityDialog type="available" />
+        </BulkDialogSession>
+        <BulkDialogSession type="unavailable">
+          <BulkMarkAvailabilityDialog type="unavailable" />
+        </BulkDialogSession>
+        <BulkDialogSession type="add-to-kit">
+          <BulkAddToKitDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="remove-from-kit">
+          <BulkRemoveFromKits />
+        </BulkDialogSession>
       </When>
       <When truthy={canBulkDelete}>
-        <BulkDeleteDialog />
+        <BulkDialogSession type="trash">
+          <BulkDeleteDialog />
+        </BulkDialogSession>
       </When>
       {/* Archive and Reinstate share their own grant, `asset: archive`. */}
       <When truthy={canArchiveAssets}>
-        <BulkArchiveDialog type="archive" />
-        <BulkArchiveDialog type="reinstate" />
+        <BulkDialogSession type="archive">
+          <BulkArchiveDialog type="archive" />
+        </BulkDialogSession>
+        <BulkDialogSession type="reinstate">
+          <BulkArchiveDialog type="reinstate" />
+        </BulkDialogSession>
       </When>
       <When truthy={canTakeOutOfService}>
-        <BulkOutOfServiceDialog type="take-out-of-service" />
-        <BulkOutOfServiceDialog type="put-back-in-service" />
+        <BulkDialogSession type="take-out-of-service">
+          <BulkOutOfServiceDialog type="take-out-of-service" />
+        </BulkDialogSession>
+        <BulkDialogSession type="put-back-in-service">
+          <BulkOutOfServiceDialog type="put-back-in-service" />
+        </BulkDialogSession>
       </When>
 
       {/* Audit dialogs follow the audit grants alone: a Manager runs audits
@@ -309,7 +344,9 @@ function ConditionalDropdown() {
           action: PermissionAction.create,
         })}
       >
-        <BulkStartAuditDialog />
+        <BulkDialogSession type="start-audit">
+          <BulkStartAuditDialog />
+        </BulkDialogSession>
       </When>
       <When
         truthy={userHasPermission({
@@ -318,7 +355,9 @@ function ConditionalDropdown() {
           action: PermissionAction.update,
         })}
       >
-        <BulkAddToAuditDialog />
+        <BulkDialogSession type="add-to-audit">
+          <BulkAddToAuditDialog />
+        </BulkDialogSession>
       </When>
 
       {hasOpenedBulkDownloadQr ? (
@@ -360,8 +399,12 @@ function ConditionalDropdown() {
           action: PermissionAction.custody,
         })}
       >
-        <BulkAssignCustodyDialog />
-        <BulkReleaseCustodyDialog />
+        <BulkDialogSession type="assign-custody">
+          <BulkAssignCustodyDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="release-custody">
+          <BulkReleaseCustodyDialog />
+        </BulkDialogSession>
       </When>
 
       <DropdownMenu

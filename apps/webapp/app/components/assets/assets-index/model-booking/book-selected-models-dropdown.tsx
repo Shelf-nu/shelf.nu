@@ -52,6 +52,7 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import AddModelsToExistingBookingDialog from "./add-models-to-existing-booking-dialog";
 import CreateBookingForModelsDialog from "./create-booking-for-models-dialog";
+import { BulkDialogSession } from "../../../bulk-update-dialog/bulk-dialog-session";
 
 /** Shown on the menu under "select all". */
 export const BOOK_MODELS_UNDER_SELECT_ALL_REASON =
@@ -159,10 +160,14 @@ function ConditionalActionsDropdown() {
       )}
 
       <When truthy={canCreateBooking}>
-        <CreateBookingForModelsDialog />
+        <BulkDialogSession type="model-bookings">
+          <CreateBookingForModelsDialog />
+        </BulkDialogSession>
       </When>
       <When truthy={canAddToExistingBooking}>
-        <AddModelsToExistingBookingDialog />
+        <BulkDialogSession type="model-booking-exist">
+          <AddModelsToExistingBookingDialog />
+        </BulkDialogSession>
       </When>
 
       <Popover open={open} onOpenChange={setOpen}>

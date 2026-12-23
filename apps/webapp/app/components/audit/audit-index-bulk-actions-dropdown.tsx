@@ -30,6 +30,7 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import BulkArchiveAuditsDialog from "./bulk-archive-audits-dialog";
 import BulkDeleteAuditsDialog from "./bulk-delete-audits-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { Button } from "../shared/button";
 import {
@@ -141,8 +142,12 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkArchiveAuditsDialog />
-      <BulkDeleteAuditsDialog />
+      <BulkDialogSession type="archive">
+        <BulkArchiveAuditsDialog />
+      </BulkDialogSession>
+      <BulkDialogSession type="delete-audit">
+        <BulkDeleteAuditsDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}

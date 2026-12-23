@@ -7,6 +7,7 @@ import { isFormProcessing } from "~/utils/form";
 import { tw } from "~/utils/tw";
 import BulkActivateDialog from "./bulk-activate-dialog";
 import BulkDeactivateDialog from "./bulk-deactivate-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { ChevronRight } from "../icons/library";
 import { Button } from "../shared/button";
@@ -71,8 +72,12 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkActivateDialog />
-      <BulkDeactivateDialog />
+      <BulkDialogSession type="activate">
+        <BulkActivateDialog />
+      </BulkDialogSession>
+      <BulkDialogSession type="deactivate">
+        <BulkDeactivateDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}
