@@ -1,6 +1,7 @@
 import {
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_ASSET_STATUS_TONES,
+  AUDIT_RESULT_LABELS,
 } from "@shelf/labels";
 import type { AuditStatusLabel } from "~/modules/audit/audit-filter-utils";
 
@@ -12,19 +13,22 @@ interface AuditAssetStatusBadgeProps {
 }
 
 /**
- * Maps the displayed words back to the stored status, so the badge can look up
- * the shared tone. The component receives an `AuditStatusLabel` — the label,
- * not the enum — and "Not scanned" and "Missing" are the same PENDING row
- * before and after the audit closes.
+ * The tone for each displayed label. The component receives an
+ * `AuditStatusLabel` (the words, not the enum): "Not scanned" and "Missing"
+ * are the same PENDING row before and after the audit closes, and a located
+ * pool counted short reads as a warning, as its figure does in the Complete
+ * Audit dialog. The words always differ, so colour is never the only sign.
  */
-const STATUS_BY_LABEL: Record<
+const TONE_BY_LABEL: Record<
   AuditStatusLabel,
-  keyof typeof AUDIT_ASSET_STATUS_TONES
+  (typeof AUDIT_ASSET_STATUS_TONES)[keyof typeof AUDIT_ASSET_STATUS_TONES]
 > = {
-  [AUDIT_ASSET_STATUS_LABELS.PENDING]: "PENDING",
-  [AUDIT_ASSET_STATUS_LABELS.FOUND]: "FOUND",
-  [AUDIT_ASSET_STATUS_LABELS.MISSING]: "MISSING",
-  [AUDIT_ASSET_STATUS_LABELS.UNEXPECTED]: "UNEXPECTED",
+  [AUDIT_ASSET_STATUS_LABELS.PENDING]: AUDIT_ASSET_STATUS_TONES.PENDING,
+  [AUDIT_ASSET_STATUS_LABELS.FOUND]: AUDIT_ASSET_STATUS_TONES.FOUND,
+  [AUDIT_ASSET_STATUS_LABELS.MISSING]: AUDIT_ASSET_STATUS_TONES.MISSING,
+  [AUDIT_ASSET_STATUS_LABELS.UNEXPECTED]: AUDIT_ASSET_STATUS_TONES.UNEXPECTED,
+  [AUDIT_RESULT_LABELS.countedShort]: "warning",
+  [AUDIT_RESULT_LABELS.notCounted]: AUDIT_ASSET_STATUS_TONES.PENDING,
 };
 
 /**
@@ -35,9 +39,7 @@ const STATUS_BY_LABEL: Record<
  * companion app's scan list ranks the same outcomes the same way.
  */
 export function AuditAssetStatusBadge({ status }: AuditAssetStatusBadgeProps) {
-  const colors = toneBadgeColors(
-    AUDIT_ASSET_STATUS_TONES[STATUS_BY_LABEL[status]]
-  );
+  const colors = toneBadgeColors(TONE_BY_LABEL[status]);
 
   return (
     <Badge color={colors.bg} textColor={colors.text} withDot={false}>

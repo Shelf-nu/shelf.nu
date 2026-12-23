@@ -47,6 +47,11 @@ interface Props {
   isAdminEmail?: boolean;
   completedAt?: Date;
   wasOverdue?: boolean;
+  /**
+   * The result block of a completion email, one line each, from
+   * `auditResultEmailLines`. Absent on every other audit email.
+   */
+  resultLines?: string[];
 }
 
 /**
@@ -62,6 +67,7 @@ export function AuditUpdatesEmailTemplate({
   isAdminEmail = false,
   completedAt,
   wasOverdue,
+  resultLines,
 }: Props) {
   const creatorName = resolveUserDisplayName(audit.createdBy) || "Unknown User";
 
@@ -136,6 +142,18 @@ export function AuditUpdatesEmailTemplate({
               {audit.description}
             </p>
           )}
+          {resultLines && resultLines.length > 0 ? (
+            <div>
+              <p style={{ ...styles.p, color: "#101828", fontWeight: "600" }}>
+                Result:
+              </p>
+              {resultLines.map((line) => (
+                <p key={line} style={{ ...styles.p, margin: "4px 0" }}>
+                  {line}
+                </p>
+              ))}
+            </div>
+          ) : null}
         </div>
 
         {!hideViewButton && (
@@ -242,6 +260,7 @@ export const auditUpdatesTemplateString = ({
   isAdminEmail = false,
   completedAt,
   wasOverdue,
+  resultLines,
 }: Props) =>
   render(
     <AuditUpdatesEmailTemplate
@@ -253,5 +272,6 @@ export const auditUpdatesTemplateString = ({
       isAdminEmail={isAdminEmail}
       completedAt={completedAt}
       wasOverdue={wasOverdue}
+      resultLines={resultLines}
     />
   );

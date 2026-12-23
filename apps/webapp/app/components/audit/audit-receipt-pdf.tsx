@@ -1,18 +1,17 @@
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
-import type { AuditStatus, AuditAssetStatus } from "@prisma/client";
-import {
-  AUDIT_ASSET_STATUS_LABELS,
-  auditAssetStatusLabel,
-  auditCountLabel,
-  isAuditCompleted,
-} from "@shelf/labels";
+import type { AuditStatus } from "@prisma/client";
+import { auditCountLabel, isAuditCompleted } from "@shelf/labels";
 import { AUDIT_PHOTO_KEY } from "@shelf/labels";
 import { useReactToPrint } from "react-to-print";
 import useApiQuery from "~/hooks/use-api-query";
 import { getAuditStatusLabel } from "~/modules/audit/audit-filter-utils";
 import type { AuditPdfDbResult } from "~/modules/audit/pdf-helpers";
-import { describeAuditUnits, totalAuditUnits } from "~/modules/audit/quantity";
+import {
+  auditResultFigures,
+  describeAuditUnits,
+  summarizeAudit,
+} from "~/modules/audit/quantity";
 import { PDF_CODE_COLUMN_PERCENT } from "~/modules/barcode/pdf-code-image";
 import { sanitizeFilename } from "~/utils/sanitize-filename";
 import { tw } from "~/utils/tw";
@@ -68,6 +67,16 @@ const ASSET_TABLE_COLUMNS_WITH_QUANTITY = [
 ] as const;
 
 /**
+ * Grid columns of the statistics row by how many figures it prints: four,
+ * plus Counted short and Not counted when the audit has any.
+ */
+const STATISTICS_GRID_COLUMNS: Record<number, string> = {
+  4: "grid-cols-4",
+  5: "grid-cols-5",
+  6: "grid-cols-6",
+};
+
+/**
  * Lets a badge in a narrow table cell wrap its words instead of running past
  * the cell's edge. The badges size to their text by default. The slimmer
  * padding keeps a common label such as "Uncategorized" on one line.
@@ -120,11 +129,9 @@ export const AuditReceiptPDF = ({
     },
   });
 
-  // Derive the loading state at render time from the query's inputs/outputs
-  // instead of mirroring it into a setState chained inside a useEffect.
-  // This removes the previous cascading setState pair (and the
-  // effect-event-handler it lived in) — dialog close now only resets the
-  // cached meta; loading visibility falls out of this expression.
+  // The loading state is derived at render time from the query's inputs and
+  // outputs, not mirrored into state: closing the dialog only resets the
+  // cached meta, and loading visibility follows from this expression.
   const isFetchingReceipt = open && !pdfMeta && !error;
 
   // When the dialog closes we still need to discard the cached meta so the
@@ -216,6 +223,7 @@ export const AuditPDFContent = ({
     session,
     organization,
     assets,
+    lineCounts,
     assetIdToCodeImageMap,
     assetIdToDisplayCodeMap,
     generalImages,
@@ -235,18 +243,26 @@ export const AuditPDFContent = ({
   // seeded with the full expected count at creation, so it only means "lost"
   // once the audit is complete.
   const auditIsCompleted = isAuditCompleted(session);
-  const unscannedLabel = auditAssetStatusLabel("PENDING", auditIsCompleted);
 
-  // Units across the quantity-tracked rows; null (no units line) when the
-  // audit holds none.
-  const unitTotals = totalAuditUnits(
-    assets.map((asset) => ({
+  // The statistics: the audit's line counts (an open audit's from its rows, a
+  // completed audit's from its counters, see `auditResultLines`), with the
+  // located lines split by what was counted on each quantity-tracked row.
+  const result = summarizeAudit({
+    lines: lineCounts,
+    rows: assets.map((asset) => ({
       expected: asset.auditData.expected,
       status: asset.auditData.auditStatus,
       expectedQuantity: asset.auditData.expectedQuantity,
       foundQuantity: asset.auditData.foundQuantity,
-    }))
-  );
+    })),
+    isAuditCompleted: auditIsCompleted,
+  });
+  const figures = auditResultFigures(result, {
+    isAuditCompleted: auditIsCompleted,
+  });
+  // Units across the quantity-tracked rows; null (no units line) when the
+  // audit holds none.
+  const unitTotals = result.units;
   // The Quantity column appears only when there is a count to print.
   const showQuantity = unitTotals !== null;
   const tableColumns = showQuantity
@@ -274,11 +290,9 @@ export const AuditPDFContent = ({
    * One entry per asset somebody recorded something about, holding BOTH what
    * they wrote and what they photographed.
    *
-   * why merged: a note about the Laerdal and a photo of the Laerdal are one
-   * observation. Printing them in two separate sections made the reader join
-   * them up by asset name across pages, which is work the receipt should have
-   * done. Notes led that split badly — they had no section of their own at
-   * all, and arrived mixed into a fifteen-row "Activity Log".
+   * why merged: a note about an asset and a photo of the same asset are one
+   * observation, so the receipt prints them together instead of leaving the
+   * reader to join them up by asset name across pages.
    */
   type Finding = {
     assetName: string;
@@ -434,35 +448,21 @@ export const AuditPDFContent = ({
       {/* Statistics Section - Grid layout with counts */}
       <section className="mb-5">
         <h2 className="mb-2 text-lg font-medium">Statistics</h2>
-        <div className="grid grid-cols-4 gap-4">
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.expectedAssetCount}
+        <div
+          className={tw(
+            "grid gap-4",
+            STATISTICS_GRID_COLUMNS[figures.length] ?? "grid-cols-4"
+          )}
+        >
+          {figures.map((figure) => (
+            <div
+              key={figure.key}
+              className="border border-gray-300 p-3 text-center"
+            >
+              <div className="text-2xl font-bold">{figure.value}</div>
+              <div className="text-sm text-gray-600">{figure.label}</div>
             </div>
-            <div className="text-sm text-gray-600">Expected</div>
-          </div>
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.foundAssetCount ?? 0}
-            </div>
-            <div className="text-sm text-gray-600">
-              {AUDIT_ASSET_STATUS_LABELS.FOUND}
-            </div>
-          </div>
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.missingAssetCount ?? 0}
-            </div>
-            <div className="text-sm text-gray-600">{unscannedLabel}</div>
-          </div>
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.unexpectedAssetCount ?? 0}
-            </div>
-            <div className="text-sm text-gray-600">
-              {AUDIT_ASSET_STATUS_LABELS.UNEXPECTED}
-            </div>
-          </div>
+          ))}
         </div>
         {unitTotals ? (
           <p className="mt-2 text-sm text-gray-700">
@@ -472,13 +472,9 @@ export const AuditPDFContent = ({
       </section>
 
       {/*
-        Findings — what people RECORDED, grouped by the asset they recorded it
-        about, notes and photographs together.
-
-        why this replaced the old "Images" section: a note and a photo of the
-        same asset are one observation, and printing them apart made the reader
-        rejoin them by name. Notes had it worse — no section at all, folded
-        into a fifteen-row "Activity Log" that the system trail crowded out.
+        Findings: what people recorded, grouped by the asset they recorded it
+        about, notes and photographs together (one observation per asset).
+        The system trail stays in the Activity Log below.
       */}
       <When truthy={hasFindings}>
         <section className="mb-5">
@@ -669,16 +665,17 @@ export const AuditPDFContent = ({
                       )}
                     </td>
                     <td className="border border-gray-300 px-1.5 py-2.5 align-top text-xs">
-                      {/* Convert AuditAssetStatus to AuditStatusLabel for badge
-                          display. Pass the audit's completion state so these
-                          rows agree with the Statistics tile above them. */}
+                      {/* The row's label, split as the Statistics above it
+                          split located lines (a pool counted short reads
+                          Counted short), with the audit's completion state
+                          deciding Not scanned or Missing. */}
                       <AuditAssetStatusBadge
                         status={getAuditStatusLabel(
                           asset.auditData.auditStatus
-                            ? (asset.auditData as {
-                                expected: boolean;
-                                auditStatus: AuditAssetStatus;
-                              })
+                            ? {
+                                ...asset.auditData,
+                                auditStatus: asset.auditData.auditStatus,
+                              }
                             : null,
                           auditIsCompleted
                         )}

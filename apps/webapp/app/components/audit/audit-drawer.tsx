@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { useFetcher } from "react-router";
+import { useFetcher, useRevalidator } from "react-router";
 import { z } from "zod";
 import {
   auditCountPromptAtom,
@@ -27,8 +27,11 @@ import {
 } from "~/atoms/qr-scanner";
 import { buildAuditBlockers } from "~/components/audit/audit-blockers";
 import {
+  completeAuditDisabledReason,
   hasUnsavedCounts,
   recountPromptFor,
+  scanRemovalPlan,
+  scansOnList,
 } from "~/components/audit/audit-count-flow";
 import {
   getPendingAuditAssets,
@@ -49,13 +52,12 @@ import { ScanItemGroup } from "~/components/scanner/drawer/scan-item-group";
 import { Button } from "~/components/shared/button";
 import { Progress } from "~/components/shared/progress";
 import { Spinner } from "~/components/shared/spinner";
-import type { AuditUnitTotals } from "~/modules/audit/quantity";
-import { totalAuditUnits } from "~/modules/audit/quantity";
-import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
+import { useCompletionResultRefresh } from "~/hooks/use-completion-result-refresh";
+import type { AuditResult } from "~/modules/audit/quantity";
 import {
-  countDeletedExpectedScans,
-  resolveScannedExpectedness,
-} from "~/utils/audit-scan-expectedness";
+  auditDrawerResult,
+  describeDrawerUnits,
+} from "~/modules/audit/quantity";
 import { tw } from "~/utils/tw";
 
 const AuditSchema = z.object({
@@ -84,7 +86,30 @@ type AuditDrawerProps = {
   contextLabel: string;
   contextName: string;
   expectedAssets: AuditScannedItem[];
+  /**
+   * Whether the audit is completed, which decides how a row left MISSING
+   * without a count reads (see `totalAuditUnits`).
+   */
+  isAuditCompleted?: boolean;
+  /**
+   * The audit's saved result (`getAuditResult`, from the audit layout's
+   * loader). The Complete Audit dialog shows it: it is what completing
+   * records, other auditors' scans included. The loader does not re-run after
+   * a scan saved here (see the layout's `shouldRevalidate`), so the drawer
+   * revalidates it when the dialog opens.
+   */
+  savedResult?: AuditResult;
   pendingScanCount?: number;
+  /**
+   * Names of the scans whose save failed and is being retried; the reason
+   * Complete Audit is held names them and says removing a row frees it.
+   */
+  failingScanNames?: string[];
+  /**
+   * Names of the saved scans whose new count failed to save and is being
+   * retried; the reason offers a reload, never removing the row.
+   */
+  failingRecountNames?: string[];
   isLoading?: boolean;
   defaultExpanded?: boolean;
   className?: string;
@@ -92,6 +117,18 @@ type AuditDrawerProps = {
   headerContent?: React.ReactNode;
   portalContainer?: HTMLElement;
   onScanRemoved?: (assetId: string) => void;
+  /**
+   * Whether this asset's save request is on its way. Its row can't be
+   * removed until that save answers: a removal sent earlier could reach the
+   * server first, find nothing, and leave the scan saved.
+   */
+  isSavingScan?: (assetId: string) => boolean;
+  /**
+   * Whether this page saw the asset's scan saved. A removal of any other scan
+   * (one whose save failed and is retried) is sent `unconfirmed`, so the
+   * server removes it only if the caller recorded it.
+   */
+  isScanConfirmed?: (assetId: string) => boolean;
   getAdditionalBlockers?: (
     args: AdditionalBlockerFactoryArgs
   ) => BlockerConfig[];
@@ -112,24 +149,23 @@ function AuditDrawerFooter({
   disabledReason,
   auditName,
   portalContainer,
-  stats,
-  units,
+  result,
+  isResultUpdating,
   expanded,
+  onDialogOpenChange,
 }: {
   disabled: boolean;
   /** Why completion is disabled, for the open dialog to show. */
   disabledReason: string | null;
   auditName: string;
   portalContainer?: HTMLElement;
-  stats: {
-    expectedCount: number;
-    foundCount: number;
-    missingCount: number;
-    unexpectedCount: number;
-  };
-  /** Unit totals for the summary; null when the audit has no quantity rows. */
-  units: AuditUnitTotals | null;
+  /** What the audit holds right now, for the dialog's summary. */
+  result: AuditResult;
+  /** The saved result is being read again, so `result` may be older. */
+  isResultUpdating: boolean;
   expanded: boolean;
+  /** Called when the Complete Audit dialog opens or closes. */
+  onDialogOpenChange?: (open: boolean) => void;
 }) {
   return (
     <div
@@ -150,8 +186,9 @@ function AuditDrawerFooter({
         portalContainer={portalContainer}
         // The scan route's client action reads the intent from the URL.
         intentInActionUrl
-        stats={stats}
-        units={units}
+        result={result}
+        isResultUpdating={isResultUpdating}
+        onOpenChange={onDialogOpenChange}
       />
     </div>
   );
@@ -161,51 +198,37 @@ function AuditDrawerFooter({
 type AuditDrawerTitleProps = {
   /** Human-readable name of the audited context (location/kit/selection). */
   contextName: string;
-  /** Number of expected assets that have been found so far. */
-  foundCount: number;
-  /** Total number of expected assets in this audit. */
-  totalExpected: number;
-  /** Number of scanned assets that were not expected. */
-  unexpectedCount: number;
+  /** What the audit holds right now, from `summarizeAudit`. */
+  result: AuditResult;
   /** Count of resolved scans still being persisted to the database. */
   pendingScanCount: number;
-  /** Unit totals of the expected quantity-tracked assets, null when there are none. */
-  units: AuditUnitTotals | null;
 };
 
 /**
  * Drawer title shown while an audit session is active: a summary line plus
  * either a "saving scans" indicator (while persists are in flight) or a
- * progress bar of found-vs-expected assets.
+ * progress bar of scanned-vs-expected assets. A pool counted below what was
+ * expected is scanned, but reads as counted short, not as found.
  *
  * @param props - See {@link AuditDrawerTitleProps}.
  * @returns The active-audit drawer title node.
  */
 function AuditDrawerTitle({
   contextName,
-  foundCount,
-  totalExpected,
-  unexpectedCount,
+  result,
   pendingScanCount,
-  units,
 }: AuditDrawerTitleProps) {
+  const units = result.units;
   return (
     <div className="text-right">
       <span className="block text-gray-600">
-        Audit: {contextName} • {foundCount}/{totalExpected} found
-        {unexpectedCount > 0 && ` • ${unexpectedCount} unexpected`}
+        Audit: {contextName} • {result.found}/{result.expected} found
+        {result.countedShort > 0 && ` • ${result.countedShort} counted short`}
+        {result.unexpected > 0 && ` • ${result.unexpected} unexpected`}
       </span>
       {units ? (
         <span className="block text-xs text-gray-500">
-          Units counted:{" "}
-          {units.quantityRows > 0
-            ? `${units.foundUnits}/${units.expectedUnits}`
-            : null}
-          {units.uncountedRows > 0 && ` • ${units.uncountedRows} not counted`}
-          {units.unexpectedRows > 0 &&
-            `${units.quantityRows > 0 ? " • " : ""}${
-              units.unexpectedUnits
-            } not on the list`}
+          {describeDrawerUnits(units)}
         </span>
       ) : null}
       {pendingScanCount > 0 ? (
@@ -216,8 +239,10 @@ function AuditDrawerTitle({
       ) : (
         <span className="flex h-5 flex-col justify-center font-medium text-gray-900">
           <Progress
-            aria-label={`Audit progress: ${foundCount} of ${totalExpected} assets found`}
-            value={totalExpected > 0 ? (foundCount / totalExpected) * 100 : 0}
+            aria-label={`Audit progress: ${result.located} of ${result.expected} assets scanned`}
+            value={
+              result.expected > 0 ? (result.located / result.expected) * 100 : 0
+            }
           />
         </span>
       )}
@@ -305,30 +330,24 @@ function AuditDrawerEmptyState({
  * @param props.contextName - Name of the entity being audited.
  * @param props.expectedAssets - Assets expected to be found in this audit.
  * @param props.pendingScanCount - Count of scans still being processed.
+ * @param props.failingScanNames - Scans whose save is failing and retried.
+ * @param props.failingRecountNames - Saved scans whose recount is failing.
  * @param props.onScanRemoved - Called when a scanned item is removed from the list.
+ * @param props.isSavingScan - Whether an asset's save request is on its way.
+ * @param props.isScanConfirmed - Whether this page saw an asset's scan saved.
  * @param props.getAdditionalBlockers - Supplies extra "cannot complete" blockers.
  * @param props.emptyStateContent - Overrides the default empty-state render.
  * @returns The audit scan drawer.
  */
-/**
- * A scanned asset as the drawer reads it.
- *
- * `AssetFromQr` describes an asset fetched live by the scanner. A row restored
- * from an audit's saved scans carries two extra facts that no live scan has —
- * whether the asset has since been deleted, and the expectedness the server
- * resolved from the scan's own snapshot — and a deleted row is the one case
- * where the expected list cannot answer for it.
- */
-type ScannedAssetData = AssetFromQr & {
-  assetDeleted?: boolean;
-  isExpected?: boolean;
-};
-
 export default function AuditDrawer({
   contextLabel,
   contextName,
   expectedAssets,
+  isAuditCompleted = false,
+  savedResult,
   pendingScanCount = 0,
+  failingScanNames,
+  failingRecountNames,
   isLoading,
   defaultExpanded,
   className,
@@ -336,6 +355,8 @@ export default function AuditDrawer({
   headerContent,
   portalContainer,
   onScanRemoved,
+  isSavingScan,
+  isScanConfirmed,
   getAdditionalBlockers,
   emptyStateContent,
 }: AuditDrawerProps) {
@@ -385,6 +406,16 @@ export default function AuditDrawer({
   const removeItem = useSetAtom(removeScannedItemAtom);
   const removeItemsFromList = useSetAtom(removeMultipleScannedItemsAtom);
   const removeScanFetcher = useFetcher();
+  const revalidator = useRevalidator();
+  // The Complete Audit dialog's saved result is read fresh when it opens and
+  // for scans saved while it is open; completion waits for the latest read.
+  const {
+    isRefreshing: isRefreshingResult,
+    onDialogOpenChange: handleCompleteDialogOpenChange,
+  } = useCompletionResultRefresh({
+    pendingScanCount,
+    revalidate: revalidator.revalidate,
+  });
   // The server's reason when it refused a removal: the list may be out of
   // date until the page is reloaded. It belongs to the list on screen, so a
   // change of audit (which rebuilds the list from the server) clears it.
@@ -422,111 +453,51 @@ export default function AuditDrawer({
     [expectedAssets]
   );
 
-  const scannedAssets = useMemo(
-    () =>
-      Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "asset")
-        .map((item) => {
-          const assetData = item!.data as ScannedAssetData;
-          const wasExpected = resolveScannedExpectedness({
-            assetId: assetData.id,
-            assetDeleted: assetData.assetDeleted,
-            isExpected: assetData.isExpected,
-            expectedAssetIds,
-          });
-          return {
-            id: assetData.id,
-            name: assetData.title,
-            type: "asset" as const,
-            auditStatus: wasExpected
-              ? ("found" as const)
-              : ("unexpected" as const),
-          } satisfies AuditScannedItem;
-        }),
-    [items, expectedAssetIds]
-  );
+  // The scans the audit holds or is saving (`scansOnList`): a row with an
+  // error, such as a scan the server refused, counts nowhere.
+  const drawerScans = useMemo(() => scansOnList(items), [items]);
 
-  // Get IDs of scanned assets for quick lookup
+  // Ids of the scanned assets, for quick lookup.
   const scannedAssetIds = useMemo(
-    () =>
-      new Set(
-        Object.values(items)
-          .filter((item) => !!item && item.data && item.type === "asset")
-          .map((item) => (item!.data as AssetFromQr).id)
-      ),
-    [items]
+    () => new Set(drawerScans.map((scan) => scan.assetId)),
+    [drawerScans]
   );
 
-  // A deleted asset the audit expected is gone from `expectedAssets` — its
-  // AuditAsset row was cascaded away — but it is still counted as found above,
-  // and the session's own expectedAssetCount still counts it. Leaving it out of
-  // the expected total is what makes the drawer read "1 of 0 found".
-  const deletedExpectedCount = useMemo(
+  const result = useMemo(
     () =>
-      countDeletedExpectedScans(
-        Object.values(items).map((item) =>
-          item && item.type === "asset"
-            ? (item.data as ScannedAssetData | undefined)
-            : undefined
-        )
-      ),
-    [items]
+      auditDrawerResult({
+        expectedAssets,
+        scans: drawerScans,
+        auditCounts,
+        isAuditCompleted,
+      }),
+    [drawerScans, expectedAssets, auditCounts, isAuditCompleted]
   );
 
-  const foundAssets = scannedAssets.filter(
-    (asset) => asset.auditStatus === "found"
-  );
-  const unexpectedAssets = scannedAssets.filter(
-    (asset) => asset.auditStatus === "unexpected"
-  );
-  const missingAssets = expectedAssets.filter(
-    (asset) => !foundAssets.some((found) => found.id === asset.id)
+  // What completing the audit would record, for the Complete Audit dialog:
+  // the saved result when the page has it, else the drawer's rows with those
+  // saved FOUND elsewhere. The title keeps the drawer's own progress.
+  const completionResult = useMemo(
+    () =>
+      savedResult ??
+      auditDrawerResult({
+        expectedAssets,
+        scans: drawerScans,
+        auditCounts,
+        isAuditCompleted,
+        auditWide: true,
+      }),
+    [savedResult, drawerScans, expectedAssets, auditCounts, isAuditCompleted]
   );
 
   const stats: AuditDrawerStats = useMemo(
     () => ({
-      totalExpected: expectedAssets.length + deletedExpectedCount,
-      foundCount: foundAssets.length,
-      missingCount: missingAssets.length,
-      unexpectedCount: unexpectedAssets.length,
+      totalExpected: result.expected,
+      foundCount: result.located,
+      missingCount: result.missing,
+      unexpectedCount: result.unexpected,
     }),
-    [
-      expectedAssets.length,
-      deletedExpectedCount,
-      foundAssets.length,
-      missingAssets.length,
-      unexpectedAssets.length,
-    ]
-  );
-
-  // Units across the expected quantity-tracked assets. A row counts as found
-  // only once scanned here, so a count left from a removed scan is ignored.
-  const units = useMemo(
-    () =>
-      totalAuditUnits([
-        ...expectedAssets.map((asset) => ({
-          expected: true,
-          // A finished audit's unscanned row counts 0 found, not "not counted".
-          status: asset.rowStatus,
-          expectedQuantity: auditCounts[asset.id]?.expectedQuantity ?? null,
-          // A row scanned here, or saved by another auditor (the loader's
-          // FOUND), carries its count; a removed scan's count is ignored.
-          foundQuantity:
-            scannedAssetIds.has(asset.id) || asset.rowStatus === "FOUND"
-              ? auditCounts[asset.id]?.foundQuantity ?? null
-              : null,
-        })),
-        // Scanned pools that are not on the list, as the overview and the
-        // receipt count them.
-        ...[...scannedAssetIds]
-          .filter((assetId) => !expectedAssetIds.has(assetId))
-          .map((assetId) => ({
-            expected: false,
-            expectedQuantity: auditCounts[assetId]?.expectedQuantity ?? null,
-            foundQuantity: auditCounts[assetId]?.foundQuantity ?? null,
-          })),
-      ]),
-    [expectedAssets, expectedAssetIds, auditCounts, scannedAssetIds]
+    [result]
   );
 
   /** Opens the count dialog to correct a scanned quantity-tracked row. */
@@ -565,23 +536,11 @@ export default function AuditDrawer({
     return (
       <AuditDrawerTitle
         contextName={contextName}
-        foundCount={stats.foundCount}
-        totalExpected={stats.totalExpected}
-        unexpectedCount={stats.unexpectedCount}
+        result={result}
         pendingScanCount={pendingScanCount}
-        units={units}
       />
     );
-  }, [
-    contextLabel,
-    contextName,
-    auditSession,
-    pendingScanCount,
-    units,
-    stats.foundCount,
-    stats.totalExpected,
-    stats.unexpectedCount,
-  ]);
+  }, [contextLabel, contextName, auditSession, pendingScanCount, result]);
 
   const { Blockers, hasBlockers } = useMemo(() => {
     // Unexpected assets are findings and never block; kits and codes that
@@ -623,29 +582,29 @@ export default function AuditDrawer({
   const handleRemove = useCallback(
     (qrId: string) => {
       const scannedItem = items[qrId];
-      if (
-        auditSession &&
-        scannedItem?.type === "asset" &&
-        scannedItem.data?.id
-      ) {
-        const formData = new FormData();
-        formData.append("intent", "remove-scan");
-        formData.append("assetId", scannedItem.data.id);
-        formData.append("qrId", qrId);
-
+      const plan = scanRemovalPlan({
+        item: scannedItem,
+        qrId,
+        inAuditSession: Boolean(auditSession),
+        isSavingScan,
+        isScanConfirmed,
+      });
+      if (plan.kind === "wait") return;
+      if (plan.kind === "send" && auditSession) {
+        const formData = plan.form;
         removalAuditIdRef.current = auditSession.id;
         void removeScanFetcher.submit(formData, {
           method: "post",
           action: `/audits/${auditSession.id}/scan`,
         });
 
-        onScanRemoved?.(scannedItem.data.id);
+        onScanRemoved?.(plan.assetId);
 
         // The server clears the row's count with the scan.
-        const count = auditCounts[scannedItem.data.id];
+        const count = auditCounts[plan.assetId];
         if (count) {
           mergeAuditCounts({
-            [scannedItem.data.id]: {
+            [plan.assetId]: {
               ...count,
               foundQuantity: null,
               unsaved: false,
@@ -662,6 +621,8 @@ export default function AuditDrawer({
       items,
       mergeAuditCounts,
       onScanRemoved,
+      isSavingScan,
+      isScanConfirmed,
       removeItem,
       removeScanFetcher,
     ]
@@ -686,6 +647,7 @@ export default function AuditDrawer({
       showLocation,
       auditCounts,
       onEditCount: handleEditCount,
+      isSavingScan,
     };
     const scannedCount = Object.keys(items).length;
     const pendingCount = getPendingAuditAssets({
@@ -722,11 +684,19 @@ export default function AuditDrawer({
   // completion: completing first would print the previous count. So does a
   // refused removal: the list may be out of date, and the completion would
   // confirm its totals. A reload clears it.
+  // Also while a scan or a removal is still being saved: the dialog shows the
+  // saved result, which does not hold it yet.
+  const waitReason = completeAuditDisabledReason({
+    removeRefusal,
+    pendingScanCount,
+    isRemovingScan: removeScanFetcher.state !== "idle",
+    hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
+    failingScanNames,
+    failingRecountNames,
+    isRefreshingResult,
+  });
   const shouldDisableSubmit =
-    hasBlockers ||
-    !auditSession ||
-    removeRefusal !== null ||
-    hasUnsavedCounts(auditCounts, scannedAssetIds);
+    hasBlockers || !auditSession || waitReason !== null;
 
   return (
     <ConfigurableDrawer
@@ -769,27 +739,22 @@ export default function AuditDrawer({
                   items,
                   auditCounts,
                   listedAssetIds: scannedAssetIds,
+                  isScanSaved: isScanConfirmed,
                 })
               }
             />
           ) : null}
           <AuditDrawerFooter
             disabled={shouldDisableSubmit}
-            disabledReason={
-              removeRefusal
-                ? `The server refused to remove a scan: ${removeRefusal} Reload to see the audit as it is before you complete it.`
-                : null
-            }
+            disabledReason={waitReason}
             auditName={auditSession?.name || ""}
             portalContainer={portalContainer}
-            stats={{
-              expectedCount: stats.totalExpected,
-              foundCount: stats.foundCount,
-              missingCount: stats.missingCount,
-              unexpectedCount: stats.unexpectedCount,
-            }}
-            units={units}
+            result={completionResult}
+            isResultUpdating={isRefreshingResult}
             expanded={expanded}
+            // The saved result is not re-read after each scan (see the audit
+            // layout's shouldRevalidate): read it fresh when the dialog opens.
+            onDialogOpenChange={handleCompleteDialogOpenChange}
           />
         </>
       )}

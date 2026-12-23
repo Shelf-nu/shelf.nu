@@ -242,8 +242,8 @@ it("the location scanner marks a kits failure after its assets saved", () => {
  * Removing an audit scan is sent in the background after the row is gone. When
  * the server refuses the removal, the drawer reports it, says the list may be
  * out of date, and offers a reload. The decision is tested in
- * audit-remove-scan.test.ts;
- * this pins that the drawer reads the removal's answer and shows the notice.
+ * audit-remove-scan.test.ts; this pins that the drawer reads the removal's
+ * answer and shows the notice.
  */
 it("the audit scanner says when a removal was refused", () => {
   const drawer = readFileSync(
@@ -251,8 +251,29 @@ it("the audit scanner says when a removal was refused", () => {
     "utf8"
   );
   expect(drawer).toMatch(/refusedRemovalMessage\(removeAnswer\)/);
-  // Completing waits for a reload: the list may be out of date.
-  expect(drawer).toMatch(/removeRefusal !== null \|\|/);
+  // Completing waits for a reload: the list may be out of date. The refusal
+  // feeds the reason that holds Complete Audit (see
+  // `completeAuditDisabledReason` in audit-count-flow.test.ts).
+  expect(drawer).toMatch(
+    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*\}\)/
+  );
+  // The refused-removal notice warns before a reload only for unsaved work:
+  // a pool the audit holds without a count is not (audit-remove-scan.test.ts).
+  expect(drawer).toMatch(
+    /reloadWouldLoseWork\(\{\s*pendingScanCount,\s*items,\s*auditCounts,\s*listedAssetIds: scannedAssetIds,\s*isScanSaved: isScanConfirmed,\s*\}\)/
+  );
+  // The drawer counts only the scans the audit holds or is saving.
+  expect(drawer).toMatch(/useMemo\(\(\) => scansOnList\(items\), \[items\]\)/);
+  expect(drawer).toMatch(/waitReason !== null;/);
+  expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
+  // The saved result is not re-read after each scan: the drawer refreshes it
+  // for the Complete Audit dialog through useCompletionResultRefresh (tested
+  // in use-completion-result-refresh.test.ts) and holds completion meanwhile.
+  expect(drawer).toMatch(/useCompletionResultRefresh\(\{\s*pendingScanCount,/);
+  expect(drawer).toMatch(
+    /onDialogOpenChange=\{handleCompleteDialogOpenChange\}/
+  );
+  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
   // Shown only on the audit whose removal was refused, read once, and
   // cleared when the audit changes.
   expect(drawer).toMatch(
@@ -263,4 +284,139 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(
     /unsavedWork=\{\s*removeScanFetcher\.state !== "idle" \|\|\s*reloadWouldLoseWork\(\{/
   );
+});
+
+/**
+ * A scan or recount the server refuses for good: the route turns the scan's
+ * row into an error row and puts back a refused recount's stored count. The
+ * state changes and decisions are tested in audit-count-flow.test.ts; the
+ * route cannot be mounted here, so this pins only that it calls them.
+ */
+it("the audit scanner applies a refused scan or recount to its rows", () => {
+  const route = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.scan.tsx"
+    ),
+    "utf8"
+  );
+  expect(route).toMatch(
+    /markScansRefused\(store\.get\(scannedItemsAtom\), assetIds, message\)/
+  );
+  expect(route).toMatch(
+    /countsAfterRefusal\(store\.get\(auditCountsAtom\), assetIds, storedCounts\)/
+  );
+  // A refused first scan's count was never saved, so it is cleared.
+  expect(route).toMatch(
+    /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
+  );
+  expect(route).toMatch(/onScanRefused: handleScanRefused/);
+  // A refused scan stops counting as saving, a failing one is named in the
+  // reason that holds Complete Audit, and a scan of a listed code follows
+  // duplicateScanAction (all tested in audit-count-flow.test.ts).
+  expect(route).toMatch(
+    /countScansToSave\(\s*scannedItems,\s*auditCounts,\s*persistedItemsRef\.current,\s*refusedScans\s*\)/
+  );
+  expect(route).toMatch(
+    /failingScanNames=\{failingScanNames\(scannedItems, failingAssetIds\)\}/
+  );
+  expect(route).toMatch(/const action = duplicateScanAction\(\{/);
+  // A failing recount gets its own reason, which never offers removal.
+  expect(route).toMatch(
+    /failingRecountNames=\{failingScanNames\(\s*scannedItems,\s*failingRecountAssetIds/
+  );
+  // Saving a count follows countSavePlan (tested in audit-count-flow.test.ts:
+  // a refused scan keeps no count, a recount carries the count held before).
+  expect(route).toMatch(/const plan = countSavePlan\(\{/);
+  expect(route).toMatch(/if \(plan\.kind === "refused"\) \{/);
+  expect(route).toMatch(/resendSaved\(prompt\.assetId, plan\.heldCount\)/);
+});
+
+/**
+ * A row can't be removed while its own save request is on its way: a removal
+ * sent then could reach the server first, find nothing, and leave the scan
+ * saved. When a save is on its way is tested in
+ * use-audit-scan-persistence.test.ts, the click-time refusal in
+ * audit-count-flow.test.ts (`scanRemovalPlan`), the reason in
+ * audit-item-row.test.ts and the disabled button in generic-item-row.test.tsx.
+ * The drawer cannot be mounted here, so this pins only the calls in between.
+ */
+it("the audit scanner keeps a row whose save is on its way from being removed", () => {
+  const read = (relativePath: string) =>
+    readFileSync(path.resolve(__dirname, relativePath), "utf8");
+  const drawer = read("../../app/components/audit/audit-drawer.tsx");
+  const rows = read("../../app/components/audit/audit-item-row.tsx");
+  const route = read("../../app/routes/_layout+/audits.$auditId.scan.tsx");
+
+  // The decisions are scanRemovalPlan (audit-count-flow.test.ts) and
+  // removeDisabledReasonFor (audit-item-row.test.ts); these pin the calls.
+  expect(drawer).toMatch(
+    /const plan = scanRemovalPlan\(\{\s*item: scannedItem,\s*qrId,\s*inAuditSession: Boolean\(auditSession\),\s*isSavingScan,\s*isScanConfirmed,\s*\}\);\s*if \(plan\.kind === "wait"\) return;/
+  );
+  expect(drawer).toMatch(/onEditCount: handleEditCount,\s*isSavingScan,/);
+  expect(rows).toMatch(
+    /removeDisabledReason=\{removeDisabledReasonFor\(item, isSavingScan\)\}/
+  );
+  expect(rows).toMatch(/removeDisabledReason=\{removeDisabledReason\}/);
+  expect(route).toMatch(/isSavingScan=\{isSavingScan\}/);
+});
+
+/**
+ * Without quantity-tracked rows the overview's filter offers plain Found and
+ * its list reads "Found Assets" (`auditStatusFilterOptions` and
+ * `getAuditFilterMetadata`, tested in audit-filter-utils.test.ts). Both
+ * default to an audit with quantities, so this pins that the overview passes
+ * what its result says.
+ */
+it("the audit overview words Found by whether the audit has quantities", () => {
+  const overview = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.overview.tsx"
+    ),
+    "utf8"
+  );
+  expect(overview).toMatch(/const hasQuantities = result\.units !== null;/);
+  expect(overview).toMatch(
+    /getAuditFilterMetadata\(\s*currentFilter,\s*auditIsCompleted,\s*hasQuantities\s*\)/
+  );
+  expect(overview).toMatch(
+    /auditStatusFilterOptions\(auditIsCompleted, \{\s*hasQuantities,\s*currentFilter,\s*\}\)/
+  );
+});
+
+/**
+ * The overview labels its statistics with the state of the read its figures
+ * come from (`AuditResult.isAuditCompleted`, carried by `summarizeAudit`).
+ */
+it("the audit overview labels its result by the result's own read", () => {
+  const overview = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.overview.tsx"
+    ),
+    "utf8"
+  );
+  expect(overview).toMatch(
+    /<AuditStatistics\s+result=\{result\}[\s\S]*?isAuditCompleted=\{result\.isAuditCompleted\}/
+  );
+});
+
+/**
+ * A removal of a scan this page never saw saved is sent `unconfirmed`, and
+ * the scan route asks the server to remove only the caller's own scan. The
+ * mark is tested in audit-count-flow.test.ts (`scanRemovalPlan`), the action
+ * in audits.$auditId.scan.remove-scan.test.ts, `isScanConfirmed` in
+ * use-audit-scan-persistence.test.ts and `onlyOwnScan` in
+ * remove-scan.server.test.ts. The drawer and route cannot be mounted here, so
+ * this pins only that the drawer sends the plan's form and the route hands
+ * the drawer `isScanConfirmed`.
+ */
+it("the audit scanner removes an unconfirmed scan only if it is the caller's", () => {
+  const read = (relativePath: string) =>
+    readFileSync(path.resolve(__dirname, relativePath), "utf8");
+  const drawer = read("../../app/components/audit/audit-drawer.tsx");
+  const route = read("../../app/routes/_layout+/audits.$auditId.scan.tsx");
+  expect(drawer).toMatch(/const formData = plan\.form;/);
+  expect(route).toMatch(/isScanConfirmed=\{isScanConfirmed\}/);
 });

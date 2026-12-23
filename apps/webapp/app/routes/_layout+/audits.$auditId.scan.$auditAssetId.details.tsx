@@ -45,6 +45,7 @@ import { auditRowHeading } from "~/modules/audit/quantity";
 import {
   assertAuditAcceptsComments,
   assertAuditAcceptsCommentsOnLockedRow,
+  AUDIT_LOCK_TRANSACTION_OPTIONS,
   createWhileAuditAcceptsComments,
   requireAuditAssignee,
   requireAuditAssigneeForScopedViewer,
@@ -518,7 +519,9 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             tx,
           });
         }
-      });
+        // It locks the audit's session row, so it waits like every writer of
+        // that row.
+      }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 
       return payload({ images: uploadedImages });
     }

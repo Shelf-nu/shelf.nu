@@ -19,6 +19,9 @@ const findMany = vi.mocked(db.auditAsset.findMany);
 function row(id: string, status: string, assetStatus: string) {
   return {
     status: assetStatus,
+    expected: true,
+    expectedQuantity: 2,
+    foundQuantity: 1,
     auditSession: {
       id,
       name: `Audit ${id}`,
@@ -98,6 +101,10 @@ describe("getAssetAuditHistory", () => {
         id: "done",
         status: "COMPLETED",
         assetStatus: "FOUND",
+        // The counts that split a located pool travel with the item.
+        expected: true,
+        expectedQuantity: 2,
+        foundQuantity: 1,
       }),
     ]);
     expect(result.upcoming).toEqual([

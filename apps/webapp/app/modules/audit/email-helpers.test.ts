@@ -11,9 +11,11 @@ import { Logger } from "~/utils/logger";
 import {
   sendAuditAssignedEmail,
   sendAuditAssignedPush,
+  sendAuditCompletedEmail,
   sendAuditOverdueEmail,
   sendAuditReminderEmail,
 } from "./email-helpers";
+import { summarizeAudit } from "./quantity";
 
 // @vitest-environment node
 
@@ -249,5 +251,45 @@ describe("sendAuditOverdueEmail", () => {
         },
       ],
     ]);
+  });
+});
+
+describe("sendAuditCompletedEmail", () => {
+  it("states the result, telling a pool counted short from one found", async () => {
+    // One expected 2-unit pool, scanned and counted at 0.
+    sendAuditCompletedEmail({
+      audit,
+      assigneesToNotify: [assignees[0]],
+      hints,
+      completedAt: new Date("2026-11-04T09:00:00Z"),
+      wasOverdue: false,
+      result: summarizeAudit({
+        isAuditCompleted: true,
+        lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
+        rows: [
+          {
+            expected: true,
+            status: "FOUND",
+            expectedQuantity: 2,
+            foundQuantity: 0,
+          },
+        ],
+      }),
+    });
+
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(1));
+    const { text, html } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(text).toContain(
+      [
+        "Result:",
+        "Found: 0 of 1 expected asset",
+        "Counted short: 1",
+        "Missing: 0",
+        "Unexpected: 0",
+        "Units: 0 of 2 found, 2 short.",
+      ].join("\n")
+    );
+    expect(html).toContain("Counted short: 1");
+    expect(html).toContain("Units: 0 of 2 found, 2 short.");
   });
 });

@@ -1,10 +1,5 @@
 import { useMemo } from "react";
-import {
-  AUDIT_ASSET_STATUS_LABELS,
-  AUDIT_UNASSIGNED_LABELS,
-  auditAssetStatusLabel,
-  isAuditCompleted,
-} from "@shelf/labels";
+import { AUDIT_UNASSIGNED_LABELS, isAuditCompleted } from "@shelf/labels";
 import type {
   ActionFunctionArgs,
   LoaderFunctionArgs,
@@ -21,6 +16,10 @@ import { z } from "zod";
 import { AuditAssetListItem } from "~/components/audit/audit-asset-list-item";
 import { AuditFindings } from "~/components/audit/audit-findings";
 import { findingsListKey } from "~/components/audit/audit-findings-helpers";
+import {
+  AuditStatistics,
+  auditOverviewResult,
+} from "~/components/audit/audit-statistics";
 import { AuditStatusBadgeWithOverdue } from "~/components/audit/audit-status-badge-with-overdue";
 import { AuditStatusFilter } from "~/components/audit/audit-status-filter";
 import BulkActionsDropdown from "~/components/audit/bulk-actions-dropdown";
@@ -38,14 +37,16 @@ import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
-import { getAuditFilterMetadata } from "~/modules/audit/audit-filter-utils";
+import {
+  auditStatusFilterOptions,
+  getAuditFilterMetadata,
+} from "~/modules/audit/audit-filter-utils";
 import type { AuditFilterType } from "~/modules/audit/audit-filter-utils";
 import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-images.server";
 import {
   getAuditFindingsPage,
   getAuditWideFindings,
 } from "~/modules/audit/findings.server";
-import { describeAuditUnits } from "~/modules/audit/quantity";
 import {
   getAuditSessionDetails,
   getAssetsForAuditSession,
@@ -66,26 +67,9 @@ import {
 } from "~/utils/permissions/permission.data";
 import { userHasPermission } from "~/utils/permissions/permission.validator.client";
 import { requirePermission } from "~/utils/roles.server";
-import { tw } from "~/utils/tw";
 import { resolveUserDisplayName } from "~/utils/user";
 
 const label = "Audit";
-
-/**
- * Audit-status filter options: URL value -> the words the user reads.
- *
- * MISSING is completion-aware for the same reason the statistics tile is —
- * an expected asset is only "missing" once the audit is closed. Keys stay the
- * enum names so existing filtered links keep working.
- */
-function buildAuditStatusItems(auditIsCompleted: boolean) {
-  return {
-    EXPECTED: "Expected",
-    FOUND: AUDIT_ASSET_STATUS_LABELS.FOUND,
-    MISSING: auditAssetStatusLabel("PENDING", auditIsCompleted),
-    UNEXPECTED: AUDIT_ASSET_STATUS_LABELS.UNEXPECTED,
-  };
-}
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? appendToMetaTitle(data.header.title) : "Audit Overview" },
@@ -326,18 +310,17 @@ export default function AuditOverview() {
     auditWideFindings,
     canRemoveAssets,
   } = useLoaderData<typeof loader>();
-  // The audit layout's loader already reads the unit totals for the header's
-  // Complete Audit dialog; reading them here again would repeat the query on
-  // every revalidation.
-  const unitTotals =
-    useRouteLoaderData<typeof auditLayoutLoader>(
-      "routes/_layout+/audits.$auditId"
-    )?.unitTotals ?? null;
+  // The audit layout's loader already reads the audit's result for the
+  // header's Complete Audit dialog; reading it here again would repeat the
+  // query on every revalidation.
+  const layoutResult = useRouteLoaderData<typeof auditLayoutLoader>(
+    "routes/_layout+/audits.$auditId"
+  )?.auditResult;
 
   // Every listed asset: the list is one page, so these are all of them.
   const assetIds = useMemo(() => items.map((item) => item.id), [items]);
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const currentFilter = searchParams.get(
     "auditStatus"
   ) as AuditFilterType | null;
@@ -350,24 +333,23 @@ export default function AuditOverview() {
     currentFilter === "EXPECTED";
   const assignedUsers = session.assignments;
 
-  const expectedCount = session.expectedAssetCount || 0;
-  const foundCount = session.foundAssetCount || 0;
-  const missingCount = session.missingAssetCount || 0;
-  // why: `missingAssetCount` is seeded with the FULL expected count when the
-  // audit is created and only decrements as assets are found, so before the
-  // audit is completed it is the not-yet-scanned count, not a missing count.
-  // Labelling it "Missing" told users a brand-new audit was already missing
-  // every one of its assets. The asset rows have always been completion-aware
-  // (getAuditStatusLabel); this makes the tile agree with them.
-  // The `completedAt`-not-`status` rule lives in `@shelf/labels` so every
-  // surface in both apps derives it identically — see `isAuditCompleted`.
+  // "Missing" holds only once the audit is completed; until then the
+  // unlocated lines read "Not scanned". `isAuditCompleted` reads `completedAt`,
+  // the rule every surface in both apps shares.
   const auditIsCompleted = isAuditCompleted(session);
-  const unscannedLabel = auditAssetStatusLabel("PENDING", auditIsCompleted);
-  const unexpectedCount = session.unexpectedAssetCount || 0;
+  const result = auditOverviewResult({
+    layoutResult,
+    counts: session,
+    isAuditCompleted: auditIsCompleted,
+  });
 
+  // An audit without quantity-tracked assets has no units: its Found is
+  // every located line, worded and filtered as plain "Found".
+  const hasQuantities = result.units !== null;
   const filterMetadata = getAuditFilterMetadata(
     currentFilter,
-    auditIsCompleted
+    auditIsCompleted,
+    hasQuantities
   );
 
   return (
@@ -388,37 +370,18 @@ export default function AuditOverview() {
                 <ClearFilterButton />
               )}
             </div>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <StatCard
-                label="Expected"
-                value={expectedCount}
-                filterType="EXPECTED"
-                isActive={currentFilter === "EXPECTED"}
-              />
-              <StatCard
-                label={AUDIT_ASSET_STATUS_LABELS.FOUND}
-                value={foundCount}
-                filterType="FOUND"
-                isActive={currentFilter === "FOUND"}
-              />
-              <StatCard
-                label={unscannedLabel}
-                value={missingCount}
-                filterType="MISSING"
-                isActive={currentFilter === "MISSING"}
-              />
-              <StatCard
-                label={AUDIT_ASSET_STATUS_LABELS.UNEXPECTED}
-                value={unexpectedCount}
-                filterType="UNEXPECTED"
-                isActive={currentFilter === "UNEXPECTED"}
-              />
-            </div>
-            {unitTotals ? (
-              <p className="mt-3 text-sm text-gray-600">
-                {describeAuditUnits(unitTotals)}
-              </p>
-            ) : null}
+            <AuditStatistics
+              result={result}
+              // Labelled by the state of the read the figures come from.
+              isAuditCompleted={result.isAuditCompleted}
+              currentFilter={currentFilter}
+              onSelectFilter={(filter) =>
+                setSearchParams((prev) => {
+                  prev.set("auditStatus", filter);
+                  return prev;
+                })
+              }
+            />
           </div>
 
           <div>
@@ -555,7 +518,10 @@ export default function AuditOverview() {
           slots={{
             "left-of-search": (
               <AuditStatusFilter
-                statusOptions={buildAuditStatusItems(auditIsCompleted)}
+                statusOptions={auditStatusFilterOptions(auditIsCompleted, {
+                  hasQuantities,
+                  currentFilter,
+                })}
               />
             ),
           }}
@@ -646,41 +612,5 @@ function CustodianHeader() {
         />
       </div>
     </Th>
-  );
-}
-
-function StatCard({
-  label,
-  value,
-  filterType,
-  isActive,
-}: {
-  label: string;
-  value: number;
-  filterType: AuditFilterType;
-  isActive: boolean;
-}) {
-  const [, setSearchParams] = useSearchParams();
-
-  const handleClick = () => {
-    setSearchParams((prev) => {
-      prev.set("auditStatus", filterType);
-      return prev;
-    });
-  };
-
-  return (
-    <button
-      onClick={handleClick}
-      className={tw(
-        "rounded-lg border p-4 text-left transition-all hover:shadow-md",
-        isActive
-          ? "border-gray-900 bg-gray-900 text-white"
-          : "border-gray-200 bg-white text-gray-900 hover:border-gray-300"
-      )}
-    >
-      <div className="text-sm font-medium">{label}</div>
-      <div className="mt-1 text-3xl font-bold">{value}</div>
-    </button>
   );
 }

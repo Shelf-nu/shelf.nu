@@ -43,13 +43,17 @@ export function refusedRemovalMessage(answer: unknown): string | null {
 /**
  * Whether reloading the scanner would lose work the server does not hold yet:
  * a code still being looked up, a scan still saving, a count entered and not
- * saved, or a quantity-tracked scan still waiting for its count. The reload
- * offered after a refused removal warns while there is any.
+ * saved, or a quantity-tracked scan still waiting for its count. A pool the
+ * audit holds without a count (saved by an app build that did not ask) is not
+ * waiting: a reload keeps it. The reload offered after a refused removal warns
+ * while there is any.
  *
  * @param args.pendingScanCount - Scans not saved yet (see `countScansToSave`)
  * @param args.items - The scanned list
  * @param args.auditCounts - The counts by asset id
  * @param args.listedAssetIds - Assets on the scanned list
+ * @param args.isScanSaved - Whether the audit holds an asset's scan (the
+ *   scanner's `isScanConfirmed`)
  * @returns `true` while a reload would drop something
  */
 export function reloadWouldLoseWork({
@@ -57,11 +61,13 @@ export function reloadWouldLoseWork({
   items,
   auditCounts,
   listedAssetIds,
+  isScanSaved,
 }: {
   pendingScanCount: number;
   items: ScanListItems;
   auditCounts: Record<string, AuditCount>;
   listedAssetIds: ReadonlySet<string>;
+  isScanSaved?: (assetId: string) => boolean;
 }): boolean {
   return (
     pendingScanCount > 0 ||
@@ -70,7 +76,8 @@ export function reloadWouldLoseWork({
       (item) =>
         // Still being looked up: neither resolved nor failed yet.
         (item !== undefined && !item.data && !item.error) ||
-        isWaitingForCount(item, auditCounts)
+        (isWaitingForCount(item, auditCounts) &&
+          !(item?.data?.id && isScanSaved?.(item.data.id)))
     )
   );
 }

@@ -25,6 +25,9 @@ vi.mock("~/database/db.server", () => ({
     auditNote: { findMany: vi.fn() },
     asset: { findMany: vi.fn() },
     organization: { findUnique: vi.fn() },
+    // why: the session and rows are read in one batch transaction; running
+    // the batched reads in order keeps each query's own mock.
+    $transaction: vi.fn((queries: Promise<unknown>[]) => Promise.all(queries)),
   },
 }));
 
@@ -228,6 +231,17 @@ describe("audit receipt — the printed asset code", () => {
     });
   });
 
+  it("reads the session and the rows in one RepeatableRead snapshot", async () => {
+    await run({ qrIdDisplayPreference: "QR_ID", barcodesEnabled: false });
+
+    // A completion committing between two reads would pair MISSING rows with
+    // an open audit's labels; one snapshot rules that out.
+    expect(db.$transaction).toHaveBeenCalledWith(
+      [expect.anything(), expect.anything()],
+      { isolationLevel: "RepeatableRead" }
+    );
+  });
+
   it("asks the database for the columns the resolver reads", async () => {
     await run({ qrIdDisplayPreference: "QR_ID", barcodesEnabled: false });
 
@@ -410,6 +424,125 @@ describe("audit receipt — the printed asset code", () => {
     expect(mockOf(getQrCodeMaps)).not.toHaveBeenCalled();
     expect(result.assetIdToCodeImageMap).toEqual({});
     expect(result.assetIdToDisplayCodeMap["asset-1"].value).toBe("SAM-0001");
+  });
+});
+
+describe("audit receipt, its line counts", () => {
+  const mockOf = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
+
+  /** A printable asset row; the code columns are not under test here. */
+  const assetRow = (id: string) => ({
+    id,
+    title: id,
+    thumbnailImage: null,
+    sequentialId: null,
+    preferredBarcodeId: null,
+    qrCodes: [],
+    barcodes: [],
+    category: null,
+    assetLocations: [],
+  });
+
+  /**
+   * Loads the receipt of an audit whose counters disagree with its rows (they
+   * still count a line whose row is gone).
+   */
+  async function receiptOf(completedAt: Date | null) {
+    vi.clearAllMocks();
+    // why: the audit under test.
+    mockOf(db.auditSession.findUnique).mockResolvedValue({
+      ...SESSION,
+      completedAt,
+      expectedAssetCount: 10,
+      foundAssetCount: 7,
+      missingAssetCount: 3,
+      unexpectedAssetCount: 4,
+    });
+    // why: the audit's rows: one found, one not scanned, one unexpected.
+    mockOf(db.auditAsset.findMany).mockResolvedValue([
+      {
+        assetId: "found",
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+      {
+        assetId: "pending",
+        expected: true,
+        status: "PENDING",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+      {
+        assetId: "extra",
+        expected: false,
+        status: "UNEXPECTED",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+    ]);
+    // why: the receipt's photo and note sections, empty here.
+    mockOf(db.auditImage.findMany).mockResolvedValue([]);
+    mockOf(db.auditNote.findMany).mockResolvedValue([]);
+    // why: the printed assets behind those rows.
+    mockOf(db.asset.findMany).mockResolvedValue(
+      ["found", "pending", "extra"].map(assetRow)
+    );
+    // why: the workspace's print settings; no code pictures keeps the case
+    // about counts.
+    mockOf(db.organization.findUnique).mockResolvedValue({
+      id: "org-1",
+      name: "Org",
+      imageId: null,
+      currency: "USD",
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+      qrIdDisplayPreference: "QR_ID",
+      barcodesEnabled: false,
+      showQrCodesOnPdfs: false,
+    });
+
+    return fetchAllAuditPdfRelatedData(
+      "audit-1",
+      "org-1",
+      "user-1",
+      false,
+      new Request("http://localhost/x")
+    );
+  }
+
+  it("counts an open audit's lines from the rows it prints", async () => {
+    const result = await receiptOf(null);
+
+    // Read for this workspace's audit only, before the 404 and assignee checks.
+    expect(db.auditAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          auditSessionId: "audit-1",
+          auditSession: { organizationId: "org-1" },
+        },
+      })
+    );
+
+    expect(result.assets).toHaveLength(3);
+    expect(result.lineCounts).toEqual({
+      expected: 2,
+      found: 1,
+      missing: 1,
+      unexpected: 1,
+    });
+  });
+
+  it("keeps a completed audit's lines from its counters when a row is gone", async () => {
+    const result = await receiptOf(new Date("2026-12-01T10:00:00.000Z"));
+
+    expect(result.assets).toHaveLength(3);
+    expect(result.lineCounts).toEqual({
+      expected: 10,
+      found: 7,
+      missing: 3,
+      unexpected: 4,
+    });
   });
 });
 

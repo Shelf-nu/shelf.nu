@@ -18,6 +18,8 @@ import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 import { AUDIT_REMINDER_TIMEFRAMES } from "./constants";
 import type { AuditReminder } from "./constants";
+import { auditResultEmailLines } from "./quantity";
+import type { AuditResult } from "./quantity";
 
 type BasicAuditEmailContentArgs = {
   auditName: string;
@@ -109,6 +111,8 @@ export const auditCompletedEmailContent = (
   args: BasicAuditEmailContentArgs & {
     completedAt: Date;
     wasOverdue: boolean;
+    /** What the audit found, printed as a "Result:" block. */
+    result: AuditResult;
   }
 ) => {
   const orgQuery = args.organizationId ? `?orgId=${args.organizationId}` : "";
@@ -130,6 +134,10 @@ export const auditCompletedEmailContent = (
       statusMessage += `\n\nThis audit was completed before the due date (${dueDateText}). ✅`;
     }
   }
+
+  statusMessage += `\n\nResult:\n${auditResultEmailLines(args.result).join(
+    "\n"
+  )}`;
 
   // Include a direct receipt link for the completion email.
   statusMessage += `\n\nDownload receipt:\n${SERVER_URL}/audits/${args.auditId}/overview${receiptQuery}`;
@@ -374,7 +382,10 @@ export function sendAuditCancelledEmails({
 }
 
 /**
- * Send email notification to assignees when audit is completed
+ * Send email notification to assignees when audit is completed.
+ *
+ * @param result - What the audit found, from `summarizeAudit`; the email
+ *   states it so a pool counted short does not read as found
  */
 export function sendAuditCompletedEmail({
   audit,
@@ -382,6 +393,7 @@ export function sendAuditCompletedEmail({
   hints,
   completedAt,
   wasOverdue,
+  result,
 }: {
   audit: AuditForEmail;
   assigneesToNotify: Array<{
@@ -393,6 +405,7 @@ export function sendAuditCompletedEmail({
   hints: ClientHint;
   completedAt: Date;
   wasOverdue: boolean;
+  result: AuditResult;
 }): void {
   const creatorName = resolveUserDisplayName(audit.createdBy) || "Unknown User";
   const assetCount = audit._count.assets;
@@ -414,6 +427,7 @@ export function sendAuditCompletedEmail({
         assetCount,
         completedAt,
         wasOverdue,
+        resultLines: auditResultEmailLines(result),
       });
 
       sendEmail({
@@ -431,6 +445,7 @@ export function sendAuditCompletedEmail({
           customEmailFooter: audit.organization.customEmailFooter,
           completedAt,
           wasOverdue,
+          result,
         }),
         html,
       });

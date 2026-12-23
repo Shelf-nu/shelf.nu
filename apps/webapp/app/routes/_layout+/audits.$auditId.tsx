@@ -5,6 +5,7 @@ import type {
   LoaderFunctionArgs,
   MetaFunction,
   LinksFunction,
+  ShouldRevalidateFunctionArgs,
 } from "react-router";
 import {
   data,
@@ -15,7 +16,7 @@ import {
 } from "react-router";
 import { z } from "zod";
 import { ActionsDropdown } from "~/components/audit/actions-dropdown";
-import CompleteAuditDialog from "~/components/audit/complete-audit-dialog";
+import { CompleteAuditDialogWithRefresh } from "~/components/audit/complete-audit-dialog";
 import { EditAuditSchema } from "~/components/audit/edit-audit-dialog";
 import { ErrorContent } from "~/components/errors";
 import Header from "~/components/layout/header";
@@ -28,7 +29,7 @@ import { sendAuditAssignedEmails } from "~/modules/audit/assignment-emails.serve
 import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-images.server";
 import {
   getAuditSessionDetails,
-  getAuditUnitTotals,
+  getAuditResult,
   updateAuditSession,
   cancelAuditSession,
   archiveAuditSession,
@@ -249,6 +250,46 @@ export const handle = {
   breadcrumb: () => "single",
 };
 
+/** The scanner and anything under it (the asset details overlay). */
+const SCANNER_PATH = /\/audits\/[^/]+\/scan(\/|$)/;
+
+/**
+ * When this layout's loader runs again.
+ *
+ * A scan save (`/api/audits/record-scan`) that answers while the scanner is
+ * open does not re-run it: on the scanner this layout renders a bare outlet, and the only data the
+ * scanner reads from it is the audit's result for the drawer's Complete Audit
+ * dialog, which refreshes when the dialog opens (another auditor's scans
+ * included). The loader reads every row of the audit, so skipping it saves a
+ * full read per scan. Leaving the scanner re-runs it, so the overview does
+ * not show figures from before the scans made there.
+ *
+ * @param args - React Router's revalidation arguments
+ * @returns whether the loader runs again
+ */
+export function shouldRevalidate({
+  formAction,
+  currentUrl,
+  nextUrl,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  // Only while the scanner is open: the save's fetcher outlives the scanner,
+  // so an answer that lands after the auditor left re-reads the figures.
+  if (
+    formAction?.startsWith("/api/audits/record-scan") &&
+    SCANNER_PATH.test(currentUrl.pathname)
+  ) {
+    return false;
+  }
+  if (
+    SCANNER_PATH.test(currentUrl.pathname) &&
+    !SCANNER_PATH.test(nextUrl.pathname)
+  ) {
+    return true;
+  }
+  return defaultShouldRevalidate;
+}
+
 export async function loader({ context, request, params }: LoaderFunctionArgs) {
   const { userId } = context.getSession();
   const { auditId } = getParams(params, z.object({ auditId: z.string() }), {
@@ -274,13 +315,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       request,
     });
 
-    const stats = {
-      expectedCount: session.expectedAssetCount,
-      foundCount: session.foundAssetCount,
-      missingCount: session.missingAssetCount,
-      unexpectedCount: session.unexpectedAssetCount,
-    };
-
     // Callers limited to assigned audits may open only those.
     if (!access.audits.seeAll) {
       const isAssignee = session.assignments.some(
@@ -300,14 +334,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     }
     const header = { title: `${session.name} · Overview` };
 
-    // Read together: the scan count (dynamic button text), the units line of
-    // the header's Complete Audit dialog (the overview reads it from here
+    // Read together: the scan count (dynamic button text), the audit's result
+    // for the header's Complete Audit dialog (the overview reads it from here
     // too), and the team members for the edit dialog's assignment. The edit
     // dialog is offered only to callers who manage others' audits, so the
     // roster is read for them alone and is an empty list for everyone else.
-    const [scanCount, unitTotals, teamMembers] = await Promise.all([
+    const [scanCount, auditResult, teamMembers] = await Promise.all([
       db.auditScan.count({ where: { auditSessionId: auditId } }),
-      getAuditUnitTotals(auditId),
+      getAuditResult(auditId, { organizationId }),
       access.policy.audits.manageOthers
         ? db.teamMember.findMany({
             where: {
@@ -333,8 +367,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         canSeeAllAudits: access.audits.seeAll,
         canManageOthersAudits: access.policy.audits.manageOthers,
         hasScans,
-        stats,
-        unitTotals,
+        auditResult,
         userId,
         teamMembers,
       })
@@ -351,8 +384,7 @@ export default function AuditDetailsPage() {
     canSeeAllAudits,
     canManageOthersAudits,
     hasScans,
-    stats,
-    unitTotals,
+    auditResult,
     userId,
   } = useLoaderData<typeof loader>();
   const roles = useOrganizationRoles();
@@ -433,10 +465,9 @@ export default function AuditDetailsPage() {
             !isCancelled &&
             !isArchived &&
             canScanAndComplete && (
-              <CompleteAuditDialog
+              <CompleteAuditDialogWithRefresh
                 auditName={session.name}
-                stats={stats}
-                units={unitTotals}
+                result={auditResult}
               />
             )}
         </div>
