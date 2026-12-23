@@ -193,6 +193,23 @@ describe("collectImportCodeProblems", () => {
     ]);
   });
 
+  it("reports an ExternalQR barcode that is a Shelf QR code", async () => {
+    qrFindMany.mockResolvedValue([qr("cm4abc1234")] as never);
+
+    const errors = await collect([
+      row({ barcode_ExternalQR: "https://example.com/item/42" }),
+      row({ barcode_ExternalQR: "http://localhost:3000/qr/cm4abc1234/" }),
+    ]);
+
+    expect(errors).toEqual([
+      {
+        row: 3,
+        title: "Shelf QR code used as a barcode",
+        message: expect.stringContaining("use the qrId column"),
+      },
+    ]);
+  });
+
   it("reports a barcode used on several rows on every one of them", async () => {
     const errors = await collect([
       row({ barcode_Code128: "abcd1234" }),
