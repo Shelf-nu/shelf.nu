@@ -28,10 +28,27 @@ Shelf also offers this setup once, right after onboarding, with a clear skip.
 The emailed code is asked for only when the user has no authenticator yet. It
 proves that the person adding the first authenticator can read the account's
 mailbox, so an unattended or copied browser session is not enough to take over
-sign-in. The code works for 10 minutes, only in the browser that asked for it,
-and a new one can be sent once a minute. Wrong entries count towards the
-[wrong-code limit](#wrong-code-limit). It needs working outgoing email, as
-sign-up does.
+sign-in. The code works once, for 10 minutes, and a new one can be sent once a
+minute. Wrong entries count towards the [wrong-code limit](#wrong-code-limit).
+It needs working outgoing email, as sign-up does.
+
+Emailed codes live in the `AccountConfirmationCode` table, one row per user and
+purpose, never in the session cookie: the database enforces the once-a-minute
+limit and spends a code when it is used, so replaying an old cookie can neither
+send more emails nor reuse a code. Only a keyed hash of each code is stored. See
+`app/modules/auth/confirmation-code.server.ts`.
+
+### Changing the account email
+
+Changing the email address in **Account details > General** needs two codes:
+the one Supabase sends to the new address, and one Shelf sends to the current
+address. So a signed-in session alone cannot move an account to an address its
+owner does not hold, and from there take it over with a password reset. The
+current-address code is bound to the requested new address, works for 10
+minutes, counts towards the [wrong-code limit](#wrong-code-limit), and new codes
+can be requested once a minute. Once the change is done, the old address gets a
+notice naming the new one. The emails are in
+`app/emails/account-email-change.tsx`.
 
 ### Adding and removing authenticators
 
@@ -177,9 +194,10 @@ tokens, so it is encrypted with a key derived from `SESSION_SECRET`. A cookie
 written by a release that only signed it is no longer accepted, so every user
 signs in once after the upgrade.
 
-A database migration (`MfaBackupCode` and `MfaCodeLock`) ships with the release.
-The normal startup migration step applies it, so there is nothing to run by
-hand.
+Two database migrations ship with the release: `MfaBackupCode` and
+`MfaCodeLock`, then `AccountConfirmationCode` (with its enum
+`AccountConfirmationPurpose`). The normal startup migration step applies them,
+so there is nothing to run by hand.
 
 <!-- prettier-ignore -->
 > [!WARNING]

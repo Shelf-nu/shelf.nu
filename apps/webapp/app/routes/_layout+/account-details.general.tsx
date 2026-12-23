@@ -8,7 +8,11 @@ import { data, redirect, useLoaderData } from "react-router";
 
 import { z } from "zod";
 import { Card } from "~/components/shared/card";
-import { createChangeEmailSchema } from "~/components/user/change-email";
+import {
+  createChangeEmailSchema,
+  CURRENT_CODE_REJECTED_MESSAGE,
+  CURRENT_CODE_REQUIRED_MESSAGE,
+} from "~/components/user/change-email";
 import {
   UserDetailsForm,
   UserDetailsFormSchema,
@@ -34,6 +38,21 @@ import {
 
 import { sendEmail } from "~/emails/mail.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
+import {
+  consumeConfirmationCode,
+  isConfirmationCodeValid,
+  issueConfirmationCode,
+  withdrawConfirmationCode,
+} from "~/modules/auth/confirmation-code.server";
+import {
+  sendEmailChangeCodeEmail,
+  sendEmailChangedNotice,
+} from "~/modules/auth/email-change-emails.server";
+import {
+  clearFailedCodeAttempts,
+  reserveCodeAttempt,
+} from "~/modules/auth/mfa/attempts.server";
+import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import { refreshAccessToken } from "~/modules/auth/service.server";
 import { assertEmailChangeAllowed } from "~/modules/auth/sso-enforcement.server";
 import {
@@ -112,6 +131,12 @@ const ActionSchemas = {
     email: z.string().email(),
     type: z.literal("verifyEmailChange"),
     otp: z.string().min(6).max(6),
+    // The code emailed to the CURRENT address. Named so the log redactor
+    // hides it in logged request data.
+    currentCode: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, CURRENT_CODE_REQUIRED_MESSAGE),
   }),
 } as const;
 
@@ -357,6 +382,33 @@ export async function action({ context, request }: ActionFunctionArgs) {
           }
         );
 
+        // The current address gets its own code, so the change needs the
+        // inbox the account already has, not only a signed-in session. Issued
+        // first: at most one request a minute reaches either address.
+        const codeScope = {
+          userId,
+          purpose: "EMAIL_CHANGE" as const,
+          binding: newEmail,
+        };
+        const issued = await issueConfirmationCode(codeScope);
+        if (!issued.issued) {
+          throw new ShelfError({
+            cause: null,
+            message: `We just emailed you codes. You can ask for new ones in ${issued.waitSeconds} seconds.`,
+            additionalData: { userId },
+            label: "Auth",
+            shouldBeCaptured: false,
+            status: 429,
+          });
+        }
+        /** Takes back the code when the request goes no further. */
+        const withdrawCode = () =>
+          runBestEffort(
+            () => withdrawConfirmationCode(codeScope, issued.code),
+            "Could not take back an email change code that was not sent",
+            userId
+          );
+
         // Generate email change link/OTP
         const { data: linkData, error: generateError } =
           await getSupabaseAdmin().auth.admin.generateLink({
@@ -366,6 +418,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           });
 
         if (generateError) {
+          await withdrawCode();
           const emailExists = generateError.code === "email_exists";
           throw new ShelfError({
             cause: generateError,
@@ -377,6 +430,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
             label: "Auth",
             shouldBeCaptured: !emailExists,
           });
+        }
+
+        try {
+          await sendEmailChangeCodeEmail({
+            // The session address: the one the account holds right now.
+            user: { ...user, email },
+            code: issued.code,
+            newEmail,
+          });
+        } catch (cause) {
+          await withdrawCode();
+          throw cause;
         }
 
         // Send email with OTP using our email service
@@ -410,16 +475,56 @@ export async function action({ context, request }: ActionFunctionArgs) {
         if (parsedData.type !== "verifyEmailChange")
           throw new Error("Invalid payload type");
 
-        const { otp, email: newEmail } = parsedData;
+        const { otp, email: newEmail, currentCode } = parsedData;
 
         // Checked again here: a code issued before the account was refused
         // must not complete the change.
         await assertEmailChangeAllowed({ userId, email });
 
-        /** Just to make sure the user exists */
-        await getUserByID(userId, {
-          select: { id: true } satisfies Prisma.UserSelect,
+        const user = await getUserByID(userId, {
+          select: {
+            id: true,
+            firstName: true,
+            displayName: true,
+          } satisfies Prisma.UserSelect,
         });
+
+        // The code sent to the current address, under the same wrong-code
+        // limit as two-factor codes, so it cannot be guessed by trying. It
+        // is spent only once Supabase has accepted the new address's code,
+        // so a typo in that one does not cost a new email.
+        const codeScope = {
+          userId,
+          purpose: "EMAIL_CHANGE" as const,
+          binding: newEmail,
+        };
+        const reservation = await reserveCodeAttempt(userId);
+        if (!reservation.allowed) {
+          throw new ShelfError({
+            cause: null,
+            message: "Too many wrong codes. Try again later.",
+            additionalData: { userId },
+            label: "Auth",
+            shouldBeCaptured: false,
+            status: 429,
+          });
+        }
+        if (!(await isConfirmationCodeValid(codeScope, currentCode))) {
+          throw new ShelfError({
+            cause: null,
+            message: CURRENT_CODE_REJECTED_MESSAGE,
+            additionalData: {
+              userId,
+              validationErrors: {
+                currentCode: { message: CURRENT_CODE_REJECTED_MESSAGE },
+              },
+            },
+            label: "Auth",
+            shouldBeCaptured: false,
+            status: 400,
+          });
+        }
+        await clearFailedCodeAttempts(userId);
 
         // Attempt to verify the OTP
         const { error: verifyError } = await getSupabaseAdmin({
@@ -439,8 +544,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
           });
         }
 
+        // Spent now, so the same code cannot confirm a second change.
+        await consumeConfirmationCode(codeScope, currentCode);
+
         /** Update the user's email */
         await updateUserEmail({ userId, currentEmail: email, newEmail });
+
+        // The old address hears of it while it still reaches the owner.
+        await sendEmailChangedNotice({ user: { ...user, email }, newEmail });
 
         /** Refresh the session so it has the up-to-date email */
         const { refreshToken } = authSession;
