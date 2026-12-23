@@ -329,6 +329,7 @@ describe("account-details.security action: send-setup-code", () => {
     vi.mocked(issueConfirmationCode).mockResolvedValue({
       issued: false,
       waitSeconds: 40,
+      locked: false,
     });
 
     const { result } = await post({ intent: "send-setup-code" });
@@ -336,6 +337,23 @@ describe("account-details.security action: send-setup-code", () => {
     const { status, body } = read(result);
     expect(status).toBe(429);
     expect(body.error?.message).toMatch(/in 40 seconds/);
+    expect(sendMfaSetupCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it("says when too many wrong codes hold back the next one, in minutes", async () => {
+    vi.mocked(issueConfirmationCode).mockResolvedValue({
+      issued: false,
+      waitSeconds: 14 * 60 - 5,
+      locked: true,
+    });
+
+    const { result } = await post({ intent: "send-setup-code" });
+
+    const { status, body } = read(result);
+    expect(status).toBe(429);
+    expect(body.error?.message).toBe(
+      "Too many wrong codes. You can ask for a new code in 14 minutes."
+    );
     expect(sendMfaSetupCodeEmail).not.toHaveBeenCalled();
   });
 

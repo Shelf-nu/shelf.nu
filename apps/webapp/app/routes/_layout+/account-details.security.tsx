@@ -57,6 +57,7 @@ import {
 } from "~/components/mfa/security-forms";
 import { Button } from "~/components/shared/button";
 import { Card } from "~/components/shared/card";
+import { formatCodeWait } from "~/modules/auth/code-wait";
 import {
   consumeConfirmationCode,
   issueConfirmationCode,
@@ -412,7 +413,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
         if (!issued.issued) {
           throw new ShelfError({
             cause: null,
-            message: `We just emailed you a code. You can ask for another in ${issued.waitSeconds} seconds.`,
+            message: issued.locked
+              ? `Too many wrong codes. You can ask for a new code in ${formatCodeWait(
+                  issued.waitSeconds
+                )}.`
+              : `We just emailed you a code. You can ask for another in ${formatCodeWait(
+                  issued.waitSeconds
+                )}.`,
             label: "Auth",
             shouldBeCaptured: false,
             status: 429,

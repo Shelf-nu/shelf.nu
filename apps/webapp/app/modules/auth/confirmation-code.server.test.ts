@@ -7,6 +7,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CONFIRMATION_CODE_LOCKOUT_MINUTES,
   CONFIRMATION_CODE_MAX_ATTEMPTS,
   consumeConfirmationCode,
   issueConfirmationCode,
@@ -46,32 +47,46 @@ const dbMocks = vi.hoisted(() => {
     r.purpose === w.purpose &&
     r.codeHash === w.codeHash &&
     (!w.spentAt || r.spentAt?.getTime() === w.spentAt.getTime());
+  /**
+   * The wait before a row may be replaced, read from the shared
+   * `replaceAfter` fragment's values: [maxAttempts, lockoutSeconds,
+   * resendSeconds].
+   */
+  const waitMs = (row: Row, fragment: { values: unknown[] }) => {
+    const [max, lockoutSeconds, resendSeconds] = fragment.values as number[];
+    return (row.failedAttempts >= max ? lockoutSeconds : resendSeconds) * 1000;
+  };
   return {
     $queryRaw: vi.fn((sql: TemplateStringsArray, ...values: unknown[]) => {
       const text = sql.join("?");
       const now = fake.clock.getTime();
       if (text.includes("INSERT INTO")) {
-        const [userId, purpose, codeHash, minutes, resendSeconds] = values as [
+        const [userId, purpose, codeHash, minutes, max, fragment] = values as [
           string,
           string,
           string,
           number,
           number,
+          { values: unknown[] },
         ];
         const existing = find(userId, purpose);
         if (
           existing &&
-          existing.sentAt.getTime() > now - resendSeconds * 1000
+          existing.sentAt.getTime() > now - waitMs(existing, fragment)
         ) {
           return Promise.resolve([]);
         }
+        const carried =
+          existing && existing.failedAttempts < max
+            ? existing.failedAttempts
+            : 0;
         const row: Row = {
           userId,
           purpose,
           codeHash,
           expiresAt: new Date(now + minutes * 60_000),
           sentAt: new Date(now),
-          failedAttempts: 0,
+          failedAttempts: carried,
           spentAt: null,
         };
         fake.rows = fake.rows.filter((r) => r !== existing).concat(row);
@@ -96,12 +111,14 @@ const dbMocks = vi.hoisted(() => {
         }
         if (row.codeHash === typedHash) {
           row.spentAt = new Date(now);
+          row.failedAttempts = 0;
         } else {
           row.failedAttempts += 1;
         }
         return Promise.resolve([{ spentAt: row.spentAt }]);
       }
-      const [resendSeconds, userId, purpose] = values as [
+      const [fragment, max, userId, purpose] = values as [
+        { values: unknown[] },
         number,
         string,
         string,
@@ -112,8 +129,9 @@ const dbMocks = vi.hoisted(() => {
           ? [
               {
                 waitSeconds: Math.ceil(
-                  (row.sentAt.getTime() + resendSeconds * 1000 - now) / 1000
+                  (row.sentAt.getTime() + waitMs(row, fragment) - now) / 1000
                 ),
+                locked: row.failedAttempts >= max,
               },
             ]
           : []
@@ -127,11 +145,6 @@ const dbMocks = vi.hoisted(() => {
           return Promise.resolve({ count: hits.length });
         }
       ),
-      deleteMany: vi.fn(({ where }: { where: Where }) => {
-        const before = fake.rows.length;
-        fake.rows = fake.rows.filter((r) => !matches(r, where));
-        return Promise.resolve({ count: before - fake.rows.length });
-      }),
     },
   };
 });
@@ -186,6 +199,7 @@ describe("issueConfirmationCode", () => {
     expect(await issueConfirmationCode(SETUP)).toEqual({
       issued: false,
       waitSeconds: 40,
+      locked: false,
     });
 
     advance(40);
@@ -210,7 +224,6 @@ describe("issueConfirmationCode", () => {
 
     const sql = dbMocks.$queryRaw.mock.calls[0][0].join("?");
     expect(sql).toMatch(/ON CONFLICT \("userId", "purpose"\) DO UPDATE/);
-    expect(sql).toMatch(/"failedAttempts" = 0/);
     expect(sql).toMatch(/"spentAt" = NULL/);
     expect(sql).toMatch(/WHERE "AccountConfirmationCode"\."sentAt"/);
   });
@@ -258,7 +271,7 @@ describe("consumeConfirmationCode", () => {
     expect(await spends(SETUP, code)).toBe(true);
   });
 
-  it(`stops accepting a code after ${CONFIRMATION_CODE_MAX_ATTEMPTS} wrong entries, until a new one is sent`, async () => {
+  it(`stops accepting a code after ${CONFIRMATION_CODE_MAX_ATTEMPTS} wrong entries, and holds back the next for ${CONFIRMATION_CODE_LOCKOUT_MINUTES} minutes`, async () => {
     const code = await issue(SETUP);
     for (let i = 0; i < CONFIRMATION_CODE_MAX_ATTEMPTS; i++) {
       expect(await spends(SETUP, wrongFor(code))).toBe(false);
@@ -267,8 +280,42 @@ describe("consumeConfirmationCode", () => {
     expect(await spends(SETUP, code)).toBe(false);
 
     advance(61);
+    expect(await issueConfirmationCode(SETUP)).toEqual({
+      issued: false,
+      waitSeconds: CONFIRMATION_CODE_LOCKOUT_MINUTES * 60 - 61,
+      locked: true,
+    });
+
+    advance(CONFIRMATION_CODE_LOCKOUT_MINUTES * 60 - 61);
     const next = await issue(SETUP);
+    // The lockout has passed, so the count starts again.
+    expect(fake.rows[0].failedAttempts).toBe(0);
     expect(await spends(SETUP, next)).toBe(true);
+  });
+
+  it("carries wrong entries over to a new code, so asking again buys no guesses", async () => {
+    const first = await issue(SETUP);
+    for (let i = 0; i < CONFIRMATION_CODE_MAX_ATTEMPTS - 1; i++) {
+      await spends(SETUP, wrongFor(first));
+    }
+    advance(61);
+    const second = await issue(SETUP);
+
+    expect(await spends(SETUP, wrongFor(second))).toBe(false);
+
+    expect(await spends(SETUP, second)).toBe(false);
+    expect((await issueConfirmationCode(SETUP)).issued).toBe(false);
+  });
+
+  it("starts the count again after a right code", async () => {
+    const code = await issue(SETUP);
+    for (let i = 0; i < CONFIRMATION_CODE_MAX_ATTEMPTS - 1; i++) {
+      await spends(SETUP, wrongFor(code));
+    }
+
+    expect(await spends(SETUP, code)).toBe(true);
+
+    expect(fake.rows[0].failedAttempts).toBe(0);
   });
 
   it("counts wrong entries on the code only, never on the shared lock", async () => {
@@ -359,12 +406,24 @@ describe("restoreConfirmationCode", () => {
 });
 
 describe("withdrawConfirmationCode", () => {
-  it("removes the unsent code, so another can be sent at once", async () => {
+  it("takes back the unsent code, so another can be sent at once", async () => {
     const code = await issue(SETUP);
 
     await withdrawConfirmationCode(SETUP, code);
 
+    expect(await spends(SETUP, code)).toBe(false);
     expect((await issueConfirmationCode(SETUP)).issued).toBe(true);
+  });
+
+  it("keeps the count of wrong entries, so a failed send never resets the tries", async () => {
+    const first = await issue(SETUP);
+    await spends(SETUP, wrongFor(first));
+    advance(61);
+    const second = await issue(SETUP);
+
+    await withdrawConfirmationCode(SETUP, second);
+
+    expect(fake.rows[0].failedAttempts).toBe(1);
   });
 
   it("leaves a newer code alone", async () => {

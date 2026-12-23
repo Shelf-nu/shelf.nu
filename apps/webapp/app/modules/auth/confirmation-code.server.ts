@@ -21,15 +21,19 @@
  * - Checking a code is one statement that either marks it spent or counts a
  *   wrong entry against it, so a code works once and of two requests with
  *   it only one gets past.
- * - Each code takes {@link CONFIRMATION_CODE_MAX_ATTEMPTS} wrong entries;
- *   after that it is refused even when right, and the user asks for a new
- *   one. This count belongs to the code alone: it never touches the
- *   wrong-code lock that guards authenticator codes.
+ * - Wrong entries are counted per user and purpose, across reissued codes.
+ *   After {@link CONFIRMATION_CODE_MAX_ATTEMPTS} the code is refused even
+ *   when right, and the next code waits
+ *   {@link CONFIRMATION_CODE_LOCKOUT_MINUTES} minutes from the last send, so
+ *   asking for new codes never buys more guesses. A right code, or the end
+ *   of that wait, starts the count again. This count is separate from the
+ *   wrong-code lock that guards authenticator codes and never touches it.
  *
  * @see {@link file://./../../routes/_layout+/account-details.security.tsx}
  * @see {@link file://./../../routes/_layout+/account-details.general.tsx}
  */
 import { createHmac, randomInt } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import type { AccountConfirmationPurpose } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { SESSION_SECRET } from "~/utils/env";
@@ -41,8 +45,11 @@ export const CONFIRMATION_CODE_MINUTES = 10;
 /** The shortest wait between two codes for the same purpose, in seconds. */
 export const CONFIRMATION_CODE_RESEND_SECONDS = 60;
 
-/** Wrong entries a code takes before it stops working. */
+/** Wrong entries, across reissued codes, before code entry stops. */
 export const CONFIRMATION_CODE_MAX_ATTEMPTS = 5;
+
+/** The wait, from the last send, for a new code once the tries are used. */
+export const CONFIRMATION_CODE_LOCKOUT_MINUTES = 15;
 
 /** Digits in a code. */
 const CODE_LENGTH = 6;
@@ -69,11 +76,26 @@ export type IssuedConfirmationCode =
       code: string;
     }
   | {
-      /** A code was sent less than a minute ago; nothing changed. */
+      /** Too soon for another code; nothing changed. */
       issued: false;
       /** Seconds until another code may be issued. */
       waitSeconds: number;
+      /**
+       * Whether the wait is the lockout after too many wrong entries, rather
+       * than the minute between two codes.
+       */
+      locked: boolean;
     };
+
+/**
+ * The wait before the row's code may be replaced: the lockout once the wrong
+ * entries are used up, else the minute between two codes. Shared by the claim
+ * and the wait so both read the same rule.
+ */
+const replaceAfter = Prisma.sql`make_interval(secs => CASE
+  WHEN "AccountConfirmationCode"."failedAttempts" >= ${CONFIRMATION_CODE_MAX_ATTEMPTS}::int
+  THEN ${CONFIRMATION_CODE_LOCKOUT_MINUTES * 60}::int
+  ELSE ${CONFIRMATION_CODE_RESEND_SECONDS}::int END)`;
 
 /**
  * Keyed hash of a code within its scope, hex encoded.
@@ -93,11 +115,14 @@ function hashCode({ userId, purpose, binding }: CodeScope, code: string) {
 
 /**
  * Issues a new code for a user and purpose, replacing any earlier one, unless
- * one was issued less than a minute ago.
+ * one was issued less than a minute ago, or the wrong entries are used up and
+ * the lockout has not passed.
  *
- * One atomic upsert decides it: a row whose `sentAt` is under a minute old is
- * left alone and the statement returns nothing. Timestamps are taken from the
- * database clock in UTC, like every Prisma `timestamp(3)` column.
+ * One atomic upsert decides it: a row still inside its wait is left alone and
+ * the statement returns nothing. The count of wrong entries carries over to
+ * the new code, and starts again only once a lockout has passed. Timestamps
+ * are taken from the database clock in UTC, like every Prisma `timestamp(3)`
+ * column.
  *
  * @param scope - The user, purpose and binding of the code
  * @returns The plain code to email, or how long to wait
@@ -124,27 +149,36 @@ export async function issueConfirmationCode(
         "codeHash" = EXCLUDED."codeHash",
         "expiresAt" = EXCLUDED."expiresAt",
         "sentAt" = EXCLUDED."sentAt",
-        "failedAttempts" = 0,
+        "failedAttempts" = CASE
+          WHEN "AccountConfirmationCode"."failedAttempts" >= ${CONFIRMATION_CODE_MAX_ATTEMPTS}::int
+          THEN 0 ELSE "AccountConfirmationCode"."failedAttempts" END,
         "spentAt" = NULL
       WHERE "AccountConfirmationCode"."sentAt"
-        <= timezone('UTC', now()) - make_interval(secs => ${CONFIRMATION_CODE_RESEND_SECONDS}::int)
+        <= timezone('UTC', now()) - ${replaceAfter}
       RETURNING "sentAt"
     `;
     if (claimed.length > 0) {
       return { issued: true, code };
     }
 
-    // Refused: say how long until the next one, by the same clock.
-    const [row] = await db.$queryRaw<{ waitSeconds: number }[]>`
-      SELECT CEIL(EXTRACT(EPOCH FROM (
-        "sentAt" + make_interval(secs => ${CONFIRMATION_CODE_RESEND_SECONDS}::int)
-          - timezone('UTC', now())
-      )))::int AS "waitSeconds"
+    // Refused: say how long until the next one, by the same clock and rule.
+    const [row] = await db.$queryRaw<
+      { waitSeconds: number; locked: boolean }[]
+    >`
+      SELECT
+        CEIL(EXTRACT(EPOCH FROM (
+          "sentAt" + ${replaceAfter} - timezone('UTC', now())
+        )))::int AS "waitSeconds",
+        "failedAttempts" >= ${CONFIRMATION_CODE_MAX_ATTEMPTS}::int AS "locked"
       FROM "AccountConfirmationCode"
       WHERE "userId" = ${scope.userId}
         AND "purpose" = ${scope.purpose}::"AccountConfirmationPurpose"
     `;
-    return { issued: false, waitSeconds: Math.max(1, row?.waitSeconds ?? 1) };
+    return {
+      issued: false,
+      waitSeconds: Math.max(1, row?.waitSeconds ?? 1),
+      locked: row?.locked ?? false,
+    };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -157,8 +191,10 @@ export async function issueConfirmationCode(
 
 /**
  * Takes back a code that could not be emailed, so the user can ask for
- * another at once. Only the row holding this very code is removed: a newer
- * code issued in the meantime stays.
+ * another at once. The code stops working and its send time is cleared, but
+ * the row and its count of wrong entries stay, so a failed send never resets
+ * the tries. Only the row holding this very code is changed: a newer code
+ * issued in the meantime stays.
  *
  * @param scope - The user, purpose and binding of the code
  * @param code - The plain code that was not sent
@@ -167,12 +203,14 @@ export async function withdrawConfirmationCode(
   scope: CodeScope,
   code: string
 ): Promise<void> {
-  await db.accountConfirmationCode.deleteMany({
+  const longAgo = new Date(0);
+  await db.accountConfirmationCode.updateMany({
     where: {
       userId: scope.userId,
       purpose: scope.purpose,
       codeHash: hashCode(scope, code),
     },
+    data: { expiresAt: longAgo, sentAt: longAgo },
   });
 }
 
@@ -186,8 +224,9 @@ export type SpentConfirmationCode = {
 };
 
 /**
- * Checks a code, in one statement that either marks the live code spent
- * (right code) or counts a wrong entry against it (anything else). Of two
+ * Checks a code, in one statement that either marks the live code spent and
+ * starts the count of wrong entries again (right code), or adds a wrong entry
+ * (anything else). Of two
  * requests with the same code, only one gets it. This is the decision: a
  * caller acts only on a code this returned, and puts it back with
  * {@link restoreConfirmationCode} when the change then fails.
@@ -208,8 +247,8 @@ export async function consumeConfirmationCode(
     UPDATE "AccountConfirmationCode" SET
       "spentAt" = CASE WHEN "codeHash" = ${typedHash}
         THEN timezone('UTC', now()) END,
-      "failedAttempts" = "failedAttempts"
-        + CASE WHEN "codeHash" = ${typedHash} THEN 0 ELSE 1 END
+      "failedAttempts" = CASE WHEN "codeHash" = ${typedHash}
+        THEN 0 ELSE "failedAttempts" + 1 END
     WHERE "userId" = ${scope.userId}
       AND "purpose" = ${scope.purpose}::"AccountConfirmationPurpose"
       AND "spentAt" IS NULL
@@ -222,9 +261,9 @@ export async function consumeConfirmationCode(
 
 /**
  * Makes a code spent by a change that then failed usable again, so the user
- * can retry without a new email. It keeps its expiry and its count of wrong
- * entries. Only the spending named by `spent` is undone: a code issued in
- * the meantime has replaced the row, and is left alone.
+ * can retry without a new email. It keeps its original expiry. Only the
+ * spending named by `spent` is undone: a code issued in the meantime has
+ * replaced the row, and is left alone.
  *
  * @param scope - The user, purpose and binding of the code
  * @param code - The code as the user typed it

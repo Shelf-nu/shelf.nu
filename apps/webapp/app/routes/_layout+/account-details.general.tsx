@@ -38,6 +38,7 @@ import {
 
 import { sendEmail } from "~/emails/mail.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
+import { formatCodeWait } from "~/modules/auth/code-wait";
 import {
   consumeConfirmationCode,
   issueConfirmationCode,
@@ -390,7 +391,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
         if (!issued.issued) {
           throw new ShelfError({
             cause: null,
-            message: `We just emailed you codes. You can ask for new ones in ${issued.waitSeconds} seconds.`,
+            message: issued.locked
+              ? `Too many wrong codes. You can ask for new codes in ${formatCodeWait(
+                  issued.waitSeconds
+                )}.`
+              : `We just emailed you codes. You can ask for new ones in ${formatCodeWait(
+                  issued.waitSeconds
+                )}.`,
             additionalData: { userId },
             label: "Auth",
             shouldBeCaptured: false,

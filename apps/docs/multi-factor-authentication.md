@@ -37,10 +37,13 @@ send more emails nor reuse a code. Only a keyed hash of each code is stored.
 
 - The minute between two codes counts from the last send, whether or not that
   code was used: a used code keeps its row, marked spent.
-- Each code takes five wrong entries. After that it is refused even when
-  right, and the user asks for a new one. This count belongs to the code: it
-  is separate from the [wrong-code limit](#wrong-code-limit) on authenticator
-  codes, so a mistyped emailed code never locks two-factor sign-in.
+- Five wrong entries per user and purpose, counted across new codes, stop
+  code entry: the code is refused even when right, and the next code can be
+  sent 15 minutes after the last one. Asking for a new code does not reset the
+  count, so it never buys more guesses; a right code or the end of the 15
+  minutes does. This count is separate from the
+  [wrong-code limit](#wrong-code-limit) on authenticator codes, so a mistyped
+  emailed code never locks two-factor sign-in.
 
 See `app/modules/auth/confirmation-code.server.ts`.
 
@@ -52,7 +55,7 @@ address, which Shelf generates. Shelf sends both emails through its own mail
 setup. So a signed-in session alone cannot move an account to an address its
 owner does not hold, and from there take it over with a password reset. The
 current-address code is bound to the requested new address, works for 10
-minutes, takes five wrong entries like the setup code, and new codes can be
+minutes, has the same five-try limit as the setup code, and new codes can be
 requested once a minute. Once the change is done, the old address gets a
 notice naming the new one. The emails are in
 `app/emails/account-email-change.tsx`.

@@ -612,6 +612,7 @@ describe("account-details.general action: an email change needs the current addr
     vi.mocked(codes.issueConfirmationCode).mockResolvedValue({
       issued: false,
       waitSeconds: 30,
+      locked: false,
     });
 
     const result = await initiate();
@@ -621,6 +622,23 @@ describe("account-details.general action: an email change needs the current addr
     expect(mockGenerateLink).not.toHaveBeenCalled();
     expect(sendEmailChangeCodeEmail).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing while too many wrong codes hold back new ones, and says so", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    vi.mocked(codes.issueConfirmationCode).mockResolvedValue({
+      issued: false,
+      waitSeconds: 600,
+      locked: true,
+    });
+
+    const result = await initiate();
+
+    expect(result.init?.status).toBe(429);
+    expect(result.data.error?.message).toBe(
+      "Too many wrong codes. You can ask for new codes in 10 minutes."
+    );
+    expect(mockGenerateLink).not.toHaveBeenCalled();
   });
 
   it("takes the code back when Supabase refuses the new address", async () => {
