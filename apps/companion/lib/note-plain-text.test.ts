@@ -678,3 +678,18 @@ test("escaped parentheses inside a typed URL stay in the linked URL", () => {
 test("the stand-in characters typed into a note stay as typed", () => {
   assert.equal(typedText("a\uE002b\uE005c"), "a\uE002b\uE005c");
 });
+
+test("a stand-in character typed inside a tag's value reads as typed", () => {
+  const text = (content: string, options = SYSTEM) =>
+    markdocToSegments(content, format, BASE, options)
+      .map((segment) => segment.text)
+      .join("");
+  assert.equal(text('{% name text="a\uE002b" /%}'), "a\uE002b");
+  assert.equal(text('{% name text="a\uE000b\uE001" /%}'), "a\uE000b\uE001");
+  assert.equal(text('{% tag name="x\uE005" /%}'), "x\uE005");
+  assert.equal(
+    text('{% link to="/bookings/b-1" text="Shoot \uE003" /%}'),
+    "Shoot \uE003"
+  );
+  assert.equal(text("[see \uE004](https://example.com)", TYPED), "see \uE004");
+});

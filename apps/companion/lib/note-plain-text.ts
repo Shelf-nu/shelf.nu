@@ -353,6 +353,18 @@ export function markdocToSegments(
   const held: (readonly TextSegment[])[] = [];
   const hold = (...runs: readonly TextSegment[]) =>
     `\uE000${held.push(runs) - 1}\uE001`;
+  /**
+   * A value read out of the note (a tag attribute, a Markdown label or URL)
+   * with the stand-in characters it typed itself put back: they were held
+   * before the value was read, and a held run inside another run is never
+   * read back.
+   */
+  const typed = (value: string) =>
+    value.replace(HELD_RUN, (token, index: string) => {
+      const runs = held[Number(index)];
+      const only = runs?.length === 1 ? runs[0] : undefined;
+      return only?.type === "text" ? only.text : token;
+    });
 
   let source = content
     // The stand-in characters a note types itself are held as text first,
@@ -363,17 +375,18 @@ export function markdocToSegments(
     .replace(LINK_TAG, (tag, attributes: string) => {
       const text = tagAttribute(attributes, "text");
       const to = tagAttribute(attributes, "to");
-      const url = to === undefined ? null : shelfPageUrl(to, shelfBaseUrl);
+      const url =
+        to === undefined ? null : shelfPageUrl(typed(to), shelfBaseUrl);
       if (text === undefined || url === null) return tag;
       return opensInApp(url, shelfBaseUrl)
-        ? hold({ type: "link", text: cleanRunText(text), url })
-        : hold({ type: "text", text: cleanRunText(text) });
+        ? hold({ type: "link", text: cleanRunText(typed(text)), url })
+        : hold({ type: "text", text: cleanRunText(typed(text)) });
     })
     .replace(BADGE_TAG, (tag, attributes: string) => {
       const name = tagAttribute(attributes, "name");
       return name === undefined
         ? tag
-        : hold({ type: "text", text: cleanRunText(name) });
+        : hold({ type: "text", text: cleanRunText(typed(name)) });
     })
     .replace(NAME_TAG, (tag, attributes: string) => {
       const text = tagAttribute(attributes, "text");
@@ -384,8 +397,8 @@ export function markdocToSegments(
       // typed text taken out, so a name that spells it out stays text.
       const flags = attributes.replace(/\btext="[^"]*"/g, "");
       return /\bchips=true\b/.test(flags)
-        ? hold(...segmentText(cleanRunText(text)))
-        : hold({ type: "text", text: cleanRunText(text) });
+        ? hold(...segmentText(cleanRunText(typed(text))))
+        : hold({ type: "text", text: cleanRunText(typed(text)) });
     })
     // A name is held as text, so a name that reads like a domain never links.
     .replace(MENTION_TAG, (_tag, attributes: string) =>
@@ -412,9 +425,15 @@ export function markdocToSegments(
     source = source.replace(
       MARKDOWN_LINK,
       (match, text: string, typedUrl: string) => {
-        const url = unescape(typedUrl);
+        // Escapes first: a typed stand-in is still a held run here, so
+        // reading the escapes never turns it into a bracket.
+        const url = typed(unescape(typedUrl));
         return parseWebUrl(url) !== null
-          ? hold({ type: "link", text: cleanRunText(unescape(text)), url })
+          ? hold({
+              type: "link",
+              text: cleanRunText(typed(unescape(text))),
+              url,
+            })
           : match;
       }
     );
