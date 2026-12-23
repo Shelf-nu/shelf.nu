@@ -20,6 +20,7 @@ import { authSessionKey } from "@server/session";
 import {
   clearFailedCodeAttempts,
   getCodeLock,
+  releaseCodeAttempt,
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
 import {
@@ -54,6 +55,7 @@ vi.mock("~/modules/auth/mfa/factors.server", () => ({
 // a check is allowed.
 vi.mock("~/modules/auth/mfa/attempts.server", () => ({
   reserveCodeAttempt: vi.fn(),
+  releaseCodeAttempt: vi.fn(),
   clearFailedCodeAttempts: vi.fn(),
   getCodeLock: vi.fn(),
 }));
@@ -269,6 +271,7 @@ describe("account-details.security action: start-enrollment", () => {
       authSession: signedIn,
       friendlyName: "Phone",
       clientIp: VISITOR_IP,
+      onSessionRestored: expect.any(Function),
     });
     expect(store.get(authSessionKey)).toEqual(rotated);
     expect(read(result).body).toMatchObject({
@@ -380,6 +383,7 @@ describe("account-details.security action: start-enrollment", () => {
       authSession: verifiedSession,
       friendlyName: "Tablet",
       clientIp: VISITOR_IP,
+      onSessionRestored: expect.any(Function),
     });
     expect(store.get(authSessionKey)).toEqual(verifiedSession);
   });
@@ -454,6 +458,45 @@ describe("account-details.security action: confirm-enrollment", () => {
 
     expect(generateBackupCodes).toHaveBeenCalledWith(USER_ID);
     expect(read(result).body.backupCodes).toEqual(TEN_CODES);
+  });
+
+  it("replaces backup codes left over from an earlier setup when a first authenticator is added", async () => {
+    // No authenticator, yet codes exist: a clean-up failed when two-factor
+    // was last turned off. Those codes must not survive the new setup.
+    vi.mocked(listVerifiedFactors).mockResolvedValue([]);
+    vi.mocked(countBackupCodes).mockResolvedValue(4);
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    expect(generateBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(read(result).body.backupCodes).toEqual(TEN_CODES);
+  });
+
+  it("gives the attempt back when the check fails without an answer", async () => {
+    vi.mocked(verifyFactorCode).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Too many requests. Wait a moment and try again.",
+        label: "Auth",
+        status: 429,
+      })
+    );
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(429);
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(read(result).body.lockedUntil).toBeNull();
   });
 
   it("still answers confirmed when the backup codes cannot be created", async () => {
@@ -662,6 +705,7 @@ describe("account-details.security action: remove-authenticator", () => {
       authSession: verifiedSession,
       factorId: phone.id,
       clientIp: VISITOR_IP,
+      onSessionRestored: expect.any(Function),
     });
     expect(store.get(authSessionKey)).toEqual(afterRemovalSession);
     expect(clearBackupCodes).toHaveBeenCalledWith(USER_ID);

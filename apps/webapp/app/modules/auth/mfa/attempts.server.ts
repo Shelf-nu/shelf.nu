@@ -10,7 +10,8 @@
  * where only Supabase's own rate limits apply.
  *
  * Caller contract: the attempt is counted BEFORE the code is verified, never
- * after. Counting after a slow verification is check-then-act, and a burst of
+ * after. A check that fails without an answer (an outage, a rate limit) gives
+ * its attempt back with `releaseCodeAttempt`. Counting after a slow verification is check-then-act, and a burst of
  * parallel guesses would all pass the check before the first failure landed.
  *
  * 1. `reserveCodeAttempt(userId)`; if `allowed` is false, refuse without
@@ -173,6 +174,26 @@ export async function reserveCodeAttempt(
       label: "Auth",
     });
   }
+}
+
+/**
+ * Gives back one reserved code check that never got an answer: Supabase or
+ * the database failed before the code could be accepted or rejected. Without
+ * this, an outage would use up the user's checks and lock them out.
+ *
+ * Call it only for a reservation that came back `allowed` and whose check
+ * threw. It never applies to a rejected code. The lock is removed with it,
+ * because only the last allowed reservation sets the lock and giving one back
+ * puts the count under the limit again. A count already at zero (reset by a
+ * correct code in the meantime) is left alone.
+ *
+ * @param userId - The user whose reservation is given back
+ */
+export async function releaseCodeAttempt(userId: string): Promise<void> {
+  await db.mfaCodeLock.updateMany({
+    where: { userId, failedAttempts: { gt: 0 } },
+    data: { failedAttempts: { decrement: 1 }, lockedUntil: null },
+  });
 }
 
 /**

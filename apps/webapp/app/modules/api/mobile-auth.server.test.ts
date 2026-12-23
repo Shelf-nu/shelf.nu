@@ -844,7 +844,7 @@ describe("requireMobileAuth", () => {
         vi.useRealTimers();
       });
 
-      it("looks a user's factors up once for two requests inside a minute", async () => {
+      it("looks a user's factors up once for a burst of requests", async () => {
         vi.useFakeTimers();
         vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
 
@@ -855,7 +855,7 @@ describe("requireMobileAuth", () => {
             PASSWORD_ONLY_TOKEN
           )
         );
-        vi.advanceTimersByTime(59_000);
+        vi.advanceTimersByTime(4_000);
         await requireMobileAuth(
           signedInAs(
             { ...BASE_ROW, sso: false },
@@ -867,7 +867,7 @@ describe("requireMobileAuth", () => {
         expect(hasVerifiedFactor).toHaveBeenCalledTimes(1);
       });
 
-      it("looks the factors up again once the minute has passed", async () => {
+      it("asks again within seconds for a user without an authenticator, so one added on the web is seen quickly", async () => {
         vi.useFakeTimers();
         vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
 
@@ -878,7 +878,7 @@ describe("requireMobileAuth", () => {
             PASSWORD_ONLY_TOKEN
           )
         );
-        vi.advanceTimersByTime(60_001);
+        vi.advanceTimersByTime(5_001);
         await requireMobileAuth(
           signedInAs(
             { ...BASE_ROW, sso: false },
@@ -888,6 +888,25 @@ describe("requireMobileAuth", () => {
         );
 
         expect(hasVerifiedFactor).toHaveBeenCalledTimes(2);
+      });
+
+      it("remembers a user with an authenticator for a minute", async () => {
+        vi.useFakeTimers();
+        vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+        const request = () =>
+          requireMobileAuth(
+            signedInAs(
+              { ...BASE_ROW, sso: false },
+              undefined,
+              PASSWORD_ONLY_TOKEN
+            )
+          ).catch(() => "refused");
+
+        expect(await request()).toBe("refused");
+        vi.advanceTimersByTime(59_000);
+        expect(await request()).toBe("refused");
+
+        expect(hasVerifiedFactor).toHaveBeenCalledTimes(1);
       });
 
       it("does not remember a failed lookup", async () => {

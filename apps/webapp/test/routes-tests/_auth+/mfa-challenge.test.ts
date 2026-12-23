@@ -25,6 +25,7 @@ import {
 import {
   clearFailedCodeAttempts,
   getCodeLock,
+  releaseCodeAttempt,
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
 import {
@@ -33,6 +34,7 @@ import {
 } from "~/modules/auth/mfa/backup-codes.server";
 import {
   removeAllFactors,
+  restoreSession,
   verifyAnyFactorCode,
 } from "~/modules/auth/mfa/factors.server";
 import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
@@ -47,12 +49,14 @@ import { Logger } from "~/utils/logger";
 vi.mock("~/modules/auth/mfa/factors.server", () => ({
   verifyAnyFactorCode: vi.fn(),
   removeAllFactors: vi.fn(),
+  restoreSession: vi.fn(),
 }));
 
 // why: the wrong-code counter lives in the database; each test sets whether
 // a check is allowed.
 vi.mock("~/modules/auth/mfa/attempts.server", () => ({
   reserveCodeAttempt: vi.fn(),
+  releaseCodeAttempt: vi.fn(),
   clearFailedCodeAttempts: vi.fn(),
   getCodeLock: vi.fn(),
 }));
@@ -183,6 +187,10 @@ beforeEach(() => {
     locked: false,
     lockedUntil: null,
   });
+  // The pending session is live and not refreshed unless a test says so.
+  vi.mocked(restoreSession).mockImplementation(({ authSession }) =>
+    Promise.resolve(authSession)
+  );
 });
 
 describe("mfa-challenge loader", () => {
@@ -302,6 +310,7 @@ describe("mfa-challenge action: verify-code", () => {
     expect(store.has(pendingAuthSessionKey)).toBe(false);
     expect(store.has(authSessionKey)).toBe(false);
     expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+    expect(releaseCodeAttempt).not.toHaveBeenCalled();
   });
 
   it("keeps the pending sign-in and answers 500 when Supabase fails for another reason", async () => {
@@ -322,6 +331,8 @@ describe("mfa-challenge action: verify-code", () => {
 
     expect(dataResult(result).status).toBe(500);
     expect(store.has(pendingAuthSessionKey)).toBe(true);
+    // No code was answered, so the attempt does not count.
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID);
   });
 
   it("lands on / when the carried redirect points off-site", async () => {
@@ -552,6 +563,76 @@ describe("mfa-challenge action: use-backup-code", () => {
     expect(store.has(authSessionKey)).toBe(false);
     // The pending sign-in stays so another backup code can be tried.
     expect(store.has(pendingAuthSessionKey)).toBe(true);
+  });
+
+  it("ends the sign-in without reading the code when the pending session is no longer accepted", async () => {
+    vi.mocked(restoreSession).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Your session could not be restored. Please sign in again.",
+        additionalData: { userId: USER_ID, reason: SESSION_REFUSED_REASON },
+        label: "Auth",
+      })
+    );
+    const { context, store } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "use-backup-code",
+      backupCode: "abcd-efgh",
+    });
+
+    expect(redirectTarget(result)).toBe("/login?mfa_expired=true");
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    // A session ended elsewhere must not be able to turn two-factor off.
+    expect(consumeBackupCode).not.toHaveBeenCalled();
+    expect(removeAllFactors).not.toHaveBeenCalled();
+    expect(releaseCodeAttempt).not.toHaveBeenCalled();
+  });
+
+  it("gives the attempt back when the session check fails without an answer", async () => {
+    vi.mocked(restoreSession).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Your session could not be restored. Please sign in again.",
+        additionalData: { userId: USER_ID },
+        label: "Auth",
+      })
+    );
+    const { context, store } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "use-backup-code",
+      backupCode: "abcd-efgh",
+    });
+
+    expect(dataResult(result).status).toBe(500);
+    expect(consumeBackupCode).not.toHaveBeenCalled();
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(store.has(pendingAuthSessionKey)).toBe(true);
+  });
+
+  it("keeps the refreshed pending tokens when the backup code is wrong", async () => {
+    const refreshed: AuthSession = {
+      ...firstFactorSession,
+      accessToken: "aal1-access-refreshed",
+      refreshToken: "aal1-refresh-refreshed",
+    };
+    vi.mocked(restoreSession).mockResolvedValue(refreshed);
+    vi.mocked(consumeBackupCode).mockResolvedValue(false);
+    const pending = pendingSignIn();
+    const { context, store } = contextWith({ pending });
+
+    const result = await post(context, {
+      intent: "use-backup-code",
+      backupCode: "abcd-efgh",
+    });
+
+    expect(dataResult(result).status).toBe(400);
+    expect(store.get(pendingAuthSessionKey)).toEqual({
+      ...pending,
+      auth: refreshed,
+    });
+    expect(releaseCodeAttempt).not.toHaveBeenCalled();
   });
 
   it.each([

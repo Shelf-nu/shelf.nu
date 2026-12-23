@@ -94,11 +94,11 @@ type ClientIpOption = {
 };
 
 /**
- * The option of the code checks for keeping the session they restore.
+ * The option of the user-scoped calls for keeping the session they restore.
  *
  * Restoring a session can refresh it, which spends the stored refresh token.
- * A check that then rejects the code returns `null`, so the refreshed session
- * reaches the caller only through this callback. A caller that stores the
+ * A call that then fails, or a check that rejects the code, returns no
+ * session, so the refreshed one reaches the caller only through this callback. A caller that stores the
  * session in a cookie must pass it, or a mistyped code can leave the cookie
  * holding a spent refresh token.
  */
@@ -148,6 +148,24 @@ async function openSession(authSession: AuthSession, clientIp?: string | null) {
     clientIp,
   });
   return { client, authSession: mapAuthSession(session) };
+}
+
+/**
+ * Confirms that Supabase still accepts a session, refreshing it when it is
+ * about to expire.
+ *
+ * @param args.authSession - The session to check
+ * @param args.clientIp - The visitor's IP
+ * @returns The session the caller must store from now on
+ * @throws {ShelfError} If Supabase refuses the session (see
+ *   `isSessionRefusedError`) or cannot be reached
+ */
+export async function restoreSession({
+  authSession,
+  clientIp,
+}: { authSession: AuthSession } & ClientIpOption): Promise<AuthSession> {
+  const restored = await openSession(authSession, clientIp);
+  return restored.authSession;
 }
 
 /**
@@ -275,6 +293,8 @@ const TOTP_ISSUER = "Shelf";
  * @param args.authSession - The user's current session
  * @param args.friendlyName - The name the user gives the authenticator
  * @param args.clientIp - The visitor's IP
+ * @param args.onSessionRestored - See {@link SessionRestoredOption}; it is
+ *   how the restored session reaches the caller when the enrollment fails
  * @returns The new (unverified) factor id, the QR code as an image `data:` URL, the
  *   secret for manual entry, and the session the caller must store
  * @throws {ShelfError} If Supabase refuses the session or the enrollment
@@ -283,16 +303,19 @@ export async function startEnrollment({
   authSession,
   friendlyName,
   clientIp,
+  onSessionRestored,
 }: {
   authSession: AuthSession;
   friendlyName: string;
-} & ClientIpOption): Promise<{
+} & ClientIpOption &
+  SessionRestoredOption): Promise<{
   factorId: string;
   qrCodeImage: string;
   secret: string;
   authSession: AuthSession;
 }> {
   const session = await openSession(authSession, clientIp);
+  onSessionRestored?.(session.authSession);
 
   try {
     await discardAbandonedEnrollments(session.client);
@@ -449,6 +472,8 @@ export async function verifyAnyFactorCode({
  * @param args.authSession - The user's current session
  * @param args.factorId - The factor to remove
  * @param args.clientIp - The visitor's IP
+ * @param args.onSessionRestored - See {@link SessionRestoredOption}; it is
+ *   how the restored session reaches the caller when the removal fails
  * @returns The session the caller must store from now on
  * @throws {ShelfError} If Supabase refuses the session or the removal
  */
@@ -456,11 +481,14 @@ export async function removeFactor({
   authSession,
   factorId,
   clientIp,
+  onSessionRestored,
 }: {
   authSession: AuthSession;
   factorId: string;
-} & ClientIpOption): Promise<AuthSession> {
+} & ClientIpOption &
+  SessionRestoredOption): Promise<AuthSession> {
   const session = await openSession(authSession, clientIp);
+  onSessionRestored?.(session.authSession);
 
   try {
     const { error } = await session.client.auth.mfa.unenroll({ factorId });

@@ -15,6 +15,7 @@ import {
   CODE_LOCK_MINUTES,
   getCodeLock,
   MAX_FAILED_CODE_ATTEMPTS,
+  releaseCodeAttempt,
   reserveCodeAttempt,
 } from "./attempts.server";
 
@@ -65,6 +66,17 @@ const dbMocks = vi.hoisted(() => ({
     deleteMany: vi.fn(({ where }: { where: { userId: string } }) =>
       Promise.resolve({ count: fake.rows.delete(where.userId) ? 1 : 0 })
     ),
+    // Only the one shape `releaseCodeAttempt` sends: take one off a count
+    // above zero and drop the lock.
+    updateMany: vi.fn(({ where }: { where: { userId: string } }) => {
+      const row = fake.rows.get(where.userId);
+      if (!row || row.failedAttempts <= 0) {
+        return Promise.resolve({ count: 0 });
+      }
+      row.failedAttempts -= 1;
+      row.lockedUntil = null;
+      return Promise.resolve({ count: 1 });
+    }),
   },
 }));
 vi.mock("~/database/db.server", () => ({ db: dbMocks }));
@@ -113,6 +125,34 @@ describe("getCodeLock", () => {
     expect(await getCodeLock("u1", START)).not.toBe(
       await getCodeLock("u1", START)
     );
+  });
+});
+
+describe("releaseCodeAttempt", () => {
+  it("gives one check back, so an outage does not use up the limit", async () => {
+    for (let i = 0; i < MAX_FAILED_CODE_ATTEMPTS - 1; i++) {
+      await reserveCodeAttempt("u1");
+    }
+    // The 5th check never got an answer.
+    await reserveCodeAttempt("u1");
+    await releaseCodeAttempt("u1");
+
+    expect((await getCodeLock("u1", fake.clock)).locked).toBe(false);
+    // One check is left, and it is again the one that sets the lock.
+    const next = await reserveCodeAttempt("u1");
+    expect(next.allowed).toBe(true);
+    expect(next.lockedUntil).not.toBeNull();
+    expect((await reserveCodeAttempt("u1")).allowed).toBe(false);
+  });
+
+  it("only changes a count above zero, and only that user's", async () => {
+    await releaseCodeAttempt("u1");
+
+    expect(dbMocks.mfaCodeLock.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", failedAttempts: { gt: 0 } },
+      data: { failedAttempts: { decrement: 1 }, lockedUntil: null },
+    });
+    expect(fake.rows.has("u1")).toBe(false);
   });
 });
 

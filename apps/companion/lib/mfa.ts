@@ -247,6 +247,12 @@ export function createSecondStepRecheck<Timer = ReturnType<typeof setTimeout>>({
 
   /** Starts a check now. It answers every request made so far. */
   function start() {
+    // A timer scheduled against the previous check would start another one
+    // inside this check's gap.
+    if (timer) {
+      clearTimer(timer.id);
+      timer = null;
+    }
     running = true;
     pending = false;
     lastStartedAt = now();

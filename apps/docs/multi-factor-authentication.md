@@ -77,7 +77,9 @@ live in `factors.server.ts` in the same folder.
 Five wrong codes on Shelf's web code screens (the sign-in code page and the
 Security tab) lock code entry on those screens for that user for 15 minutes.
 The count is shared by authenticator codes and backup codes, is reset by a
-correct code, and is taken before the code is checked. It is stored in the
+correct code, and is taken before the code is checked. A check that fails
+without an answer (Supabase down or rate limited) gives its attempt back, so an
+outage does not lock anyone out. The count is stored in the
 database, so it holds across browsers and server instances: the `MfaCodeLock`
 table, handled by `apps/webapp/app/modules/auth/mfa/attempts.server.ts`.
 
@@ -99,9 +101,10 @@ Supabase applies its own rate limits to authentication requests as well.
   `apps/webapp/app/modules/api/mobile-auth.server.ts`).
 - App builds released before this feature cannot ask for a code, so they show
   that message. Updating the app fixes it.
-- The check "does this user have an authenticator" is cached for 60 seconds per
-  server instance, so a change to a user's authenticators can take up to a
-  minute to reach the mobile API.
+- The check "does this user have an authenticator" is cached per server
+  instance: a yes for 60 seconds, a no for 5 seconds. So an authenticator added
+  on the web reaches the mobile API within seconds, and one that was removed
+  can keep asking the app for a code for up to a minute.
 
 ## Support
 

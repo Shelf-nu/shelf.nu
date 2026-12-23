@@ -53,6 +53,7 @@ import { Button } from "~/components/shared/button";
 import { Card } from "~/components/shared/card";
 import {
   clearFailedCodeAttempts,
+  releaseCodeAttempt,
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
 import {
@@ -246,12 +247,32 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   /**
-   * Stores the session a code check restored. The check may have refreshed
-   * it, and a rejected code returns no session, so without this the cookie
-   * would keep a refresh token that is already spent.
+   * Stores the session a user-scoped call restored. The call may have
+   * refreshed it, and a failed call or a rejected code returns no session, so
+   * without this the cookie would keep a refresh token that is already spent.
    */
   function keepRestoredSession(restored: AuthSession) {
     context.setSession(restored);
+  }
+
+  /**
+   * Runs a code check whose attempt is already reserved. A check that fails
+   * without an answer (Supabase down or rate limited) gives the attempt back,
+   * so an outage cannot lock the user out. A rejected code is an answer and
+   * stays counted.
+   */
+  async function checkReserved<T>(check: () => Promise<T>): Promise<T> {
+    try {
+      return await check();
+    } catch (cause) {
+      await runBestEffort(
+        () => releaseCodeAttempt(userId),
+        "Could not give back a code attempt after a check that failed without an answer",
+        userId
+      );
+      lockedUntil = null;
+      throw cause;
+    }
   }
 
   /**
@@ -264,12 +285,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
    */
   async function verifyCurrentCode(code: string) {
     await reserveAttempt();
-    const verified = await verifyAnyFactorCode({
-      authSession,
-      code,
-      clientIp: getClientIpFromHeaders(request.headers),
-      onSessionRestored: keepRestoredSession,
-    });
+    const verified = await checkReserved(() =>
+      verifyAnyFactorCode({
+        authSession,
+        code,
+        clientIp: getClientIpFromHeaders(request.headers),
+        onSessionRestored: keepRestoredSession,
+      })
+    );
     if (!verified) {
       throw rejectedCode();
     }
@@ -342,6 +365,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           authSession: sessionForEnrollment,
           friendlyName,
           clientIp,
+          onSessionRestored: keepRestoredSession,
         });
         // Restoring the session may have refreshed it.
         context.setSession(enrollment.authSession);
@@ -369,13 +393,15 @@ export async function action({ context, request }: ActionFunctionArgs) {
         await reserveAttempt();
         // A factor id that is not the user's simply fails here: Supabase only
         // verifies factors of the session's user.
-        const verified = await verifyFactorCode({
-          authSession,
-          factorId,
-          code,
-          clientIp,
-          onSessionRestored: keepRestoredSession,
-        });
+        const verified = await checkReserved(() =>
+          verifyFactorCode({
+            authSession,
+            factorId,
+            code,
+            clientIp,
+            onSessionRestored: keepRestoredSession,
+          })
+        );
         if (!verified) {
           throw rejectedCode();
         }
@@ -392,11 +418,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
           userId
         );
 
-        // A user who still has backup codes keeps them; one with none (a
-        // first authenticator, or every code used up) gets a new set.
+        // A first authenticator always gets a new set, which replaces any
+        // codes left over from an earlier setup: those must never work again.
+        // With another authenticator already there, the user keeps their
+        // codes unless every one is used up.
         const backupCodes = await runBestEffort(
           async () =>
-            (await countBackupCodes(userId)) === 0
+            factors.length === 0 || (await countBackupCodes(userId)) === 0
               ? generateBackupCodes(userId)
               : null,
           "Could not create backup codes after an authenticator was added",
@@ -431,6 +459,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           authSession: verified,
           factorId,
           clientIp,
+          onSessionRestored: keepRestoredSession,
         });
         context.setSession(afterRemoval);
 

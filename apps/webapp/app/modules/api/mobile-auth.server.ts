@@ -45,8 +45,16 @@ import {
 import { scopeMobileAssetCustodyToViewer } from "./mobile-custody-visibility.server";
 import { recordMobileActivity } from "./mobile-usage.server";
 
-/** How long a "has a verified authenticator" answer is reused for a user. */
+/** How long a "has a verified authenticator" answer of yes is reused. */
 const VERIFIED_FACTOR_CACHE_TTL_MS = 60_000;
+
+/**
+ * How long an answer of no is reused. Kept to a few seconds: it only has to
+ * cover the burst of requests one screen sends, and it is the longest a
+ * session without the second step keeps working after its user turns
+ * two-factor authentication on.
+ */
+const NO_VERIFIED_FACTOR_CACHE_TTL_MS = 5_000;
 
 /** Past this many entries the cache drops expired ones, then everything. */
 const VERIFIED_FACTOR_CACHE_MAX_ENTRIES = 5000;
@@ -55,9 +63,13 @@ const VERIFIED_FACTOR_CACHE_MAX_ENTRIES = 5000;
  * Per-process cache of `hasVerifiedFactor` answers, keyed by user id, so the
  * mobile API does not ask Supabase on every request.
  *
- * Each answer is cached per user for 60 seconds on each server instance, so a
- * change to a user's authenticators can take up to 60 seconds to be seen here.
- * Lookups that fail are never cached and fail the request.
+ * Answers are cached per user on each server instance: a yes for 60 seconds, a
+ * no for 5 seconds. The two differ because they fail in different directions.
+ * A stale yes asks a user who just removed their authenticator for a code a
+ * little longer, which is safe. A stale no lets a session without the second
+ * step through after its user turned two-factor authentication on, so it is
+ * kept as short as a burst of requests needs. Lookups that fail are never
+ * cached and fail the request.
  */
 const verifiedFactorCache = new Map<
   string,
@@ -88,7 +100,9 @@ async function hasVerifiedFactorCached(userId: string): Promise<boolean> {
   }
   verifiedFactorCache.set(userId, {
     value,
-    expiresAt: now + VERIFIED_FACTOR_CACHE_TTL_MS,
+    expiresAt:
+      now +
+      (value ? VERIFIED_FACTOR_CACHE_TTL_MS : NO_VERIFIED_FACTOR_CACHE_TTL_MS),
   });
   return value;
 }

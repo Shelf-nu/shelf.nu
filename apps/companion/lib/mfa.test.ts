@@ -286,6 +286,10 @@ describe("createSecondStepRecheck", () => {
         timers.delete(id);
       },
       pendingTimers: () => timers.size,
+      /** Moves the clock without giving due timers their turn. */
+      skip: (ms: number) => {
+        time += ms;
+      },
       /** Moves the clock and fires every timer that came due. */
       advance: (ms: number) => {
         time += ms;
@@ -382,6 +386,31 @@ describe("createSecondStepRecheck", () => {
     // The gap has long passed, so the remembered check is due at once.
     time.advance(0);
     assert.equal(state.runs, 2);
+  });
+
+  it("keeps the gap after a check that started before its timer fired", async () => {
+    const time = clock();
+    const { recheck, state } = recheckOver(time, async () => {});
+
+    recheck.request();
+    await settle();
+    time.advance(2_000);
+    // Remembered: a timer is set for the end of the gap.
+    recheck.request();
+    // The gap passes before that timer gets to run, and a refusal starts a
+    // check directly.
+    time.skip(8_500);
+    recheck.request();
+    await settle();
+    assert.equal(state.runs, 2);
+
+    // A refusal inside the new gap, then the overdue timer's turn.
+    recheck.request();
+    time.advance(0);
+    assert.equal(state.runs, 2);
+
+    time.advance(10_000);
+    assert.equal(state.runs, 3);
   });
 
   it("runs nothing more when no refusal followed the check", async () => {

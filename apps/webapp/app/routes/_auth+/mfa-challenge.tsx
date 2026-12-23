@@ -46,6 +46,7 @@ import { useDisabled } from "~/hooks/use-disabled";
 import { isSessionRefusedError } from "~/integrations/supabase/client";
 import {
   clearFailedCodeAttempts,
+  releaseCodeAttempt,
   getCodeLock,
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
@@ -56,6 +57,7 @@ import {
 import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import {
   removeAllFactors,
+  restoreSession,
   verifyAnyFactorCode,
 } from "~/modules/auth/mfa/factors.server";
 import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
@@ -221,6 +223,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
               context.clearPendingSession();
               return redirect(EXPIRED_REDIRECT);
             }
+            // Any other failure is an outage or a rate limit: no code was
+            // answered, so the attempt is given back.
+            await runBestEffort(
+              () => releaseCodeAttempt(userId),
+              "Could not give back a code attempt after a check that failed without an answer",
+              userId
+            );
+            lockedUntil = null;
             throw cause;
           }
           if (!aal2Session) {
@@ -252,7 +262,34 @@ export async function action({ context, request }: ActionFunctionArgs) {
           throw lockedError();
         }
 
-        const consumed = await consumeBackupCode(userId, backupCode);
+        // A backup code turns two-factor authentication off for the account,
+        // so the pending sign-in must still be one Supabase accepts: a
+        // session ended elsewhere (a password change, a sign-out everywhere)
+        // gets no further. The check may refresh the session.
+        let consumed: boolean;
+        try {
+          const restored = await restoreSession({
+            authSession: pending.auth,
+            clientIp: getClientIpFromHeaders(request.headers),
+          });
+          context.setPendingSession({ ...pending, auth: restored });
+          consumed = await consumeBackupCode(userId, backupCode);
+        } catch (cause) {
+          // As for an authenticator code: a dead session ends the sign-in and
+          // keeps the attempt counted.
+          if (isSessionRefusedError(cause)) {
+            context.clearPendingSession();
+            return redirect(EXPIRED_REDIRECT);
+          }
+          // No backup code was answered, so the attempt is given back.
+          await runBestEffort(
+            () => releaseCodeAttempt(userId),
+            "Could not give back a code attempt after a backup code check that failed without an answer",
+            userId
+          );
+          lockedUntil = null;
+          throw cause;
+        }
         if (!consumed) {
           throw rejectedCode("That backup code is not valid.");
         }
@@ -264,7 +301,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
           // The code was correct, so it does not count against the limit.
           // The pending slot stays so another backup code can be tried.
           lockedUntil = null;
-          await clearFailedCodeAttempts(userId);
+          await runBestEffort(
+            () => clearFailedCodeAttempts(userId),
+            "Could not reset the wrong-code counter after a correct backup code",
+            userId
+          );
           throw new ShelfError({
             cause,
             message:

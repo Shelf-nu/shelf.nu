@@ -38,6 +38,26 @@ describe("useRerenderAt", () => {
     );
   });
 
+  it("renders once more when the instant passes between the render and its effect", () => {
+    const at = new Date(NOW + 10);
+    /** Lets the instant pass during its first render, after the hook ran. */
+    function SlowClock() {
+      useRerenderAt(at);
+      const shown = Date.now();
+      if (shown < at.getTime()) vi.setSystemTime(at.getTime() + 5);
+      return <span data-testid="now">{shown}</span>;
+    }
+
+    render(<SlowClock />);
+
+    // No timer could be set for an instant already past, so without the
+    // extra render the first, stale one would stay on screen.
+    expect(Number(screen.getByTestId("now").textContent)).toBeGreaterThan(
+      at.getTime()
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("schedules nothing for null or a past instant", () => {
     const { rerender } = render(<Clock at={null} />);
     rerender(<Clock at={new Date(NOW - 1_000)} />);

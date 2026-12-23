@@ -388,6 +388,34 @@ describe("verifyAnyFactorCode", () => {
 });
 
 describe("startEnrollment", () => {
+  it("hands over the session it restored when the enrollment fails", async () => {
+    sessionClient.session = heldSession("access-rotated", "refresh-new");
+    supabaseMocks.userMfa.listFactors.mockResolvedValue({
+      data: { all: [] },
+      error: null,
+    });
+    supabaseMocks.userMfa.enroll.mockResolvedValue({
+      data: null,
+      error: new Error("enroll failed"),
+    });
+    const onSessionRestored = vi.fn();
+
+    await expect(
+      startEnrollment({
+        authSession: AUTH_SESSION,
+        friendlyName: "Phone",
+        onSessionRestored,
+      })
+    ).rejects.toMatchObject({ name: "ShelfError" });
+
+    expect(onSessionRestored).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accessToken: "access-rotated",
+        refreshToken: "refresh-new",
+      })
+    );
+  });
+
   it("discards abandoned factors through the session, then returns the SVG, secret and session", async () => {
     supabaseMocks.userMfa.listFactors.mockResolvedValue({
       data: {
