@@ -1912,6 +1912,18 @@ export async function measureModelPoolFit({
 /* -------------------------------------------------------------------------- */
 
 /**
+ * Statuses of the bookings whose model reservations an archive can leave
+ * short: {@link findModelReservationsShortAfterArchive} reads these, and the
+ * archive locks them before its asset lock so it can note them.
+ */
+export const MODEL_SHORTFALL_BOOKING_STATUSES = [
+  BookingStatus.DRAFT,
+  BookingStatus.RESERVED,
+  BookingStatus.ONGOING,
+  BookingStatus.OVERDUE,
+] as const;
+
+/**
  * Model reservations an archive would leave short (issue #382).
  *
  * Archiving an asset takes one unit out of its model's pool, and a booking
@@ -1954,14 +1966,7 @@ export async function findModelReservationsShortAfterArchive({
       fulfilledAt: null,
       booking: {
         organizationId,
-        status: {
-          in: [
-            BookingStatus.DRAFT,
-            BookingStatus.RESERVED,
-            BookingStatus.ONGOING,
-            BookingStatus.OVERDUE,
-          ],
-        },
+        status: { in: [...MODEL_SHORTFALL_BOOKING_STATUSES] },
       },
     },
     select: {

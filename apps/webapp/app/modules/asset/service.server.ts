@@ -105,7 +105,15 @@ import {
 } from "~/modules/barcode/service.server";
 import { assertNoShelfQrBarcodes } from "~/modules/barcode/shelf-qr-guard.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
-import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
+import {
+  LockSetChangedError,
+  lockBookingsForUpdate,
+  lockOrderedTransaction,
+} from "~/modules/booking/out-of-service-guard.server";
+import {
+  findModelReservationsShortAfterArchive,
+  MODEL_SHORTFALL_BOOKING_STATUSES,
+} from "~/modules/booking-model-request/service.server";
 import {
   createCategoriesIfNotExists,
   getCategory,
@@ -3936,6 +3944,71 @@ async function assertNoModelShortfallUnlessConfirmed({
 }
 
 /**
+ * Locks the bookings an "Archive anyway" may note, before the archive takes
+ * its asset lock.
+ *
+ * Writing a booking note takes a key-share lock on its booking row (the
+ * foreign key check), and a booking start locks its booking and then its
+ * assets. So the booking rows come first here too (tier 1 of the lock order in
+ * `booking/out-of-service-guard.server.ts`): every booking holding an open
+ * reservation on one of the archived assets' models, read before any lock.
+ * Nothing is locked for an unconfirmed archive, which writes no note: a
+ * shortfall refuses it and no shortfall leaves no booking to note.
+ *
+ * @param tx - The archive transaction, before its asset lock
+ * @param args.assetModelIds - Models of the assets being archived
+ * @param args.organizationId - The caller's workspace
+ * @param args.confirmed - The user chose to archive anyway
+ * @returns The bookings locked; {@link assertShortfallBookingsLocked} checks
+ *   the shortfalls found under the asset lock against them
+ */
+async function lockBookingsForShortfallNotes(
+  tx: Pick<ExtendedPrismaClient, "$queryRaw" | "bookingModelRequest">,
+  {
+    assetModelIds,
+    organizationId,
+    confirmed,
+  }: { assetModelIds: string[]; organizationId: string; confirmed: boolean }
+): Promise<Set<string>> {
+  if (!confirmed || assetModelIds.length === 0) return new Set();
+  const requests = await tx.bookingModelRequest.findMany({
+    where: {
+      assetModelId: { in: [...new Set(assetModelIds)] },
+      fulfilledAt: null,
+      booking: {
+        organizationId,
+        status: { in: [...MODEL_SHORTFALL_BOOKING_STATUSES] },
+      },
+    },
+    select: { bookingId: true },
+  });
+  const locked = await lockBookingsForUpdate(tx, {
+    bookingIds: requests.map((request) => request.bookingId),
+    organizationId,
+  });
+  return new Set(locked.keys());
+}
+
+/**
+ * Refuses to note a booking the archive did not lock first: a reservation
+ * made after {@link lockBookingsForShortfallNotes} read its bookings. Locking
+ * it now would take a booking after the asset lock, so the transaction runs
+ * again through `lockOrderedTransaction` and the new read locks it too.
+ *
+ * @param shortfalls - Bookings the archive leaves short
+ * @param lockedBookingIds - Bookings locked before the asset lock
+ * @throws {LockSetChangedError} When a shortfall names an unlocked booking
+ */
+function assertShortfallBookingsLocked(
+  shortfalls: ModelReservationShortfall[],
+  lockedBookingIds: ReadonlySet<string>
+): void {
+  if (shortfalls.some((s) => !lockedBookingIds.has(s.bookingId))) {
+    throw new LockSetChangedError();
+  }
+}
+
+/**
  * Tells each booking an "Archive anyway" left short, on the booking itself.
  *
  * The booking's owner is often not the admin who archived, and the booking
@@ -4084,7 +4157,13 @@ export async function archiveAsset({
     const archivedAt = new Date();
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
-    const draftBookings = await db.$transaction(async (tx) => {
+    const assetModelIds = asset.assetModelId ? [asset.assetModelId] : [];
+    const draftBookings = await lockOrderedTransaction(async (tx) => {
+      const lockedBookingIds = await lockBookingsForShortfallNotes(tx, {
+        assetModelIds,
+        organizationId,
+        confirmed: confirmModelShortfall,
+      });
       // Serialize against concurrent booking writes. The booking services take
       // this same lock before their archived check, so an archive and a
       // booking-add can no longer both pass their own read and then commit.
@@ -4125,11 +4204,12 @@ export async function archiveAsset({
       }
 
       const shortfalls = await assertNoModelShortfallUnlessConfirmed({
-        assetModelIds: asset.assetModelId ? [asset.assetModelId] : [],
+        assetModelIds,
         organizationId,
         confirmed: confirmModelShortfall,
         tx,
       });
+      assertShortfallBookingsLocked(shortfalls, lockedBookingIds);
       await noteModelShortfallsOnBookings(tx, {
         shortfalls,
         archivedTitles: [asset.title],
@@ -4430,7 +4510,7 @@ export async function bulkArchiveAssets({
           },
         },
       },
-      select: { id: true },
+      select: { id: true, assetModelId: true },
     });
     const eligibleIds = eligible.map((a) => a.id);
 
@@ -4456,7 +4536,16 @@ export async function bulkArchiveAssets({
     let archivedIds: string[] = [];
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
-    const draftBookings = await db.$transaction(async (tx) => {
+    const draftBookings = await lockOrderedTransaction(async (tx) => {
+      archivedIds = [];
+      // The written assets' models are a subset of the eligible ones' models.
+      const lockedBookingIds = await lockBookingsForShortfallNotes(tx, {
+        assetModelIds: eligible.flatMap((a) =>
+          a.assetModelId ? [a.assetModelId] : []
+        ),
+        organizationId,
+        confirmed: confirmModelShortfall,
+      });
       // Same lock the single-asset path and the booking services take, so a
       // booking-add cannot land between this batch's eligibility read and its
       // write. Sorted inside the helper, so overlapping batches can't deadlock.
@@ -4496,6 +4585,7 @@ export async function bulkArchiveAssets({
         confirmed: confirmModelShortfall,
         tx,
       });
+      assertShortfallBookingsLocked(shortfalls, lockedBookingIds);
       await noteModelShortfallsOnBookings(tx, {
         shortfalls,
         archivedTitles: written.map((a) => a.title),
