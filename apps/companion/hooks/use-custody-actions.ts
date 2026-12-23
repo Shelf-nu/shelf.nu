@@ -3,11 +3,30 @@ import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type AssetDetail, type TeamMember } from "@/lib/api";
 import { useSheetSubmit } from "@/hooks/use-sheet-submit";
+import {
+  sendThenReload,
+  throwingWhenNotReloaded,
+  type ReloadResult,
+} from "@/lib/refresh-on-refusal";
+import {
+  alertSavedButNotRefreshed,
+  reloadAfterChange,
+} from "@/lib/saved-notice";
+import { markAssetChanged } from "@/lib/asset-refresh";
 
 interface UseCustodyActionsParams {
   asset: AssetDetail | null;
   currentOrg: { id: string } | null;
-  fetchAsset: () => Promise<void>;
+  /**
+   * Reloads the asset without swapping the screen for an error state when the
+   * reload fails. Runs after an assign whether the server accepted or refused
+   * it: a refusal usually means the asset changed elsewhere (taken out of
+   * service on the web, given to someone else), and the screen must show that.
+   * Also the reload after a release and after a quantity sheet's change.
+   * Resolves `false` when the reload failed, so an accepted change can still
+   * be confirmed to the member (see `ReloadResult`).
+   */
+  reloadAsset: () => Promise<ReloadResult>;
   /**
    * The member may only take custody for themselves
    * (`access.custody.assign === "self"`), so the confirm says "Take" rather
@@ -67,7 +86,7 @@ interface UseCustodyActionsReturn {
 export function useCustodyActions({
   asset,
   currentOrg,
-  fetchAsset,
+  reloadAsset,
   isSelfService = false,
 }: UseCustodyActionsParams): UseCustodyActionsReturn {
   const [isActionLoading, setIsActionLoading] = useState(false);
@@ -76,16 +95,23 @@ export function useCustodyActions({
     if (!currentOrg || !asset) return;
     setIsActionLoading(true);
     try {
-      const { error: err } = await api.assignCustody(
-        currentOrg.id,
-        asset.id,
-        custodianId
-      );
-      if (err) Alert.alert("Error", err);
-      else {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await fetchAsset();
-      }
+      const err = await sendThenReload({
+        request: async () => {
+          const response = await api.assignCustody(
+            currentOrg.id,
+            asset.id,
+            custodianId
+          );
+          // Marked before the quiet reload: if that reload fails, the next
+          // focus of this screen (and the list) still reads the asset again.
+          markAssetChanged(asset.id);
+          return response;
+        },
+        reload: reloadAsset,
+        onRefused: (message) => Alert.alert("Error", message),
+        onReloadFailed: alertSavedButNotRefreshed,
+      });
+      if (!err) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {
       Alert.alert("Error", "Something went wrong");
     } finally {
@@ -123,7 +149,9 @@ export function useCustodyActions({
       if (err) Alert.alert("Error", err);
       else {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await fetchAsset();
+        // Quiet: a failed reload keeps the asset on screen and says the
+        // release went through, rather than swapping in the error view.
+        await reloadAfterChange(reloadAsset);
       }
     } catch {
       Alert.alert("Error", "Something went wrong");
@@ -148,10 +176,11 @@ export function useCustodyActions({
   // The QuantityInputSheet's explicit submit replaces the Alert confirm step
   // (the sheet already shows amount + custodian + unit). The request runs with
   // the sheet still open, and the sheet closes only once the server accepts;
-  // the detail refetch (fetchAsset) then refreshes quantityBreakdown,
-  // custodyList, and status in one shot.
+  // the quiet reload then refreshes quantityBreakdown, custodyList, and status
+  // in one shot.
   const submitFromSheet = useSheetSubmit({
-    refresh: fetchAsset,
+    // A failed reload throws, so the sheet says the change was saved.
+    refresh: throwingWhenNotReloaded(reloadAsset),
     setSubmitting: setIsActionLoading,
   });
 
