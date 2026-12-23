@@ -119,6 +119,8 @@ export function AppearanceForm() {
   // The root layout keeps this keyed fetcher mounted for the whole page, so
   // its last response outlives the card. Only a pick sent from this card's
   // visit gets an answer here; `attempted` starts empty on every visit.
+  // `useFetcherOutcomeSinceOpen` gives only a status and a message, and the
+  // card needs the raw answer (the field error and the save-failure shape).
   const answered = attempted !== null ? fetcher.data : undefined;
   // The pick is checked on the server only; its field error shows here.
   const validationErrors = getValidationErrors<typeof AppearanceFormSchema>(

@@ -48,8 +48,9 @@ export function ColorBadgePreview({
       </div>
       {color ? (
         <p className="text-sm text-gray-600">
-          Badges use a light tint of your color with darker text, so the name
-          stays readable. Your exact color is still saved.
+          Badges show a soft tint of your color with the name in a matching
+          shade that stays readable on light and dark pages. Your exact color is
+          still saved.
         </p>
       ) : null}
     </div>

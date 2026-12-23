@@ -8,6 +8,7 @@
  */
 import postcss from "postcss";
 import tailwindcss from "tailwindcss";
+import resolveConfig from "tailwindcss/resolveConfig";
 import { describe, expect, it } from "vitest";
 import tailwindConfig from "../../tailwind.config";
 
@@ -45,4 +46,25 @@ describe("compiled Tailwind CSS", () => {
     expect(focusRule?.[1]).toContain("[type='text']:focus");
     expect(focusRule?.[1]).toContain("[type='checkbox']:focus");
   }, 30_000);
+
+  it("points coloured text utilities at the text-only dark shades", () => {
+    const { theme } = resolveConfig(tailwindConfig);
+    const textColor = theme.textColor as unknown as Record<
+      string,
+      Record<string, string>
+    >;
+    const colors = theme.colors as unknown as Record<
+      string,
+      Record<string, string>
+    >;
+
+    // Text reads its own variable, so it can be lighter in dark mode than the
+    // fill of the same shade, which keeps reading the shared one.
+    expect(textColor.error["600"]).toBe(
+      "rgb(var(--text-error-600) / <alpha-value>)"
+    );
+    expect(colors.error["600"]).toBe(
+      "rgb(var(--color-error-600) / <alpha-value>)"
+    );
+  });
 });

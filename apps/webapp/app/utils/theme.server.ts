@@ -11,8 +11,9 @@
  * @see {@link file://../root.tsx} the loader that reads it
  */
 import { createCookie } from "react-router";
+import { parseCookie } from "./cookies.server";
 import type { ThemePreference } from "./theme";
-import { DEFAULT_THEME_PREFERENCE, parseThemePreference } from "./theme";
+import { parseThemePreference } from "./theme";
 
 const themeCookie = createCookie("shelf_theme", {
   path: "/",
@@ -26,15 +27,14 @@ const themeCookie = createCookie("shelf_theme", {
  * The preference this browser has saved.
  *
  * @param request - The incoming request
- * @returns The saved preference, or Light when there is none
+ * @returns The saved preference, or Light when there is none or it cannot
+ *   be read (a missing or broken cookie reads as null, an unknown value is
+ *   refused by `parseThemePreference`)
  */
 export async function getThemePreference(
   request: Request
 ): Promise<ThemePreference> {
-  const value = await themeCookie
-    .parse(request.headers.get("Cookie"))
-    .catch(() => DEFAULT_THEME_PREFERENCE);
-  return parseThemePreference(value);
+  return parseThemePreference(await parseCookie(themeCookie, request));
 }
 
 /**

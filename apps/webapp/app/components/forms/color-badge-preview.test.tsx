@@ -29,7 +29,9 @@ describe("ColorBadgePreview", () => {
   it("explains why the badge differs from the picked color", () => {
     render(<ColorBadgePreview name="Laptops" color="#ba2e66" />);
     expect(
-      screen.getByText(/light tint of your color with darker text/)
+      screen.getByText(
+        /soft tint of your color with the name in a matching shade/
+      )
     ).toBeInTheDocument();
   });
 
