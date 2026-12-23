@@ -91,9 +91,10 @@ the asset in the new draft, where the same rule holds.
 | Blocks            | Every new custody, booking or check-out | The same, plus edits, location moves, reminders | Reserve, on the server       |
 | Editable          | Yes                                     | No                                              | Yes                          |
 
-With "Available for bookings" off, the website also disables Check out for a
-booking that holds the asset, and the lists of Base and Self service members
-who do not hold the asset leave it out. Taking an asset out of service
+With "Available for bookings" off, both apps also leave the asset out of the
+booking asset picker and refuse it in an add-to-booking scan list, the website
+disables Check out for a booking that holds it, and the lists of Base and Self
+service members who do not hold it leave it out. Taking an asset out of service
 therefore never touches the switch: members who could find the asset before
 still find it, with its reason. Archiving an out-of-service asset is allowed;
 reinstating it leaves it out of service, and the toast says so. A duplicated
