@@ -286,8 +286,8 @@ export function useArchiveActions({
     if (blocked) {
       Alert.alert("Can't archive this asset", blocked);
       // The reason comes from the asset on screen, which can be behind the
-      // server: releasing its kit does not mark the asset changed. The next
-      // tap reads what this loads.
+      // server: releasing its kit does not mark the asset changed. Once this
+      // has loaded, a tap reads the current state.
       void reloadAsset();
       return;
     }
