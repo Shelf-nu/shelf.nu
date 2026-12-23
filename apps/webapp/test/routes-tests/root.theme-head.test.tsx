@@ -1,13 +1,14 @@
 /**
- * The root document head carries the Auto script, which applies the system
- * setting before the first paint.
+ * The root document carries the theme: `<html>` gets the theme attributes and
+ * the head gets the Auto script, which applies the system setting before the
+ * first paint.
  *
  * @see {@link file://../../app/root.tsx}
  * @see {@link file://../../app/utils/theme.ts}
  */
 import { render, waitFor } from "@testing-library/react";
 import { createRoutesStub, Outlet } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Layout } from "~/root";
 import { THEME_AUTO_SCRIPT } from "~/utils/theme";
 
@@ -15,21 +16,44 @@ import { THEME_AUTO_SCRIPT } from "~/utils/theme";
 // rejects in a DB-less test run; the Layout never touches the db.
 vi.mock("~/database/db.server", () => ({ db: {} }));
 
-describe("root document head", () => {
+/** Renders the root layout with the given saved theme from the root loader. */
+function renderLayout(theme: "light" | "dark" | "auto") {
+  const Stub = createRoutesStub([
+    {
+      id: "root",
+      path: "/",
+      Component: () => (
+        <Layout>
+          <Outlet />
+        </Layout>
+      ),
+      loader: () => ({ theme }),
+    },
+  ]);
+  render(<Stub initialEntries={["/"]} />);
+}
+
+describe("root document", () => {
+  afterEach(() => {
+    // `<html>` is the one document element; reset what the layout put on it.
+    document.documentElement.removeAttribute("class");
+    document.documentElement.removeAttribute("data-theme");
+  });
+
+  it("puts the Dark theme on <html>: the data-theme attribute and the dark class", async () => {
+    renderLayout("dark");
+
+    await waitFor(() => {
+      const html = document.documentElement;
+      expect(html).toHaveAttribute("data-theme", "dark");
+      expect(html).toHaveClass("dark");
+      // The layout's own base class arrives with the theme attributes.
+      expect(html).toHaveClass("overflow-hidden");
+    });
+  });
+
   it("renders the Auto script so the system setting applies before paint", async () => {
-    const Stub = createRoutesStub([
-      {
-        id: "root",
-        path: "/",
-        Component: () => (
-          <Layout>
-            <Outlet />
-          </Layout>
-        ),
-        loader: () => ({ theme: "auto" }),
-      },
-    ]);
-    render(<Stub initialEntries={["/"]} />);
+    renderLayout("auto");
 
     await waitFor(() => {
       const scripts = [...document.querySelectorAll("script")].map(

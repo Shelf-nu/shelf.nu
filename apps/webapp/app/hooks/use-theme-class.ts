@@ -13,6 +13,9 @@ import type { ThemePreference } from "~/utils/theme";
 import { DARK_COLOR_SCHEME_QUERY } from "~/utils/theme";
 
 /**
+ * Applies the theme preference to the `dark` class on `<html>`, following the
+ * system colour scheme live while the preference is Auto.
+ *
  * @param preference - The person's current choice
  */
 export function useThemeClass(preference: ThemePreference) {

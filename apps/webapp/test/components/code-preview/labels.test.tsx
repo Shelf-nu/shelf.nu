@@ -19,6 +19,12 @@ describe("QrLabel", () => {
     },
   } as const;
 
+  it("stays light on a dark page, so a downloaded or printed label is light", () => {
+    const { container } = render(<QrLabel {...(baseProps as any)} />);
+
+    expect(container.firstElementChild).toHaveClass("theme-light");
+  });
+
   it("shows Shelf branding by default", () => {
     render(<QrLabel {...(baseProps as any)} />);
 
@@ -47,6 +53,12 @@ describe("BarcodeLabel", () => {
       value: "1234567890123",
     },
   } as const;
+
+  it("stays light on a dark page, so a downloaded or printed label is light", () => {
+    const { container } = render(<BarcodeLabel {...(baseProps as any)} />);
+
+    expect(container.firstElementChild).toHaveClass("theme-light");
+  });
 
   it("shows Shelf branding by default", () => {
     render(<BarcodeLabel {...(baseProps as any)} />);
