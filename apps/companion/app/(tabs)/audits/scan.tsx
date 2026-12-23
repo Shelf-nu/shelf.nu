@@ -60,6 +60,7 @@ import { useScanQueue } from "@/hooks/use-scan-queue";
 import { useCameraScanHandler } from "@/hooks/use-camera-scan-handler";
 import {
   HardwareScanCatcher,
+  ScanScreenRoot,
   useHardwareScanQueue,
 } from "@/components/scanner/hardware-scan-catcher";
 import { createTouchSignal, type ScanSource } from "@/lib/hardware-scanner";
@@ -2041,7 +2042,8 @@ function AuditScannerContent() {
   );
 
   return (
-    <View
+    <ScanScreenRoot
+      fieldActive={hardwareScanActive}
       style={[styles.container, sideBySide && styles.containerBeside]}
       onLayout={onScreenLayout}
       onTouchStartCapture={hardwareTouches.touched}
@@ -2122,7 +2124,7 @@ function AuditScannerContent() {
         onRemoveScan={handleRemoveScan}
         onEvidenceCounts={handleEvidenceCounts}
       />
-    </View>
+    </ScanScreenRoot>
   );
 }
 

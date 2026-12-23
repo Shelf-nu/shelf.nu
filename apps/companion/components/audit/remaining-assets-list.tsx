@@ -11,6 +11,7 @@ import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { auditCountLabel } from "@shelf/labels";
 import { useTheme } from "@/lib/theme-context";
+import { useScanListTaps } from "@/components/scanner/hardware-scan-catcher";
 import { useOverlayEdges } from "@/lib/use-safe-edges";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
@@ -37,6 +38,7 @@ type RemainingAssetsListProps = {
 export function RemainingAssetsList({ items }: RemainingAssetsListProps) {
   const { colors } = useTheme();
   const styles = useStyles();
+  const listTaps = useScanListTaps();
   // Clears a side rail or camera cutout in the full-window image viewer.
   const overlayEdges = useOverlayEdges();
   const [previewAsset, setPreviewAsset] = useState<RemainingAsset | null>(null);
@@ -167,10 +169,9 @@ export function RemainingAssetsList({ items }: RemainingAssetsListProps) {
     <>
       <FlatList
         data={items}
-        // The scan screen's hidden scanner field is focused, and on Android
-        // 10 and older React Native then treats every tap here as closing a
-        // keyboard: taps must reach the controls.
-        keyboardShouldPersistTaps="always"
+        // Taps reach the controls while the scan screen's hidden field may be
+        // focused (see useScanListTaps).
+        keyboardShouldPersistTaps={listTaps}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         getItemLayout={getItemLayout}

@@ -66,6 +66,14 @@ export const KEYSTROKE_SETTLE_MS = 200;
  */
 export const KEYSTROKE_STALE_MS = 1_500;
 
+/**
+ * How long after a clear the field may still report its old text. React
+ * Native ignores a clear when a key reached the field first, and that key's
+ * change arrives right after. Added to the settle time this is
+ * `HARDWARE_REPEAT_MS`, so it is over before a person presses again.
+ */
+export const CLEAR_LANDS_MS = HARDWARE_REPEAT_MS - KEYSTROKE_SETTLE_MS;
+
 /** What createKeystrokeCollector returns: the hidden field's event handlers. */
 export type KeystrokeCollector = {
   /** The field's text changed (`onChangeText`). */
@@ -75,13 +83,12 @@ export type KeystrokeCollector = {
   /**
    * Hands over a code whose Enter has arrived without waiting for the
    * settle time: the field is about to stop receiving keys (a sheet closes,
-   * the screen goes inactive), so late characters can no longer arrive.
+   * the screen goes inactive, the field unmounts), so late characters can no
+   * longer arrive.
    */
   flush: () => void;
   /** Drops everything typed so far (workspace or action switch). */
   reset: () => void;
-  /** Hands over a code whose Enter has arrived, then stops (on unmount). */
-  dispose: () => void;
 };
 
 /**
@@ -92,6 +99,11 @@ export type KeystrokeCollector = {
  * takes the whole text and clears the field. Clearing from JS fires no change
  * event, so the collector resets its own copy of the text. Text that waits
  * `staleMs` with no Enter is dropped.
+ *
+ * A clear may not land: React Native ignores one when a key reached the field
+ * before it. The field then reports its old text with the new keys after it,
+ * so for `CLEAR_LANDS_MS` a change that continues the old text counts only
+ * from where that text ends.
  *
  * A second Enter inside the settle time ends a second code: the text is split
  * where each earlier Enter arrived, and characters that arrive after the last
@@ -104,8 +116,7 @@ export type KeystrokeCollector = {
  * @param settleMs - The quiet time after Enter.
  * @param staleMs - How long text may wait for an Enter.
  * @param now - Clock, for tests.
- * @returns The field's handlers: `change`, `submit`, `flush`, `reset` and
- *   `dispose`.
+ * @returns The field's handlers: `change`, `submit`, `flush` and `reset`.
  */
 export function createKeystrokeCollector({
   onCode,
@@ -122,31 +133,58 @@ export function createKeystrokeCollector({
 }): KeystrokeCollector {
   /** Text typed after a line break, kept when the field was cleared. */
   let carry = "";
-  /** The field's text as last reported. */
+  /** The text typed since the last clear, as last reported. */
   let field = "";
+  /** All the text the field last reported, old text of an ignored clear included. */
+  let reported = "";
+  /** What the field held at the last clear, while it may still hold it. */
+  let uncleared = "";
+  /** Ends the wait for a clear to land. */
+  let clearTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Where each Enter arrived in `carry + field`, while a settle wait runs.
    * Every mark but the last splits two codes.
    */
   let marks: { pos: number; at: number }[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let staleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Drops text that waited too long for an Enter (cleared on every change). */
+  let staleTimer: ReturnType<typeof setTimeout> | undefined;
 
   function clearStale() {
-    if (staleTimer) clearTimeout(staleTimer);
-    staleTimer = null;
+    clearTimeout(staleTimer);
   }
 
   function dropStale() {
-    staleTimer = null;
+    // A settle wait owns the text: its Enter already arrived.
     if (timer) return;
     carry = "";
     emptyField();
   }
 
   function emptyField() {
-    if (field !== "") clearField();
+    if (field === "") return;
+    clearField();
     field = "";
+    uncleared = reported;
+    clearTimer = setTimeout(() => {
+      uncleared = "";
+    }, CLEAR_LANDS_MS);
+  }
+
+  /** Takes a report of the field's text, leaving out what an ignored clear left. */
+  function readField(fieldText: string) {
+    // This report settles whether the last clear landed: the old text is still
+    // there, and stays until the next clear, or it is gone.
+    clearTimeout(clearTimer);
+    reported = fieldText;
+    // Exactly the old text is the same label again, inserted whole: an ignored
+    // clear is always followed by more than the old text.
+    if (fieldText !== uncleared && fieldText.startsWith(uncleared)) {
+      field = fieldText.slice(uncleared.length);
+      return;
+    }
+    field = fieldText;
+    uncleared = "";
   }
 
   function finish() {
@@ -156,7 +194,6 @@ export function createKeystrokeCollector({
     // for: what is left is the start of the next code, which waits for its
     // own Enter (or is dropped as stale).
     if (marks.length === 0) return;
-    clearStale();
     const text = carry + field;
     const ends = marks.map((mark, i) => ({
       pos: i === marks.length - 1 ? text.length : mark.pos,
@@ -180,7 +217,7 @@ export function createKeystrokeCollector({
 
   return {
     change(fieldText) {
-      field = fieldText;
+      readField(fieldText);
       const { scans, rest } = takeCompleteScans(carry + field);
       if (scans.length > 0) {
         // Line breaks ended these codes; earlier Enter positions no longer
@@ -203,16 +240,11 @@ export function createKeystrokeCollector({
       if (timer) finish();
     },
     reset() {
-      if (timer) clearTimeout(timer);
-      timer = null;
-      clearStale();
+      // A settle wait still running finds no marks and hands over nothing; a
+      // stale wait finds no text.
       marks = [];
       carry = "";
       emptyField();
-    },
-    dispose() {
-      if (timer) finish();
-      clearStale();
     },
   };
 }
@@ -365,12 +397,10 @@ export function createHardwareScanQueue({
       last = null;
     },
     dispose() {
+      // `push` and `drain` check this first; a retry timer still pending
+      // finds it set and stops.
       disposed = true;
-      sources.clear();
-      last = null;
       pending.length = 0;
-      if (retry) clearTimeout(retry);
-      retry = null;
     },
     backlog() {
       return pending.length + (submitting ? 1 : 0);
@@ -398,8 +428,6 @@ export type FocusKeeper = {
   touched: () => void;
   /** The hidden input has focus again (it is no longer parked). */
   focused: () => void;
-  /** Cancels a pending reclaim. */
-  dispose: () => void;
 };
 
 /**
@@ -416,7 +444,7 @@ export type FocusKeeper = {
  * @param otherInputFocused - True while another text field has focus.
  * @param defer - Runs a callback after the settle delay; returns a cancel.
  * @returns The keeper's decisions: `setActive`, `reclaim`, `blurred`,
- *   `touched`, `focused` and `dispose`.
+ *   `touched` and `focused`.
  */
 export function createFocusKeeper({
   focus,
@@ -431,13 +459,13 @@ export function createFocusKeeper({
 }): FocusKeeper {
   let active = false;
   let parked = false;
-  let cancel: (() => void) | null = null;
+  /** Cancels the last deferred check; does nothing once it has run. */
+  let cancel: (() => void) | undefined;
 
   function reclaim() {
     if (!active || parked) return;
     cancel?.();
     cancel = defer(() => {
-      cancel = null;
       if (active && !otherInputFocused()) focus();
     });
   }
@@ -450,8 +478,6 @@ export function createFocusKeeper({
         parked = false;
         reclaim();
       } else {
-        cancel?.();
-        cancel = null;
         // Keys typed while a sheet is open or another screen is in front
         // must not land in this screen.
         blur();
@@ -459,26 +485,21 @@ export function createFocusKeeper({
     },
     reclaim,
     blurred(afterTouch) {
-      if (!active) return;
+      // While inactive, `reclaim` does nothing and activating unparks, so
+      // neither branch has an effect.
       if (afterTouch) {
         reclaim();
         return;
       }
       parked = true;
       cancel?.();
-      cancel = null;
     },
     touched() {
-      if (!parked) return;
       parked = false;
       reclaim();
     },
     focused() {
       parked = false;
-    },
-    dispose() {
-      cancel?.();
-      cancel = null;
     },
   };
 }

@@ -41,6 +41,7 @@ import {
   nextAddedFlash,
 } from "@/lib/batch-drawer-layout";
 import { createStyles } from "@/lib/create-styles";
+import { useScanListTaps } from "./hardware-scan-catcher";
 import {
   fontSize,
   spacing,
@@ -124,6 +125,7 @@ export function BatchDrawer({
 }: BatchDrawerProps) {
   const styles = useStyles();
   const { colors } = useTheme();
+  const listTaps = useScanListTaps();
   const { height: windowHeight } = useWindowDimensions();
   const hasBlockers = blockers.length > 0;
   const [collapsed, setCollapsed] = useState(false);
@@ -188,10 +190,9 @@ export function BatchDrawer({
       {!collapsed && (
         <FlatList
           data={items}
-          // The scan screen's hidden scanner field is focused, and on Android
-          // 10 and older React Native then treats every tap here as closing a
-          // keyboard: taps must reach the controls.
-          keyboardShouldPersistTaps="always"
+          // Taps reach the controls while the scan screen's hidden field may be
+          // focused (see useScanListTaps).
+          keyboardShouldPersistTaps={listTaps}
           keyExtractor={(item) => item[keyField]}
           style={styles.drawerList}
           renderItem={({ item }) => (
@@ -286,10 +287,9 @@ export function BatchDrawer({
         <ScrollView
           style={styles.blockersScroll}
           bounces={false}
-          // The scan screen's hidden scanner field is focused, and on Android
-          // 10 and older React Native then treats every tap here as closing a
-          // keyboard: taps must reach the controls.
-          keyboardShouldPersistTaps="always"
+          // Taps reach the controls while the scan screen's hidden field may be
+          // focused (see useScanListTaps).
+          keyboardShouldPersistTaps={listTaps}
         >
           <BatchBlockers
             blockers={blockers}

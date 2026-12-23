@@ -157,6 +157,7 @@ import { useScanProcessing } from "@/hooks/use-scan-processing";
 import { useCameraScanHandler } from "@/hooks/use-camera-scan-handler";
 import {
   HardwareScanCatcher,
+  ScanScreenRoot,
   useHardwareScanQueue,
 } from "@/components/scanner/hardware-scan-catcher";
 import {
@@ -168,8 +169,14 @@ import {
   bookingScannerCanTakeScan,
   bookingScannerCatcherActive,
   bookingSubmitRefusal,
+  editedRowListed,
+  scanListTaps,
+  submitListChanged,
+  submitRefusalAlert,
   createReadSequence,
-  postSendNextStep,
+  readBookingForScanner,
+  refreshFailedMessage,
+  runPostSendRefresh,
   type BookingReadResult,
 } from "@/lib/hardware-scan-gates";
 import { ScanFrame } from "@/components/scanner/scan-frame";
@@ -527,60 +534,44 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      * back: the scanner never stays open on the booking from before the send.
      */
     function refreshAfterSend() {
-      bookingRefreshPendingRef.current = true;
-      postSendBookingAppliedRef.current = false;
-      setRefreshingBooking(true);
       const originOrgId = activeOrgIdRef.current;
-      // Marked right before the booking is set, so the effect on bookingCtx
-      // that lifts the hold sees it in the commit that shows that booking,
-      // however soon React commits it.
-      const onApply = () => {
-        postSendBookingAppliedRef.current = true;
-      };
-      void fetchBookingCtx({ onApply }).then((result) => {
-        // The scanner closed meanwhile: its queue is gone and a message would
-        // land on another screen.
-        if (!scannerMountedRef.current) return;
-        setRefreshingBooking(false);
-        const step = postSendNextStep(result);
-        // Applied: the effect on bookingCtx lifts the hold.
-        if (step === "await-commit") return;
-        if (step === "read-again") {
-          refreshAfterSend();
-          return;
-        }
-        // A workspace switch already emptied the queue and the list; the new
-        // workspace's scanning must not stay held.
-        if (activeOrgIdRef.current !== originOrgId) {
-          bookingRefreshPendingRef.current = false;
-          return;
-        }
-        const unsent = bookingLeaveRef.current.itemCount;
-        Alert.alert(
-          "Could not refresh the booking",
-          `Scans made during the send are waiting and run once it refreshes. Going back discards them${
-            unsent > 0
-              ? ` and the ${unsent} item${
-                  unsent === 1 ? "" : "s"
-                } scanned since`
-              : ""
-          }.`,
-          [
-            {
-              text: "Back to booking",
-              style: "destructive",
-              onPress: () => {
-                bookingLeaveRef.current = BOOKING_SCAN_SENT;
-                returnToBooking(navigation);
+      runPostSendRefresh({
+        read: () => {
+          postSendBookingAppliedRef.current = false;
+          // Marked right before the booking is set, so the effect on
+          // bookingCtx that lifts the hold sees it in the commit that shows
+          // that booking, however soon React commits it.
+          const onApply = () => {
+            postSendBookingAppliedRef.current = true;
+          };
+          return fetchBookingCtx({ onApply });
+        },
+        hold: (on) => {
+          bookingRefreshPendingRef.current = on;
+        },
+        setRefreshing: setRefreshingBooking,
+        stillMounted: () => scannerMountedRef.current,
+        workspaceChanged: () => activeOrgIdRef.current !== originOrgId,
+        ask: (retry) =>
+          Alert.alert(
+            "Could not refresh the booking",
+            refreshFailedMessage(bookingLeaveRef.current.itemCount),
+            [
+              {
+                text: "Back to booking",
+                style: "destructive",
+                onPress: () => {
+                  bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                  returnToBooking(navigation);
+                },
               },
-            },
-            { text: "Try again", onPress: refreshAfterSend },
-          ],
-          // Android: Back or a tap outside must not close it without a
-          // choice, or scanner input would stay held (also React Native's
-          // default; stated so it cannot change unnoticed).
-          { cancelable: false }
-        );
+              { text: "Try again", onPress: retry },
+            ],
+            // Android: Back or a tap outside must not close it without a
+            // choice, or scanner input would stay held (also React Native's
+            // default; stated so it cannot change unnoticed).
+            { cancelable: false }
+          ),
       });
     }
   };
@@ -719,22 +710,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         return Promise.resolve("failed");
       }
       const originOrgId = currentOrg.id;
-      const read = bookingReads.begin();
-      const failed = (): BookingReadResult => {
-        // A failed fetch leaves the previous context in place.
-        bookingReads.abandon(read);
-        return "failed";
-      };
-      return api.booking(bookingId, currentOrg.id).then(({ data }) => {
-        if (!data) return failed();
-        if (activeOrgIdRef.current !== originOrgId) return failed();
-        // A read issued later owns the context: this answer is older and is
-        // not applied.
-        if (!bookingReads.isLatest(read)) return "superseded";
-        options?.onApply?.();
-        applyBookingCtx(data, originOrgId);
-        return "applied";
-      }, failed);
+      return readBookingForScanner({
+        read: () => api.booking(bookingId, originOrgId),
+        reads: bookingReads,
+        workspaceChanged: () => activeOrgIdRef.current !== originOrgId,
+        apply: (data) => {
+          options?.onApply?.();
+          applyBookingCtx(data, originOrgId);
+        },
+      });
     },
     [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingReads]
   );
@@ -2261,9 +2245,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     qtyPromptOpen: qtyPrompt !== null,
     // Only while its row is still listed: a row that leaves the list (a
     // workspace switch, a save) hides the sheet without closing it.
-    quantityEditOpen:
-      quantityEditQrId !== null &&
-      scannedItems.some((item) => item.qrId === quantityEditQrId),
+    quantityEditOpen: editedRowListed(quantityEditQrId, scannedItems),
     sourcePromptOpen: sourcePrompt !== null,
   });
 
@@ -2271,10 +2253,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // without closing it: the sheet is closed for good then, so scanning that
   // code again later starts a new row instead of reopening the old sheet.
   useEffect(() => {
-    if (
-      quantityEditQrId !== null &&
-      !scannedItems.some((item) => item.qrId === quantityEditQrId)
-    ) {
+    // Setting null when no sheet is open changes nothing.
+    if (!editedRowListed(quantityEditQrId, scannedItems)) {
       setQuantityEditQrId(null);
     }
   }, [quantityEditQrId, scannedItems]);
@@ -2298,33 +2278,39 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /** Touches on the screen, so the hidden field tells them from Tab or D-pad. */
   const [hardwareTouches] = useState(createTouchSignal);
 
+  /** The booking list as last committed, for the confirm-time check. */
+  const bookingItemsRef = useRef(bookingCheckinItems);
+  useLayoutEffect(() => {
+    bookingItemsRef.current = bookingCheckinItems;
+  }, [bookingCheckinItems]);
+
   /**
-   * Refuses a booking submit while a scan is still being looked up. The
-   * request takes the list as it is now; the lookup would add its row after,
-   * and the success OK clears the list, so that row would be dropped unsent.
-   * Checked when the drawer's submit is tapped and again when it is confirmed.
+   * Refuses a booking submit while a scan is still being looked up or a
+   * scanner code is waiting, and at confirm time when the list changed after
+   * the submit was tapped. The request is built from the list the confirm
+   * named; a row added behind the dialog would be left out, and the success
+   * OK clears the list, so that row would be dropped unsent. Checked when the
+   * drawer's submit is tapped (no `shown`) and again when it is confirmed.
    *
+   * @param shown - The list the confirm dialog was built from.
    * @returns True when the submit must not start.
    */
-  const refuseWhileScanning = () => {
+  const refuseWhileScanning = (shown?: readonly ScannedItem[]) => {
+    // A code whose Enter already arrived counts now, not after its settle.
+    hardwareScans.flushSources();
     const refusal = bookingSubmitRefusal({
       refreshPending: bookingRefreshPendingRef.current,
       processing: isProcessingRef.current,
       qtyLookups: qtyPromptLookupsRef.current,
+      backlog: hardwareScans.backlog(),
+      listChanged:
+        shown !== undefined &&
+        submitListChanged(shown, bookingItemsRef.current),
     });
     if (refusal === null) return false;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    if (refusal === "refreshing") {
-      Alert.alert(
-        "Refreshing booking",
-        "Wait for the booking to refresh, then try again."
-      );
-    } else {
-      Alert.alert(
-        "Still reading a scan",
-        "Wait for the last scan to finish, then try again."
-      );
-    }
+    const { title, message } = submitRefusalAlert(refusal);
+    Alert.alert(title, message);
     return true;
   };
 
@@ -2763,7 +2749,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "Add",
           onPress: async () => {
-            if (refuseWhileScanning()) return;
+            if (refuseWhileScanning(bookingCheckinItems)) return;
             setIsBookingSubmitting(true);
             // Units per quantity-tracked asset; anything absent books one.
             const quantities = Object.fromEntries(
@@ -2836,7 +2822,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const askSourcesThen = (
     questions: CheckoutSourceQuestion[],
-    send: (sourceLocations?: Record<string, string | null>) => Promise<void>
+    send: (sourceLocations?: Record<string, string | null>) => unknown
   ) => {
     if (questions.length === 0) {
       void send();
@@ -3031,10 +3017,25 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           assetIds.map((assetId) => ({ assetId }))
         )
       : allQuestions;
-    const send = () =>
-      askSourcesThen(questions, (sourceLocations) =>
-        submitBookingFulfil(assetIds, kitIds, match.matched, sourceLocations)
-      );
+    // The list this confirm names: the send refuses if it changed behind
+    // the dialog or the source sheet.
+    const shown = bookingCheckinItems;
+    const send = () => {
+      if (refuseWhileScanning(shown)) return;
+      askSourcesThen(questions, (sourceLocations) => {
+        // Back to the list the operator has to check again.
+        if (refuseWhileScanning(shown)) {
+          setSourcePrompt(null);
+          return;
+        }
+        void submitBookingFulfil(
+          assetIds,
+          kitIds,
+          match.matched,
+          sourceLocations
+        );
+      });
+    };
 
     const unassignedConfirm = unassignedCheckoutConfirm(match.unassigned);
     if (unassignedConfirm) {
@@ -3131,7 +3132,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "Check In",
           onPress: async () => {
-            if (refuseWhileScanning()) return;
+            if (refuseWhileScanning(bookingCheckinItems)) return;
             setIsBookingSubmitting(true);
             const assetIds = bookingCheckinItems.map((i) => i.targetId);
             const timeZone = (() => {
@@ -3375,10 +3376,20 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       allQuestions,
       assetIds.map((assetId) => ({ assetId }))
     );
-    const send = () =>
-      askSourcesThen(questions, (sourceLocations) =>
-        submitBookingCheckout(batch, assetIds, sourceLocations)
-      );
+    // The list this confirm names: the send refuses if it changed behind
+    // the dialog or the source sheet.
+    const shown = bookingCheckinItems;
+    const send = () => {
+      if (refuseWhileScanning(shown)) return;
+      askSourcesThen(questions, (sourceLocations) => {
+        // Back to the list the operator has to check again.
+        if (refuseWhileScanning(shown)) {
+          setSourcePrompt(null);
+          return;
+        }
+        void submitBookingCheckout(batch, assetIds, sourceLocations);
+      });
+    };
 
     if (unassignedConfirm) {
       Alert.alert(unassignedConfirm.title, unassignedConfirm.message, [
@@ -3642,7 +3653,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   return (
-    <View
+    <ScanScreenRoot
+      fieldActive={hardwareScanActive}
       style={styles.container}
       onTouchStartCapture={hardwareTouches.touched}
     >
@@ -3897,10 +3909,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         >
           <ScrollView
             style={styles.statusScroll}
-            // The scan screen's hidden scanner field is focused, and on Android
-            // 10 and older React Native then treats every tap here as closing a
-            // keyboard: taps must reach the controls.
-            keyboardShouldPersistTaps="always"
+            // Taps reach the controls while the hidden field may be focused.
+            keyboardShouldPersistTaps={scanListTaps(hardwareScanActive)}
             bounces={false}
             pointerEvents={scanResult ? "auto" : "none"}
           >
@@ -4135,7 +4145,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         }
         onClose={() => setSourcePrompt(null)}
       />
-    </View>
+    </ScanScreenRoot>
   );
 }
 

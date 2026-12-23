@@ -6,7 +6,7 @@
  * @see {@link file://./hardware-scanner.ts}
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 
 import * as hw from "./hardware-scanner";
 
@@ -125,17 +125,24 @@ describe("createKeystrokeCollector", () => {
     assert.deepEqual(codes, ["ABC-1"]);
   });
 
-  it("hands over a code whose Enter arrived when disposed", () => {
+  it("leaves no old settle deadline behind after a flush", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const codes: string[] = [];
     const collector = hw.createKeystrokeCollector({
       onCode: (code) => codes.push(code),
       clearField: () => {},
-      settleMs: 10_000,
     });
-    collector.change("ABC-1");
+    collector.change("FIRST");
     collector.submit();
-    collector.dispose();
-    assert.deepEqual(codes, ["ABC-1"]);
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 10);
+    collector.flush();
+    collector.change("SEC");
+    collector.submit();
+    // FIRST's own deadline passes here; SEC still waits for its last keys.
+    t.mock.timers.tick(20);
+    collector.change("SECOND");
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(codes, ["FIRST", "SECOND"]);
   });
 
   it("drops a code still settling on reset", async () => {
@@ -232,6 +239,316 @@ describe("createKeystrokeCollector", () => {
   });
 });
 
+describe("createKeystrokeCollector on a field that keeps its text", () => {
+  /**
+   * A collector on a fake native field: typed characters add to the field's
+   * text, each change reports the whole text, and only `clearField` empties
+   * it. Codes are recorded with their Enter time.
+   */
+  function fieldRig({
+    settleMs = 5,
+    staleMs = 1_000,
+  }: { settleMs?: number; staleMs?: number } = {}) {
+    let text = "";
+    let t = 1_000;
+    const codes: [string, number][] = [];
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code, at) => codes.push([code, at]),
+      clearField: () => {
+        text = "";
+      },
+      settleMs,
+      staleMs,
+      now: () => t,
+    });
+    return {
+      collector,
+      codes,
+      names: () => codes.map(([code]) => code),
+      type(chars: string) {
+        text += chars;
+        collector.change(text);
+      },
+      enter: () => collector.submit(),
+      setNow(value: number) {
+        t = value;
+      },
+    };
+  }
+
+  const wait = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  it("starts the stale wait again on every keystroke", async () => {
+    const rig = fieldRig({ staleMs: 40 });
+    rig.type("A");
+    await wait(25);
+    rig.type("B");
+    await wait(25);
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.names(), ["AB"]);
+  });
+
+  it("keeps a code whose stale wait ends during its settle wait", async () => {
+    const rig = fieldRig({ settleMs: 40, staleMs: 20 });
+    rig.type("ABC");
+    await wait(10);
+    rig.enter();
+    await wait(70);
+    assert.deepEqual(rig.names(), ["ABC"]);
+  });
+
+  it("drops the text after a line break once it goes stale", async () => {
+    const rig = fieldRig({ staleMs: 15 });
+    rig.type("FIRST\nSEC");
+    await wait(30);
+    rig.type("OND");
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.names(), ["FIRST", "OND"]);
+  });
+
+  it("sends nothing for a second Enter once the field was cleared", async () => {
+    const rig = fieldRig();
+    rig.type("A");
+    rig.enter();
+    await wait(20);
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.names(), ["A"]);
+  });
+
+  it("drops half-typed text after a code once it goes stale", async () => {
+    const rig = fieldRig({ staleMs: 15 });
+    rig.type("A");
+    rig.enter();
+    await wait(20);
+    rig.type("HALF");
+    await wait(30);
+    rig.type("NEXT");
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.names(), ["A", "NEXT"]);
+  });
+
+  it("does not put a line break's rest in front of later codes", async () => {
+    const rig = fieldRig();
+    rig.type("FIRST");
+    rig.enter();
+    rig.type("\nSEC");
+    rig.type("OND");
+    rig.enter();
+    await wait(20);
+    rig.type("THIRD");
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.names(), ["FIRST", "SECOND", "THIRD"]);
+  });
+
+  it("after a reset, stamps a code with its own Enter time", async () => {
+    const rig = fieldRig();
+    rig.type("LONGER");
+    rig.enter();
+    rig.collector.reset();
+    rig.setNow(2_000);
+    rig.type("AB");
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.codes, [["AB", 2_000]]);
+  });
+
+  it("drops a line break's rest on reset", async () => {
+    const rig = fieldRig();
+    rig.type("FIRST\nSEC");
+    rig.collector.reset();
+    rig.type("NEW");
+    rig.enter();
+    await wait(20);
+    assert.deepEqual(rig.names(), ["FIRST", "NEW"]);
+  });
+});
+
+describe("createKeystrokeCollector when a clear does not land", () => {
+  const FIRST = "https://app.shelf.nu/qr/firstcode1";
+  const SECOND = "https://app.shelf.nu/qr/secondcod2";
+
+  /**
+   * A collector on a fake native field that follows React Native's rule: a
+   * clear carries the number of the last change JS has seen, and the field
+   * ignores it when a newer change already happened there. `type` changes the
+   * field at once; `deliver` is when JS hears about it.
+   */
+  function racingRig() {
+    let text = "";
+    let nativeCount = 0;
+    let jsCount = 0;
+    let ignoredClears = 0;
+    const events: { text: string; count: number }[] = [];
+    const codes: string[] = [];
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code) => codes.push(code),
+      clearField: () => {
+        if (jsCount === nativeCount) text = "";
+        else ignoredClears += 1;
+      },
+    });
+    const rig = {
+      collector,
+      codes,
+      ignoredClears: () => ignoredClears,
+      fieldText: () => text,
+      type(chars: string) {
+        text += chars;
+        nativeCount += 1;
+        events.push({ text, count: nativeCount });
+      },
+      deliver() {
+        for (const event of events.splice(0)) {
+          jsCount = event.count;
+          collector.change(event.text);
+        }
+      },
+      typeKeys(chars: string) {
+        for (const char of chars) {
+          rig.type(char);
+          rig.deliver();
+        }
+      },
+      /** Types a code and Enter, then lets the settle time pass. */
+      scan(t: TestContext, code: string) {
+        rig.typeKeys(code);
+        collector.submit();
+        t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+      },
+      /** Types `next` so its first key reaches the field just before the clear. */
+      scanRacing(t: TestContext, code: string, next: string) {
+        rig.typeKeys(code);
+        collector.submit();
+        t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 1);
+        rig.type(next[0]);
+        t.mock.timers.tick(1);
+        rig.deliver();
+        rig.typeKeys(next.slice(1));
+      },
+    };
+    return rig;
+  }
+
+  it("hands over two codes whole when the second starts as the field is cleared", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scanRacing(t, FIRST, SECOND);
+    assert.equal(rig.ignoredClears(), 1);
+    assert.equal(rig.fieldText(), FIRST + SECOND);
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(rig.codes, [FIRST, SECOND]);
+    assert.equal(rig.fieldText(), "");
+  });
+
+  it("keeps the codes apart when the second takes longer to type than a clear takes", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scanRacing(t, FIRST, SECOND.slice(0, 5));
+    t.mock.timers.tick(hw.CLEAR_LANDS_MS);
+    rig.typeKeys(SECOND.slice(5));
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(rig.codes, [FIRST, SECOND]);
+  });
+
+  it("hands over every code of a run in which every clear is ignored", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scanRacing(t, "AAA", "BBB");
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 1);
+    rig.type("C");
+    t.mock.timers.tick(1);
+    rig.deliver();
+    rig.typeKeys("CC");
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.equal(rig.ignoredClears(), 2);
+    assert.deepEqual(rig.codes, ["AAA", "BBB", "CCC"]);
+  });
+
+  it("counts the same label twice when its second press races the clear", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scanRacing(t, FIRST, FIRST);
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(rig.codes, [FIRST, FIRST]);
+  });
+
+  it("does not repeat a code ended by a line break when its clear is ignored", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.typeKeys("AAA");
+    rig.type("\n");
+    rig.type("B");
+    rig.deliver();
+    rig.typeKeys("BB");
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(rig.codes, ["AAA", "BBB"]);
+  });
+
+  it("counts the same label twice when it is inserted whole into a cleared field", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    for (let press = 0; press < 2; press += 1) {
+      rig.type(FIRST);
+      rig.deliver();
+      rig.collector.submit();
+      t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    }
+    assert.equal(rig.ignoredClears(), 0);
+    assert.deepEqual(rig.codes, [FIRST, FIRST]);
+  });
+
+  it("does not cut a typed code that begins with the code before it", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scan(t, "AB1");
+    rig.scan(t, "AB12");
+    assert.deepEqual(rig.codes, ["AB1", "AB12"]);
+  });
+
+  it("does not cut a code inserted whole that begins with the code before it", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scan(t, "AB1");
+    t.mock.timers.tick(hw.CLEAR_LANDS_MS);
+    rig.type("AB12");
+    rig.deliver();
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(rig.codes, ["AB1", "AB12"]);
+  });
+
+  it("gives each clear its own time to land", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const rig = racingRig();
+    rig.scan(t, "AAA");
+    // The wait that began at AAA's clear ends while BBB's clear is racing.
+    t.mock.timers.tick(hw.CLEAR_LANDS_MS - hw.KEYSTROKE_SETTLE_MS - 10);
+    rig.typeKeys("BBB");
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 1);
+    rig.type("C");
+    t.mock.timers.tick(1);
+    t.mock.timers.tick(20);
+    rig.deliver();
+    rig.typeKeys("CC");
+    rig.collector.submit();
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(rig.codes, ["AAA", "BBB", "CCC"]);
+  });
+});
+
 describe("createHardwareScanQueue", () => {
   /** A queue with no settle pause and a fast retry, for tests. */
   function queueFor(
@@ -290,6 +607,29 @@ describe("createHardwareScanQueue", () => {
     sheetOpen = false;
     await tick();
     assert.deepEqual(calls, ["A", "B"]);
+  });
+
+  it("pauses after a scan, so a sheet it opens in the next commit holds the next code", async () => {
+    // The screen turns busy only after the lookup settled, in a later task
+    // (React commits the sheet after the handler returns).
+    let sheetOpen = false;
+    const calls: string[] = [];
+    const queue = queueFor(
+      (code) => {
+        calls.push(code);
+        if (code === "A") {
+          setTimeout(() => {
+            sheetOpen = true;
+          }, 0);
+        }
+      },
+      () => !sheetOpen
+    );
+    queue.push("A");
+    queue.push("B");
+    await tick();
+    assert.deepEqual(calls, ["A"]);
+    queue.dispose();
   });
 
   it("waits while the screen is busy and sends once it is free", async () => {
@@ -512,7 +852,7 @@ describe("createTouchSignal", () => {
     touches.touched();
     t = hw.TOUCH_BLUR_WINDOW_MS - 1;
     assert.equal(touches.recentlyTouched(), true);
-    t = hw.TOUCH_BLUR_WINDOW_MS + 1;
+    t = hw.TOUCH_BLUR_WINDOW_MS;
     assert.equal(touches.recentlyTouched(), false);
   });
 
@@ -566,6 +906,27 @@ describe("createFocusKeeper", () => {
     assert.deepEqual(rig.events, []);
     rig.flush();
     assert.deepEqual(rig.events, ["focus"]);
+  });
+
+  it("starts the focus delay again when another reclaim comes in", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const events: string[] = [];
+    const keeper = hw.createFocusKeeper({
+      focus: () => events.push("focus"),
+      blur: () => {},
+      otherInputFocused: () => false,
+      defer: (run) => {
+        const timer = setTimeout(run, 100);
+        return () => clearTimeout(timer);
+      },
+    });
+    keeper.setActive(true);
+    t.mock.timers.tick(60);
+    keeper.reclaim();
+    t.mock.timers.tick(60);
+    assert.deepEqual(events, []);
+    t.mock.timers.tick(40);
+    assert.deepEqual(events, ["focus"]);
   });
 
   it("takes focus back after a blur that a touch caused", () => {
@@ -648,6 +1009,27 @@ describe("createFocusKeeper", () => {
     rig.keeper.setActive(false);
     rig.flush();
     assert.deepEqual(rig.events, ["blur"]);
+  });
+
+  it("stays parked when told again that the screen is active", () => {
+    const rig = keeperRig();
+    rig.keeper.setActive(true);
+    rig.flush();
+    rig.keeper.blurred(false);
+    rig.keeper.setActive(true);
+    rig.keeper.reclaim();
+    rig.flush();
+    assert.deepEqual(rig.events, ["focus"]);
+  });
+
+  it("drops a pending reclaim when keyboard navigation parks it", () => {
+    const rig = keeperRig();
+    rig.keeper.setActive(true);
+    rig.flush();
+    rig.keeper.reclaim(); // e.g. a result card cleared
+    rig.keeper.blurred(false); // then the D-pad moved to a button
+    rig.flush();
+    assert.deepEqual(rig.events, ["focus"]);
   });
 
   it("does nothing on foreground while inactive", () => {

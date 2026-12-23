@@ -25,14 +25,23 @@
  * @see {@link file://./../../app/(tabs)/audits/scan.tsx}
  * @see {@link file://./../quantity-input-sheet.tsx}
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   AppState,
   Keyboard,
   Platform,
   StyleSheet,
   TextInput,
+  View,
   type TextInputInstance,
+  type ViewProps,
 } from "react-native";
 import {
   createFocusKeeper,
@@ -41,7 +50,7 @@ import {
   type HardwareScanQueue,
   type TouchSignal,
 } from "@/lib/hardware-scanner";
-import { clearSameCodeMemory } from "@/lib/hardware-scan-gates";
+import { clearSameCodeMemory, scanListTaps } from "@/lib/hardware-scan-gates";
 
 /**
  * How long a reclaim waits: long enough for a closing sheet or a returning
@@ -49,6 +58,38 @@ import { clearSameCodeMemory } from "@/lib/hardware-scan-gates";
  * lands.
  */
 const RECLAIM_DELAY_MS = 150;
+
+/** Whether the scan screen's hidden field may hold focus, for its lists. */
+const ScanFieldActiveContext = createContext(false);
+
+/**
+ * The root view of a scan screen. `fieldActive` is true while the screen's
+ * hidden field may hold focus; lists under it read it through
+ * {@link useScanListTaps}.
+ *
+ * @param props - The view's props, and `fieldActive`.
+ * @returns The view.
+ */
+export function ScanScreenRoot({
+  fieldActive,
+  ...viewProps
+}: ViewProps & { fieldActive: boolean }) {
+  return (
+    <ScanFieldActiveContext.Provider value={fieldActive}>
+      <View {...viewProps} />
+    </ScanFieldActiveContext.Provider>
+  );
+}
+
+/**
+ * `keyboardShouldPersistTaps` for a list on a scan screen (see
+ * `scanListTaps`). Outside a scan screen it is "never", the default.
+ *
+ * @returns The list's setting.
+ */
+export function useScanListTaps(): "always" | "never" {
+  return scanListTaps(useContext(ScanFieldActiveContext));
+}
 
 /**
  * The screen's hardware scan queue.
@@ -124,7 +165,6 @@ export function useHardwareScanQueue({
 
   useEffect(
     () => () => {
-      activeRef.current = false;
       queue.dispose();
     },
     [queue]
@@ -197,18 +237,12 @@ export function HardwareScanCatcher({
   useEffect(() => queue.registerSource(collector.flush), [queue, collector]);
   const [keeper] = useState(() =>
     createFocusKeeper({
-      focus: () => {
-        const input = inputRef.current;
-        if (input && !input.isFocused()) input.focus();
-      },
-      blur: () => {
-        const input = inputRef.current;
-        if (input?.isFocused()) input.blur();
-      },
-      otherInputFocused: () => {
-        const focused = TextInput.State.currentlyFocusedInput();
-        return focused != null && focused !== inputRef.current;
-      },
+      // React Native focuses or blurs only when that changes something.
+      focus: () => inputRef.current?.focus(),
+      blur: () => inputRef.current?.blur(),
+      // Any focused field, this one included: when it is this one, the
+      // field needs nothing.
+      otherInputFocused: () => TextInput.State.currentlyFocusedInput() != null,
       defer: (run) => {
         const timer = setTimeout(run, RECLAIM_DELAY_MS);
         return () => clearTimeout(timer);
@@ -239,10 +273,8 @@ export function HardwareScanCatcher({
     keeper.setActive(holdsFocus);
   }, [active, appActive, keeper, collector]);
 
-  const seenResetKey = useRef(resetKey);
+  // Also runs on mount, where the collector is empty and this changes nothing.
   useEffect(() => {
-    if (Object.is(resetKey, seenResetKey.current)) return;
-    seenResetKey.current = resetKey;
     collector.reset();
   }, [resetKey, collector]);
 
@@ -293,9 +325,10 @@ export function HardwareScanCatcher({
       appState.remove();
       keyboardHide.remove();
       keyboardShow.remove();
-      keeper.setActive(false);
-      keeper.dispose();
-      collector.dispose();
+      // A pending reclaim finds no field (refs are detached before this runs).
+      // A code whose Enter arrived goes on (a sheet's catcher unmounts while
+      // the screen's queue lives on).
+      collector.flush();
     };
   }, [keeper, collector]);
 
