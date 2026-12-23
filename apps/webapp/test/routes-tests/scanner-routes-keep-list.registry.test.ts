@@ -255,10 +255,13 @@ it("the audit scanner says when a removal was refused", () => {
   // feeds the reason that holds Complete Audit (see
   // `completeAuditDisabledReason` in audit-count-flow.test.ts).
   expect(drawer).toMatch(
-    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*\}\)/
+    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*otherWorkAtRisk:/
   );
+  // A failing recount's reason says to reload outright only when
+  // reloadWouldLoseWork, with the recounts left out, finds nothing else
+  // (tested in audit-count-flow.test.ts).
   expect(drawer).toMatch(
-    /pendingScanCount: pendingScanCountBesideRecounts \?\? pendingScanCount,[\s\S]*?hasUnsavedCounts\(\s*auditCounts,\s*scannedAssetIds,\s*new Set\(failingRecountAssetIds\)\s*\)/
+    /otherWorkAtRisk:\s*removeScanFetcher\.state !== "idle" \|\|\s*reloadWouldLoseWork\(\{\s*pendingScanCount: pendingScanCountBesideRecounts \?\? pendingScanCount,[\s\S]*?exceptAssetIds: failingRecounts,\s*\}\)/
   );
   // The drawer counts only the scans the audit holds or is saving.
   expect(drawer).toMatch(/useMemo\(\(\) => scansOnList\(items\), \[items\]\)/);
@@ -271,7 +274,7 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(
     /onDialogOpenChange=\{handleCompleteDialogOpenChange\}/
   );
-  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
+  expect(drawer).toMatch(/isRefreshingResult,\n\s*otherWorkAtRisk:/);
   // Shown only on the audit whose removal was refused, read once, and
   // cleared when the audit changes.
   expect(drawer).toMatch(
@@ -366,6 +369,30 @@ it("the audit scanner keeps a row whose save is on its way from being removed", 
   );
   expect(rows).toMatch(/removeDisabledReason=\{removeDisabledReason\}/);
   expect(route).toMatch(/isSavingScan=\{isSavingScan\}/);
+});
+
+/**
+ * Without quantity-tracked rows the overview's filter offers plain Found and
+ * its list reads "Found Assets" (`auditStatusFilterOptions` and
+ * `getAuditFilterMetadata`, tested in audit-filter-utils.test.ts). Both
+ * default to an audit with quantities, so this pins that the overview passes
+ * what its result says.
+ */
+it("the audit overview words Found by whether the audit has quantities", () => {
+  const overview = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.overview.tsx"
+    ),
+    "utf8"
+  );
+  expect(overview).toMatch(/const hasQuantities = result\.units !== null;/);
+  expect(overview).toMatch(
+    /getAuditFilterMetadata\(\s*currentFilter,\s*auditIsCompleted,\s*hasQuantities\s*\)/
+  );
+  expect(overview).toMatch(
+    /auditStatusFilterOptions\(auditIsCompleted, \{\s*hasQuantities,\s*currentFilter,\s*\}\)/
+  );
 });
 
 /**

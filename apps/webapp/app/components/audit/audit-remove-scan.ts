@@ -50,6 +50,9 @@ export function refusedRemovalMessage(answer: unknown): string | null {
  * @param args.items - The scanned list
  * @param args.auditCounts - The counts by asset id
  * @param args.listedAssetIds - Assets on the scanned list
+ * @param args.exceptAssetIds - Assets left out (the Complete Audit reason
+ *   leaves out failing recounts, whose own reload it is deciding on); the
+ *   caller leaves them out of `pendingScanCount` too
  * @returns `true` while a reload would drop something
  */
 export function reloadWouldLoseWork({
@@ -57,15 +60,17 @@ export function reloadWouldLoseWork({
   items,
   auditCounts,
   listedAssetIds,
+  exceptAssetIds = new Set(),
 }: {
   pendingScanCount: number;
   items: ScanListItems;
   auditCounts: Record<string, AuditCount>;
   listedAssetIds: ReadonlySet<string>;
+  exceptAssetIds?: Pick<ReadonlySet<string>, "has">;
 }): boolean {
   return (
     pendingScanCount > 0 ||
-    hasUnsavedCounts(auditCounts, listedAssetIds) ||
+    hasUnsavedCounts(auditCounts, listedAssetIds, exceptAssetIds) ||
     Object.values(items).some(
       (item) =>
         // Still being looked up: neither resolved nor failed yet.

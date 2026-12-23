@@ -699,18 +699,26 @@ export default function AuditDrawer({
   // confirm its totals. A reload clears it.
   // Also while a scan or a removal is still being saved: the dialog shows the
   // saved result, which does not hold it yet.
+  // A failing recount's reason says to reload outright only when a reload
+  // would lose nothing beside the failing recounts themselves.
+  const failingRecounts = new Set(failingRecountAssetIds);
   const waitReason = completeAuditDisabledReason({
     removeRefusal,
-    pendingScanCount: pendingScanCountBesideRecounts ?? pendingScanCount,
+    pendingScanCount,
     isRemovingScan: removeScanFetcher.state !== "idle",
-    hasUnsavedCount: hasUnsavedCounts(
-      auditCounts,
-      scannedAssetIds,
-      new Set(failingRecountAssetIds)
-    ),
+    hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
     failingScanNames,
     failingRecountNames,
     isRefreshingResult,
+    otherWorkAtRisk:
+      removeScanFetcher.state !== "idle" ||
+      reloadWouldLoseWork({
+        pendingScanCount: pendingScanCountBesideRecounts ?? pendingScanCount,
+        items,
+        auditCounts,
+        listedAssetIds: scannedAssetIds,
+        exceptAssetIds: failingRecounts,
+      }),
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;

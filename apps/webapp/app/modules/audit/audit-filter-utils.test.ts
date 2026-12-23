@@ -21,6 +21,16 @@ import {
 
 describe("audit filter utils", () => {
   describe("getAuditFilterMetadata", () => {
+    it("empties FULLY_FOUND as plain Found for an audit without quantities", () => {
+      expect(getAuditFilterMetadata("FULLY_FOUND", false, false)).toEqual({
+        label: "Found Assets",
+        emptyState: getAuditFilterMetadata("FOUND", false, false).emptyState,
+      });
+      expect(
+        getAuditFilterMetadata("FULLY_FOUND", false, true).emptyState.title
+      ).toBe("No assets found in full");
+    });
+
     it("reads FOUND as plain Found Assets for an audit without quantities", () => {
       expect(getAuditFilterMetadata("FOUND", false, false).label).toBe(
         "Found Assets"

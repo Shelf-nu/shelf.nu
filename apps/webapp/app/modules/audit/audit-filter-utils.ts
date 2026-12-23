@@ -183,8 +183,13 @@ export function getAuditFilterMetadata(
   const normalizedFilter = (filterType || "ALL") as AuditFilterType;
   const metadata = FILTER_METADATA[normalizedFilter] || FILTER_METADATA.ALL;
 
+  // Without quantities every located line is found in full: FOUND and
+  // FULLY_FOUND are the same list, named and emptied as plain Found.
   if (normalizedFilter === "FOUND" && !hasQuantities) {
     return { ...metadata, label: FILTER_METADATA.FULLY_FOUND.label };
+  }
+  if (normalizedFilter === "FULLY_FOUND" && !hasQuantities) {
+    return { ...metadata, emptyState: FILTER_METADATA.FOUND.emptyState };
   }
 
   // why: the MISSING filter is reached by clicking the statistics tile, and
