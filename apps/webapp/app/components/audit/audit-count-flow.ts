@@ -73,17 +73,21 @@ export function isWaitingForCount(
  * @param auditCounts - the counts by asset id
  * @param savedAssetIds - assets whose scan the server already has
  * @param refusedAssetIds - assets whose scan the server refused for good
+ * @param exceptAssetIds - assets left out of the count (the hold reason
+ *   leaves out failing recounts, which it names apart)
  */
 export function countScansToSave(
   scannedItems: ScanListItems,
   auditCounts: Record<string, AuditCount>,
   savedAssetIds: ReadonlySet<string>,
-  refusedAssetIds: Pick<ReadonlySet<string>, "has"> = new Set()
+  refusedAssetIds: Pick<ReadonlySet<string>, "has"> = new Set(),
+  exceptAssetIds: Pick<ReadonlySet<string>, "has"> = new Set()
 ): number {
   return Object.values(scannedItems).filter((item) => {
     if (!item?.data?.id || item.error) return false;
     if (savedAssetIds.has(item.data.id)) return false;
     if (refusedAssetIds.has(item.data.id)) return false;
+    if (exceptAssetIds.has(item.data.id)) return false;
     return !isWaitingForCount(item, auditCounts);
   }).length;
 }
@@ -189,13 +193,19 @@ export function cancelDiscardsScan(prompt: AuditCountPrompt): boolean {
  *
  * @param auditCounts - the counts by asset id
  * @param listedAssetIds - assets currently in the scanned list
+ * @param exceptAssetIds - assets left out (the hold reason leaves out failing
+ *   recounts, which it names apart)
  */
 export function hasUnsavedCounts(
   auditCounts: Record<string, AuditCount>,
-  listedAssetIds: ReadonlySet<string>
+  listedAssetIds: ReadonlySet<string>,
+  exceptAssetIds: Pick<ReadonlySet<string>, "has"> = new Set()
 ): boolean {
   return Object.entries(auditCounts).some(
-    ([assetId, count]) => count.unsaved === true && listedAssetIds.has(assetId)
+    ([assetId, count]) =>
+      count.unsaved === true &&
+      listedAssetIds.has(assetId) &&
+      !exceptAssetIds.has(assetId)
   );
 }
 
@@ -207,12 +217,16 @@ export function hasUnsavedCounts(
  *
  * A refused removal comes first: it needs a reload, not a wait. Then a scan
  * whose save keeps failing: it is retried, but may never land, so the reason
- * names it and the way out (removing its row).
+ * names it and the way out (removing its row). Then other work still saving
+ * or removing, and only then a saved scan whose recount keeps failing, whose
+ * way out (a reload) would lose that work.
  *
  * @param args.removeRefusal - the server's message for a refused removal
- * @param args.pendingScanCount - scans not saved yet (see `countScansToSave`)
+ * @param args.pendingScanCount - scans not saved yet (see `countScansToSave`),
+ *   failing recounts left out
  * @param args.isRemovingScan - a scan removal is in flight
- * @param args.hasUnsavedCount - an entered count is not saved yet
+ * @param args.hasUnsavedCount - an entered count is not saved yet, failing
+ *   recounts left out
  * @param args.failingScanNames - the assets whose save has failed and is
  *   being retried, by name
  * @param args.isRefreshingResult - the dialog is reading the saved result
@@ -248,12 +262,10 @@ export function completeAuditDisabledReason({
   if (failingScanNames.length > 1) {
     return `${failingScanNames.length} scans could not be saved and are being retried. Remove their rows to complete the audit without them.`;
   }
-  if (failingRecountNames.length === 1) {
-    return `The new count for "${failingRecountNames[0]}" could not be saved and is being retried. Reload the page to keep the count the audit holds.`;
-  }
-  if (failingRecountNames.length > 1) {
-    return `${failingRecountNames.length} new counts could not be saved and are being retried. Reload the page to keep the counts the audit holds.`;
-  }
+  // Other work still on its way outranks a failing recount's reload advice:
+  // a reload now would lose it. The caller leaves failing recounts out of
+  // `pendingScanCount` and `hasUnsavedCount`, so once they are all that is
+  // left, the reload advice shows.
   if (pendingScanCount > 0) {
     return pendingScanCount === 1
       ? "Saving 1 scan. You can complete the audit once it is saved."
@@ -264,6 +276,12 @@ export function completeAuditDisabledReason({
   }
   if (hasUnsavedCount) {
     return "Saving a count. You can complete the audit once it is saved.";
+  }
+  if (failingRecountNames.length === 1) {
+    return `The new count for "${failingRecountNames[0]}" could not be saved and is being retried. Reload the page to keep the count the audit holds.`;
+  }
+  if (failingRecountNames.length > 1) {
+    return `${failingRecountNames.length} new counts could not be saved and are being retried. Reload the page to keep the counts the audit holds.`;
   }
   if (isRefreshingResult) return RESULT_UPDATING_REASON;
   return null;

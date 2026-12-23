@@ -520,17 +520,6 @@ describe("the reason a failing scan holds Complete Audit", () => {
     );
   });
 
-  it("offers a reload, never removing the row, for a failing recount of a saved scan", () => {
-    expect(
-      completeAuditDisabledReason({
-        ...idle,
-        failingRecountNames: failingScanNames(items, ["asset-a"]),
-      })
-    ).toBe(
-      'The new count for "Camera A" could not be saved and is being retried. Reload the page to keep the count the audit holds.'
-    );
-  });
-
   it("counts several failing scans", () => {
     expect(
       completeAuditDisabledReason({
@@ -688,5 +677,88 @@ describe("countSavePlan", () => {
     });
     expect(plan.kind).toBe("save");
     expect(plan).not.toHaveProperty("heldCount");
+  });
+});
+
+describe("the reason a failing recount holds Complete Audit", () => {
+  // A saved scan whose recount keeps failing: the hook takes it out of the
+  // saved set to send it again (`resendSaved`), and its new count stays
+  // unsaved until it lands.
+  const recounted = "pool-a";
+  const counts: Record<string, AuditCount> = {
+    [recounted]: { ...POOL_COUNT, foundQuantity: 9, unsaved: true },
+  };
+
+  /** The reason as the scanner computes it, through the same helpers. */
+  function reasonFor({
+    items,
+    failingRecounts,
+    isRemovingScan = false,
+  }: {
+    items: ScanListItems;
+    failingRecounts: string[];
+    isRemovingScan?: boolean;
+  }) {
+    const saved = new Set<string>();
+    const except = new Set(failingRecounts);
+    const listed = new Set(
+      Object.values(items).map((item) => item?.data?.id as string)
+    );
+    return completeAuditDisabledReason({
+      removeRefusal: null,
+      pendingScanCount: countScansToSave(
+        items,
+        counts,
+        saved,
+        new Set(),
+        except
+      ),
+      isRemovingScan,
+      hasUnsavedCount: hasUnsavedCounts(counts, listed, except),
+      failingRecountNames: failingScanNames(items, failingRecounts),
+    });
+  }
+
+  it("offers the reload once the failing recount is all that is left", () => {
+    const items = { "qr-a": scan(recounted, { title: "Camera A" }) };
+    // What the screen passes otherwise: the recount counts as a scan to save
+    // and its count is unsaved.
+    expect(countScansToSave(items, counts, new Set())).toBe(1);
+    expect(hasUnsavedCounts(counts, new Set([recounted]))).toBe(true);
+
+    expect(reasonFor({ items, failingRecounts: [recounted] })).toBe(
+      'The new count for "Camera A" could not be saved and is being retried. Reload the page to keep the count the audit holds.'
+    );
+  });
+
+  it("says another scan is saving before it offers the reload, which would lose that scan", () => {
+    const items = {
+      "qr-a": scan(recounted, { title: "Camera A" }),
+      "qr-b": scan("laptop", { title: "Laptop" }),
+    };
+    expect(reasonFor({ items, failingRecounts: [recounted] })).toBe(
+      "Saving 1 scan. You can complete the audit once it is saved."
+    );
+  });
+
+  it("says a removal is on its way before it offers the reload", () => {
+    const items = { "qr-a": scan(recounted, { title: "Camera A" }) };
+    expect(
+      reasonFor({ items, failingRecounts: [recounted], isRemovingScan: true })
+    ).toBe("Removing a scan. You can complete the audit once it is removed.");
+  });
+
+  it("counts several failing recounts", () => {
+    expect(
+      completeAuditDisabledReason({
+        removeRefusal: null,
+        pendingScanCount: 0,
+        isRemovingScan: false,
+        hasUnsavedCount: false,
+        failingRecountNames: ["Camera A", "Camera B"],
+      })
+    ).toBe(
+      "2 new counts could not be saved and are being retried. Reload the page to keep the counts the audit holds."
+    );
   });
 });

@@ -49,7 +49,9 @@ export const AUDIT_FILTER_TYPES: [AuditFilterType, ...AuditFilterType[]] = [
  * An audit without quantity-tracked assets has nothing to count short, so
  * Found is every located line: it offers a plain "Found" (FOUND) and leaves
  * out the split's filters, except one a link already applies, so the control
- * still names the list on screen.
+ * still names the list on screen. A link to the fully found list (FULLY_FOUND)
+ * keeps that option, which then is the only "Found" (plain FOUND is left out,
+ * so "Found" shows once and stays selected).
  *
  * @param isAuditCompleted - whether the audit is completed
  * @param options.hasQuantities - the audit holds quantity-tracked rows (its
@@ -80,6 +82,7 @@ export function auditStatusFilterOptions(
   for (const split of QUANTITY_SPLIT_FILTERS) {
     if (split !== currentFilter) delete options[split];
   }
+  if (currentFilter === "FULLY_FOUND") delete options.FOUND;
   return options;
 }
 

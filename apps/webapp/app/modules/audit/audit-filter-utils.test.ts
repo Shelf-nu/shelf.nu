@@ -435,6 +435,36 @@ describe("auditStatusFilterOptions", () => {
     });
   });
 
+  it("shows Found once for a link to the fully found list of an audit without quantities", () => {
+    const options = auditStatusFilterOptions(false, {
+      hasQuantities: false,
+      currentFilter: "FULLY_FOUND",
+    });
+    expect(options).toEqual({
+      EXPECTED: "Expected",
+      FULLY_FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+    expect(
+      Object.values(options).filter((label) => label === "Found")
+    ).toHaveLength(1);
+  });
+
+  it("offers plain Found for a link to it on an audit without quantities", () => {
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "FOUND",
+      })
+    ).toEqual({
+      EXPECTED: "Expected",
+      FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+  });
+
   it("keeps a split filter a link already applies, so the control names the list", () => {
     expect(
       auditStatusFilterOptions(false, {

@@ -257,6 +257,9 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(
     /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*\}\)/
   );
+  expect(drawer).toMatch(
+    /pendingScanCount: pendingScanCountBesideRecounts \?\? pendingScanCount,[\s\S]*?hasUnsavedCounts\(\s*auditCounts,\s*scannedAssetIds,\s*new Set\(failingRecountAssetIds\)\s*\)/
+  );
   // The drawer counts only the scans the audit holds or is saving.
   expect(drawer).toMatch(/useMemo\(\(\) => scansOnList\(items\), \[items\]\)/);
   expect(drawer).toMatch(/waitReason !== null;/);
@@ -316,6 +319,15 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /failingScanNames=\{failingScanNames\(scannedItems, failingAssetIds\)\}/
   );
   expect(route).toMatch(/const action = duplicateScanAction\(\{/);
+  // The reason that holds Complete Audit counts what saves beside failing
+  // recounts (tested in audit-count-flow.test.ts), so other work outranks
+  // their reload advice.
+  expect(route).toMatch(
+    /countScansToSave\(\s*scannedItems,\s*auditCounts,\s*persistedItemsRef\.current,\s*refusedScans,\s*new Set\(failingRecountAssetIds\)\s*\)/
+  );
+  expect(route).toMatch(
+    /pendingScanCountBesideRecounts=\{pendingScanCountBesideRecounts\}\s*failingRecountAssetIds=\{failingRecountAssetIds\}/
+  );
   // A failing recount gets its own reason, which never offers removal.
   expect(route).toMatch(
     /failingRecountNames=\{failingScanNames\(\s*scannedItems,\s*failingRecountAssetIds/

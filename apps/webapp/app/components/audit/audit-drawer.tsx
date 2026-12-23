@@ -101,6 +101,17 @@ type AuditDrawerProps = {
   savedResult?: AuditResult;
   pendingScanCount?: number;
   /**
+   * Scans not saved yet other than the failing recounts, for the reason that
+   * holds Complete Audit: other work still saving outranks the recounts'
+   * reload advice. Defaults to `pendingScanCount`.
+   */
+  pendingScanCountBesideRecounts?: number;
+  /**
+   * The assets whose recount is failing and retried: their unsaved counts do
+   * not hold Complete Audit as "Saving a count"; the recount reason names them.
+   */
+  failingRecountAssetIds?: readonly string[];
+  /**
    * Names of the scans whose save failed and is being retried; the reason
    * Complete Audit is held names them and says removing a row frees it.
    */
@@ -346,6 +357,8 @@ export default function AuditDrawer({
   isAuditCompleted = false,
   savedResult,
   pendingScanCount = 0,
+  pendingScanCountBesideRecounts,
+  failingRecountAssetIds,
   failingScanNames,
   failingRecountNames,
   isLoading,
@@ -688,9 +701,13 @@ export default function AuditDrawer({
   // saved result, which does not hold it yet.
   const waitReason = completeAuditDisabledReason({
     removeRefusal,
-    pendingScanCount,
+    pendingScanCount: pendingScanCountBesideRecounts ?? pendingScanCount,
     isRemovingScan: removeScanFetcher.state !== "idle",
-    hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
+    hasUnsavedCount: hasUnsavedCounts(
+      auditCounts,
+      scannedAssetIds,
+      new Set(failingRecountAssetIds)
+    ),
     failingScanNames,
     failingRecountNames,
     isRefreshingResult,
