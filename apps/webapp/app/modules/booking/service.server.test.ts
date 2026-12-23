@@ -5613,7 +5613,7 @@ describe("reserveBooking", () => {
       });
     });
 
-    it("refuses an asset archived after the outer read", async () => {
+    it("refuses an asset archived while it waits for the asset's row lock", async () => {
       //@ts-expect-error missing vitest type
       db.booking.findUniqueOrThrow.mockResolvedValue(healthyOuterRead);
       const tx = installTxEligibility({
@@ -5624,16 +5624,26 @@ describe("reserveBooking", () => {
       const outerFindMany = db.asset.findMany as unknown as (
         args: unknown
       ) => Promise<unknown>;
-      // why: the archive committed while this request waited for the asset
-      // row, so only the reads inside the transaction find it.
+      let archived = false;
+      // why: the archive commits while this request waits for the asset row,
+      // which this step locks. Only a read made after it finds the archive: a
+      // check above it sees an asset that is not archived.
+      restoreMockImplementationAfterTest(
+        lockAndAssertBookingStartIsInService
+      ).fn.mockImplementation(() => {
+        archived = true;
+        return Promise.resolve();
+      });
       Object.assign(tx, {
         asset: {
           ...db.asset,
-          count: vitest.fn().mockResolvedValue(1),
+          count: vitest.fn(() => Promise.resolve(archived ? 1 : 0)),
           findMany: vitest.fn(
             (args?: { where?: { archivedAt?: { not?: null } | null } }) =>
               args?.where?.archivedAt?.not === null
-                ? Promise.resolve([{ id: "asset-1", title: "Asset 1" }])
+                ? Promise.resolve(
+                    archived ? [{ id: "asset-1", title: "Asset 1" }] : []
+                  )
                 : outerFindMany(args)
           ),
         },

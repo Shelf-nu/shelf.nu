@@ -3028,9 +3028,6 @@ export async function reserveBooking({
                   // outer read happens before the working-hours and settings
                   // queries, so its copy would be stale at exactly the moment
                   // it mattered.
-                  // Names the kit a standalone INDIVIDUAL row holds, for the
-                  // out-of-service guard in the same transaction.
-                  assetKits: { select: { kitId: true } },
                   bookingAssets: {
                     ...createBookingConflictConditions({
                       currentBookingId: id,
@@ -3302,10 +3299,11 @@ export async function reserveBooking({
        */
       // Every guard below judges these rows, never the ones read before the
       // transaction: until the booking row is locked, an item can still join,
-      // leave or change amount. The booking and kit writes that change a
-      // booking's items lock that row first, so after it they wait. Read
-      // before the kit, model and asset locks, because it names what they
-      // lock.
+      // leave or change amount. Writes that add or remove a booking's items
+      // lock that row first, so after it they wait. Editing how many units a
+      // kit holds does not: it can still change a kit row's `quantity`, which
+      // no guard here may rely on. Read before the kit, model and asset locks,
+      // because it names what they lock.
       const slices = await tx.bookingAsset.findMany({
         where: { bookingId: id },
         select: {
