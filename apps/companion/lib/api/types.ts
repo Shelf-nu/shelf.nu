@@ -1790,6 +1790,16 @@ export type AuditDetailResponse = {
     foundAssetCount: number;
     missingAssetCount: number;
     unexpectedAssetCount: number;
+    /**
+     * The located lines split into fully found, counted short and not
+     * counted. Absent on a server that does not send it: the phone then reads
+     * every located line as found.
+     */
+    result?: {
+      found: number;
+      countedShort: number;
+      notCounted: number;
+    };
     dueDate: string | null;
     startedAt: string | null;
     completedAt: string | null;

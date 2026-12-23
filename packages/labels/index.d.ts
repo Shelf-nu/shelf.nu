@@ -626,6 +626,11 @@ export declare const AUDIT_ASSET_STATUS_TONES: Readonly<
   Record<AuditAssetStatusKey, StatusTone>
 >;
 
+/** Tone for each way an expected, located pool can read. */
+export declare const AUDIT_RESULT_TONES: Readonly<
+  Record<keyof typeof AUDIT_RESULT_LABELS, StatusTone>
+>;
+
 export declare const ASSET_TYPE_LABELS: {
   readonly INDIVIDUAL: "Individually tracked";
   readonly QUANTITY_TRACKED: "Tracked by quantity";

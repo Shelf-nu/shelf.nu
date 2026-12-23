@@ -7,6 +7,7 @@
  */
 import {
   AUDIT_ASSET_STATUS_TONES,
+  AUDIT_RESULT_TONES,
   AUDIT_STATUS_TONES,
   type StatusTone,
 } from "@shelf/labels";
@@ -247,11 +248,13 @@ function buildAuditStatusBadge(c: Colors) {
 
 function buildAuditAssetStatusBadge(c: Colors) {
   const tone = buildToneBadge(c);
+  // Keyed by row status, plus the two ways a located pool can read
+  // (`countedShort`, `notCounted`; see `auditRowResultKey` in audit-result.ts).
   return Object.fromEntries(
-    Object.entries(AUDIT_ASSET_STATUS_TONES).map(([status, t]) => [
-      status,
-      tone[t],
-    ])
+    [
+      ...Object.entries(AUDIT_ASSET_STATUS_TONES),
+      ...Object.entries(AUDIT_RESULT_TONES),
+    ].map(([status, t]) => [status, tone[t]])
   ) as Record<string, { bg: string; text: string }>;
 }
 

@@ -29,6 +29,7 @@ import {
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_RESULT_LABELS,
   AUDIT_ASSET_STATUS_TONES,
+  AUDIT_RESULT_TONES,
   AUDIT_DELETED_ASSET_LABELS,
   AUDIT_STATUS_LABELS,
   AUDIT_STATUS_TONES,
@@ -174,12 +175,22 @@ test("every tone is one both apps can resolve", () => {
   for (const [status, tone] of [
     ...Object.entries(AUDIT_STATUS_TONES),
     ...Object.entries(AUDIT_ASSET_STATUS_TONES),
+    ...Object.entries(AUDIT_RESULT_TONES),
   ]) {
     assert.ok(
       STATUS_TONES.includes(tone),
       `${status} has tone "${tone}", which no app maps to a colour`
     );
   }
+});
+
+test("every audit result label has a tone", () => {
+  assertSameKeys(AUDIT_RESULT_TONES, Object.keys(AUDIT_RESULT_LABELS));
+});
+
+test("a pool counted short warns and one without a count stays neutral", () => {
+  assert.equal(AUDIT_RESULT_TONES.countedShort, "warning");
+  assert.equal(AUDIT_RESULT_TONES.notCounted, "neutral");
 });
 
 test("a missing asset outranks an unexpected one", () => {

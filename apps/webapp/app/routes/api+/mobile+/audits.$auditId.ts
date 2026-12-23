@@ -8,6 +8,7 @@ import {
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
 import {
+  getAuditResult,
   getAuditSessionDetails,
   getAuditScans,
   requireAuditAssignee,
@@ -78,7 +79,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // The state read is scoped through the audit's own relations, so it needs
     // no id list: an asset belongs to the audit when it is expected in it or
     // was scanned in it. Assets in neither state are not read.
-    const [{ session, expectedAssets }, scans, flaggedAssets] =
+    const [{ session, expectedAssets }, scans, flaggedAssets, result] =
       await Promise.all([
         getAuditSessionDetails({
           id: auditId,
@@ -107,6 +108,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           },
           select: { id: true, archivedAt: true, outOfServiceAt: true },
         }),
+        // The split of the located lines (fully found, counted short, not
+        // counted), from the rule every web surface reports with. The phone
+        // reads only these three figures, so its summary says what the web
+        // overview says; a phone that does not know the field ignores it.
+        getAuditResult(auditId, { organizationId }),
       ]);
     const archivedAtById = new Map(
       flaggedAssets.map((a) => [a.id, a.archivedAt?.toISOString() ?? null])
@@ -135,6 +141,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         foundAssetCount: session.foundAssetCount,
         missingAssetCount: session.missingAssetCount,
         unexpectedAssetCount: session.unexpectedAssetCount,
+        result: {
+          found: result.found,
+          countedShort: result.countedShort,
+          notCounted: result.notCounted,
+        },
         dueDate: session.dueDate?.toISOString() ?? null,
         startedAt: session.startedAt?.toISOString() ?? null,
         completedAt: session.completedAt?.toISOString() ?? null,

@@ -46,6 +46,11 @@ vi.mock("~/modules/audit/service.server", () => ({
   getAuditsForOrganization: vi.fn(async () => ({ audits: [], totalAudits: 0 })),
   getAuditSessionDetails: vi.fn(),
   getAuditScans: vi.fn(async () => []),
+  getAuditResult: vi.fn(async () => ({
+    found: 0,
+    countedShort: 0,
+    notCounted: 0,
+  })),
   requireAuditAssignee: vi.fn(async () => undefined),
 }));
 

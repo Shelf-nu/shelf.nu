@@ -40,6 +40,8 @@
  *   options, defaults and source wording.
  * @see {@link file://./audit-count.ts}, the audit count bound and what the
  *   count prompt can promise.
+ * @see {@link file://./audit-result.ts}, an audit's result: lines found,
+ *   counted short and not counted.
  */
 
 export * from "./types";
@@ -52,6 +54,7 @@ export * from "./format";
 export * from "./units-held";
 export * from "./custody-source";
 export * from "./audit-count";
+export * from "./audit-result";
 export * from "./booking-sources";
 export * from "./source-allocation";
 export * from "./source-shortage";
