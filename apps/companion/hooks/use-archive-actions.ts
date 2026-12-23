@@ -246,7 +246,7 @@ export function useArchiveActions({
         // The shortfall prompt does not name the asset, so it never opens
         // over another screen. It names bookings of the account that asked, so
         // after a sign-out it is not shown either.
-        isCovered: () =>
+        mustNotAsk: () =>
           !focused.current || accountGeneration.current() !== account,
         isStillHere,
       }).finally(() => {

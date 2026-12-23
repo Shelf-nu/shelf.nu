@@ -116,7 +116,8 @@ export type ArchiveAnswer<T> = {
  * A request that did not change the asset as far as the app knows: a refusal
  * the server answered, or, with `uncertain`, one that ended without a clear
  * answer (`isUnconfirmedRequest`) and may have been applied anyway. `notSent`
- * marks one that never left the phone, so nothing changed anywhere.
+ * marks a tap that sent nothing: no request at all, or an "Archive anyway"
+ * after the refusal it answers. Nothing changed anywhere.
  */
 export type FailedRequest = {
   kind: "failed";
@@ -161,7 +162,8 @@ const SCREEN_MOVED: FailedRequest = {
 
 /**
  * Said instead of "Archive anyway" when the shortfall answer arrives behind
- * another screen, or that prompt is confirmed after the screen moved.
+ * another screen, or that prompt is confirmed after the screen moved, was
+ * covered, or the account signed out.
  */
 export const SHORTFALL_ELSEWHERE_MESSAGE =
   "Archiving it would leave model reservations short, so nothing was changed. Open the asset and archive it again to decide.";
@@ -236,7 +238,7 @@ export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
  *   shortfall is asked only then, about the screen shown at that moment
  * @param options.isStillHere - from {@link captureRequestScope}: the screen
  *   still shows the workspace and asset the request was sent for
- * @param options.isCovered - whether another screen or tab covers this one, or
+ * @param options.mustNotAsk - whether another screen or tab covers this one, or
  *   the account that asked has signed out: the shortfall is then not asked and
  *   "Archive anyway" sends nothing. The first request is sent regardless: its
  *   confirm named the asset
@@ -247,13 +249,13 @@ export async function runArchive<T>({
   confirmShortfall,
   whenInForeground,
   isStillHere,
-  isCovered,
+  mustNotAsk,
 }: {
   send: (confirmModelShortfall: boolean) => Promise<ArchiveAnswer<T>>;
   confirmShortfall: (message: string) => Promise<boolean>;
   whenInForeground: () => Promise<void>;
   isStillHere: () => boolean;
-  isCovered: () => boolean;
+  mustNotAsk: () => boolean;
 }): Promise<ArchiveOutcome<T>> {
   // The scope was captured when the confirm opened; a screen that moved
   // behind it shows another asset, so the tap is not taken as meant for this
@@ -269,19 +271,20 @@ export async function runArchive<T>({
   // The warning names bookings and models, not the asset. Over another screen,
   // or one that now shows another asset or workspace, "Archive anyway" cannot
   // be taken to mean the asset the request was sent for. So it is not asked
-  // there, and a confirm given after the screen moved or was covered sends
-  // nothing. The refused archive changed nothing; the cost is one retry.
+  // there, nor once the account whose bookings it names has signed out, and a
+  // confirm given after any of these sends nothing and says so. The refused
+  // archive changed nothing; the cost is one retry.
   const notAsked: FailedRequest = {
     kind: "failed",
     message: SHORTFALL_ELSEWHERE_MESSAGE,
   };
-  const canAsk = () => isStillHere() && !isCovered();
+  const canAsk = () => isStillHere() && !mustNotAsk();
   await whenInForeground();
   if (!canAsk()) return notAsked;
 
   const goAhead = await confirmShortfall(first.errorDetails.message);
   if (!goAhead) return { kind: "cancelled" };
-  if (!canAsk()) return notAsked;
+  if (!canAsk()) return { ...notAsked, notSent: true };
 
   const confirmed = await send(true);
   if (confirmed.data) return { kind: "archived", data: confirmed.data };
@@ -363,8 +366,9 @@ export type ArchiveChangeResult =
  * Once a request was sent, the asset and the kit it belongs to are marked
  * changed whatever the screen shows, so the list and the kit read them again
  * on their next focus: after a change, after a refusal (the asset usually
- * changed elsewhere), and after no answer (the change may have landed). One
- * that never left the phone only shows why.
+ * changed elsewhere), and after no answer (the change may have landed). A tap
+ * that sent nothing (`notSent`) only shows why: either no request was made, or
+ * the one before it was refused for a model shortfall and rolled back.
  *
  * @param result - how the request ended
  * @param options.assetId - the asset the request was sent for

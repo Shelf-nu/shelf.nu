@@ -463,6 +463,22 @@ describe("archiving an asset", () => {
     assert.equal(requests.length, 1);
   });
 
+  it("Archive anyway after a sign-out sends nothing and says so", async () => {
+    answers.push(
+      refused("2 bookings fall short.", "model_shortfall"),
+      archived()
+    );
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    assert.equal(alerts.at(-1)!.title, "Model reservations affected");
+    account = 2; // signed out while the question was open
+    await press("Archive anyway");
+    assert.equal(alerts.at(-1)!.title, `Couldn't archive "ZZ Tripod"`);
+    assert.equal(alerts.at(-1)!.message, SHORTFALL_ELSEWHERE_MESSAGE);
+    assert.equal(requests.length, 1);
+  });
+
   for (const [what, answer, reloads, title] of [
     ["a refusal", refused("Refused."), true, `Couldn't archive "ZZ Tripod"`],
     ["the draft note", archived(1), true, '"ZZ Tripod" archived'],
