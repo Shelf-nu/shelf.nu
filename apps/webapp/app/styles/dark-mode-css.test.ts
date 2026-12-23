@@ -69,6 +69,14 @@ function selectorList(list: string): string[] {
   return parts;
 }
 
+describe("a light page on screen", () => {
+  it("gives user-colour chips their dark text, multiplied into the page", () => {
+    const rules = screenRules(".user-color-chip");
+    expect(rules).toContain("color: var(--user-color-text-light)");
+    expect(rules).toContain("mix-blend-mode: multiply");
+  });
+});
+
 describe("a dark page on screen", () => {
   it("gives user-colour chips their dark text", () => {
     expect(screenRules(".dark .user-color-chip")).toContain(

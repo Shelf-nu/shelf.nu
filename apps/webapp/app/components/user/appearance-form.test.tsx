@@ -8,6 +8,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRoutesStub, Link, Outlet, useFetcher } from "react-router";
 import { describe, expect, it } from "vitest";
+import { useDocumentTheme } from "~/hooks/use-document-theme";
 import { keepAppearanceOnSaveFailure } from "~/utils/appearance-save-failure";
 import { APPEARANCE_FETCHER_KEY, type ThemePreference } from "~/utils/theme";
 import { AppearanceForm } from "./appearance-form";
@@ -171,12 +172,23 @@ describe("AppearanceForm when a save gets no answer", () => {
    * `keepAppearanceOnSaveFailure`. The first save is dropped in transit the
    * way `fetch` reports it; later saves reach the server.
    */
+  /** The root layout's part: the theme attributes `<html>` would carry. */
+  function DocumentProbe() {
+    const { htmlProps } = useDocumentTheme("");
+    return (
+      <div data-testid="document" {...htmlProps}>
+        <Outlet />
+      </div>
+    );
+  }
+
   function renderSettingsPage() {
     const Stub = createRoutesStub([
       {
         id: "root",
         path: "/",
         loader: () => ({ theme: browser.theme }),
+        Component: DocumentProbe,
         children: [
           {
             index: true,
@@ -213,6 +225,12 @@ describe("AppearanceForm when a save gets no answer", () => {
     expect(screen.queryByText(/Unexpected Application Error/)).toBeNull();
     expect(screen.getByRole("group", { name: "Appearance" })).toBeVisible();
     expect(screen.getByRole("radio", { name: /Dark/ })).toBeChecked();
+    // The page itself is back on the saved theme, not the unconfirmed pick.
+    expect(screen.getByTestId("document")).toHaveAttribute(
+      "data-theme",
+      "dark"
+    );
+    expect(document.documentElement).toHaveClass("dark");
 
     // Try again reaches the server.
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
