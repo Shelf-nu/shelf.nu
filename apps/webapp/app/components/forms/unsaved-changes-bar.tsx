@@ -175,7 +175,7 @@ export function UnsavedChangesBar({
                 type="button"
                 variant="secondary"
                 // why: a ghost button on the dark surface
-                className="border-white/30 bg-transparent text-white disabled:text-white/60 [&:is(button:enabled)]:hover:bg-white/10"
+                className="border-always-white/30 bg-transparent text-white disabled:text-white/60 [&:is(button:enabled)]:hover:bg-always-white/10"
                 onClick={onDiscard}
                 disabled={disabled || isSaving}
               >

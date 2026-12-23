@@ -153,12 +153,21 @@ Defines the paths to your application logos. These are used throughout the appli
 **Default values:**
 
 - `fullLogo`: `"/static/images/logo-full-color(x2).png"`
+- `fullLogoOnDark`: `"/static/images/logo-full-color-on-dark(x2).png"` (optional)
 - `symbol`: `"/static/images/shelf-symbol.png"`
+
+`fullLogoOnDark` is the full logo shown when someone uses dark mode. Leave it
+out and dark pages show `fullLogo`. Shelf's own dark copy is only used with
+Shelf's own `fullLogo`, so if you replace `fullLogo` and keep the shipped
+`fullLogoOnDark`, dark pages show your logo. To show a different file on dark
+pages, set both:
 
 ```ts
 // Custom logo paths
 logoPath: {
   fullLogo: "/static/images/my-custom-logo.png",
+  // Optional: a version of your logo for dark pages (light lettering)
+  fullLogoOnDark: "/static/images/my-custom-logo-on-dark.png",
   symbol: "/static/images/my-symbol.png",
 }
 ```

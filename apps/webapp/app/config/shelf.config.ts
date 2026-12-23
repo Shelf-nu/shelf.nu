@@ -9,6 +9,7 @@ import {
   SEND_ONBOARDING_EMAIL,
   SHOW_HOW_DID_YOU_FIND_US,
 } from "~/utils/env";
+import { SHELF_FULL_LOGO, SHELF_FULL_LOGO_ON_DARK } from "./logo-paths";
 import { Config } from "./types";
 
 export const config: Config = {
@@ -20,10 +21,11 @@ export const config: Config = {
   enableScim: ENABLE_SCIM || false,
 
   logoPath: {
-    fullLogo: "/static/images/logo-full-color(x2).png",
+    fullLogo: SHELF_FULL_LOGO,
     // fullLogo with only its lettering recoloured to the dark-mode text
-    // colour (#E6EDF3): the symbol pixels are identical to fullLogo's.
-    fullLogoOnDark: "/static/images/logo-full-color-on-dark(x2).png",
+    // colour (#E6EDF3): the symbol pixels are identical to fullLogo's. Shown
+    // only while fullLogo is Shelf's (see fullLogoForDarkPages).
+    fullLogoOnDark: SHELF_FULL_LOGO_ON_DARK,
     symbol: "/static/images/shelf-symbol.png",
   },
   faviconPath: "/static/favicon.ico",

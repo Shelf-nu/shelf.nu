@@ -147,6 +147,9 @@
   @apply text-primary;
 }
 
+/* The match highlight is the same yellow in both themes, so its text keeps
+   the light theme's ink (gray-900) in both. */
 .react-tags__listbox-option-highlight {
   background-color: #ffff33;
+  color: #101828;
 }

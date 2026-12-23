@@ -8,7 +8,7 @@
  *
  * Design (matches shadcn/ui's Calendar):
  * - Compact 32px day cells, `rounded-md` (not full circles).
- * - Selected day / range endpoints = a dark rounded square (gray-900/white).
+ * - Selected day / range endpoints = a gray-900 rounded square with surface text.
  * - Range middle = a light-gray connecting background (NOT dark), square, so the
  *   run reads as one continuous band with rounded ends.
  * - Multiple months render side-by-side (`sm:flex-row`), not stacked.
@@ -28,6 +28,8 @@ import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
  * {@link RDP_CLASS_NAMES}; the day pills + range band live in this static
  * `<style>` because they hinge on v9's modifier classes (`.rdp-selected`,
  * `.rdp-range_middle`, …) which are simplest to target with plain CSS.
+ * Every colour reads a theme variable (see app/config/theme-palette.ts), so
+ * the popup follows dark mode and Light keeps its values.
  *
  * Rule ORDER matters: `.rdp-range_middle` overrides come AFTER `.rdp-selected`
  * so a middle day (which v9 also marks selected) renders as the light band, not
@@ -56,18 +58,18 @@ export const RDP_STYLE = `
     outline: none !important;
     font-size: 14px;
     font-weight: 400;
-    color: #101828;
+    color: rgb(var(--color-gray-900));
     transition: background-color 0.15s ease;
   }
-  .rdp-day_button:hover:not([disabled]) { background-color: #F2F4F7; }
+  .rdp-day_button:hover:not([disabled]) { background-color: rgb(var(--color-gray-100)); }
   /* Mouse / programmatic focus: gray fill only, no ring (matches hover). */
   .rdp-day_button:focus {
-    background-color: #F2F4F7;
+    background-color: rgb(var(--color-gray-100));
     outline: none !important;
     box-shadow: none !important;
   }
-  /* Keyboard focus: a distinct 2px primary (#EF6820) ring wrapped in a white
-     halo so it stays >=3:1 against the day fill on BOTH normal (light) and
+  /* Keyboard focus: a distinct 2px primary ring wrapped in a halo of the
+     popup surface so it stays >=3:1 against the day fill on BOTH normal (light) and
      selected (dark pill) days. z-index lifts the halo above adjacent cells in
      the gap-less grid. This is the visible keyboard-focus indicator; the dark
      pill remains the SELECTION indicator. */
@@ -76,17 +78,18 @@ export const RDP_STYLE = `
     position: relative;
     z-index: 1;
     outline: none !important;
-    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #EF6820 !important;
+    box-shadow: 0 0 0 2px rgb(var(--color-surface)),
+      0 0 0 4px rgb(var(--color-primary-500)) !important;
   }
   .rdp-today:not(.rdp-selected) .rdp-day_button {
-    background-color: #F2F4F7;
+    background-color: rgb(var(--color-gray-100));
     font-weight: 500;
   }
 
   /* Selected single day + range endpoints: dark rounded square, no accent ring. */
   .rdp-selected .rdp-day_button {
-    background-color: #101828 !important;
-    color: #ffffff !important;
+    background-color: rgb(var(--color-gray-900)) !important;
+    color: rgb(var(--color-surface)) !important;
     font-weight: 500;
     border-radius: 6px;
     border: none !important;
@@ -100,7 +103,7 @@ export const RDP_STYLE = `
      on top. Placed after .rdp-selected so middle days lose the dark pill. */
   .rdp-range_start,
   .rdp-range_middle,
-  .rdp-range_end { background-color: #F2F4F7; }
+  .rdp-range_end { background-color: rgb(var(--color-gray-100)); }
   .rdp-range_start,
   .rdp-range_middle:first-child,
   .rdp-range_end:first-child {
@@ -115,14 +118,19 @@ export const RDP_STYLE = `
   }
   .rdp-range_middle .rdp-day_button {
     background-color: transparent !important;
-    color: #101828 !important;
+    color: rgb(var(--color-gray-900)) !important;
     font-weight: 400;
     border-radius: 0;
   }
-  .rdp-range_middle .rdp-day_button:hover { background-color: #EAECF0 !important; }
+  .rdp-range_middle .rdp-day_button:hover {
+    background-color: rgb(var(--color-gray-200)) !important;
+  }
 
-  .rdp-outside .rdp-day_button { color: #98A2B3; }
-  .rdp-disabled .rdp-day_button { color: #D0D5DD; opacity: 0.5; }
+  .rdp-outside .rdp-day_button { color: rgb(var(--color-gray-400)); }
+  .rdp-disabled .rdp-day_button {
+    color: rgb(var(--color-gray-300));
+    opacity: 0.5;
+  }
 `;
 
 /**

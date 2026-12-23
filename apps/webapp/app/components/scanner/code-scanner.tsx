@@ -857,7 +857,7 @@ function CameraMode({
       {/* Error State Overlay */}
       {error && error !== "" && (
         <InfoOverlay>
-          <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-white/30">
+          <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-always-white/30">
             <Camera className="size-12 text-white/50" />
           </div>
           <p className="mb-4">{error}</p>
@@ -943,7 +943,7 @@ function Initializing() {
 
   return (
     <>
-      <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-white/30">
+      <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-always-white/30">
         <Camera className="size-12 text-white/50" />
       </div>
       <Spinner className="mx-auto mb-2" />

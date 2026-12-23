@@ -7,7 +7,7 @@
 import defaultColors from "tailwindcss/colors";
 import { describe, expect, it } from "vitest";
 import { BADGE_PALETTE, BADGE_PHONE_SOURCES } from "~/utils/badge-colors";
-import { getContrastRatio } from "~/utils/color-contrast";
+import { getContrastRatio, hexToRgb } from "~/utils/color-contrast";
 import {
   buildTextTailwindColors,
   buildThemeBaseStyles,
@@ -201,12 +201,20 @@ describe("coloured text stays readable in dark mode", () => {
   });
 
   it("keeps the shared value for fills and the light theme", () => {
+    const triplet = (color: string) => {
+      const { r, g, b } = hexToRgb(color);
+      return `${r} ${g} ${b}`;
+    };
+    const dark = buildThemeVariables("dark");
     for (const [scale, shades] of Object.entries(TEXT_SHADES)) {
       for (const [shade, color] of Object.entries(shades)) {
         expect(color.light).toBe(hex(`${scale}-${shade}`, "light"));
-        expect(hex(`${scale}-${shade}`, "dark")).toBe(
-          THEME_SCALES[scale][shade].dark
+        // Fills and borders read the shared dark value; only text reads the
+        // text-only one.
+        expect(dark[`--color-${scale}-${shade}`]).toBe(
+          triplet(THEME_SCALES[scale][shade].dark)
         );
+        expect(dark[`--text-${scale}-${shade}`]).toBe(triplet(color.dark));
       }
     }
     // error-600 fills destructive buttons behind a white label.

@@ -186,9 +186,18 @@ export default {
       // surface they sit on, so they follow the surface too.
       borderColor: {
         white: tokenColor("surface"),
+        // Outlines on surfaces that stay dark in both themes (the
+        // unsaved-changes bar, the scanner's camera overlay).
+        "always-white": "#ffffff",
       },
       ringOffsetColor: {
         white: tokenColor("surface"),
+      },
+      // Tailwind builds the default ring (`ring-2` with no colour) from
+      // blue-500, and falls back to a paler blue when that is a CSS variable.
+      // Pin the hex it had, so focus rings keep their contrast.
+      ringColor: {
+        DEFAULT: "#3b82f6",
       },
       boxShadow: {
         DEFAULT: "0px 1px 2px rgb(var(--color-shadow) / 0.05)",
@@ -323,8 +332,10 @@ export default {
     require("@tailwindcss/typography"),
     require("@tailwindcss/forms"),
     // @tailwindcss/forms paints fields and checkboxes a fixed white. These
-    // rules use the same selectors, so they come later and win, and they
-    // sit in the base layer, so any bg-* utility on a field still wins.
+    // attribute selectors outrank the plugin's `input:where(...)` ones, so
+    // the surface colour wins; they sit in the base layer, so a bg-* utility
+    // on a field still wins, and a checked box keeps its own fill (`:checked`
+    // outranks them).
     plugin(({ addBase }) => {
       addBase({
         [[
