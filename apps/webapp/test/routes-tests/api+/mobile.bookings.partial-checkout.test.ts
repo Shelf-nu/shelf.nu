@@ -120,9 +120,12 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
     (getMobileUserContext as any).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.SELF_SERVICE] })
     );
+    // The creator holds it through the team-member link, so they still see
+    // it with the workspace see-toggle off.
     (db.booking.findFirst as any).mockResolvedValue({
       creatorId: "user-1",
       custodianUserId: null,
+      custodianTeamMember: { userId: "user-1" },
     });
   });
 
@@ -177,6 +180,9 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       provenance: { surface: "phone", method: null },
       // No `sourceLocations` in the body: no answers, so the default applies.
       sourceLocations: new Map(),
+      // No `X-Shelf-Capabilities` header: an older build.
+      clientSupportsSources: false,
+      onDispatched: expect.any(Function),
     });
   });
 
@@ -273,6 +279,8 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       intentChoice: "without-adjusted-date",
       provenance: { surface: "phone", method: null },
       sourceLocations: new Map(),
+      clientSupportsSources: false,
+      onDispatched: expect.any(Function),
     });
   });
 

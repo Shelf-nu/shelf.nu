@@ -22,17 +22,22 @@ import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-location.server";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
-import { outranksReservations } from "~/modules/booking/helpers";
+import {
+  departureStart,
+  outranksReservations,
+} from "~/modules/booking/helpers";
 import {
   checkoutAssets,
   computeBookingAssetRemainingToCheckOut,
   computeBookingAssetSliceRemainingToCheckOut,
-  findKitsBookedElsewhere,
+  findKitsBookedElsewhereAtCheckout,
   getBooking,
   getDetailedPartialCheckoutData,
   getPartiallyCheckedInAssetIds,
   assertRequestMayBeCheckedOut,
 } from "~/modules/booking/service.server";
+import { getSliceSourceSummaries } from "~/modules/booking/sources/booking-sources.server";
+import { shortPoolAssetIds } from "~/modules/booking/sources/short-pools";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 
@@ -378,6 +383,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const checkoutSourceQuestions = await getCheckoutSourceQuestions({
       organizationId,
       bookingId: booking.id,
+      withPlannedSummary: true,
     });
 
     /**
@@ -387,19 +393,44 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * disagree.
      */
     const kitsBookedElsewhere = (
-      await findKitsBookedElsewhere({
+      await findKitsBookedElsewhereAtCheckout({
         slices: booking.bookingAssets.map((ba) => ({
           assetId: ba.assetId,
           assetKitId: ba.assetKitId,
           sourceKitId: ba.sourceKitId,
         })),
         bookingId: booking.id,
-        from: booking.from,
+        departure: departureStart(booking.from),
+        plannedFrom: booking.from,
         to: booking.to,
+        inFlight: outranksReservations(booking.status),
         organizationId,
-        ignoreReservedConflicts: outranksReservations(booking.status),
       })
     ).map(({ id, assetIds }) => ({ id, assetIds }));
+
+    /**
+     * Pools that cannot send any unit out because every source holding
+     * their pending units is short, so the drawer raises the `short-source`
+     * blocker instead of the check-out refusing at submit. Derived from the
+     * summaries' parts, with no further query. Read only when some
+     * standalone pool slice has planned sources; a booking of LEGACY slices
+     * pays no query.
+     */
+    const hasSourcedPoolSlice = booking.bookingAssets.some(
+      (ba) =>
+        ba.asset?.type === AssetType.QUANTITY_TRACKED &&
+        !ba.assetKitId &&
+        (ba.sourceAllocation === "AUTO" || ba.sourceAllocation === "MANUAL")
+    );
+    const shortSourceAssetIds = hasSourcedPoolSlice
+      ? shortPoolAssetIds(
+          booking.bookingAssets,
+          await getSliceSourceSummaries({
+            organizationId,
+            bookingId: booking.id,
+          })
+        )
+      : [];
 
     return payload({
       title,
@@ -412,6 +443,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       expectedKits,
       checkoutSourceQuestions,
       kitsBookedElsewhere,
+      shortSourceAssetIds,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });

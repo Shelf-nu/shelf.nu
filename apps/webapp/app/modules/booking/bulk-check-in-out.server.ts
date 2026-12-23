@@ -13,9 +13,9 @@
  *    any booking has the wrong status, still has reserved model units with no
  *    asset assigned (check-out only), is an expired reservation whose
  *    passed dates need a choice (check-out only), needs a "From location"
- *    choice the list cannot ask (check-out only), or would send out an
- *    out-of-service asset or a kit holding one (check-out only). Nothing is
- *    changed.
+ *    choice the list cannot ask (check-out only), has a plan already short
+ *    at a source (check-out only), or would send out an out-of-service asset
+ *    or a kit holding one (check-out only). Nothing is changed.
  * 3. Each booking then runs through the same `checkoutBooking` /
  *    `checkinBooking` the booking page's one-click buttons use, one at a time.
  *    Each call takes its own locked transaction, re-runs its own guards and
@@ -53,8 +53,10 @@ import {
 import type { ClientHint } from "~/utils/client-hints";
 import type { ErrorLabel } from "~/utils/error";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import type { BookingMethodProvenance } from "./checkout-method";
+import { questionNeedsBookingPage } from "./checkout-source-location";
 import { getCheckoutSourceQuestions } from "./checkout-source-location.server";
 import { MAX_BULK_CHECK_IN_OUT_BOOKINGS } from "./constants";
 import { isReservationExpired } from "./helpers";
@@ -65,6 +67,7 @@ import {
   checkoutBooking,
   getBulkBookingsWhereInput,
 } from "./service.server";
+import { getSliceSourceSummaries } from "./sources/booking-sources.server";
 import { assertBulkSelectionWithinOwnership } from "./utils.server";
 
 const label: ErrorLabel = "Booking";
@@ -137,11 +140,29 @@ async function loadBulkSelection(
     userId,
   });
 
+  // "Select all" stands for every booking the list's filters match. It is
+  // read one row past the batch size and refused on that alone, before the
+  // ownership checks count the rows: past the batch size the read is cut
+  // short, so its length is no longer the size of the selection.
+  const selectAll = bookingIds.includes(ALL_SELECTED_KEY);
   const bookings = await db.booking.findMany({
     where,
     select: BULK_SELECTION_SELECT,
     orderBy: { name: "asc" },
+    ...(selectAll ? { take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 } : {}),
   });
+
+  if (selectAll && bookings.length > MAX_BULK_CHECK_IN_OUT_BOOKINGS) {
+    throw new ShelfError({
+      cause: null,
+      title: "Nothing was changed",
+      message: `You can ${action} at most ${MAX_BULK_CHECK_IN_OUT_BOOKINGS} bookings at once, and this selection holds more. Narrow the selection and try again. Nothing was changed.`,
+      additionalData: { organizationId },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
 
   // A foreign id is filtered out by the ownership scope above; refuse the
   // selection instead of acting on the rest and reporting success.
@@ -164,6 +185,7 @@ async function loadBulkSelection(
 
   // Every booking runs in this one request, so the batch size bounds how long
   // it takes. Refused before the first write, like every other batch rule.
+  // Reached by a hand-picked selection; select-all is refused above.
   if (bookings.length > MAX_BULK_CHECK_IN_OUT_BOOKINGS) {
     throw new ShelfError({
       cause: null,
@@ -366,8 +388,10 @@ async function processOneByOne({
  * RESERVED, still has unassigned reserved model units, is an expired
  * reservation (its end has passed: as overdue or a new end date is the
  * operator's choice), needs a "From location" choice (a pool at two or
- * more placements), or would send out an out-of-service asset or a kit
- * holding one. The booking page asks both questions; the list cannot. Then
+ * more placements), has a plan already short at a source (units planned
+ * from a location that no longer has them, or not placed at all), or would
+ * send out an out-of-service asset or a kit holding one. The booking page
+ * asks both questions and shows the shortage; the list cannot. Then
  * each booking goes through {@link checkoutBooking} in turn, which writes the
  * same asset notes it writes for the booking page.
  *
@@ -456,14 +480,37 @@ export async function bulkCheckoutBookings(
 
     // One booking at a time: each lookup is a handful of queries, and a
     // select-all can name a whole page, which fired at once would flood the
-    // connection pool before anything is validated.
+    // connection pool before anything is validated. A slice that dispatches
+    // by allocation (planned, or converting at this check-out) goes out by
+    // that plan when nobody picks; only a question whose default is a shelf
+    // guess sends a booking to its page.
+    //
+    // A plan that goes out "as planned" can still be short already: units
+    // planned from a location that no longer has them, or pending units on
+    // no location at all. Its check-out would refuse inside the dispatch,
+    // after the bookings before it had committed, so it is refused here with
+    // the others. This reads the plan as it stands now; stock that moves
+    // between this read and a booking's own transaction can still refuse
+    // that booking mid-batch, and its check-out keeps the dispatch's own
+    // refusal for that.
     const needingSourceChoice: SelectedBooking[] = [];
+    const shortAtPlannedSource: SelectedBooking[] = [];
     for (const booking of bookings) {
       const questions = await getCheckoutSourceQuestions({
         organizationId,
         bookingId: booking.id,
       });
-      if (questions.length > 0) needingSourceChoice.push(booking);
+      if (questions.some(questionNeedsBookingPage)) {
+        needingSourceChoice.push(booking);
+        continue;
+      }
+      const summaries = await getSliceSourceSummaries({
+        organizationId,
+        bookingId: booking.id,
+      });
+      if ([...summaries.values()].some((summary) => summary.short)) {
+        shortAtPlannedSource.push(booking);
+      }
     }
     if (needingSourceChoice.length > 0) {
       refuseBatch({
@@ -471,6 +518,18 @@ export async function bulkCheckoutBookings(
         rule: `${
           needingSourceChoice.length === 1 ? "needs" : "need"
         } a from-location choice, which only the booking page can ask`,
+        organizationId,
+      });
+    }
+    if (shortAtPlannedSource.length > 0) {
+      const one = shortAtPlannedSource.length === 1;
+      refuseBatch({
+        bookings: shortAtPlannedSource,
+        rule: `${
+          one ? "is" : "are"
+        } short at a planned source, and only the booking page can fix where ${
+          one ? "its" : "their"
+        } units leave from`,
         organizationId,
       });
     }

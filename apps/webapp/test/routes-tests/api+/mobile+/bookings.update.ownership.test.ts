@@ -2,8 +2,8 @@
  * Who may edit a booking from the companion: `POST /api/mobile/bookings/update`.
  *
  * The route runs the booking write rule (`canWriteBooking`): a caller who does
- * not write every booking may edit one they created or hold through the user
- * custody link. Keeping the booking's current custodian is not an assignment,
+ * not write every booking may edit one they hold through the user custody
+ * link, or created and still see. Keeping the booking's current custodian is not an assignment,
  * so a self-only caller may save a booking they created for someone else; it
  * still may not hand the booking to another member.
  *
@@ -100,16 +100,36 @@ beforeEach(() => {
   } as never);
 });
 
-/** A RESERVED booking held by `HOLDER`, created by `creatorId`. */
+/**
+ * A RESERVED booking held by `HOLDER`, created by `creatorId`. The
+ * team-member link names the same user as `custodianUserId` unless a test
+ * overrides it.
+ */
 function booking(over: Record<string, unknown> = {}) {
+  const custodianUserId =
+    "custodianUserId" in over ? over.custodianUserId : HOLDER.userId;
   vi.mocked(db.booking.findFirst).mockResolvedValue({
     id: "booking-1",
     status: "RESERVED",
     creatorId: "someone-else",
-    custodianUserId: HOLDER.userId,
+    custodianUserId,
     custodianTeamMemberId: HOLDER.id,
+    custodianTeamMember: { userId: custodianUserId },
     ...over,
   } as never);
+}
+
+/**
+ * The caller as SELF_SERVICE with the bookings see-toggle on, so a creator
+ * still sees, and so writes, a booking someone else holds.
+ */
+function asCreatorWhoSeesBookings() {
+  vi.mocked(getMobileUserContext).mockResolvedValue(
+    mobileUserContext({
+      roles: [OrganizationRoles.SELF_SERVICE],
+      workspace: { selfServiceCanSeeBookings: true },
+    })
+  );
 }
 
 async function post(body: Record<string, unknown> = {}) {
@@ -135,7 +155,8 @@ async function post(body: Record<string, unknown> = {}) {
 }
 
 describe("POST /api/mobile/bookings/update: whose booking", () => {
-  it("lets the creator save a booking they created for someone else", async () => {
+  it("lets the creator save a booking they created for someone else while they see it", async () => {
+    asCreatorWhoSeesBookings();
     booking({ creatorId: "user-1" });
 
     const response = await post();
@@ -182,7 +203,17 @@ describe("POST /api/mobile/bookings/update: whose booking", () => {
     expect(updateBasicBooking).not.toHaveBeenCalled();
   });
 
+  it("refuses the creator of a booking someone else holds once they no longer see it", async () => {
+    booking({ creatorId: "user-1" });
+
+    const response = await post();
+
+    expect(response.init?.status).toBe(403);
+    expect(updateBasicBooking).not.toHaveBeenCalled();
+  });
+
   it("still refuses a self-only creator handing the booking to another member", async () => {
+    asCreatorWhoSeesBookings();
     booking({ creatorId: "user-1" });
     vi.mocked(getTeamMember).mockResolvedValue({
       id: "tm-other",

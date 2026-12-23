@@ -36,6 +36,7 @@
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
 
 import { db } from "~/database/db.server";
+import { loadPendingUnitsBySlice } from "~/modules/asset/availability-primitives.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { isCheckinReceiptAvailable } from "./checkin-receipt-availability";
@@ -44,6 +45,7 @@ import {
   BOOKING_DISPOSITION_CATEGORIES,
   checkoutSessionsToLogsByAsset,
   computeSlicesRemainingToCheckOut,
+  sliceIdsNeedingPendingUnits,
 } from "./checkout-attribution";
 import { outOfServiceKitMemberWhere } from "./kit-holds.server";
 import {
@@ -340,6 +342,7 @@ type BookingForItemsToCheckOut = {
     assetKitId: string | null;
     checkedOutAt: Date | null;
     checkedInAt: Date | null;
+    sourceAllocation: string | null;
     asset: { type: AssetType };
   }>;
   partialCheckouts: CheckoutSession[];
@@ -352,9 +355,14 @@ type BookingForItemsToCheckOut = {
  * candidate slices are already narrowed by its query.
  *
  * @param booking - The booking's candidate slices and its sessions
+ * @param pendingUnitsBySlice - Pending units of the converted slices out by
+ *   their markers, from `loadPendingUnitsBySlice`
  * @returns `true` when at least one item would go out
  */
-function hasItemsToCheckOut(booking: BookingForItemsToCheckOut): boolean {
+function hasItemsToCheckOut(
+  booking: BookingForItemsToCheckOut,
+  pendingUnitsBySlice: ReadonlyMap<string, number>
+): boolean {
   const returned = new Set(
     booking.partialCheckins.flatMap((checkin) => checkin.assetIds)
   );
@@ -388,6 +396,7 @@ function hasItemsToCheckOut(booking: BookingForItemsToCheckOut): boolean {
       checkoutClaims: claimsByAsset.get(assetId) ?? [],
       // The query only reads ONGOING and OVERDUE bookings.
       isActiveBooking: true,
+      pendingUnitsBySlice,
     });
     if ([...remaining.values()].some((units) => units > 0)) return true;
   }
@@ -430,7 +439,7 @@ export async function getBookingIdsWithItemsToCheckOut({
 }: {
   bookingIds: string[];
   organizationId: string;
-  db?: Pick<typeof db, "booking">;
+  db?: Pick<typeof db, "booking" | "bookingAssetSource">;
 }): Promise<Set<string>> {
   if (bookingIds.length === 0) {
     return new Set();
@@ -466,6 +475,7 @@ export async function getBookingIdsWithItemsToCheckOut({
             assetKitId: true,
             checkedOutAt: true,
             checkedInAt: true,
+            sourceAllocation: true,
             asset: { select: { type: true } },
           },
         },
@@ -476,7 +486,27 @@ export async function getBookingIdsWithItemsToCheckOut({
       },
     });
 
-    return new Set(rows.filter(hasItemsToCheckOut).map((row) => row.id));
+    // A converted slice out by its markers may have been raised while out;
+    // its pending units are on its source rows. One read for the page, and
+    // none when no such slice is on it.
+    const pendingUnitsBySlice = await loadPendingUnitsBySlice(
+      dbOrTx,
+      organizationId,
+      rows.flatMap((row) =>
+        sliceIdsNeedingPendingUnits(
+          row.bookingAssets.filter(
+            (slice) => slice.asset.type === AssetType.QUANTITY_TRACKED
+          ),
+          true
+        )
+      )
+    );
+
+    return new Set(
+      rows
+        .filter((row) => hasItemsToCheckOut(row, pendingUnitsBySlice))
+        .map((row) => row.id)
+    );
   } catch (cause) {
     throw new ShelfError({
       cause,

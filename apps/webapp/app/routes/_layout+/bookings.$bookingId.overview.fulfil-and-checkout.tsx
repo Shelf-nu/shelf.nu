@@ -246,6 +246,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const checkoutSourceQuestions = await getCheckoutSourceQuestions({
       organizationId,
       bookingId: booking.id,
+      withPlannedSummary: true,
     });
 
     return payload({
@@ -312,12 +313,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      */
     const basicBookingInfo = await db.booking.findUniqueOrThrow({
       where: { id: bookingId, organizationId },
-      // creatorId/custodianUserId feed the ownership guard below.
+      // creatorId and both custody links feed the ownership guard below.
       select: {
         from: true,
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         status: true,
       },
     });

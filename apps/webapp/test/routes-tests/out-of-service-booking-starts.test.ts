@@ -178,7 +178,7 @@ vi.mock("~/utils/scheduler.server", () => ({
 
 const HINTS = { timeZone: "UTC", locale: "en-US" } as never;
 const ADMIN = accessFor([OrganizationRoles.ADMIN]);
-/** A member who may write only the bookings they created or hold. */
+/** A member who may write only the bookings they hold, or created and still see. */
 const BASE = accessFor([OrganizationRoles.BASE]);
 
 const DRILL = "asset-drill";
@@ -840,7 +840,8 @@ describe("a restricted member who no longer holds the booking is refused under t
 
     expect(error).toMatchObject({
       status: 403,
-      message: "You can only change bookings you created or hold.",
+      message:
+        "You can only change bookings you hold, or created and can still see.",
     });
     expect(committedWrites(fake)).toEqual([]);
   });
@@ -1173,12 +1174,13 @@ describe("a reservation judges what the booking holds when it locks it", () => {
     expect(committedWrites(fake)).toEqual([]);
   });
 
-  it("fulfil-and-check-out locks a slice added after its read in its first asset pass", async () => {
+  it("fulfil-and-check-out locks a slice added after its read in its first asset pass, then refuses it", async () => {
     // The fulfil reads the reservation empty (its `findUniqueOrThrow`); the
     // drill is added before its transaction locks the booking. The
     // departures are read under the booking lock, so the drill's row is
-    // locked with the others, in the one sorted pass, before anything is
-    // written.
+    // locked with the others, in the one sorted pass. The guards before the
+    // transaction never judged the drill, so the check-out is then refused
+    // with nothing written.
     resetBookingWorld(fake, {
       status: "RESERVED",
       assets: [drill(false), saw],
@@ -1217,7 +1219,12 @@ describe("a reservation judges what the booking holds when it locks it", () => {
       })
     );
 
-    expect(error).toBeNull();
+    expect(error).toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it out. Reload it and try again.",
+    });
+    expect(committedWrites(fake)).toEqual([]);
     const firstAssetLock = fake.log.find(
       (call, index) =>
         call.model === "$raw" &&

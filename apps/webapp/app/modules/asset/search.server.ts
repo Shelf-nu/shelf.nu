@@ -1,6 +1,7 @@
 import { AssetStatus, type Prisma } from "@prisma/client";
 
 import { ShelfError } from "~/utils/error";
+import { getShelfQrId } from "~/utils/qr-code";
 import {
   OUT_OF_SERVICE_STATUS_FILTER,
   type AssetStatusFilterValue,
@@ -54,16 +55,22 @@ export const MAX_ASSET_SEARCH_TERMS = 10;
  * commas (comma = "match any of these"), trim each term, drop empties —
  * capped at {@link MAX_ASSET_SEARCH_TERMS} terms as a query-cost guard.
  *
+ * A term that is a Shelf label link (`<app>/qr/<id>` or the shortener link)
+ * becomes its QR id, so a barcode scanner that types a scanned label into a
+ * search box finds the asset: the search matches `Qr.id`, never the link.
+ * The link is read before lowercasing because {@link getShelfQrId} matches
+ * the app origin exactly.
+ *
  * @param search - Raw search string from the request
  * @returns Normalized terms; empty array when nothing searchable remains
  */
 export function splitAssetSearchTerms(search: string): string[] {
   return search
-    .toLowerCase()
     .trim()
     .split(",")
     .map((term) => term.trim())
     .filter(Boolean)
+    .map((term) => (getShelfQrId(term) ?? term).toLowerCase())
     .slice(0, MAX_ASSET_SEARCH_TERMS);
 }
 
@@ -138,10 +145,9 @@ export const ASSET_SEARCH_CEILING_MESSAGE =
  * `getParamsValues` (`~/utils/list`) — a noted follow-up, not needed for a case
  * that already requires a 100k+ asset org.
  *
- * Only a ~100k+ asset organization searching a very broad term can reach this;
- * the largest org today holds ~14k assets, so in practice it never trips. It
- * exists to turn a latent hard-500 into graceful degradation for a future
- * mega-org. The advanced index is unaffected — it inlines the UNION as a raw
+ * Only a very large organization searching a very broad term can reach this.
+ * The ceiling turns what would be a hard 500 into a 400 the user can act on.
+ * The advanced index is unaffected: it inlines the UNION as a raw
  * `id IN (subquery)` and never materializes an id list.
  */
 export const MAX_MATCHED_ASSET_SEARCH_IDS = 50_000;
@@ -165,10 +171,10 @@ export function assertAssetSearchIdCeiling(count: number): void {
       label: "Assets",
       status: 400,
       shouldBeCaptured: false,
-      additionalData: {
-        matchedCount: count,
-        ceiling: MAX_MATCHED_ASSET_SEARCH_IDS,
-      },
+      // Only the fixed ceiling: additional data reaches the client, and the
+      // match count is a fact about the workspace's assets that the caller
+      // was never shown.
+      additionalData: { ceiling: MAX_MATCHED_ASSET_SEARCH_IDS },
     });
   }
 }

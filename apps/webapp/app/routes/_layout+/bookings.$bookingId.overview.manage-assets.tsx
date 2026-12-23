@@ -25,11 +25,11 @@ import type {
   ActionFunctionArgs,
   LinksFunction,
   LoaderFunctionArgs,
+  ShouldRevalidateFunctionArgs,
 } from "react-router";
 import {
   data,
   redirect,
-  useActionData,
   useLoaderData,
   useNavigate,
   useNavigation,
@@ -60,8 +60,11 @@ import { IncludeChildLocationsCheckbox } from "~/components/booking/include-chil
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
 import { assetIdsBlockedByModelHeadroom } from "~/components/booking/model-headroom";
 import { assetPickerDisabledRows } from "~/components/booking/picker-disabled-rows";
+import { PickerSaveError } from "~/components/booking/picker-save-error";
 import { StatusFilter } from "~/components/booking/status-filter";
 import styles from "~/components/booking/styles.css?url";
+import { useKeepOutItemsTicked } from "~/components/booking/use-keep-out-items-ticked";
+import type { PickerBookingRow } from "~/components/booking/use-keep-out-items-ticked";
 import { Form } from "~/components/custom-form";
 import DynamicDropdown from "~/components/dynamic-dropdown/dynamic-dropdown";
 import { ChevronRight } from "~/components/icons/library";
@@ -97,6 +100,14 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
+import {
+  hasPickerQuantityEdits,
+  withOutQuantitiesShown,
+} from "~/modules/booking/picker-removal-guard";
+import {
+  assertPickerRemovalKeepsOutSlices,
+  refusalAfterSavedChanges,
+} from "~/modules/booking/picker-removal-guard.server";
 import {
   getBooking,
   getKitIdsByBookingSlices,
@@ -136,7 +147,6 @@ import {
   parseData,
   safeRedirect,
 } from "~/utils/http.server";
-import type { DataOrErrorResponse } from "~/utils/http.server";
 import { ALL_SELECTED_KEY, isSelectingAllItems } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
@@ -239,6 +249,13 @@ export type AssetWithBooking = Asset & {
    */
   checkedOutQuantity?: number | null;
   /**
+   * The `BookingAsset` slice this row renders. Set by the booking-overview
+   * loader, where one asset can fill several rows, so per-slice data (such as
+   * the Location cell's sources) can be looked up for the row; absent on
+   * surfaces that don't project it.
+   */
+  bookingAssetId?: string | null;
+  /**
    * True when this row is detached kit residue: the booking slice was created
    * as part of a kit (`BookingAsset.sourceKitId`) but its membership row is
    * gone (`assetKitId IS NULL`, `ON DELETE SET NULL`). The row still renders
@@ -269,14 +286,6 @@ export type AssetWithBooking = Asset & {
    * the row); absent on surfaces that don't project it.
    */
   fulfilsModelName?: string | null;
-  /**
-   * The location a checked-out pool slice's units left from
-   * (`BookingAsset.sourceLocationId`), shown as "from <Location>" under the
-   * title. Resolved by the booking-overview loader, and only for standalone
-   * slices of pools at two or more placements; absent on surfaces that don't
-   * project it.
-   */
-  sourceLocation?: { id: string; name: string } | null;
   // Pickup location rendered in the booking Location column. On the
   // pivot model this comes from `assetLocations[0].location` via the
   // loader's `getPrimaryLocation` normalisation.
@@ -298,6 +307,29 @@ export type AssetWithBooking = Asset & {
 export const meta = () => [{ title: appendToMetaTitle("Manage assets") }];
 
 export const links: LinksFunction = () => [{ rel: "stylesheet", href: styles }];
+
+/**
+ * Reloads the picker's rows after a refused save (a 4xx from the action),
+ * which React Router skips by default.
+ *
+ * A save can be refused because the booking changed under the open dialog: an
+ * item the user unticked was checked out by someone else. The dialog stays
+ * open, so it needs the booking as it is now for that item to be ticked and
+ * locked again (`useKeepOutItemsTicked`), and for anything the save did write
+ * to read as attached. The reload runs inside the action's own navigation, so
+ * the refusal message in the footer stays.
+ *
+ * @returns true after a refused save, else React Router's default
+ */
+export function shouldRevalidate({
+  actionStatus,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  if (actionStatus !== undefined && actionStatus >= 400 && actionStatus < 500) {
+    return true;
+  }
+  return defaultShouldRevalidate;
+}
 
 /**
  * Loads the booking's "Add assets" drawer.
@@ -389,7 +421,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -834,6 +866,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         bookableScope: null,
         honorArchivedView: false,
         honorLowStockFilter: false,
+        honorIdFilter: false,
       });
 
       const allAssets = await db.asset.findMany({
@@ -883,9 +916,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           id: true,
           name: true,
           status: true,
-          // Both custody links, needed by the ownership check below.
+          // The creator and both custody links, needed by the ownership
+          // check below.
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           /**
            * We need the original assets and their quantities so we can
            * compare and detect changes. Asset `title` and `type` are
@@ -919,7 +954,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -941,6 +976,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         shouldBeCaptured: false,
       });
     }
+    // Refused before any write, so a refused save adds nothing either.
+    await assertPickerRemovalKeepsOutSlices({
+      bookingId,
+      organizationId,
+      assetIds: removedAssetIds,
+    });
+
     // Get existing asset IDs from the booking
     const existingAssetIds = booking.bookingAssets.map((ba) => ba.assetId);
 
@@ -1306,6 +1348,14 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       }
     }
 
+    /**
+     * What the removal threw, if it failed. The additions and quantity
+     * changes above are already written; they stay and their update email
+     * still goes out. A refusal (a 400) then says they were saved; any other
+     * error is rethrown as it is (see `refusalAfterSavedChanges`).
+     */
+    let removalError: unknown = null;
+
     /** If some assets were removed, we also need to handle those */
     if (removedAssetIds.length > 0) {
       // Get the removed assets with their titles for proper note generation
@@ -1318,16 +1368,25 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         select: { id: true, title: true },
       });
 
-      await removeAssets({
-        booking: { id: bookingId, assetIds: removedAssetIds },
-        firstName: user?.firstName || "",
-        lastName: user?.lastName || "",
-        displayName: user?.displayName ?? null,
-        userId: authSession.userId,
-        access,
-        organizationId,
-        assets: removedAssets,
-      });
+      try {
+        await removeAssets({
+          booking: { id: bookingId, assetIds: removedAssetIds },
+          firstName: user?.firstName || "",
+          lastName: user?.lastName || "",
+          displayName: user?.displayName ?? null,
+          userId: authSession.userId,
+          access,
+          organizationId,
+          assets: removedAssets,
+          // This picker lists standalone rows only: unticking one removes that
+          // row, never a kit-driven slice of the same asset.
+          standaloneAssetIds: removedAssetIds,
+          // A slice that is out stays: unticking it here is not a removal.
+          refuseOutSlices: true,
+        });
+      } catch (cause) {
+        removalError = cause;
+      }
     }
 
     // Send email to custodian about asset changes
@@ -1335,7 +1394,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     if (newAssetIds.length > 0) {
       assetChanges.push("Assets were added to the booking");
     }
-    if (removedAssetIds.length > 0) {
+    if (removedAssetIds.length > 0 && !removalError) {
       assetChanges.push("Assets were removed from the booking");
     }
     if (assetChanges.length > 0) {
@@ -1347,6 +1406,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         changes: assetChanges,
         hints: getClientHint(request),
       });
+    }
+
+    if (removalError) {
+      throw refusalAfterSavedChanges(
+        removalError,
+        newAssetIds.length > 0 || changedAssetIds.length > 0
+      );
     }
 
     /**
@@ -1402,18 +1468,6 @@ export default function AddAssetsToNewBooking() {
   const initialTab =
     searchParams.get("tab") === "models" && showModelsTab ? "models" : "assets";
   const [activeTab, setActiveTab] = useState<"assets" | "models">(initialTab);
-
-  /**
-   * A rejected save returns `data(error(reason))` instead of the redirect.
-   * Render the reason in the footer so a refused add states why in the dialog
-   * itself, rather than only in the SSE toast `error()` emits — that toast
-   * needs a live event stream, and the dialog stays open either way.
-   */
-  const actionData = useActionData<DataOrErrorResponse>();
-  const actionError =
-    actionData && "error" in actionData && actionData.error?.message
-      ? actionData.error.message
-      : null;
 
   const [isAlertOpen, setIsAlertOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -1483,6 +1537,41 @@ export default function AddAssetsToNewBooking() {
     [booking.bookingAssets]
   );
 
+  /** Checked-out items stay ticked: see `useKeepOutItemsTicked`. */
+  const pickerRows = useMemo<PickerBookingRow[]>(
+    () =>
+      booking.bookingAssets.map((ba) => ({
+        checkedOutAt: ba.checkedOutAt,
+        checkedInAt: ba.checkedInAt,
+        asset: ba.asset,
+      })),
+    [booking.bookingAssets]
+  );
+  const { isLocked: isOutOnBooking } = useKeepOutItemsTicked(pickerRows);
+
+  /**
+   * The quantities the picker shows. A quantity-tracked row that
+   * is out is ticked again after it was unticked, which dropped its entry in
+   * `quantities`; it reads its booked quantity from the booking as last
+   * loaded. The form still submits `quantities`: a row with no entry there
+   * sends nothing.
+   */
+  const shownQuantities = useMemo(
+    () =>
+      withOutQuantitiesShown(
+        quantities,
+        booking.bookingAssets
+          .filter((ba) => isQuantityTracked(ba.asset))
+          .map((ba) => ({
+            assetId: ba.asset.id,
+            quantity: ba.quantity,
+            checkedOutAt: ba.checkedOutAt,
+            checkedInAt: ba.checkedInAt,
+          }))
+      ),
+    [quantities, booking.bookingAssets]
+  );
+
   const removedAssets = useMemo(
     () =>
       bookingAssets.filter(
@@ -1511,16 +1600,15 @@ export default function AddAssetsToNewBooking() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const hasQuantityChanges = useMemo(() => {
-    const keys = new Set([
-      ...Object.keys(initialQuantities),
-      ...Object.keys(quantities),
-    ]);
-    for (const k of keys) {
-      if ((initialQuantities[k] ?? 1) !== (quantities[k] ?? 1)) return true;
-    }
-    return false;
-  }, [initialQuantities, quantities]);
+  const hasQuantityChanges = useMemo(
+    () =>
+      hasPickerQuantityEdits({
+        initial: initialQuantities,
+        quantities,
+        shown: shownQuantities,
+      }),
+    [initialQuantities, quantities, shownQuantities]
+  );
 
   const hasUnsavedChanges =
     selectedBulkItemsCount !== bookingAssets.length || hasQuantityChanges;
@@ -1798,6 +1886,11 @@ export default function AddAssetsToNewBooking() {
               (item) => item.id === asset.id
             );
 
+            /** An item that is out stays on the booking. */
+            if (isCurrentlySelected && isOutOnBooking(asset.id)) {
+              return;
+            }
+
             if (isCurrentlySelected) {
               /** Clean up quantity state when a QUANTITY_TRACKED asset is deselected */
               removeQuantity(asset.id);
@@ -1816,7 +1909,7 @@ export default function AddAssetsToNewBooking() {
             newButtonContent: "New asset",
           }}
           extraItemComponentProps={{
-            quantities,
+            quantities: shownQuantities,
             onQuantityChange: handleQuantityChange,
           }}
           bulkActions={<> </>}
@@ -1873,14 +1966,7 @@ export default function AddAssetsToNewBooking() {
               {hasSelectedAllItems ? totalItems : selectedBulkItemsCount} assets
               selected
             </p>
-            {/* `role="alert"` is what makes a submit-time rejection audible —
-                the message appears after the user has already pressed Confirm,
-                so nothing else moves focus to it. */}
-            {actionError ? (
-              <p role="alert" className="text-[12px] text-error-500">
-                {actionError}
-              </p>
-            ) : null}
+            <PickerSaveError />
           </div>
         ) : null}
 

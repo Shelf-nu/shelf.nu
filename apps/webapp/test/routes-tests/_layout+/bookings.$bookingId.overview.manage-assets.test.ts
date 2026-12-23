@@ -12,6 +12,8 @@ import { db } from "~/database/db.server";
 import { getAssetListWhereForSelectAll } from "~/modules/asset/list-where.server";
 import * as assetService from "~/modules/asset/service.server";
 import * as bookingService from "~/modules/booking/service.server";
+import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import { ShelfError } from "~/utils/error";
 import * as modelRequestService from "~/modules/booking-model-request/service.server";
 import * as noteService from "~/modules/note/service.server";
 import * as userService from "~/modules/user/service.server";
@@ -65,6 +67,12 @@ vi.mock("~/database/db.server", () => ({
       findFirst: vi.fn(),
     },
   },
+}));
+
+// why: the booking-updated email reads the booking and sends mail; these
+// tests only need to see which changes it announces.
+vi.mock("~/modules/booking/email-helpers", () => ({
+  sendBookingUpdatedEmail: vi.fn(),
 }));
 
 // why: the descendant lookup is a recursive SQL query against Postgres, which
@@ -245,14 +253,12 @@ describe("manage-assets route validation", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.ONGOING,
-      // why: updateBookingAssets now selects from/to for its in-tx
-      // QUANTITY_TRACKED availability guard; the mocked resolved value
-      // must satisfy the widened return type.
-      from: new Date("2024-01-01"),
-      to: new Date("2024-01-10"),
     });
     vi.mocked(noteService.createNotes).mockResolvedValue({ count: 0 });
     vi.mocked(bookingService.removeAssets).mockResolvedValue({} as any);
+    // why: the removal guard reads the slices a save would remove; none is out
+    // unless a test stages one.
+    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
   });
 
   describe("validation scope - only newly added assets", () => {
@@ -832,7 +838,183 @@ describe("manage-assets route validation", () => {
           bookings: expect.objectContaining({ writeAll: true }),
         }),
         organizationId: "org123",
+        // The standalone row goes, a kit-driven slice of the asset stays.
+        standaloneAssetIds: ["asset2"],
+        // An item left unticked must not leave while it is out.
+        refuseOutSlices: true,
       });
+    });
+
+    it("refuses to remove a slice that is checked out, and writes nothing", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset3"], // asset3 added, asset2 unticked
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      // asset2 left this morning and has not come back.
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: null,
+          asset: { title: "ZZ Camera" },
+        },
+      ] as any);
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      const response = await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      expect(JSON.stringify(response.data)).toContain(
+        '\\"ZZ Camera\\" is checked out on this booking'
+      );
+      // The slices the save would delete are read.
+      expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            bookingId: "booking123",
+            booking: { organizationId: "org123" },
+            // The standalone row only: this picker lists no kit-driven rows.
+            OR: [{ assetId: { in: ["asset2"] }, assetKitId: null }],
+          }),
+        })
+      );
+      expect(bookingService.removeAssets).not.toHaveBeenCalled();
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("accepts unticking a standalone row while a kit-driven slice of the same asset is out", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1"],
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      // why: the guard reads the standalone row only, which never left; the
+      // asset's kit-driven slice is out but is not part of this save.
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        { checkedOutAt: null, checkedInAt: null, asset: { title: "ZZ Pool" } },
+      ] as never);
+      vi.mocked(db.asset.findMany).mockResolvedValue([]);
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: [{ assetId: { in: ["asset2"] }, assetKitId: null }],
+          }),
+        })
+      );
+      expect(bookingService.removeAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          booking: { id: "booking123", assetIds: ["asset2"] },
+          standaloneAssetIds: ["asset2"],
+          refuseOutSlices: true,
+        })
+      );
+    });
+
+    it("keeps the additions, announces them and says so when the removal is refused under the lock", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset3"], // asset3 added, asset2 unticked
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      vi.mocked(db.asset.findMany).mockResolvedValue([]);
+      // why: the early read saw asset2 at rest; a check-out landed before the
+      // removal, so the locked re-check in removeAssets refuses.
+      vi.mocked(bookingService.removeAssets).mockRejectedValue(
+        new ShelfError({
+          cause: null,
+          status: 400,
+          label: "Booking",
+          message:
+            '"ZZ Camera" is checked out on this booking, so it cannot be removed here. Check it in first, or use Remove on the booking page.',
+          shouldBeCaptured: false,
+        })
+      );
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      const response = await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      const payload = response.data as { message?: string };
+      expect(payload?.message).toEqual(
+        expect.stringContaining("The other changes in this save were saved.")
+      );
+      // The addition was written and is announced; the removal is not.
+      expect(bookingService.updateBookingAssets).toHaveBeenCalled();
+      expect(sendBookingUpdatedEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          changes: [
+            "Assets were added to the booking",
+            "View booking activity for full details",
+          ],
+        })
+      );
+    });
+
+    it("removes a slice that went out and came back", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1"],
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: new Date("2026-12-21T09:00:00Z"),
+          asset: { title: "ZZ Camera" },
+        },
+      ] as any);
+      vi.mocked(db.asset.findMany).mockResolvedValue([]);
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(bookingService.removeAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          booking: { id: "booking123", assetIds: ["asset2"] },
+        })
+      );
     });
 
     it("should not update booking when no new assets are added", async () => {
@@ -992,6 +1174,44 @@ describe("manage-assets route validation", () => {
 
       // Crucially, the pivot row must NOT be updated when the guardrail trips.
       expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("says a quantity change was saved when the removal is refused under the lock", async () => {
+      vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([] as any);
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset-pens"],
+        removedAssetIds: ["asset-cam"],
+        redirectTo: null,
+        quantities: JSON.stringify({ "asset-pens": 12 }),
+      } as any);
+      // why: a check-out of the unticked item landed before the removal, so
+      // the locked re-check in removeAssets refuses it.
+      vi.mocked(bookingService.removeAssets).mockRejectedValue(
+        new ShelfError({
+          cause: null,
+          status: 400,
+          label: "Booking",
+          message: '"ZZ Camera" is checked out on this booking.',
+          shouldBeCaptured: false,
+        })
+      );
+
+      const response = await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      expect((response.data as { message?: string })?.message).toBe(
+        '"ZZ Camera" is checked out on this booking. The other changes in this save were saved.'
+      );
+      expect(bookingService.updateBookingAssets).toHaveBeenCalledWith(
+        expect.objectContaining({ quantities: { "asset-pens": 12 } })
+      );
     });
 
     it("allows reducing to the logged sum or increasing the quantity", async () => {
@@ -1223,7 +1443,12 @@ describe("manage-assets route validation", () => {
     it("allows the creator to manage their own booking's assets", async () => {
       mockRole(OrganizationRoles.SELF_SERVICE);
       vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(
-        ownedBooking({ creatorId: "user123", custodianUserId: null })
+        ownedBooking({
+          creatorId: "user123",
+          custodianUserId: null,
+          // The creator holds their booking through the team-member link.
+          custodianTeamMember: { userId: "user123" },
+        })
       );
 
       const response = await action(
@@ -1319,6 +1544,8 @@ describe("manage-assets loader — Models tab payload", () => {
     // ownership check and the case stays about what the payload carries.
     creatorId: "user123",
     custodianUserId: null,
+    // Held through the caller's team-member link, so they still see it.
+    custodianTeamMember: { userId: "user123" },
     from: new Date("2026-01-01"),
     to: new Date("2026-01-02"),
     bookingAssets: [],
@@ -2038,7 +2265,12 @@ describe("manage-assets loader: ownership gate", () => {
   it("allows the creator to open the picker for their own booking", async () => {
     mockRole(OrganizationRoles.SELF_SERVICE);
     vi.mocked(bookingService.getBooking).mockResolvedValue(
-      bookingWith({ creatorId: "user123", custodianUserId: null })
+      bookingWith({
+        creatorId: "user123",
+        custodianUserId: null,
+        // The creator holds their booking through the team-member link.
+        custodianTeamMember: { userId: "user123" },
+      })
     );
 
     await expect(
@@ -2337,6 +2569,7 @@ describe("manage-assets: include assets from child locations", () => {
       bookableScope: null,
       honorArchivedView: false,
       honorLowStockFilter: false,
+      honorIdFilter: false,
     });
   });
 
@@ -2407,5 +2640,35 @@ describe("manage-assets: include assets from child locations", () => {
     const unfiltered: any = await loader(createLoaderArgs({ context, params }));
     expect(unfiltered.tickedLocationHasChildren).toBe(false);
     expect(db.location.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe("manage-assets: reloading the picker after a refused save", () => {
+  /** The arguments React Router hands `shouldRevalidate`, for one action status. */
+  const argsFor = (actionStatus: number | undefined, fallback: boolean) =>
+    ({
+      actionStatus,
+      defaultShouldRevalidate: fallback,
+    }) as Parameters<
+      typeof import("~/routes/_layout+/bookings.$bookingId.overview.manage-assets").shouldRevalidate
+    >[0];
+
+  it("reloads after a refusal, which React Router would skip", async () => {
+    const { shouldRevalidate } = await import(
+      "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+    );
+
+    // The booking changed under the open dialog: its rows must be read again.
+    expect(shouldRevalidate(argsFor(400, false))).toBe(true);
+  });
+
+  it("keeps the default for a server error and for everything else", async () => {
+    const { shouldRevalidate } = await import(
+      "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+    );
+
+    expect(shouldRevalidate(argsFor(500, false))).toBe(false);
+    expect(shouldRevalidate(argsFor(undefined, true))).toBe(true);
+    expect(shouldRevalidate(argsFor(undefined, false))).toBe(false);
   });
 });

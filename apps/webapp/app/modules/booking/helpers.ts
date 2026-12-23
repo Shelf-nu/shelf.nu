@@ -217,6 +217,87 @@ export function isBookingEarlyCheckout(from: Date): boolean {
 }
 
 /**
+ * When a check-out takes the booking's assets: now, if the booking's start is
+ * still ahead, otherwise the stored start.
+ *
+ * The assets leave the shelf when they are checked out, whether or not the
+ * operator moves the booking's start date to now. So every guard of a
+ * check-out that takes a hold judges the window from this instant to the
+ * booking's end: a reservation of the same asset between now and the planned
+ * start is a conflict, even though it does not overlap the stored dates. This
+ * is not the 15 minute "early check-out" rule ({@link isBookingEarlyCheckout}),
+ * which only decides whether to offer moving the start date.
+ *
+ * @param from - The booking's stored start
+ * @param now - The check-out instant
+ * @returns `now` when `from` is later, otherwise `from` unchanged
+ */
+export function departureStart<T extends Date | null | undefined>(
+  from: T,
+  now: Date = new Date()
+): T | Date {
+  return from && from > now ? now : from;
+}
+
+/**
+ * The stretch a check-out before the planned start takes the assets for ahead
+ * of plan: from the check-out instant to just before the stored start.
+ *
+ * A booking already out outranks reservations inside its planned window (see
+ * {@link outranksReservations}). It has no such claim on this stretch, so a
+ * reservation that starts in it blocks every scan, the first and the later
+ * ones alike.
+ *
+ * @param plannedFrom - The booking's stored start
+ * @param departure - The check-out instant, from {@link departureStart}
+ * @returns The stretch, or `null` when the check-out is not before the start
+ */
+export function earlyDepartureGap(
+  plannedFrom: Date | null | undefined,
+  departure: Date | null | undefined
+): { from: Date; to: Date } | null {
+  if (!plannedFrom || !departure || departure >= plannedFrom) return null;
+  return { from: departure, to: new Date(plannedFrom.getTime() - 1) };
+}
+
+/**
+ * Whether another booking starts inside the stretch before a booking's planned
+ * start ({@link earlyDepartureGap}). Such a reservation refuses an early
+ * check-out instead of being outranked by it.
+ *
+ * @param other - The other booking, by its start
+ * @param earlyGap - The stretch before the planned start, or none
+ * @returns True when there is a stretch and `other` starts in it or before it
+ */
+export function startsInEarlyGap(
+  other: { from: Date | null },
+  earlyGap: { to: Date } | null
+): boolean {
+  return earlyGap != null && other.from != null && other.from <= earlyGap.to;
+}
+
+/**
+ * The sentence a check-out conflict adds when the check-out comes before the
+ * booking's planned start, so the operator knows that bookings before that
+ * start count too.
+ *
+ * @param storedFrom - The booking's stored start
+ * @param judgedFrom - The start the conflict guard judged
+ * @param fallback - What to say instead when the guard judged the stored start
+ * @returns The sentence with a leading space, or `fallback` when the guard
+ *   judged the stored start
+ */
+export function earlyCheckoutConflictNote(
+  storedFrom: Date | null | undefined,
+  judgedFrom: Date | null | undefined,
+  fallback = ""
+): string {
+  return storedFrom && judgedFrom && judgedFrom < storedFrom
+    ? " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
+    : fallback;
+}
+
+/**
  * Decide whether a checkout should show the early-checkout "adjust start date"
  * prompt. This is ONLY appropriate for the first checkout that transitions the
  * booking RESERVED → ONGOING: adjusting the start date once the booking has
@@ -597,7 +678,7 @@ export function outranksReservations(status: string): boolean {
  * multiple bookings can reserve from the same asset as long as the total
  * reserved quantity does not exceed the available quantity. The actual
  * quantity availability check is performed at the service layer via
- * `computeBookingAvailableQuantity()`.
+ * `assertAssetQuantitiesAvailable`.
  *
  * Used by both isAssetAlreadyBooked and kit-related functions.
  *
@@ -751,6 +832,12 @@ export type SearchableBookingAsset = {
     location?: { name: string } | null;
     category?: { name: string } | null;
   } | null;
+  /**
+   * Extra location names the row's Location cell shows, such as the source
+   * locations of a quantity-tracked pool, so a search finds the row by any
+   * location it displays and not only by `location`.
+   */
+  searchLocationNames?: string[] | null;
 };
 
 /**
@@ -771,7 +858,8 @@ function parseBookingSearchTerms(search: string): string[] {
 
 /**
  * True when `term` is a case-insensitive substring of any searchable field of
- * the asset (its own fields, its tags/codes, or its kit's fields).
+ * the asset (its own fields, its tags/codes, its kit's fields, or the extra
+ * location names its row shows).
  *
  * @param asset - The asset to test
  * @param term - An already-lowercased search term
@@ -791,6 +879,7 @@ function assetMatchesBookingTerm(
     ...(asset.tags?.map((tag) => tag.name) ?? []),
     ...(asset.qrCodes?.map((qr) => qr.id) ?? []),
     ...(asset.barcodes?.map((barcode) => barcode.value) ?? []),
+    ...(asset.searchLocationNames ?? []),
   ];
 
   return haystacks.some(
@@ -799,10 +888,13 @@ function assetMatchesBookingTerm(
 }
 
 /**
- * In-memory replacement for the old Prisma multi-relation `OR` search on a
- * booking's assets. An asset matches if ANY comma-separated term is a
- * case-insensitive substring of ANY of its searchable fields. A match inside a
- * kit re-expands to surface the ENTIRE kit (all sibling assets).
+ * In-memory search over a booking's asset rows. A row matches if ANY
+ * comma-separated term is a case-insensitive substring of ANY of its
+ * searchable fields. A match inside a kit re-expands to surface the ENTIRE kit (all sibling assets).
+ *
+ * Each entry is one booking slice row, so a direct match is kept per row: a
+ * quantity-tracked asset whose standalone row matches does not also keep its
+ * kit rows, unless that kit is itself surfaced by a match.
  *
  * Input order is preserved (callers sort afterwards). Blank/missing search
  * returns the input array unchanged.
@@ -835,10 +927,14 @@ export function filterBookingAssets<T extends SearchableBookingAsset>(
     return directMatches;
   }
 
-  const directIds = new Set(directMatches.map((asset) => asset.id));
+  // Rows are per BookingAsset slice: one quantity-tracked asset can have a
+  // standalone row and kit rows sharing `asset.id`, each with its own
+  // searchable fields. Keep direct matches by row identity so a matching
+  // standalone slice does not drag in its non-matching kit slices.
+  const directRows = new Set<T>(directMatches);
   return assets.filter(
     (asset) =>
-      directIds.has(asset.id) ||
+      directRows.has(asset) ||
       (asset.kitId != null && matchedKitIds.has(asset.kitId))
   );
 }

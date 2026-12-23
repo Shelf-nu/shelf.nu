@@ -111,6 +111,20 @@ describe("useRememberListFilters", () => {
     expect(result.current.href("/kits")).toBe("/kits?status=IN_CUSTODY");
   });
 
+  it("keeps the remembered filters while a link to exact assets is open", () => {
+    workspace.id = "org-1";
+    const { result } = renderApp("/assets?status=AVAILABLE");
+
+    act(
+      () =>
+        void result.current.navigate(
+          "/assets?id=matchesAny%3Aa1%2Ca2&archived=all"
+        )
+    );
+
+    expect(result.current.href("/assets")).toBe("/assets?status=AVAILABLE");
+  });
+
   it("keeps the bare link for a list not visited yet", () => {
     workspace.id = "org-1";
     const { result } = renderApp("/home");

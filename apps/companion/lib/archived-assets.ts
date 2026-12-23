@@ -1,9 +1,9 @@
 /**
- * Archived assets on the phone: how to recognise one, which badge it shows,
- * and the words for why it cannot be changed.
+ * Archived assets on the phone: how to recognise one, and the words for why
+ * it cannot be changed.
  *
- * An archived asset (`Asset.archivedAt` set) is out of service and read-only.
- * The server refuses every change to it except reinstate and permanent delete
+ * An archived asset (`Asset.archivedAt` set) is frozen and read-only. The
+ * server refuses every change to it except reinstate and permanent delete
  * (`assertAssetsAreNotArchived` in
  * `apps/webapp/app/utils/org-validation.server.ts`), and refuses to put it in
  * a booking. The phone shows that state before the tap, so nobody fills in a
@@ -12,7 +12,9 @@
  *
  * One calm "Archived" badge replaces the live status wherever an archived
  * asset is drawn, matching the web's `ArchivedBadge`: its underlying status
- * ("Available") is true but misleading, because the asset cannot be used.
+ * ("Available") is true but misleading, because the asset cannot be used. The
+ * badge itself follows the shared display rule (`assetBadgeState` in
+ * `lib/out-of-service.ts`), in which Archived wins over every other state.
  *
  * The role-aware reasons both apps show (why an archived asset's actions are
  * off, why a booking holding one cannot be reserved) come from `@shelf/labels`
@@ -31,9 +33,6 @@ import {
   kitWithoutActiveAssetsReason,
 } from "@shelf/labels";
 import type { BatchScanAction } from "./batch-blockers";
-
-/** The badge key an archived asset shows instead of its status. */
-export const ARCHIVED_BADGE_STATUS = "ARCHIVED";
 
 /** The error `reason` the mobile API sends when it refuses archived assets. */
 const ARCHIVED_ERROR_REASON = "archived";
@@ -57,19 +56,6 @@ export function isArchivedAsset(
   asset: MaybeArchived | null | undefined
 ): boolean {
   return Boolean(asset?.archivedAt);
-}
-
-/**
- * The status key to draw an asset's badge with. Archived wins over the live
- * status, so an archived asset never reads as "Available".
- *
- * @param asset - The asset's status and archive stamp
- * @returns `"ARCHIVED"` for an archived asset, otherwise its own status
- */
-export function assetBadgeStatus(
-  asset: MaybeArchived & { status: string }
-): string {
-  return isArchivedAsset(asset) ? ARCHIVED_BADGE_STATUS : asset.status;
 }
 
 /**

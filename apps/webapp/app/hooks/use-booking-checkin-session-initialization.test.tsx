@@ -5,7 +5,8 @@
  *  - Seeding the session + expected-assets atoms on mount.
  *  - Clearing both atoms on unmount.
  *  - Re-syncing the expected-asset atom when the loader returns a new
- *    signature (e.g. a qty-tracked asset's `remaining` changed).
+ *    signature (e.g. a qty-tracked asset's `remaining` changed, or a
+ *    slice was replaced by a new booking row).
  *
  * Uses a scoped jotai `Provider` with an isolated `createStore()` per
  * test so atom state doesn't bleed across cases.
@@ -189,4 +190,39 @@ describe("useBookingCheckinSessionInitialization", () => {
       expect(first.logged).toBe(8);
     }
   });
+
+  it.each([
+    ["quantity-tracked", qty({ id: "asset-swap" })],
+    ["individual", individual({ id: "asset-swap" })],
+  ])(
+    "re-syncs expected-assets when a %s slice is replaced by a new row with the same figures",
+    (_label, original) => {
+      const store = createStore();
+      const session = makeSession({ bookingId: "booking-swap" });
+      const initial = [original];
+      // Same asset and identical figures, but a different BookingAsset row:
+      // the drawer keys every slice lookup by bookingAssetId.
+      const replaced = [{ ...original, bookingAssetId: "ba-replacement" }];
+
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <Provider store={store}>{children}</Provider>
+      );
+
+      const { rerender } = renderHook(
+        ({ expectedAssets }: { expectedAssets: BookingExpectedAsset[] }) =>
+          useBookingCheckinSessionInitialization({
+            session,
+            expectedAssets,
+            draftScope: "checkin",
+          }),
+        { wrapper, initialProps: { expectedAssets: initial } }
+      );
+
+      rerender({ expectedAssets: replaced });
+
+      expect(
+        store.get(bookingExpectedAssetsAtom).map((a) => a.bookingAssetId)
+      ).toEqual(["ba-replacement"]);
+    }
+  );
 });

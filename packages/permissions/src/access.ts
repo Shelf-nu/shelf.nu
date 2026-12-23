@@ -10,7 +10,7 @@ import type { BookingStatusName, RolePolicy } from "./policies";
 import { ROLE_POLICIES, ROLES_BY_RANK } from "./policies";
 import { resolveRole } from "./resolve-role";
 import type { OrganizationRole } from "./roles";
-import { ROLE_LABELS } from "./roles";
+import { ROLE_LABELS, ROLE_PLURAL_LABELS } from "./roles";
 import type { WorkspaceGrantSettings } from "./workspace-grants";
 import { pickWorkspaceGrants } from "./workspace-grants";
 
@@ -137,6 +137,27 @@ export function rolesWhere(
 }
 
 /**
+ * Names, in lower-case plural and most privileged first, the roles whose
+ * policy satisfies `predicate`: the group a sentence about who is notified or
+ * who can be picked names. Both apps build that wording here, so it follows
+ * the policy table when a role is added.
+ *
+ * @param predicate - Picks the roles from their policy, e.g.
+ *   `(p) => p.notifications.problemReports`
+ * @returns e.g. "owners, administrators and managers"; an empty string when no
+ *   role matches
+ */
+export function describeRoleAudience(
+  predicate: (policy: RolePolicy) => boolean
+): string {
+  const names = rolesWhere(predicate).map((role) =>
+    ROLE_PLURAL_LABELS[role].toLowerCase()
+  );
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
  * Whether items may be ADDED to a booking in this status.
  *
  * @param args.access - The caller's access
@@ -176,10 +197,12 @@ export function canRemoveBookingItems({
  * it, add or remove items, reserve, check out, cancel, ...).
  *
  * Someone else's DRAFT is refused for every role, as the lists hide it. Past
- * that, roles with `bookings.writeAll` write every booking, and everyone else
- * only one they created or hold through the user custody link. A team-member
- * custody link does not count, and seeing every booking (a workspace
- * see-toggle) never widens writing.
+ * that, roles with `bookings.writeAll` write every booking. Everyone else
+ * writes a booking they hold through the user custody link, or one they
+ * created and can still see: the workspace lets their role see every booking
+ * (`bookings.seeAll`), or they hold it through the team-member link. Writing
+ * never reaches a booking the read rule hides, and neither the see-toggle nor
+ * the team-member link alone grants writing someone else's booking.
  *
  * One function for every surface: the webapp's guards and the booking lock
  * re-check, the mobile endpoints, and the companion's affordances. A surface
@@ -188,7 +211,8 @@ export function canRemoveBookingItems({
  *
  * @param args.access - The caller's access
  * @param args.userId - The caller; missing while a client is still loading
- * @param args.booking - The booking's status, creator and user custody link
+ * @param args.booking - The booking's status, creator and both custody links
+ *   (`custodianTeamMember` is `null` when no team member holds it)
  * @returns `true` when the caller may write this booking
  */
 export function canWriteBooking({
@@ -202,6 +226,7 @@ export function canWriteBooking({
     status: string;
     creatorId: string | null | undefined;
     custodianUserId: string | null | undefined;
+    custodianTeamMember: { userId: string | null } | null;
   };
 }): boolean {
   // An unknown caller is nobody's creator, so an absent id never matches one.
@@ -210,7 +235,12 @@ export function canWriteBooking({
   }
   if (access.bookings.writeAll) return true;
   if (!userId) return false;
-  return booking.creatorId === userId || booking.custodianUserId === userId;
+  if (booking.custodianUserId === userId) return true;
+  if (booking.creatorId !== userId) return false;
+  // The creator, only while the read rule still shows them the booking.
+  return (
+    access.bookings.seeAll || booking.custodianTeamMember?.userId === userId
+  );
 }
 
 /**

@@ -1,6 +1,9 @@
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
+  departureStart,
+  earlyDepartureGap,
+  earlyCheckoutConflictNote,
   buildAddToActiveBookingBlockerWhere,
   buildPdfAssetRows,
   buildPdfBookingAssetSlices,
@@ -17,6 +20,7 @@ import {
   shouldPromptEarlyCheckout,
   type PdfBookingAssetSlice,
   type SearchableBookingAsset,
+  startsInEarlyGap,
 } from "./helpers";
 
 // Helper to create test assets, shared across all describe blocks
@@ -371,6 +375,24 @@ describe("filterBookingAssets", () => {
     ]);
   });
 
+  it("matches a pool's source location names, not only its primary location", () => {
+    const assets = [
+      asset({
+        id: "pool",
+        location: { name: "Alpha Room" },
+        searchLocationNames: ["Beta Store", "Unplaced"],
+      }),
+      asset({ id: "other", location: { name: "Alpha Room" } }),
+    ];
+    expect(filterBookingAssets(assets, "beta").map((a) => a.id)).toEqual([
+      "pool",
+    ]);
+    expect(filterBookingAssets(assets, "alpha").map((a) => a.id)).toEqual([
+      "pool",
+      "other",
+    ]);
+  });
+
   it("treats commas as OR across terms", () => {
     const assets = [
       asset({ id: "a1", title: "laptop" }),
@@ -411,6 +433,29 @@ describe("filterBookingAssets", () => {
     // Neither asset title matches; the hit comes from kit.location.name.
     const result = filterBookingAssets(assets, "studio");
     expect(result.map((a) => a.id)).toEqual(["k1", "k2"]);
+  });
+
+  it("keeps a direct match per slice row, not every row sharing its asset id", () => {
+    // One quantity-tracked asset booked as a standalone slice and inside kit-1.
+    const xStandalone = asset({
+      id: "x",
+      kitId: null,
+      title: "Cable pool",
+      searchLocationNames: ["Beta Store"],
+    });
+    const xInKit1 = asset({ id: "x", kitId: "kit-1", title: "Cable pool" });
+    const kit1Sibling = asset({ id: "k1b", kitId: "kit-1", title: "Mixer" });
+    const kit2Member = asset({
+      id: "k2a",
+      kitId: "kit-2",
+      title: "Gamma lens",
+    });
+    const kit2Sibling = asset({ id: "k2b", kitId: "kit-2", title: "Hood" });
+    const assets = [xStandalone, xInKit1, kit1Sibling, kit2Member, kit2Sibling];
+
+    // "beta" matches only X's standalone slice; "gamma" pulls in all of kit-2.
+    const result = filterBookingAssets(assets, "beta, gamma");
+    expect(result).toEqual([xStandalone, kit2Member, kit2Sibling]);
   });
 
   it("returns an empty array when nothing matches", () => {
@@ -1595,5 +1640,111 @@ describe("isReservationExpired", () => {
     expect(isReservationExpired(BookingStatus.RESERVED, "not a date")).toBe(
       false
     );
+  });
+});
+
+describe("startsInEarlyGap", () => {
+  const gap = { to: new Date("2026-06-10T08:59:59.999Z") };
+
+  it("counts a booking starting in the stretch or before it", () => {
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-10T08:59:59.999Z") }, gap)
+    ).toBe(true);
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-09T12:00:00Z") }, gap)
+    ).toBe(true);
+  });
+
+  it("leaves out a booking starting at the planned start, one with no start, and any booking when there is no stretch", () => {
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-10T09:00:00Z") }, gap)
+    ).toBe(false);
+    expect(startsInEarlyGap({ from: null }, gap)).toBe(false);
+    expect(
+      startsInEarlyGap({ from: new Date("2026-06-09T12:00:00Z") }, null)
+    ).toBe(false);
+  });
+});
+
+describe("earlyDepartureGap", () => {
+  const start = new Date("2026-12-16T18:01:00Z");
+
+  it("runs from the check-out to the instant before the planned start", () => {
+    const at = new Date("2026-12-16T14:20:00Z");
+    expect(earlyDepartureGap(start, at)).toEqual({
+      from: at,
+      to: new Date("2026-12-16T18:00:59.999Z"),
+    });
+  });
+
+  it("is null once the booking has started or has no start", () => {
+    expect(earlyDepartureGap(start, start)).toBeNull();
+    expect(earlyDepartureGap(null, start)).toBeNull();
+  });
+});
+
+describe("departureStart", () => {
+  const NOW = new Date("2026-12-16T14:20:00Z");
+  // why: whether a check-out is early depends on the clock.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is now for a booking that starts later", () => {
+    expect(departureStart(new Date("2026-12-16T18:01:00Z"))).toEqual(NOW);
+  });
+
+  it("is now within the 15 minute buffer too: the assets still leave now", () => {
+    expect(departureStart(new Date("2026-12-16T14:30:00Z"))).toEqual(NOW);
+  });
+
+  it("takes the check-out instant it is given", () => {
+    const at = new Date("2026-12-16T12:00:00Z");
+    expect(departureStart(new Date("2026-12-16T18:01:00Z"), at)).toBe(at);
+  });
+
+  it("is the stored start once the booking has started", () => {
+    const from = new Date("2026-12-16T09:00:00Z");
+    expect(departureStart(from)).toBe(from);
+  });
+
+  it("passes a missing start through", () => {
+    expect(departureStart(null)).toBeNull();
+  });
+});
+
+describe("earlyCheckoutConflictNote", () => {
+  const stored = new Date("2026-12-16T18:01:00Z");
+
+  it("explains a clash before the planned start", () => {
+    expect(
+      earlyCheckoutConflictNote(stored, new Date("2026-12-16T14:20:00Z"))
+    ).toBe(
+      " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
+    );
+  });
+
+  it("adds nothing when the guard judged the stored start", () => {
+    expect(earlyCheckoutConflictNote(stored, stored)).toBe("");
+  });
+
+  it("says the fallback when the guard judged the stored start", () => {
+    expect(earlyCheckoutConflictNote(stored, stored, " Try again.")).toBe(
+      " Try again."
+    );
+  });
+
+  it("says the early sentence instead of the fallback before the planned start", () => {
+    expect(
+      earlyCheckoutConflictNote(
+        stored,
+        new Date("2026-12-16T14:20:00Z"),
+        " Try again."
+      )
+    ).toMatch(/^ This check-out is before the booking's planned start/);
   });
 });

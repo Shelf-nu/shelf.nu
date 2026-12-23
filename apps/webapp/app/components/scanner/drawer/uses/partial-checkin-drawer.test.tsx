@@ -26,7 +26,13 @@
 
 import type { ReactNode } from "react";
 import { AssetStatus, BookingStatus } from "@prisma/client";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
@@ -173,6 +179,7 @@ function makeLoaderData(
         booked: number;
         logged: number;
         remaining: number;
+        out: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     >;
@@ -207,6 +214,7 @@ function makeLoaderData(
           booked: number;
           logged: number;
           remaining: number;
+          out: number;
           consumptionType: "ONE_WAY" | "TWO_WAY" | null;
         }
       >
@@ -216,6 +224,8 @@ function makeLoaderData(
           booked: a.booked,
           logged: a.logged,
           remaining: a.remaining,
+          // Fixtures model slices whose unreconciled units are all out.
+          out: a.remaining,
           consumptionType: a.consumptionType,
         };
       }
@@ -245,8 +255,71 @@ function makeLoaderData(
         return acc;
       }, {}),
     qtyRemainingByBookingAssetId,
+    qtyRemainingByAssetId: sumSlicesPerAsset(
+      expectedAssets,
+      qtyRemainingByBookingAssetId
+    ),
+    // Every pool's units out, summed across its slices, and every asset not
+    // yet back, each once: what the loader derives for the final check-in
+    // test from a booking checked out all at once.
+    qtyUnitsOutByAssetId: expectedAssets.reduce<Record<string, number>>(
+      (acc, a) => {
+        if (a.kind === "QUANTITY_TRACKED") {
+          acc[a.id] =
+            (acc[a.id] ?? 0) +
+            (qtyRemainingByBookingAssetId[a.bookingAssetId]?.out ?? 0);
+        }
+        return acc;
+      },
+      {}
+    ),
+    assetIdsStillOut: [
+      ...new Set(
+        expectedAssets
+          .filter((a) =>
+            a.kind === "INDIVIDUAL" ? !a.alreadyCheckedIn : a.remaining > 0
+          )
+          .map((a) => a.id)
+      ),
+    ],
     expectedKits: [],
   };
+}
+
+/** One slice's counts as the loader sends them. */
+type SliceCounts = {
+  booked: number;
+  logged: number;
+  remaining: number;
+  out: number;
+  consumptionType: "ONE_WAY" | "TWO_WAY" | null;
+};
+
+/**
+ * The per-asset map the loader sends beside the per-slice one: each pool's
+ * slices summed. Call again after editing a slice's counts in a test.
+ */
+function sumSlicesPerAsset(
+  expectedAssets: BookingExpectedAsset[],
+  bySlice: Record<string, SliceCounts>
+) {
+  const byAsset: Record<string, SliceCounts> = {};
+  for (const a of expectedAssets) {
+    const slice = a.kind === "QUANTITY_TRACKED" && bySlice[a.bookingAssetId];
+    if (!slice) continue;
+    const sum = (byAsset[a.id] ??= {
+      booked: 0,
+      logged: 0,
+      remaining: 0,
+      out: 0,
+      consumptionType: slice.consumptionType,
+    });
+    sum.booked += slice.booked;
+    sum.logged += slice.logged;
+    sum.remaining += slice.remaining;
+    sum.out += slice.out;
+  }
+  return byAsset;
 }
 
 /**
@@ -534,7 +607,391 @@ describe("PartialCheckinDrawer", () => {
     // stable phrase about "no quantity entered".
     expect(await screen.findByText(/no quantity entered/i)).toBeInTheDocument();
   });
+
+  it("blocks a re-scan of a kit whose units are back and sends none of the pool's loose units", () => {
+    // Kit A's 2 units of the pool are back; its loose slice still has 3 out.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-cables",
+        bookingAssetId: "ba-kit",
+        kitId: "kit-a",
+        kitName: "ZZ Test Kit",
+        booked: 2,
+        logged: 2,
+        remaining: 0,
+      }),
+      qty({
+        id: "pool-cables",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        logged: 0,
+        remaining: 3,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets));
+    const store = seedStore(assets, {
+      "qr-kit-a": {
+        type: "kit",
+        codeType: "qr",
+        data: {
+          id: "kit-a",
+          name: "ZZ Test Kit",
+          status: "CHECKED_OUT",
+          mainImage: null,
+          assetKits: [
+            {
+              asset: {
+                id: "pool-cables",
+                title: "ZZ Cables",
+                status: AssetStatus.CHECKED_OUT,
+                type: "QUANTITY_TRACKED",
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    renderDrawer(store);
+
+    expect(
+      screen.getByText(/already been checked in for this booking/)
+    ).toBeInTheDocument();
+    // The form's hidden inputs render outside the render container.
+    expect(poolIdInput("pool-cables")).toBeNull();
+  });
+
+  it("offers a slice partly checked out only the units that went out", async () => {
+    // 5 booked, 2 sent: the server refuses a check-in of more than 2.
+    const assets: BookingExpectedAsset[] = [
+      qty({ id: "asset-partly-out", booked: 5, logged: 0, remaining: 5 }),
+    ];
+    const loaderData = makeLoaderData(assets);
+    loaderData.qtyRemainingByBookingAssetId["ba-asset-partly-out"].out = 2;
+    useLoaderDataMock.mockReturnValue(loaderData);
+
+    renderDrawer(seedStore(assets));
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: /check in without scanning/i })
+      );
+
+    const primaryInput = (await screen.findByLabelText(
+      /returned quantity/i
+    )) as HTMLInputElement;
+    expect(primaryInput.value).toBe("2");
+    expect(primaryInput.max).toBe("2");
+
+    fireEvent.change(primaryInput, { target: { value: "3" } });
+    expect(
+      await screen.findByText(/the units out on this booking/i)
+    ).toBeInTheDocument();
+  });
+
+  it("checks a pool scan in through the slice with units out, never the one whose units never left", () => {
+    // The loose slice was booked but never sent; the kit's slice has 2 out.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        remaining: 3,
+      }),
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-kit",
+        kitId: "kit-a",
+        kitName: "ZZ Test Kit",
+        booked: 2,
+        remaining: 2,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(
+      withSliceOut(makeLoaderData(assets), assets, { "ba-loose": 0 })
+    );
+    renderDrawer(seedStore(assets, { "qr-pool": poolScan("pool-p") }));
+
+    const checkins = JSON.parse(checkinsInput()?.value ?? "[]") as Array<{
+      bookingAssetId: string;
+    }>;
+    expect(checkins.map((c) => c.bookingAssetId)).toEqual(["ba-kit"]);
+  });
+
+  it("sends no pool id for a picked slice with nothing out, though a sibling slice has units out", () => {
+    // A check-in entry for the loose slice, which was booked but never sent.
+    // The bare pool id would have the server return the kit slice's 2 units.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        remaining: 3,
+      }),
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-kit",
+        kitId: "kit-a",
+        kitName: "ZZ Test Kit",
+        booked: 2,
+        remaining: 2,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(
+      withSliceOut(makeLoaderData(assets), assets, { "ba-loose": 0 })
+    );
+    const scan = poolScan("pool-p");
+    renderDrawer(
+      seedStore(assets, {
+        "qty-checkin:ba-loose": {
+          ...scan,
+          data: { ...scan.data, bookingAssetId: "ba-loose" },
+        },
+      })
+    );
+
+    expect(poolIdInput("pool-p")).toBeNull();
+    expect(checkinsInput()).toBeNull();
+  });
+
+  it("blocks a pool scan whose sent units are all back, and sends nothing for it", () => {
+    // 3 booked, 1 sent and returned: 2 still to reconcile, none out.
+    const assets: BookingExpectedAsset[] = [
+      qty({ id: "pool-p", booked: 3, logged: 1, remaining: 2 }),
+    ];
+    const loaderData = withSliceOut(makeLoaderData(assets), assets, {
+      "ba-pool-p": 0,
+    });
+    useLoaderDataMock.mockReturnValue({
+      ...loaderData,
+      partialCheckinDetails: { "pool-p": { id: "pc-1" } },
+    });
+    renderDrawer(seedStore(assets, { "qr-pool": poolScan("pool-p") }));
+
+    expect(
+      screen.getByText(/no units out on this booking/i)
+    ).toBeInTheDocument();
+    expect(poolIdInput("pool-p")).toBeNull();
+    expect(checkinsInput()).toBeNull();
+  });
+
+  it("offers no check-in without scanning on a pending slice with nothing out", () => {
+    const assets: BookingExpectedAsset[] = [
+      qty({ id: "pool-p", bookingAssetId: "ba-loose", title: "ZZ Loose" }),
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-sent",
+        title: "ZZ Sent",
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(
+      withSliceOut(makeLoaderData(assets), assets, { "ba-loose": 0 })
+    );
+    renderDrawer(seedStore(assets));
+
+    const buttons = screen.getAllByRole("button", {
+      name: /check in without scanning/i,
+    });
+    expect(buttons).toHaveLength(1);
+    expect(within(buttons[0].closest("tr")!).getByText("ZZ Sent")).toBeTruthy();
+    const note = screen.getByText("Nothing out to check in");
+    expect(within(note.closest("tr")!).getByText("ZZ Loose")).toBeTruthy();
+  });
+
+  it("files a scanned slice filled to its units out with the complete rows, not ahead of them", async () => {
+    // 5 booked, 2 out. Rows still short of their units out sort first, so a
+    // pool filled to 2 stays after the camera scanned before it.
+    const assets: BookingExpectedAsset[] = [
+      individual({ id: "cam-1", title: "ZZ Camera" }),
+      qty({ id: "pool-p", booked: 5, remaining: 5, title: "ZZ Pool" }),
+    ];
+    useLoaderDataMock.mockReturnValue(
+      withSliceOut(makeLoaderData(assets), assets, { "ba-pool-p": 2 })
+    );
+    renderDrawer(
+      seedStore(assets, {
+        "qr-cam": {
+          type: "asset",
+          codeType: "qr",
+          data: {
+            id: "cam-1",
+            title: "ZZ Camera",
+            status: AssetStatus.CHECKED_OUT,
+            mainImage: null,
+            thumbnailImage: null,
+            kitId: null,
+            consumptionType: null,
+          },
+        },
+        "qr-pool": poolScan("pool-p"),
+      })
+    );
+
+    const primary = (await screen.findByLabelText(
+      /returned quantity/i
+    )) as HTMLInputElement;
+    expect(primary.value).toBe("2");
+    const titles = screen
+      .getAllByText(/^ZZ (Camera|Pool)$/)
+      .map((el) => el.textContent);
+    expect(titles).toEqual(["ZZ Camera", "ZZ Pool"]);
+
+    // One short of its units out: the row moves ahead.
+    fireEvent.change(primary, { target: { value: "1" } });
+    await waitFor(() =>
+      expect(
+        screen.getAllByText(/^ZZ (Camera|Pool)$/).map((el) => el.textContent)
+      ).toEqual(["ZZ Pool", "ZZ Camera"])
+    );
+  });
+
+  it("blocks a re-scan of a kit whose slice of a pool has nothing out", () => {
+    // The kit's slice was booked but never sent.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-kit",
+        kitId: "kit-a",
+        kitName: "ZZ Test Kit",
+        booked: 2,
+        remaining: 2,
+      }),
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        remaining: 3,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(
+      withSliceOut(makeLoaderData(assets), assets, { "ba-kit": 0 })
+    );
+    renderDrawer(
+      seedStore(assets, {
+        "qr-kit-a": {
+          type: "kit",
+          codeType: "qr",
+          data: {
+            id: "kit-a",
+            name: "ZZ Test Kit",
+            status: "CHECKED_OUT",
+            mainImage: null,
+            assetKits: [
+              {
+                asset: {
+                  id: "pool-p",
+                  title: "ZZ Pool",
+                  status: AssetStatus.CHECKED_OUT,
+                  type: "QUANTITY_TRACKED",
+                },
+              },
+            ],
+          },
+        },
+      })
+    );
+
+    expect(
+      screen.getByText(/already been checked in for this booking/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/0 of 1\s+assets to be checked in/)
+    ).toBeInTheDocument();
+    // The kit row's own badge, beside the blocker.
+    expect(screen.getByText("Already checked in")).toBeInTheDocument();
+    expect(poolIdInput("pool-p")).toBeNull();
+  });
+
+  it("blocks a kit scan whose only booked member is a pool booked loose", () => {
+    // Kit B is not on the booking; its pool is, but only as a loose slice.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        remaining: 3,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets));
+    renderDrawer(
+      seedStore(assets, {
+        "qr-kit-b": {
+          type: "kit",
+          codeType: "qr",
+          data: {
+            id: "kit-b",
+            name: "ZZ Other Kit",
+            status: "CHECKED_OUT",
+            mainImage: null,
+            assetKits: [
+              {
+                asset: {
+                  id: "pool-p",
+                  title: "ZZ Pool",
+                  status: AssetStatus.CHECKED_OUT,
+                  type: "QUANTITY_TRACKED",
+                },
+              },
+            ],
+          },
+        },
+      })
+    );
+
+    expect(screen.getByText(/not\s+part of this booking/)).toBeInTheDocument();
+    expect(screen.getByText("Not in this booking")).toBeInTheDocument();
+    expect(poolIdInput("pool-p")).toBeNull();
+  });
 });
+
+/** A real scan of a pool's own code: it names the asset, not a slice. */
+function poolScan(assetId: string) {
+  return {
+    type: "asset",
+    codeType: "qr",
+    data: {
+      id: assetId,
+      title: "ZZ Pool",
+      status: AssetStatus.CHECKED_OUT,
+      mainImage: null,
+      thumbnailImage: null,
+      kitId: null,
+      consumptionType: "TWO_WAY",
+    },
+  };
+}
+
+/** Sets some slices' units out, and re-sums the per-asset map. */
+function withSliceOut(
+  loaderData: ReturnType<typeof makeLoaderData>,
+  assets: BookingExpectedAsset[],
+  outBySlice: Record<string, number>
+) {
+  for (const [baId, out] of Object.entries(outBySlice)) {
+    loaderData.qtyRemainingByBookingAssetId[baId].out = out;
+  }
+  return {
+    ...loaderData,
+    qtyRemainingByAssetId: sumSlicesPerAsset(
+      assets,
+      loaderData.qtyRemainingByBookingAssetId
+    ),
+  };
+}
+
+/** The form's hidden input carrying an asset id, if any. */
+function poolIdInput(assetId: string) {
+  return document.body.querySelector(
+    `input[type="hidden"][value="${assetId}"]`
+  );
+}
+
+/** The form's hidden `checkins` payload input, if any. */
+function checkinsInput() {
+  return document.body.querySelector<HTMLInputElement>(
+    'input[type="hidden"][name="checkins"]'
+  );
+}
 
 describe("PartialCheckinDrawer after a save that got no answer", () => {
   beforeEach(() => {
