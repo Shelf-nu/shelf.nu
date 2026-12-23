@@ -286,6 +286,26 @@ describe("archiving an asset", () => {
     assert.deepEqual(requests, []);
   });
 
+  it("a blocked tap reloads the asset, so the next one sees that its kit is free again", async () => {
+    const kitWith = (status: string) =>
+      zzAsset({
+        kit: { id: "kit_1", name: "ZZ Kit", status } as AssetDetail["kit"],
+      });
+    const screen = renderScreen(kitWith("IN_CUSTODY"), async () => {
+      screen.asset = kitWith("AVAILABLE");
+      return true;
+    });
+    act(() => screen.actions!.handleArchive());
+    await act(settle);
+    assert.equal(alerts[0].title, "Can't archive this asset");
+    assert.equal(screen.reloads, 1);
+
+    screen.moveTo("asset_1"); // the screen renders the reloaded asset
+    act(() => screen.actions!.handleArchive());
+    assert.equal(alerts.at(-1)!.title, "Archive asset?");
+    assert.deepEqual(requests, []);
+  });
+
   it("after the confirm shows the asset as archived and tells the list and the kit", async () => {
     answers.push(archived());
     const assetBefore = assetChangeVersion("asset_1");

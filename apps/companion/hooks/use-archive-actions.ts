@@ -285,6 +285,10 @@ export function useArchiveActions({
     const blocked = archiveBlockedReason(asset, isQuantityTracked(asset));
     if (blocked) {
       Alert.alert("Can't archive this asset", blocked);
+      // The reason comes from the asset on screen, which can be behind the
+      // server: releasing its kit does not mark the asset changed. The next
+      // tap reads what this loads.
+      void reloadAsset();
       return;
     }
     Alert.alert(
