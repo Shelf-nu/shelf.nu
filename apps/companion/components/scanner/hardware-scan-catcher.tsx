@@ -60,6 +60,10 @@ import { clearSameCodeMemory, scanListTaps } from "@/lib/hardware-scan-gates";
  */
 const RECLAIM_DELAY_MS = 150;
 
+/** How often, and how long, closing Android's keyboard waits for a label. */
+const RELEASE_CHECK_MS = 20;
+const RELEASE_WAIT_MS = 1_000;
+
 /** Whether the scan screen's hidden field may hold focus, for its lists. */
 const ScanFieldActiveContext = createContext(false);
 
@@ -327,9 +331,24 @@ export function HardwareScanCatcher({
     // after the field took focus back. A blur hides it; the field then takes
     // focus back programmatically, which never asks for a keyboard. At most
     // once a second, so a keyboard that keeps coming back cannot loop.
+    //
+    // With "show on-screen keyboard while a physical keyboard is active" on,
+    // the first key of each label shows it too. A blur then would cut that
+    // label, so the release waits until the label is over. A label that takes
+    // longer has no Enter: letting go once it is dropped could lose the next
+    // scan, so the keyboard then stays. Keys land with it open too.
     let lastRelease = 0;
-    const keyboardShow = Keyboard.addListener("keyboardDidShow", () => {
-      if (Platform.OS !== "android") return;
+    let waitForLabel: ReturnType<typeof setTimeout> | undefined;
+    const releaseKeyboard = (shownAt: number) => {
+      clearTimeout(waitForLabel);
+      if (collector.holdsCode()) {
+        if (Date.now() - shownAt >= RELEASE_WAIT_MS) return;
+        waitForLabel = setTimeout(
+          () => releaseKeyboard(shownAt),
+          RELEASE_CHECK_MS
+        );
+        return;
+      }
       const input = inputRef.current;
       const now = Date.now();
       if (!input?.isFocused() || now - lastRelease < 1_000) return;
@@ -349,8 +368,12 @@ export function HardwareScanCatcher({
         if (focused === field) field.blur();
         field.focus();
       }, RECLAIM_DELAY_MS);
+    };
+    const keyboardShow = Keyboard.addListener("keyboardDidShow", () => {
+      if (Platform.OS === "android") releaseKeyboard(Date.now());
     });
     return () => {
+      clearTimeout(waitForLabel);
       appState.remove();
       keyboardHide.remove();
       keyboardShow.remove();

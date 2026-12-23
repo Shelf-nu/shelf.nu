@@ -497,6 +497,15 @@ describe("createKeystrokeCollector", () => {
     assert.deepEqual(r.codes, ["ABCD"]);
   });
 
+  it("counts an Enter that came before its label until the wait is over", (t) => {
+    const r = rig(t);
+    r.enter();
+    assert.equal(r.collector.holdsCode(), true);
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.equal(r.collector.holdsCode(), false, "an Enter alone ends");
+    assert.equal(r.cuts(), 0);
+  });
+
   it("refuses text left without an Enter, once, and empties the field", (t) => {
     const r = rig(t);
     r.insert("STRAY");

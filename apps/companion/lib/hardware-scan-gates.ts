@@ -419,6 +419,8 @@ export function runPostSendRefresh(p: {
   ask: (retry: () => void) => void;
 }): void {
   const attempt = () => {
+    // The alert of a failed read can outlive the workspace it is about.
+    if (p.workspaceChanged()) return;
     p.hold(true);
     p.setRefreshing(true);
     void p.read().then((result) => {

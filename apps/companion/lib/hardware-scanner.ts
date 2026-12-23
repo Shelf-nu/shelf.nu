@@ -94,7 +94,7 @@ export type KeystrokeCollector = {
   /**
    * True while the field holds text that was not handed over or refused yet:
    * a label still being typed, or one whose Enter has arrived and that waits
-   * for its last keys.
+   * for its last keys, or for all of them.
    */
   holdsCode: () => boolean;
 };
@@ -144,6 +144,11 @@ function createQuietTimer(run: () => void) {
  *   overtook its keys: what came until then is taken for all of it.
  * - On Android, two labels less than `LABEL_JOINED_MS` apart when the first
  *   one's Enter overtook its last keys.
+ * - On Android, last keys that come `LABEL_JOINED_MS` or more after an Enter
+ *   that overtook them, and that still arrive `KEYSTROKE_SETTLE_MS` after it:
+ *   they look like the next label, so what came before the Enter is taken.
+ * - On Android, a label whose second half repeats its first
+ *   `SAME_START_CHARS` or more characters, when the Enter lands exactly there.
  *
  * Text that was taken or refused may stay in the field: the collector knows
  * how much of it is done with and reads only what follows. The field is
@@ -437,7 +442,7 @@ export function createKeystrokeCollector({
       cut();
       closed = true;
     },
-    holdsCode: () => typed().trim() !== "",
+    holdsCode: () => enter !== null || typed().trim() !== "",
   };
 }
 

@@ -539,6 +539,16 @@ describe("runPostSendRefresh", () => {
     ]);
   });
 
+  it("changes nothing when the operator tries again after a switch", async () => {
+    // The new workspace has no send of its own that would lift a hold.
+    const r = rig(["failed"]);
+    await r.answer();
+    r.switchWorkspace();
+    const before = [...r.log];
+    r.retry();
+    assert.deepEqual(r.log, before);
+  });
+
   it("leaves the new workspace's hold and spinner alone after a switch", async () => {
     // The switch lifted this refresh's hold; one set since is another send's.
     const r = rig(["failed"]);

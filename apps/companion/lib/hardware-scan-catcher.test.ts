@@ -651,6 +651,54 @@ describe("HardwareScanCatcher", () => {
     assert.equal(calls[calls.length - 1], "focus");
   });
 
+  it("keeps focus while a label is typed, then releases the keyboard its keys opened", async () => {
+    const { queue, pushed, cuts } = recordingQueue();
+    renderCatcher({ active: true, queue });
+    await advance(READY_MS);
+    const field = catcherField();
+    type(field, "AB", false);
+    keyboard("keyboardDidShow");
+    await advance(80);
+    assert.equal(field.focused, true, "the label is still being typed");
+    type(field, "12");
+    let released = false;
+    const blur = field.blur;
+    field.blur = () => {
+      released = true;
+      blur();
+    };
+    await advance(1_000);
+    assert.deepEqual(
+      pushed.map(({ code }) => code),
+      ["AB12"]
+    );
+    assert.equal(cuts.length, 0);
+    assert.equal(released, true, "the keyboard is closed after the label");
+    assert.equal(field.focused, true);
+  });
+
+  it("leaves the keyboard open when the label never gets its Enter", async () => {
+    const { queue, pushed, cuts } = recordingQueue();
+    renderCatcher({ active: true, queue });
+    await advance(READY_MS);
+    const field = catcherField();
+    type(field, "AB", false);
+    keyboard("keyboardDidShow");
+    let blurs = 0;
+    field.blur = () => {
+      blurs += 1;
+    };
+    await advance(3_000);
+    assert.equal(cuts.length, 1);
+    assert.equal(blurs, 0);
+    type(field, "CD");
+    await advance(300);
+    assert.deepEqual(
+      pushed.map(({ code }) => code),
+      ["CD"]
+    );
+  });
+
   it("releases the keyboard at most once a second", async () => {
     const { queue } = recordingQueue();
     renderCatcher({ active: true, queue });
