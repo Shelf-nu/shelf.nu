@@ -543,8 +543,7 @@ async function afterCommit({
         const imagePath = await uploadDuplicateAssetMainImage(
           mainImage,
           asset.id,
-          userId,
-          pool.organizationId
+          userId
         );
         if (typeof imagePath === "string") {
           // A copy can finish after the response; it never replaces an

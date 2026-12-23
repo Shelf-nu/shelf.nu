@@ -7,10 +7,13 @@
  * `md` breakpoint. Below it, the dialog above has an automatic height, so the
  * panel's `h-full` resolves to its content: a tall form would run past the
  * screen with nothing to scroll and its buttons out of reach. `dvh` keeps the
- * cap inside the visible area while a phone browser's toolbar is showing.
+ * cap inside the visible area while a phone browser's toolbar is showing; `vh`
+ * is for supported browsers without it (Chrome and Edge before 108, Firefox
+ * before 101).
  */
 @media (max-width: 767.98px) {
   .dialog > div {
+    max-height: 90vh;
     max-height: 90dvh;
   }
 }

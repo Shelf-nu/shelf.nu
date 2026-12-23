@@ -5718,11 +5718,22 @@ export async function deleteOtherImages({
   }
 }
 
+/**
+ * Copies an asset's main image to a new asset that has no image yet.
+ *
+ * Nothing in the new asset's folder is cleaned up: there is no older photo to
+ * remove, and a file already there is one someone is uploading right now.
+ *
+ * @param mainImageUrl - The image to copy, as the source asset stores it
+ * @param assetId - The new asset
+ * @param userId - The user the copy is stored under
+ * @returns A signed URL of the copy; the caller saves it on the asset
+ * @throws {ShelfError} When the image cannot be read, recognised or stored
+ */
 export async function uploadDuplicateAssetMainImage(
   mainImageUrl: string,
   assetId: string,
-  userId: string,
-  organizationId: Organization["id"]
+  userId: string
 ) {
   try {
     const originalPath = extractStoragePath(mainImageUrl, "assets");
@@ -5775,7 +5786,6 @@ export async function uploadDuplicateAssetMainImage(
     if (error) {
       throw error;
     }
-    await deleteOtherImages({ userId, assetId, organizationId, data });
     /** Getting the signed url from supabase to we can view image  */
     return await createSignedUrl({ filename: data.path });
   } catch (cause) {
@@ -6017,8 +6027,7 @@ export async function duplicateAsset({
           const imagePath = await uploadDuplicateAssetMainImage(
             asset.mainImage,
             duplicatedAsset.id,
-            userId,
-            organizationId
+            userId
           );
 
           if (typeof imagePath === "string") {

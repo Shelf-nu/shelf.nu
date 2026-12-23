@@ -1198,8 +1198,7 @@ describe("uploadDuplicateAssetMainImage", () => {
     const result = await uploadDuplicateAssetMainImage(
       "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
       "asset-1",
-      "user-1",
-      "org-1"
+      "user-1"
     );
 
     expect(result).toBe("signed-url");
@@ -1212,8 +1211,8 @@ describe("uploadDuplicateAssetMainImage", () => {
     expect(createSignedUrl).toHaveBeenCalledWith({
       filename: "user-1/asset-1/main-image-123",
     });
-    expect(list).toHaveBeenCalled();
-    expect(remove).toHaveBeenCalled();
+    // The other file may be a photo someone is uploading to the new asset.
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it("rejects when the downloaded buffer is not a supported image", async () => {
@@ -1253,8 +1252,7 @@ describe("uploadDuplicateAssetMainImage", () => {
       uploadDuplicateAssetMainImage(
         "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
         "asset-1",
-        "user-1",
-        "org-1"
+        "user-1"
       )
     ).rejects.toBeInstanceOf(ShelfError);
 

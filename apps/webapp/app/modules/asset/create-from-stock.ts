@@ -32,8 +32,9 @@ export type AssetsFromStockSource = CustodySourceOption & {
 
 /**
  * The names of `count` new assets: the typed name for one, the name with
- * consecutive numbers appended for several. A second batch from the same
- * stock passes the next free number, so its names continue the first batch's.
+ * consecutive numbers appended for several. The first number is the caller's:
+ * nothing looks up which names are in use, so a second batch continues the
+ * first one's names only when it passes the next number itself.
  *
  * @param title - The name typed in the dialog
  * @param count - How many assets are made

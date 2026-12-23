@@ -303,6 +303,7 @@ export default function CreateAssetsFromStock() {
     AssetsFromStockSource,
     "value" | "label"
   > | null>(() => defaultAssignSourceOption(options) ?? options[0] ?? null);
+  const [hasPickedSource, setHasPickedSource] = useState(false);
   // The typed text of both number fields: they decide what the dialog says,
   // and a half-typed or empty field is no number yet.
   const [countText, setCountText] = useState("1");
@@ -310,6 +311,11 @@ export default function CreateAssetsFromStock() {
   const source =
     options.find((option) => option.value === shownSource?.value) ?? null;
   const mustChooseSource = !source && options.length > 0;
+  // Once used, the picker stays, also with one place left: it keeps the
+  // keyboard focus, and shows the choice next to a refusal that names the
+  // previous place.
+  const showSourcePicker =
+    options.length >= 2 || mustChooseSource || hasPickedSource;
   const max = assetsFromStockMax(free, source?.left ?? 0);
   const unitLabel = asset.unitOfMeasure || "units";
   const isArchived = Boolean(asset.archivedAt);
@@ -350,21 +356,23 @@ export default function CreateAssetsFromStock() {
             <strong>{asset.title}</strong> {free === 1 ? "is" : "are"} free.
             Each unit you take out becomes its own asset, and the stock goes
             down by the same number. This cannot be undone. New assets copy the
-            description, category, tags, value, custom fields and image.
+            description, category, tags, value, custom fields, image and booking
+            availability.
           </p>
 
-          {options.length >= 2 || mustChooseSource ? (
+          {showSourcePicker ? (
             <CustodySourceSelect
               id={`create-from-stock-source-${asset.id}`}
               label="From location"
               name="source"
               options={options}
               value={source?.value ?? ""}
-              onChange={(value) =>
+              onChange={(value) => {
+                setHasPickedSource(true);
                 setShownSource(
                   options.find((option) => option.value === value) ?? null
-                )
-              }
+                );
+              }}
               unitLabel={unitLabel}
               disabled={disabled}
             />
@@ -396,7 +404,13 @@ export default function CreateAssetsFromStock() {
               id="create-from-stock-count-hint"
               className="-mt-3 text-sm text-gray-600"
             >
-              Up to {Math.max(0, max)} at a time from this source.
+              Up to {Math.max(0, max)} at a time
+              {source
+                ? ` from ${
+                    source.locationId ? source.label : "the unplaced units"
+                  }`
+                : null}
+              .
             </p>
           )}
 

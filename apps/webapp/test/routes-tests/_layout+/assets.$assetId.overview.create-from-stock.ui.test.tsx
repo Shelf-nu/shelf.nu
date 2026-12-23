@@ -182,7 +182,7 @@ describe("create assets from stock dialog", () => {
     await renderDialog(stock);
 
     expect(screen.getByText(/This cannot be undone\./)).toHaveTextContent(
-      "New assets copy the description, category, tags, value, custom fields and image."
+      "New assets copy the description, category, tags, value, custom fields, image and booking availability."
     );
   });
 
@@ -212,7 +212,7 @@ describe("create assets from stock dialog", () => {
       await screen.findByText("Van has only 2 reels.")
     ).toBeInTheDocument();
     expect(
-      await screen.findByText("Up to 2 at a time from this source.")
+      await screen.findByText("Up to 2 at a time from Van.")
     ).toBeInTheDocument();
   });
 
@@ -229,7 +229,7 @@ describe("create assets from stock dialog", () => {
     fireEvent.click(submitButton());
 
     expect(
-      await screen.findByText("Up to 2 at a time from this source.")
+      await screen.findByText("Up to 2 at a time from Van.")
     ).toBeInTheDocument();
     expect(sourcePicker()).toHaveTextContent("Van");
   });
@@ -263,6 +263,10 @@ describe("create assets from stock dialog", () => {
 
       await pickSource(new RegExp(`^${left.label}`));
       expect(screen.queryByText(/no longer has/)).not.toBeInTheDocument();
+      expect(sourcePicker()).toHaveTextContent(left.label);
+      expect(
+        screen.getByText(`Up to 4 at a time from ${left.label}.`)
+      ).toBeInTheDocument();
       expect(submitButton()).toBeEnabled();
       fireEvent.click(submitButton());
       await waitFor(() =>
@@ -280,6 +284,20 @@ describe("create assets from stock dialog", () => {
     ).toBeInTheDocument();
     await waitFor(() => expect(submitButton()).toBeEnabled());
     expect(screen.getByText("Van has only 2 reels.")).toBeInTheDocument();
+  });
+
+  it("names the unplaced units when they are the only source", async () => {
+    await renderDialog({
+      total: 5,
+      free: 5,
+      options: [
+        { ...shelf, value: "unplaced", locationId: null, label: "Unplaced" },
+      ],
+    });
+
+    expect(
+      screen.getByText("Up to 5 at a time from the unplaced units.")
+    ).toBeInTheDocument();
   });
 
   it("says an empty stock has no units, and offers no submit", async () => {

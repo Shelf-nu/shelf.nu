@@ -463,8 +463,8 @@ describe("after createAssetsFromStock commits", () => {
 
     expect(assets.map((asset) => asset.id)).toEqual(["a1", "a2"]);
     expect(vi.mocked(uploadDuplicateAssetMainImage).mock.calls).toEqual([
-      ["https://files.example.com/reel.jpg", "a1", "user-1", "org-1"],
-      ["https://files.example.com/reel.jpg", "a2", "user-1", "org-1"],
+      ["https://files.example.com/reel.jpg", "a1", "user-1"],
+      ["https://files.example.com/reel.jpg", "a2", "user-1"],
     ]);
     // Only the copy that worked is saved, and never over another image.
     expect(db.asset.updateMany).toHaveBeenCalledTimes(1);
