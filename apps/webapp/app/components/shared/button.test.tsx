@@ -76,16 +76,29 @@ describe("destructive buttons on hover", () => {
     expect(offenders).toEqual([]);
   });
 
+  /**
+   * A <Button> opening tag with a red fill class. `=>` is read as part of the
+   * tag, so an arrow function before the class does not end the match.
+   */
+  const RED_BUTTON = /<Button\b(?:[^>]|=>)*?\bbg-(?:error|red)-\d{2,3}\b/;
+
   it("no button is restyled red by hand instead of using the danger variant", () => {
     // A red fill class on a <Button> (`bg-error-500 hover:bg-error-600`,
     // `bg-red-600`) skips the danger variant's fill, hover and disabled state
     // in both themes.
     const appDir = join(__dirname, "..", "..");
-    const redButton = /<Button\b[^>]*?\bbg-(?:error|red)-\d{2,3}\b/;
     const offenders = sourceFiles(appDir).filter((path) =>
-      redButton.test(readFileSync(path, "utf8"))
+      RED_BUTTON.test(readFileSync(path, "utf8"))
     );
     expect(offenders).toEqual([]);
+  });
+
+  it("finds a red class after an arrow function in the same tag", () => {
+    expect(
+      RED_BUTTON.test(
+        '<Button onClick={() => remove()} className="bg-error-500 hover:bg-error-600">'
+      )
+    ).toBe(true);
   });
 
   it("no class hovers a white-label button to error-800, which turns pale in dark mode", () => {
