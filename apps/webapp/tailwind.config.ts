@@ -192,6 +192,10 @@ export default {
       },
       ringOffsetColor: {
         white: tokenColor("surface"),
+        // The gap between a field and its focus ring (`ring-offset-2` with no
+        // colour) is the surface it sits on. Tailwind writes this value into
+        // the base layer as is, so it has no `<alpha-value>`.
+        DEFAULT: "rgb(var(--color-surface))",
       },
       // Tailwind builds the default ring (`ring-2` with no colour) from
       // blue-500, and falls back to a paler blue when that is a CSS variable.
@@ -359,6 +363,11 @@ export default {
           "[type='radio']",
         ].join(", ")]: {
           backgroundColor: "rgb(var(--color-surface))",
+        },
+        // The plugin also gives a focused checkbox or radio a fixed white
+        // ring offset; it is the surface here too.
+        "[type='checkbox']:focus, [type='radio']:focus": {
+          "--tw-ring-offset-color": "rgb(var(--color-surface))",
         },
       });
     }),
