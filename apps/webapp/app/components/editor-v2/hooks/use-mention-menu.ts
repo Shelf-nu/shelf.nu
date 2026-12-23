@@ -329,9 +329,13 @@ export function useMentionMenu(
     optionsRef.current = options;
   }, [options]);
 
+  // The highlighted row, kept inside the list: a list that reloads at the
+  // same query can come back shorter than the row that was highlighted.
+  const shownIndex = Math.min(mentionIndex, Math.max(options.length - 1, 0));
   useEffect(() => {
-    mentionIndexRef.current = mentionIndex;
-  }, [mentionIndex]);
+    mentionIndexRef.current = shownIndex;
+    if (shownIndex !== mentionIndex) setMentionIndex(shownIndex);
+  }, [shownIndex, mentionIndex]);
 
   const applyMention = useCallback(
     (candidate: MentionCandidate) => {
@@ -422,7 +426,7 @@ export function useMentionMenu(
   useEffect(() => {
     if (open && loadFailed) setReloads((count) => count + 1);
   }, [open, loadFailed]);
-  const activeOption = open ? options[mentionIndex] ?? options[0] : undefined;
+  const activeOption = open ? options[shownIndex] ?? options[0] : undefined;
   const activeOptionId = activeOption
     ? mentionOptionId(menuId, activeOption.id)
     : undefined;
@@ -449,21 +453,26 @@ export function useMentionMenu(
     loading: isLoading,
     failed: loadFailed,
     offered: candidates.length,
+    // Distinct people: two chips for one person count once, as the server
+    // counts them.
     atLimit:
-      mentionedUserIds.filter((id) => !id.startsWith(MENTION_ROLE_PICK_PREFIX))
-        .length >= MAX_MENTIONS_PER_NOTE,
+      new Set(
+        mentionedUserIds.filter(
+          (id) => !id.startsWith(MENTION_ROLE_PICK_PREFIX)
+        )
+      ).size >= MAX_MENTIONS_PER_NOTE,
   });
   const announcement = describeMentionMenu({
     open,
     emptyText,
     options,
-    index: mentionIndex,
+    index: shownIndex,
   });
 
   return {
     menuId,
     mentionState,
-    mentionIndex,
+    mentionIndex: shownIndex,
     mentionOptions: options,
     mentionEmptyText: emptyText,
     mentionAnnouncement: announcement,

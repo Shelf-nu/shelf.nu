@@ -138,6 +138,59 @@ describe("useMentionMenu", () => {
     );
   });
 
+  it("keeps the highlighted row inside a list that reloads shorter", async () => {
+    const { hook, press } = await setup("hi @");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(hook.result.current.mentionIndex).toBe(2);
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: null, users: [SAM], roles: [] }), {
+          status: 200,
+        })
+      )
+    );
+
+    act(() => {
+      forgetMentionCandidates(CONFIG.api);
+    });
+    await act(async () => {});
+
+    expect(hook.result.current.mentionOptions).toEqual([SAM]);
+    expect(hook.result.current.mentionIndex).toBe(0);
+    expect(hook.result.current.mentionAnnouncement).toBe(
+      `1 suggestion. ${SAM.name}, 1 of 1.`
+    );
+  });
+
+  it("counts a person named twice once toward the limit", async () => {
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    const sameTwice = Array.from({ length: MAX_MENTIONS_PER_NOTE }, () =>
+      schema.node("mention", { id: "user-1", name: "ZZ One" })
+    );
+    const editor = new EditorView(mount, {
+      state: EditorState.create({
+        doc: schema.node("doc", null, [
+          schema.node("paragraph", null, [...sameTwice, schema.text(" @zz")]),
+        ]),
+      }),
+    });
+    view = editor;
+    editor.dispatch(
+      editor.state.tr.setSelection(Selection.atEnd(editor.state.doc))
+    );
+    const hook = renderHook(() =>
+      useMentionMenu(CONFIG, schema, { current: editor })
+    );
+    await act(async () => {});
+    act(() => hook.result.current.updateMention(editor.state, editor));
+
+    expect(hook.result.current.mentionEmptyText).toBe(
+      "No one to mention matches."
+    );
+  });
+
   it("asks for a failed list again when the menu opens", async () => {
     fetchMock.mockRejectedValueOnce(new TypeError("offline"));
     // The editor opens without "@": the first load fails.

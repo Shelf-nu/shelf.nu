@@ -10,8 +10,10 @@
 -- foreign key takes a brief SHARE ROW EXCLUSIVE lock on the table it
 -- references ("User", "BookingNote", "Note", "AuditNote", "LocationNote"),
 -- which blocks writes to that table until the key is added. Run it by hand,
--- off-peak, after `SET lock_timeout = '5s';` in the same session, and run it
--- again when it times out.
+-- off-peak, as one transaction, so a timeout leaves nothing half applied:
+-- `psql --single-transaction -v ON_ERROR_STOP=1` with `SET lock_timeout =
+-- '5s';` at the top of the session. When it times out, the transaction
+-- rolls back; run the whole file again.
 
 -- CreateEnum
 CREATE TYPE "NotificationKind" AS ENUM ('MENTION');
