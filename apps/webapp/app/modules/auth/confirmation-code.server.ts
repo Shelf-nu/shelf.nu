@@ -166,49 +166,63 @@ export async function withdrawConfirmationCode(
   });
 }
 
-/**
- * Whether a code is the live one for its scope, without using it up. For a
- * change that has another step to pass before the code may be spent; spend
- * it afterwards with {@link consumeConfirmationCode}.
- *
- * @param scope - The user, purpose and binding of the code
- * @param code - What the user typed
- * @returns `true` for the right code before it expires
- */
-export async function isConfirmationCodeValid(
-  scope: CodeScope,
-  code: string
-): Promise<boolean> {
-  const count = await db.accountConfirmationCode.count({
-    where: {
-      userId: scope.userId,
-      purpose: scope.purpose,
-      codeHash: hashCode(scope, code.trim()),
-      expiresAt: { gt: new Date() },
-    },
-  });
-  return count === 1;
-}
+/** A code that {@link consumeConfirmationCode} spent, as it was stored. */
+export type SpentConfirmationCode = {
+  /** When the code stops working */
+  expiresAt: Date;
+  /** When the code was emailed */
+  sentAt: Date;
+};
 
 /**
  * Accepts a code and uses it up in one statement: of two requests with the
- * same code, only one gets `true`.
+ * same code, only one gets it. This is the decision: a caller acts only on a
+ * code this returned, and puts it back with {@link restoreConfirmationCode}
+ * when the change then fails.
  *
  * @param scope - The user, purpose and binding of the code
  * @param code - What the user typed
- * @returns `true` when the code was the live one and is now spent
+ * @returns The spent code, or `null` when it was not the live one
  */
 export async function consumeConfirmationCode(
   scope: CodeScope,
   code: string
-): Promise<boolean> {
-  const { count } = await db.accountConfirmationCode.deleteMany({
-    where: {
-      userId: scope.userId,
-      purpose: scope.purpose,
-      codeHash: hashCode(scope, code.trim()),
-      expiresAt: { gt: new Date() },
-    },
+): Promise<SpentConfirmationCode | null> {
+  const [spent] = await db.$queryRaw<SpentConfirmationCode[]>`
+    DELETE FROM "AccountConfirmationCode"
+    WHERE "userId" = ${scope.userId}
+      AND "purpose" = ${scope.purpose}::"AccountConfirmationPurpose"
+      AND "codeHash" = ${hashCode(scope, code.trim())}
+      AND "expiresAt" > timezone('UTC', now())
+    RETURNING "expiresAt", "sentAt"
+  `;
+  return spent ?? null;
+}
+
+/**
+ * Puts back a code spent by a change that then failed, with its original
+ * expiry and send time, so the user can try again without a new email. A
+ * code issued in the meantime wins: nothing is written over it.
+ *
+ * @param scope - The user, purpose and binding of the code
+ * @param code - The code as the user typed it
+ * @param spent - What {@link consumeConfirmationCode} returned for it
+ */
+export async function restoreConfirmationCode(
+  scope: CodeScope,
+  code: string,
+  spent: SpentConfirmationCode
+): Promise<void> {
+  await db.accountConfirmationCode.createMany({
+    data: [
+      {
+        userId: scope.userId,
+        purpose: scope.purpose,
+        codeHash: hashCode(scope, code.trim()),
+        expiresAt: spent.expiresAt,
+        sentAt: spent.sentAt,
+      },
+    ],
+    skipDuplicates: true,
   });
-  return count === 1;
 }

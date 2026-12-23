@@ -165,6 +165,11 @@ function NameStep({
 }) {
   const zo = useZorm("mfaStartEnrollment", StartEnrollmentSchema);
   const disabled = useDisabled(fetcher);
+  // Sending a code and starting the setup never run at once: each request
+  // writes the whole session cookie back, and a send that finished last
+  // would drop the marker of the setup this step starts.
+  const sendFetcher = useFetcher<SecurityActionData>();
+  const sending = useDisabled(sendFetcher);
   const helperId = useId();
   const currentCodeHelperId = useId();
   const currentCodeId = useId();
@@ -228,6 +233,7 @@ function NameStep({
       ) : (
         <EmailCodeField
           action={action}
+          sendFetcher={sendFetcher}
           name={zo.fields.emailCode()}
           error={emailCodeError}
           disabled={disabled || isLocked}
@@ -252,7 +258,7 @@ function NameStep({
         </p>
       </div>
       <div className="flex gap-2">
-        <Button type="submit" disabled={disabled || isLocked}>
+        <Button type="submit" disabled={disabled || sending || isLocked}>
           {disabled ? "Starting..." : "Continue"}
         </Button>
         {onCancel ? (
@@ -270,9 +276,11 @@ function NameStep({
  * that asks the action to email a code, and the field to type it into.
  *
  * The send uses its own fetcher, so it neither submits nor resets the form
- * around it.
+ * around it. The name step owns that fetcher, to hold its submit while a send
+ * is in flight.
  *
  * @param props.action - Where the send posts
+ * @param props.sendFetcher - The fetcher that sends the code
  * @param props.name - The form field name of the code
  * @param props.error - The error to show under the field, if any
  * @param props.disabled - Whether the field and the button are disabled
@@ -280,18 +288,19 @@ function NameStep({
  */
 function EmailCodeField({
   action,
+  sendFetcher,
   name,
   error,
   disabled,
   lockedUntil,
 }: {
   action: string;
+  sendFetcher: SecurityFetcher;
   name: string;
   error?: string;
   disabled: boolean;
   lockedUntil?: string | null;
 }) {
-  const sendFetcher = useFetcher<SecurityActionData>();
   const sending = useDisabled(sendFetcher);
   const fieldId = useId();
   const helperId = useId();

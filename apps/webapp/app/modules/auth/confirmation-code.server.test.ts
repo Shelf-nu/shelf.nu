@@ -8,8 +8,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   consumeConfirmationCode,
-  isConfirmationCodeValid,
   issueConfirmationCode,
+  restoreConfirmationCode,
   withdrawConfirmationCode,
 } from "./confirmation-code.server";
 
@@ -29,8 +29,8 @@ type Where = {
 };
 
 // why: the database is replaced by a small in-memory table that follows the
-// two raw statements (the claim and the wait) and the two Prisma calls this
-// module makes, against a clock the tests move.
+// three raw statements (the claim, the wait and the spend) and the two Prisma
+// calls this module makes, against a clock the tests move.
 const fake = vi.hoisted(() => ({
   rows: [] as Row[],
   clock: new Date("2026-12-23T12:00:00.000Z"),
@@ -73,6 +73,21 @@ const dbMocks = vi.hoisted(() => {
         fake.rows = fake.rows.filter((r) => r !== existing).concat(row);
         return Promise.resolve([{ sentAt: row.sentAt }]);
       }
+      if (text.includes("DELETE FROM")) {
+        const [userId, purpose, codeHash] = values as [string, string, string];
+        const hit = fake.rows.find((r) =>
+          matches(r, {
+            userId,
+            purpose,
+            codeHash,
+            expiresAt: { gt: fake.clock },
+          })
+        );
+        fake.rows = fake.rows.filter((r) => r !== hit);
+        return Promise.resolve(
+          hit ? [{ expiresAt: hit.expiresAt, sentAt: hit.sentAt }] : []
+        );
+      }
       const [resendSeconds, userId, purpose] = values as [
         number,
         string,
@@ -92,9 +107,13 @@ const dbMocks = vi.hoisted(() => {
       );
     }),
     accountConfirmationCode: {
-      count: vi.fn(({ where }: { where: Where }) =>
-        Promise.resolve(fake.rows.filter((r) => matches(r, where)).length)
-      ),
+      // Follows `skipDuplicates`: a row already held for the user and
+      // purpose is left alone.
+      createMany: vi.fn(({ data }: { data: Row[] }) => {
+        const fresh = data.filter((d) => !find(d.userId, d.purpose));
+        fake.rows = fake.rows.concat(fresh);
+        return Promise.resolve({ count: fresh.length });
+      }),
       deleteMany: vi.fn(({ where }: { where: Where }) => {
         const before = fake.rows.length;
         fake.rows = fake.rows.filter((r) => !matches(r, where));
@@ -178,51 +197,62 @@ describe("issueConfirmationCode", () => {
   });
 });
 
+/** Whether spending the code succeeds. */
+async function spends(
+  scope: Parameters<typeof consumeConfirmationCode>[0],
+  code: string
+) {
+  return (await consumeConfirmationCode(scope, code)) !== null;
+}
+
 describe("consumeConfirmationCode", () => {
-  it("accepts the live code once", async () => {
+  it("accepts the live code once, in one statement", async () => {
     const code = await issue(SETUP);
 
-    expect(await consumeConfirmationCode(SETUP, ` ${code} `)).toBe(true);
-    expect(await consumeConfirmationCode(SETUP, code)).toBe(false);
+    expect(await spends(SETUP, ` ${code} `)).toBe(true);
+    expect(await spends(SETUP, code)).toBe(false);
+    const sql = dbMocks.$queryRaw.mock.calls.at(-1)?.[0].join("?");
+    expect(sql).toMatch(
+      /DELETE FROM "AccountConfirmationCode"[\s\S]*RETURNING/
+    );
+  });
+
+  it("returns the stored expiry and send time of the code it spent", async () => {
+    const code = await issue(SETUP);
+
+    expect(await consumeConfirmationCode(SETUP, code)).toEqual({
+      expiresAt: new Date("2026-12-23T12:10:00.000Z"),
+      sentAt: new Date("2026-12-23T12:00:00.000Z"),
+    });
   });
 
   it("refuses a wrong code and keeps the live one", async () => {
     const code = await issue(SETUP);
     const wrong = code === "000000" ? "000001" : "000000";
 
-    expect(await consumeConfirmationCode(SETUP, wrong)).toBe(false);
-    expect(await consumeConfirmationCode(SETUP, code)).toBe(true);
+    expect(await spends(SETUP, wrong)).toBe(false);
+    expect(await spends(SETUP, code)).toBe(true);
   });
 
   it("refuses an expired code", async () => {
     const code = await issue(SETUP);
     advance(10 * 60);
 
-    expect(await consumeConfirmationCode(SETUP, code)).toBe(false);
+    expect(await spends(SETUP, code)).toBe(false);
   });
 
   it("refuses a code for another user, purpose or new address", async () => {
     const code = await issue(EMAIL);
 
-    expect(
-      await consumeConfirmationCode({ ...EMAIL, userId: "u2" }, code)
-    ).toBe(false);
-    expect(
-      await consumeConfirmationCode({ ...EMAIL, purpose: "MFA_SETUP" }, code)
-    ).toBe(false);
-    expect(
-      await consumeConfirmationCode(
-        { ...EMAIL, binding: "other@example.com" },
-        code
-      )
-    ).toBe(false);
+    expect(await spends({ ...EMAIL, userId: "u2" }, code)).toBe(false);
+    expect(await spends({ ...EMAIL, purpose: "MFA_SETUP" }, code)).toBe(false);
+    expect(await spends({ ...EMAIL, binding: "other@example.com" }, code)).toBe(
+      false
+    );
     // The address is compared without regard to case.
-    expect(
-      await consumeConfirmationCode(
-        { ...EMAIL, binding: "NEW@example.com" },
-        code
-      )
-    ).toBe(true);
+    expect(await spends({ ...EMAIL, binding: "NEW@example.com" }, code)).toBe(
+      true
+    );
   });
 
   it("refuses the code a newer one replaced", async () => {
@@ -231,20 +261,37 @@ describe("consumeConfirmationCode", () => {
     const second = await issue(SETUP);
 
     if (first !== second) {
-      expect(await consumeConfirmationCode(SETUP, first)).toBe(false);
+      expect(await spends(SETUP, first)).toBe(false);
     }
-    expect(await consumeConfirmationCode(SETUP, second)).toBe(true);
+    expect(await spends(SETUP, second)).toBe(true);
   });
 });
 
-describe("isConfirmationCodeValid", () => {
-  it("answers without using the code up", async () => {
+describe("restoreConfirmationCode", () => {
+  it("puts a spent code back with its original expiry", async () => {
     const code = await issue(EMAIL);
+    const spent = await consumeConfirmationCode(EMAIL, code);
+    if (!spent) throw new Error("expected the code to be spent");
 
-    expect(await isConfirmationCodeValid(EMAIL, code)).toBe(true);
-    expect(await isConfirmationCodeValid(EMAIL, code)).toBe(true);
-    expect(await consumeConfirmationCode(EMAIL, code)).toBe(true);
-    expect(await isConfirmationCodeValid(EMAIL, code)).toBe(false);
+    await restoreConfirmationCode(EMAIL, code, spent);
+
+    advance(9 * 60);
+    expect(await spends(EMAIL, code)).toBe(true);
+  });
+
+  it("never writes over a code issued in the meantime", async () => {
+    const first = await issue(SETUP);
+    const spent = await consumeConfirmationCode(SETUP, first);
+    if (!spent) throw new Error("expected the code to be spent");
+    advance(61);
+    const second = await issue(SETUP);
+
+    await restoreConfirmationCode(SETUP, first, spent);
+
+    if (first !== second) {
+      expect(await spends(SETUP, first)).toBe(false);
+    }
+    expect(await spends(SETUP, second)).toBe(true);
   });
 });
 
@@ -265,6 +312,6 @@ describe("withdrawConfirmationCode", () => {
     if (first !== second) {
       await withdrawConfirmationCode(SETUP, first);
     }
-    expect(await consumeConfirmationCode(SETUP, second)).toBe(true);
+    expect(await spends(SETUP, second)).toBe(true);
   });
 });

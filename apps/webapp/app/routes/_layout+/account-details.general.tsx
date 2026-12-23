@@ -40,8 +40,8 @@ import { sendEmail } from "~/emails/mail.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import {
   consumeConfirmationCode,
-  isConfirmationCodeValid,
   issueConfirmationCode,
+  restoreConfirmationCode,
   withdrawConfirmationCode,
 } from "~/modules/auth/confirmation-code.server";
 import {
@@ -49,7 +49,7 @@ import {
   sendEmailChangedNotice,
 } from "~/modules/auth/email-change-emails.server";
 import {
-  clearFailedCodeAttempts,
+  releaseCodeAttempt,
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
 import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
@@ -490,9 +490,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
         });
 
         // The code sent to the current address, under the same wrong-code
-        // limit as two-factor codes, so it cannot be guessed by trying. It
-        // is spent only once Supabase has accepted the new address's code,
-        // so a typo in that one does not cost a new email.
+        // limit as two-factor codes, so it cannot be guessed by trying.
+        // Spending it is the check: of two requests with the same code, only
+        // one gets past here. It is put back when the new address's code is
+        // refused, so a typo there does not cost a new email.
         const codeScope = {
           userId,
           purpose: "EMAIL_CHANGE" as const,
@@ -509,7 +510,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
             status: 429,
           });
         }
-        if (!(await isConfirmationCodeValid(codeScope, currentCode))) {
+        const spent = await consumeConfirmationCode(codeScope, currentCode);
+        if (!spent) {
           throw new ShelfError({
             cause: null,
             message: CURRENT_CODE_REJECTED_MESSAGE,
@@ -524,28 +526,40 @@ export async function action({ context, request }: ActionFunctionArgs) {
             status: 400,
           });
         }
-        await clearFailedCodeAttempts(userId);
+        // A right emailed code gives back only its own attempt. It never
+        // clears the count, which also guards authenticator codes.
+        await runBestEffort(
+          () => releaseCodeAttempt(userId, reservation.reserved),
+          "Could not give back the attempt of a correct email change code",
+          userId
+        );
 
-        // Attempt to verify the OTP
-        const { error: verifyError } = await getSupabaseAdmin({
-          clientIp: getClientIpFromHeaders(request.headers),
-        }).auth.verifyOtp({
-          email: newEmail,
-          token: otp,
-          type: "email_change",
-        });
-
-        if (verifyError) {
-          throw new ShelfError({
-            cause: verifyError,
-            message: "Invalid or expired verification code",
-            additionalData: { userId },
-            label: "Auth",
+        try {
+          // Attempt to verify the OTP
+          const { error: verifyError } = await getSupabaseAdmin({
+            clientIp: getClientIpFromHeaders(request.headers),
+          }).auth.verifyOtp({
+            email: newEmail,
+            token: otp,
+            type: "email_change",
           });
-        }
 
-        // Spent now, so the same code cannot confirm a second change.
-        await consumeConfirmationCode(codeScope, currentCode);
+          if (verifyError) {
+            throw new ShelfError({
+              cause: verifyError,
+              message: "Invalid or expired verification code",
+              additionalData: { userId },
+              label: "Auth",
+            });
+          }
+        } catch (cause) {
+          await runBestEffort(
+            () => restoreConfirmationCode(codeScope, currentCode, spent),
+            "Could not put back an email change code after a refused change",
+            userId
+          );
+          throw cause;
+        }
 
         /** Update the user's email */
         await updateUserEmail({ userId, currentEmail: email, newEmail });

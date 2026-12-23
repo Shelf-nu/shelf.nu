@@ -120,8 +120,8 @@ vi.mock("~/modules/auth/mfa/factors.server", () => ({
 vi.mock("~/modules/auth/confirmation-code.server", () => ({
   issueConfirmationCode: vi.fn(),
   withdrawConfirmationCode: vi.fn(),
-  isConfirmationCodeValid: vi.fn(),
   consumeConfirmationCode: vi.fn(),
+  restoreConfirmationCode: vi.fn(),
 }));
 
 // why: these send mail; the tests check who they are sent to and with what.
@@ -134,11 +134,21 @@ vi.mock("~/modules/auth/email-change-emails.server", () => ({
 // a check is allowed.
 vi.mock("~/modules/auth/mfa/attempts.server", () => ({
   reserveCodeAttempt: vi.fn(),
+  releaseCodeAttempt: vi.fn(),
   clearFailedCodeAttempts: vi.fn(),
 }));
 
 /** The code the fake confirmation-code table issues and accepts. */
 const EMAILED_CODE = "482913";
+
+/** What spending EMAILED_CODE returns: its stored expiry and send time. */
+const SPENT = {
+  expiresAt: new Date("2026-12-23T12:10:00.000Z"),
+  sentAt: new Date("2026-12-23T12:00:00.000Z"),
+};
+
+/** The token of an allowed reservation. */
+const RESERVED = { attempt: 1, at: new Date("2026-12-23T12:00:00.000Z") };
 
 beforeEach(async () => {
   const codes = await import("~/modules/auth/confirmation-code.server");
@@ -147,15 +157,15 @@ beforeEach(async () => {
     issued: true,
     code: EMAILED_CODE,
   });
-  vi.mocked(codes.isConfirmationCodeValid).mockImplementation((_s, typed) =>
-    Promise.resolve(typed === EMAILED_CODE)
+  vi.mocked(codes.consumeConfirmationCode).mockImplementation((_s, typed) =>
+    Promise.resolve(typed === EMAILED_CODE ? SPENT : null)
   );
-  vi.mocked(codes.consumeConfirmationCode).mockResolvedValue(true);
   vi.mocked(attempts.reserveCodeAttempt).mockResolvedValue({
     allowed: true,
     lockedUntil: null,
-    reserved: { attempt: 1, at: new Date() },
+    reserved: RESERVED,
   });
+  vi.mocked(attempts.releaseCodeAttempt).mockResolvedValue(null);
 });
 
 describe("account-details.general action — updateFormatPrefs", () => {
@@ -644,9 +654,13 @@ describe("account-details.general action: an email change needs the current addr
       result.data.error?.additionalData?.validationErrors?.currentCode?.message
     ).toMatch(/current address/);
     expect(attempts.reserveCodeAttempt).toHaveBeenCalledWith("user-1");
+    expect(codes.consumeConfirmationCode).toHaveBeenCalledWith(
+      CODE_SCOPE,
+      "000000"
+    );
+    expect(attempts.releaseCodeAttempt).not.toHaveBeenCalled();
     expect(attempts.clearFailedCodeAttempts).not.toHaveBeenCalled();
     expect(mockVerifyOtp).not.toHaveBeenCalled();
-    expect(codes.consumeConfirmationCode).not.toHaveBeenCalled();
     expect(userService.updateUserEmail).not.toHaveBeenCalled();
   });
 
@@ -674,22 +688,39 @@ describe("account-details.general action: an email change needs the current addr
     const result = await verify(EMAILED_CODE);
 
     expect(result.init?.status).toBe(429);
-    expect(codes.isConfirmationCodeValid).not.toHaveBeenCalled();
-    expect(userService.updateUserEmail).not.toHaveBeenCalled();
-  });
-
-  it("keeps the current-address code when the new address's code is wrong", async () => {
-    const codes = await import("~/modules/auth/confirmation-code.server");
-    mockVerifyOtp.mockResolvedValue({
-      data: null,
-      error: { message: "Token has expired or is invalid" },
-    });
-
-    await verify(EMAILED_CODE);
-
     expect(codes.consumeConfirmationCode).not.toHaveBeenCalled();
     expect(userService.updateUserEmail).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "refuses",
+      () =>
+        mockVerifyOtp.mockResolvedValue({
+          data: null,
+          error: { message: "Token has expired or is invalid" },
+        }),
+    ],
+    [
+      "cannot be reached",
+      () => mockVerifyOtp.mockRejectedValue(new Error("network down")),
+    ],
+  ])(
+    "puts the current-address code back when Supabase %s the new address's code",
+    async (_label, arrange) => {
+      const codes = await import("~/modules/auth/confirmation-code.server");
+      arrange();
+
+      await verify(EMAILED_CODE);
+
+      expect(codes.restoreConfirmationCode).toHaveBeenCalledWith(
+        CODE_SCOPE,
+        EMAILED_CODE,
+        SPENT
+      );
+      expect(userService.updateUserEmail).not.toHaveBeenCalled();
+    }
+  );
 
   it("with both codes, spends the code, changes the email and tells the old address", async () => {
     const codes = await import("~/modules/auth/confirmation-code.server");
@@ -700,11 +731,18 @@ describe("account-details.general action: an email change needs the current addr
 
     await verify(EMAILED_CODE);
 
-    expect(attempts.clearFailedCodeAttempts).toHaveBeenCalledWith("user-1");
     expect(codes.consumeConfirmationCode).toHaveBeenCalledWith(
       CODE_SCOPE,
       EMAILED_CODE
     );
+    expect(codes.restoreConfirmationCode).not.toHaveBeenCalled();
+    // A right emailed code gives back only its own attempt; it never clears
+    // the count that also guards authenticator codes.
+    expect(attempts.releaseCodeAttempt).toHaveBeenCalledWith(
+      "user-1",
+      RESERVED
+    );
+    expect(attempts.clearFailedCodeAttempts).not.toHaveBeenCalled();
     expect(userService.updateUserEmail).toHaveBeenCalledWith({
       userId: "user-1",
       currentEmail: CURRENT,

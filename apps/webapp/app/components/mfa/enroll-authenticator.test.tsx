@@ -79,6 +79,30 @@ describe("EnrollAuthenticator: first step", () => {
     ).toBeInTheDocument();
   });
 
+  it("holds Continue while a code is being sent, so the two requests never overlap", async () => {
+    let finishSend: (value: unknown) => void = () => {};
+    renderFlow(
+      false,
+      () =>
+        new Promise((resolve) => {
+          finishSend = resolve;
+        })
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Email me a code" })
+    );
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
+    );
+
+    finishSend({ error: null, setupCodeSent: true });
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled()
+    );
+  });
+
   it("posts the emailed code with the name", async () => {
     let started: Record<string, string> | null = null;
     renderFlow(false, (form) => {

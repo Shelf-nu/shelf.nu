@@ -59,10 +59,11 @@ import { Button } from "~/components/shared/button";
 import { Card } from "~/components/shared/card";
 import {
   consumeConfirmationCode,
-  isConfirmationCodeValid,
   issueConfirmationCode,
+  restoreConfirmationCode,
   withdrawConfirmationCode,
 } from "~/modules/auth/confirmation-code.server";
+import type { SpentConfirmationCode } from "~/modules/auth/confirmation-code.server";
 import {
   clearFailedCodeAttempts,
   releaseCodeAttempt,
@@ -445,31 +446,54 @@ export async function action({ context, request }: ActionFunctionArgs) {
         const hasAuthenticator = factors.length > 0;
         const setupCodeScope = { userId, purpose: "MFA_SETUP" as const };
         let sessionForEnrollment = authSession;
+        let spentSetupCode: SpentConfirmationCode | null = null;
         if (hasAuthenticator) {
           sessionForEnrollment = await verifyCurrentCode(currentCode ?? "");
         } else {
           // Counted like any other code, so the emailed code cannot be
-          // guessed by trying.
-          await reserveAttempt();
-          if (
-            !(await isConfirmationCodeValid(setupCodeScope, emailCode ?? ""))
-          ) {
+          // guessed by trying. Spending it is the check: of two requests
+          // with the same code, only one gets past here.
+          const reserved = await reserveAttempt();
+          spentSetupCode = await consumeConfirmationCode(
+            setupCodeScope,
+            emailCode ?? ""
+          );
+          if (!spentSetupCode) {
             throw rejectedSetupCode();
           }
-          lockedUntil = null;
-          await clearFailedCodeAttempts(userId);
+          // A right emailed code gives back only its own attempt. It never
+          // clears the count, which also guards authenticator codes.
+          const lock = await runBestEffort(
+            () => releaseCodeAttempt(userId, reserved),
+            "Could not give back the attempt of a correct setup code",
+            userId
+          );
+          if (lock !== undefined) {
+            lockedUntil = lock?.toISOString() ?? null;
+          }
         }
 
-        const enrollment = await startEnrollment({
-          authSession: sessionForEnrollment,
-          friendlyName,
-          clientIp,
-          onSessionRestored: keepRestoredSession,
-        });
-        // The emailed code is spent once the enrollment exists, not before,
-        // so a failed start can be tried again with the same code.
-        if (!hasAuthenticator) {
-          await consumeConfirmationCode(setupCodeScope, emailCode ?? "");
+        let enrollment: Awaited<ReturnType<typeof startEnrollment>>;
+        try {
+          enrollment = await startEnrollment({
+            authSession: sessionForEnrollment,
+            friendlyName,
+            clientIp,
+            onSessionRestored: keepRestoredSession,
+          });
+        } catch (cause) {
+          // The code stays usable, so a failed start can be tried again
+          // without a new email.
+          const spent = spentSetupCode;
+          if (spent) {
+            await runBestEffort(
+              () =>
+                restoreConfirmationCode(setupCodeScope, emailCode ?? "", spent),
+              "Could not put back a setup code after a failed start",
+              userId
+            );
+          }
+          throw cause;
         }
         // Restoring the session may have refreshed it.
         context.setSession(enrollment.authSession);

@@ -19,8 +19,8 @@ import type { AuthSession } from "@server/session";
 import { authSessionKey, mfaEnrollmentSessionKey } from "@server/session";
 import {
   consumeConfirmationCode,
-  isConfirmationCodeValid,
   issueConfirmationCode,
+  restoreConfirmationCode,
   withdrawConfirmationCode,
 } from "~/modules/auth/confirmation-code.server";
 import {
@@ -74,8 +74,8 @@ vi.mock("~/modules/auth/mfa/attempts.server", () => ({
 vi.mock("~/modules/auth/confirmation-code.server", () => ({
   issueConfirmationCode: vi.fn(),
   withdrawConfirmationCode: vi.fn(),
-  isConfirmationCodeValid: vi.fn(),
   consumeConfirmationCode: vi.fn(),
+  restoreConfirmationCode: vi.fn(),
 }));
 
 // why: backup codes live in the database.
@@ -220,6 +220,12 @@ const RESERVED = { attempt: 1, at: new Date("2026-12-18T12:00:00.000Z") };
 /** The code the fake confirmation-code table issues and accepts. */
 const EMAILED_CODE = "482913";
 
+/** What spending EMAILED_CODE returns: its stored expiry and send time. */
+const SPENT = {
+  expiresAt: new Date("2026-12-18T12:10:00.000Z"),
+  sentAt: new Date("2026-12-18T12:00:00.000Z"),
+};
+
 /** The scope of the setup code. */
 const SETUP_SCOPE = { userId: USER_ID, purpose: "MFA_SETUP" };
 
@@ -248,10 +254,9 @@ beforeEach(() => {
     issued: true,
     code: EMAILED_CODE,
   });
-  vi.mocked(isConfirmationCodeValid).mockImplementation((_scope, typed) =>
-    Promise.resolve(typed === EMAILED_CODE)
+  vi.mocked(consumeConfirmationCode).mockImplementation((_scope, typed) =>
+    Promise.resolve(typed === EMAILED_CODE ? SPENT : null)
   );
-  vi.mocked(consumeConfirmationCode).mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -378,13 +383,17 @@ describe("account-details.security action: start-enrollment", () => {
     // No authenticator yet: the emailed code is the proof, counted like any
     // other code, and no authenticator code is checked.
     expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
-    expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
     expect(verifyAnyFactorCode).not.toHaveBeenCalled();
-    // The emailed code is spent.
+    // Spending the code is the check.
     expect(consumeConfirmationCode).toHaveBeenCalledWith(
       SETUP_SCOPE,
       EMAILED_CODE
     );
+    // A right emailed code gives back only its own attempt; earlier wrong
+    // codes stay counted.
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
+    expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+    expect(restoreConfirmationCode).not.toHaveBeenCalled();
     expect(startEnrollment).toHaveBeenCalledWith({
       authSession: signedIn,
       friendlyName: "Phone",
@@ -427,13 +436,11 @@ describe("account-details.security action: start-enrollment", () => {
     const { status, body } = read(result);
     expect(status).toBe(400);
     expect(body.error?.message).toMatch(/not valid or has expired/i);
-    expect(isConfirmationCodeValid).toHaveBeenCalledWith(SETUP_SCOPE, "000000");
+    expect(consumeConfirmationCode).toHaveBeenCalledWith(SETUP_SCOPE, "000000");
     expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
     expect(releaseCodeAttempt).not.toHaveBeenCalled();
     expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
     expect(startEnrollment).not.toHaveBeenCalled();
-    // The live code stays usable for the next try.
-    expect(consumeConfirmationCode).not.toHaveBeenCalled();
   });
 
   it("refuses the emailed code with 429 while code entry is locked, without reading it", async () => {
@@ -451,11 +458,11 @@ describe("account-details.security action: start-enrollment", () => {
     const { status, body } = read(result);
     expect(status).toBe(429);
     expect(body.lockedUntil).toBe(lockEnd.toISOString());
-    expect(isConfirmationCodeValid).not.toHaveBeenCalled();
+    expect(consumeConfirmationCode).not.toHaveBeenCalled();
     expect(startEnrollment).not.toHaveBeenCalled();
   });
 
-  it("keeps the emailed code when the enrollment could not be started", async () => {
+  it("puts the emailed code back when the enrollment could not be started", async () => {
     vi.mocked(startEnrollment).mockRejectedValue(
       new ShelfError({ cause: null, message: "enroll failed", label: "Auth" })
     );
@@ -466,7 +473,12 @@ describe("account-details.security action: start-enrollment", () => {
     });
 
     expect(read(result).status).toBe(500);
-    expect(consumeConfirmationCode).not.toHaveBeenCalled();
+    // Back with its original expiry, so a retry needs no new email.
+    expect(restoreConfirmationCode).toHaveBeenCalledWith(
+      SETUP_SCOPE,
+      EMAILED_CODE,
+      SPENT
+    );
   });
 
   it("refuses a name already used by one of the user's authenticators", async () => {
