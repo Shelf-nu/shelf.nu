@@ -200,10 +200,17 @@ export function FileUploadIcon(props: SVGProps<SVGSVGElement>) {
       xmlns="http://www.w3.org/2000/svg"
       {...props}
     >
-      <rect x={3} y={3} width={40} height={40} rx={20} fill="#F2F4F7" />
+      <rect
+        x={3}
+        y={3}
+        width={40}
+        height={40}
+        rx={20}
+        className="fill-gray-100"
+      />
       <path
         d="M19.667 26.333 23 23m0 0 3.333 3.333M23 23v7.5m6.667-3.548a4.583 4.583 0 0 0-2.917-8.12.516.516 0 0 1-.445-.25 6.25 6.25 0 1 0-9.816 7.58"
-        stroke="#475467"
+        className="stroke-gray-600"
         strokeWidth={1.667}
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -214,7 +221,7 @@ export function FileUploadIcon(props: SVGProps<SVGSVGElement>) {
         width={40}
         height={40}
         rx={20}
-        stroke="#F9FAFB"
+        className="stroke-gray-50"
         strokeWidth={6}
       />
     </svg>
@@ -610,7 +617,7 @@ export function BarCodeIcon(props: SVGProps<SVGSVGElement>) {
     >
       <path
         d="M4.83333 9.99999H9V14.1667M1.50833 9.99999H1.5M5.675 14.1667H5.66667M9.00833 17.5H9M16.5083 9.99999H16.5M1.5 14.1667H2.75M11.9167 9.99999H13.5833M1.5 17.5H5.66667M9 1.66666V6.66666M13.6667 17.5H15.1667C15.6334 17.5 15.8667 17.5 16.045 17.4092C16.2018 17.3293 16.3293 17.2018 16.4092 17.045C16.5 16.8667 16.5 16.6334 16.5 16.1667V14.6667C16.5 14.1999 16.5 13.9666 16.4092 13.7883C16.3293 13.6315 16.2018 13.504 16.045 13.4242C15.8667 13.3333 15.6334 13.3333 15.1667 13.3333H13.6667C13.2 13.3333 12.9666 13.3333 12.7883 13.4242C12.6315 13.504 12.5041 13.6315 12.4242 13.7883C12.3333 13.9666 12.3333 14.1999 12.3333 14.6667V16.1667C12.3333 16.6334 12.3333 16.8667 12.4242 17.045C12.5041 17.2018 12.6315 17.3293 12.7883 17.4092C12.9666 17.5 13.2 17.5 13.6667 17.5ZM13.6667 6.66666H15.1667C15.6334 6.66666 15.8667 6.66666 16.045 6.57583C16.2018 6.49593 16.3293 6.36845 16.4092 6.21165C16.5 6.03339 16.5 5.80003 16.5 5.33332V3.83332C16.5 3.36661 16.5 3.13326 16.4092 2.955C16.3293 2.7982 16.2018 2.67071 16.045 2.59082C15.8667 2.49999 15.6334 2.49999 15.1667 2.49999H13.6667C13.2 2.49999 12.9666 2.49999 12.7883 2.59082C12.6315 2.67071 12.5041 2.7982 12.4242 2.955C12.3333 3.13326 12.3333 3.36661 12.3333 3.83332V5.33332C12.3333 5.80003 12.3333 6.03339 12.4242 6.21165C12.5041 6.36845 12.6315 6.49593 12.7883 6.57583C12.9666 6.66666 13.2 6.66666 13.6667 6.66666ZM2.83333 6.66666H4.33333C4.80004 6.66666 5.0334 6.66666 5.21166 6.57583C5.36846 6.49593 5.49594 6.36845 5.57584 6.21165C5.66667 6.03339 5.66667 5.80003 5.66667 5.33332V3.83332C5.66667 3.36661 5.66667 3.13326 5.57584 2.955C5.49594 2.7982 5.36846 2.67071 5.21166 2.59082C5.0334 2.49999 4.80004 2.49999 4.33333 2.49999H2.83333C2.36662 2.49999 2.13327 2.49999 1.95501 2.59082C1.79821 2.67071 1.67072 2.7982 1.59083 2.955C1.5 3.13326 1.5 3.36661 1.5 3.83332V5.33332C1.5 5.80003 1.5 6.03339 1.59083 6.21165C1.67072 6.36845 1.79821 6.49593 1.95501 6.57583C2.13327 6.66666 2.36662 6.66666 2.83333 6.66666Z"
-        stroke="#344054"
+        className="stroke-gray-700"
         strokeWidth="1.66667"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -1036,7 +1043,7 @@ export const ArrowLeftIcon = (props: SVGProps<SVGSVGElement>) => (
   >
     <path
       d="M13.3333 7.00008H1.66667M1.66667 7.00008L7.5 12.8334M1.66667 7.00008L7.5 1.16675"
-      stroke="#344054"
+      className="stroke-gray-700"
       strokeWidth="1.67"
       strokeLinecap="round"
       strokeLinejoin="round"
@@ -1182,7 +1189,7 @@ export const EyeOffIcon = (props: SVGProps<SVGSVGElement>) => (
     {...props}
   >
     <path
-      stroke="#000"
+      stroke="currentColor"
       strokeLinecap="round"
       strokeLinejoin="round"
       strokeWidth="2"
@@ -1523,10 +1530,24 @@ export function PartialCheckboxIcon(props: SVGProps<SVGSVGElement>) {
       viewBox="0 0 20 20"
       {...props}
     >
-      <rect width={19} height={19} x={0.5} y={0.5} fill="#FEF6EE" rx={3.5} />
-      <rect width={19} height={19} x={0.5} y={0.5} stroke="#EF6820" rx={3.5} />
+      <rect
+        width={19}
+        height={19}
+        x={0.5}
+        y={0.5}
+        className="fill-primary-50"
+        rx={3.5}
+      />
+      <rect
+        width={19}
+        height={19}
+        x={0.5}
+        y={0.5}
+        className="stroke-primary-600"
+        rx={3.5}
+      />
       <path
-        stroke="#EF6820"
+        className="stroke-primary-600"
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeWidth={2}
