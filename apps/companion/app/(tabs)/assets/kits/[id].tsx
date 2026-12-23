@@ -153,8 +153,8 @@ export default function KitDetailScreen() {
   const activeMembers = members.filter((asset) => !isArchivedAsset(asset));
   const archivedMembers = members.filter(isArchivedAsset);
   // An active member that is out of service refuses the whole kit for custody
-  // and bookings; the kit has no state of its own, so the badge carries a chip
-  // and Assign Custody says which member holds it up.
+  // and bookings: the badge takes the kit's state from these members, and
+  // Assign Custody says which member holds it up.
   const outOfServiceMembers = activeOutOfServiceMembers(members);
   const assignBlockedReason =
     kitAssignCustodyBlockedReason(members) ??

@@ -76,6 +76,7 @@ import {
   kitDisplayState,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
+  outOfServiceBookableLine,
   outOfServiceIsOverdue,
   outOfServiceQuantityTrackedRefusal,
   reinstatedOutOfServiceSentence,
@@ -1257,6 +1258,24 @@ test("a reinstated asset that is still out of service is told what still holds i
   );
 });
 
+test("the out-of-service card says whether the asset comes back bookable, and how", () => {
+  assert.equal(
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: false }),
+    "Comes back available for bookings."
+  );
+  assert.equal(
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: true }),
+    "Comes back available for bookings as part of its kit."
+  );
+  // The switch is off: being in a kit does not change that.
+  for (const isKitMember of [true, false]) {
+    assert.equal(
+      outOfServiceBookableLine({ availableToBook: false, isKitMember }),
+      'Comes back not bookable: "Available for bookings" is off.'
+    );
+  }
+});
+
 test("out-of-service wording carries no dashes", () => {
   const sentences = [
     ...Object.values(ASSET_CHIP_LABELS),
@@ -1268,6 +1287,9 @@ test("out-of-service wording carries no dashes", () => {
     alreadyInServiceRefusal("A"),
     reinstatedOutOfServiceSentence({ availableToBook: true }),
     reinstatedOutOfServiceSentence({ availableToBook: false }),
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: false }),
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: true }),
+    outOfServiceBookableLine({ availableToBook: false, isKitMember: false }),
   ];
   for (const action of ["custody", "booking", "reserve", "checkout"]) {
     for (const canPutBack of [true, false]) {
@@ -1294,7 +1316,7 @@ test("out-of-service wording carries no dashes", () => {
       );
     }
   }
-  assert.equal(sentences.length, 45);
+  assert.equal(sentences.length, 48);
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }

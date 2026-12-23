@@ -1,6 +1,6 @@
 /**
  * Status badges in the asset status palette: an asset's state
- * (`AssetStatusBadge`) and a kit's status (`KitStatusBadge`), drawn as a
+ * (`AssetStatusBadge`) and a kit's state (`KitStatusBadge`), drawn as a
  * `StatusPill` in the colours of `useTheme().statusBadge`, plus the red chip
  * each can carry (`OutOfServiceChip`).
  *
@@ -14,24 +14,25 @@
  * and gets a red "Out of service" chip beside it.
  *
  * Kits share the asset status vocabulary (Available, In custody, Checked out)
- * and its palette, and have no out-of-service state of their own:
- * `KitStatusBadge` adds a red "Has out-of-service asset" chip when a member is
- * out of service. A booking-scoped kit state (the booking kit header) is not a
- * kit status and draws a `StatusPill` and `OutOfServiceChip` itself.
+ * and its palette, and take their out-of-service state from their members
+ * (`kitBadgeState`, from `kitDisplayState` in `@shelf/labels`): an available
+ * kit with an out-of-service member reads "Out of service"; a held kit keeps
+ * its status and gets a red "Has out-of-service asset" chip. The booking kit
+ * header has booking-scoped states of its own ("Returned"), so it draws a
+ * `StatusPill` and `OutOfServiceChip` itself, by the same rule.
  *
  * A status the palette does not know, such as one from a newer server, draws
  * in the neutral pair rather than disappearing.
  *
  * @see {@link file://./status-pill.tsx}
- * @see {@link file://../lib/out-of-service.ts} assetBadgeState
+ * @see {@link file://../lib/out-of-service.ts} assetBadgeState, kitBadgeState
  */
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { ASSET_CHIP_LABELS } from "@shelf/labels";
 
 import type { AssetDetail, KitStatus } from "@/lib/api/types";
-import { formatStatus } from "@/lib/constants";
-import { assetBadgeState } from "@/lib/out-of-service";
+import { assetBadgeState, kitBadgeState } from "@/lib/out-of-service";
 import {
   statusChipStackStyle,
   type StatusPillVariant,
@@ -97,8 +98,8 @@ function useStatusPaletteColors(statusKey: string) {
 
 /**
  * The red chip drawn beside a status pill: "Out of service" for a held asset
- * that is out of service, "Has out-of-service asset" for a kit with such a
- * member.
+ * that is out of service, "Has out-of-service asset" for a held kit with such
+ * a member.
  *
  * @param props.variant - The look of the pill it sits beside
  * @param props.label - The chip's words, from `ASSET_CHIP_LABELS`
@@ -182,7 +183,7 @@ export function AssetStatusBadge({
 }
 
 type KitStatusBadgeProps = {
-  /** The kit whose own status to draw. */
+  /** The kit whose state to draw. */
   kit: { status: KitStatus };
   /**
    * The kit's active members that are out of service. Required, so every kit
@@ -194,8 +195,8 @@ type KitStatusBadgeProps = {
 };
 
 /**
- * A kit's own status as a pill with a leading dot, and the red "Has
- * out-of-service asset" chip when a member is out of service.
+ * A kit's state as a pill with a leading dot, with the red "Has out-of-service
+ * asset" chip beside it for a held kit with an out-of-service member.
  *
  * @param props.kit - The kit
  * @param props.outOfServiceAssets - Its out-of-service members
@@ -207,16 +208,20 @@ export function KitStatusBadge({
   outOfServiceAssets,
   variant,
 }: KitStatusBadgeProps) {
-  const colors = useStatusPaletteColors(kit.status);
+  const badge = kitBadgeState({
+    status: kit.status,
+    hasOutOfServiceMember: outOfServiceAssets.length > 0,
+  });
+  const colors = useStatusPaletteColors(badge.state);
   const pill = (
     <StatusPill
       variant={variant}
       leading="dot"
       colors={colors}
-      label={formatStatus(kit.status)}
+      label={badge.label}
     />
   );
-  if (outOfServiceAssets.length === 0) return pill;
+  if (!badge.outOfServiceChip) return pill;
   return (
     <StatusChipStack variant={variant}>
       {pill}

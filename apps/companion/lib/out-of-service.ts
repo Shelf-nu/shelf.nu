@@ -6,8 +6,8 @@
  *
  * An out-of-service asset (`outOfServiceAt` set) takes nothing new: no custody,
  * no booking, no check-out. Anything already running can still end, so
- * release and check-in are never refused. The display rule and the refusal
- * sentences come from `@shelf/labels` (`assetDisplayState`,
+ * release and check-in are never refused. The display rules and the refusal
+ * sentences come from `@shelf/labels` (`assetDisplayState`, `kitDisplayState`,
  * `outOfServiceAssetsRefusal`, `kitsWithOutOfServiceAssetsRefusal`), shared
  * with the web. Everything here is cosmetic: the server refuses every new
  * start on the write (`assertAssetsAreInService` and
@@ -38,6 +38,7 @@ import {
   ASSET_CHIP_LABELS,
   ASSET_DISPLAY_STATE_LABELS,
   ASSET_STATUS_LABELS,
+  KIT_STATUS_LABELS,
   OUT_OF_SERVICE_ACTION_LABELS,
   OUT_OF_SERVICE_REASON_MAX_LENGTH,
   OUT_OF_SERVICE_REASON_MIN_LENGTH,
@@ -45,8 +46,10 @@ import {
   PUT_BACK_IN_SERVICE_RESULT,
   assetDisplayState,
   isOutOfService,
+  kitDisplayState,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
+  outOfServiceBookableLine,
   outOfServiceIsOverdue,
   reinstatedOutOfServiceSentence,
   type AssetStatusKey,
@@ -54,6 +57,7 @@ import {
 
 import type { TakeOutOfServicePayload } from "./api/types";
 import { formatStatus } from "./constants";
+import { isIndividualKitMember } from "./kit-member-custody";
 
 /** The asset fields a status badge reads. */
 export type AssetBadgeInputs = {
@@ -65,13 +69,24 @@ export type AssetBadgeInputs = {
   outOfServiceAt?: string | null;
 };
 
+/** The kit facts a status badge reads. */
+export type KitBadgeInputs = {
+  /** The kit's status, as the server sends it. */
+  status: string;
+  /** An active member is out of service. Archived members never count. */
+  hasOutOfServiceMember: boolean;
+};
+
 /** What a status badge draws. */
-export type AssetBadgeState = {
+export type StatusBadgeState = {
   /** The palette key: a status, `ARCHIVED` or `OUT_OF_SERVICE`. */
   state: string;
   /** The words in the badge. */
   label: string;
-  /** True when a red "Out of service" chip sits beside the badge. */
+  /**
+   * True when a red chip sits beside the badge: "Out of service" for an asset,
+   * "Has out-of-service asset" for a kit.
+   */
   outOfServiceChip: boolean;
 };
 
@@ -82,6 +97,17 @@ export type AssetBadgeState = {
  */
 function isAssetStatusKey(status: string): status is AssetStatusKey {
   return Object.prototype.hasOwnProperty.call(ASSET_STATUS_LABELS, status);
+}
+
+/**
+ * The kit form of {@link isAssetStatusKey}.
+ *
+ * @param status - The status string from the payload
+ */
+function isKitStatusKey(
+  status: string
+): status is keyof typeof KIT_STATUS_LABELS {
+  return Object.prototype.hasOwnProperty.call(KIT_STATUS_LABELS, status);
 }
 
 /**
@@ -96,7 +122,7 @@ function isAssetStatusKey(status: string): status is AssetStatusKey {
  * @param asset - The status and the two state stamps
  * @returns The palette key, the words, and whether the chip shows
  */
-export function assetBadgeState(asset: AssetBadgeInputs): AssetBadgeState {
+export function assetBadgeState(asset: AssetBadgeInputs): StatusBadgeState {
   const { status, archivedAt, outOfServiceAt } = asset;
   if (isAssetStatusKey(status)) {
     const display = assetDisplayState({ status, archivedAt, outOfServiceAt });
@@ -136,15 +162,57 @@ export function assetStateWords(asset: AssetBadgeInputs): string[] {
 }
 
 /**
+ * Which state a kit's badge shows, by the shared display rule: an available
+ * kit with an out-of-service member reads "Out of service"; a kit in custody
+ * or checked out keeps its status and gets the chip.
+ *
+ * A status this build does not know keeps the server's own word, as in
+ * {@link assetBadgeState}.
+ *
+ * @param kit - The kit's status and whether a member is out of service
+ * @returns The palette key, the words, and whether the chip shows
+ */
+export function kitBadgeState({
+  status,
+  hasOutOfServiceMember,
+}: KitBadgeInputs): StatusBadgeState {
+  if (isKitStatusKey(status)) {
+    return kitDisplayState({
+      status,
+      outOfServiceMemberCount: hasOutOfServiceMember ? 1 : 0,
+    });
+  }
+  return {
+    state: status,
+    label: formatStatus(status),
+    outOfServiceChip: hasOutOfServiceMember,
+  };
+}
+
+/**
+ * The words for a kit's state, in reading order: the badge label, then "Has
+ * out-of-service asset" when the chip shows. Joined as
+ * {@link assetStateWords} is.
+ *
+ * @param kit - The kit's status and whether a member is out of service
+ * @returns One or two phrases
+ */
+export function kitStateWords(kit: KitBadgeInputs): string[] {
+  const badge = kitBadgeState(kit);
+  return badge.outOfServiceChip
+    ? [badge.label, ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET]
+    : [badge.label];
+}
+
+/**
  * A scan-list row's state words. A row keeps the archived and out-of-service
  * facts as flags rather than stamps, so this turns them back into the badge's
- * inputs. Kits have no state of their own: a kit reads its status, then
- * "Has out-of-service asset" when an active member is out of service, as the
- * kit badge's chip says it. The words only describe the row; which modes
- * refuse it is decided by the blockers in `batch-blockers.ts`.
+ * inputs. The words only describe the row; which modes refuse it is decided by
+ * the blockers in `batch-blockers.ts`.
  *
  * @param row - The row's type, live status and flags
- * @returns One or two phrases, as {@link assetStateWords}
+ * @returns One or two phrases, as {@link assetStateWords} and
+ *   {@link kitStateWords} give them
  */
 export function scanRowStateWords(row: {
   type: "asset" | "kit";
@@ -155,10 +223,10 @@ export function scanRowStateWords(row: {
   hasOutOfServiceAssets?: boolean;
 }): string[] {
   if (row.type === "kit") {
-    const status = formatStatus(row.status);
-    return row.hasOutOfServiceAssets
-      ? [status, ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET]
-      : [status];
+    return kitStateWords({
+      status: row.status,
+      hasOutOfServiceMember: row.hasOutOfServiceAssets === true,
+    });
   }
   // The flags stand for "a stamp is set"; the badge reads only whether it is.
   const SET = "set";
@@ -257,6 +325,12 @@ export type OutOfServiceCard = {
   expectedBack: string | null;
   /** True once the expected-back date has passed. */
   overdue: boolean;
+  /**
+   * Whether the asset comes back available for bookings, in the web card's
+   * words. Null, and the line left out, for an archived asset (it cannot be
+   * booked either way) and when the server does not send the switch.
+   */
+  comesBack: string | null;
 };
 
 /**
@@ -265,7 +339,8 @@ export type OutOfServiceCard = {
  * The expected-back date passes at midnight in the member's preference zone,
  * as on the web card (`getTodayInUserTimezone`), never at the device's.
  *
- * @param asset - The asset's out-of-service fields
+ * @param asset - The asset's out-of-service fields, and what decides whether
+ *   it comes back bookable
  * @param clock.now - The current time
  * @param clock.timeZone - The member's preference zone (`prefs.timeZone`)
  * @returns The card's content, or null
@@ -276,11 +351,16 @@ export function outOfServiceCard(
     outOfServiceReason?: string | null;
     outOfServiceUntil?: string | null;
     outOfServiceByName?: string | null;
+    archivedAt?: string | null;
+    availableToBook?: boolean;
+    type?: string;
+    kit?: { id: string } | null;
   },
   { now, timeZone }: { now: Date; timeZone: string }
 ): OutOfServiceCard | null {
   if (!asset.outOfServiceAt) return null;
   const expectedBack = asset.outOfServiceUntil ?? null;
+  const { archivedAt, availableToBook } = asset;
   return {
     reason: asset.outOfServiceReason ?? null,
     since: asset.outOfServiceAt,
@@ -292,6 +372,13 @@ export function outOfServiceCard(
       until: expectedBack,
       today: calendarDayKey(now, timeZone),
     }),
+    comesBack:
+      archivedAt || availableToBook === undefined
+        ? null
+        : outOfServiceBookableLine({
+            availableToBook,
+            isKitMember: isIndividualKitMember(asset),
+          }),
   };
 }
 
@@ -383,6 +470,21 @@ export function assetMoreMenu({
  */
 export function listCarriesOutOfService(rows: readonly object[]): boolean {
   return rows.some((row) => "outOfServiceAt" in row);
+}
+
+/**
+ * Whether the kits list's server filters by "Out of service". It names the
+ * statuses it accepts on every page, an empty one included. The kit rows cannot
+ * answer this: a server can list a kit's out-of-service members and still fail
+ * on `status=OUT_OF_SERVICE`, so a page without the names shows no chip.
+ *
+ * @param page - One page of `GET /api/mobile/kits`
+ * @returns True when the "Out of service" filter chip may show
+ */
+export function kitListFiltersOutOfService(page: {
+  statusFilters?: readonly string[];
+}): boolean {
+  return page.statusFilters?.includes("OUT_OF_SERVICE") ?? false;
 }
 
 /** The scan-list actions an out-of-service asset or kit is refused for. */

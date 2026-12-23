@@ -240,7 +240,7 @@ test("a reserved booking shows the kit's own status", () => {
       bookingStatus: "RESERVED",
       checkedInAssetIds: [],
     }),
-    { tone: "CHECKED_OUT", label: "Checked out" }
+    { tone: "CHECKED_OUT", label: "Checked out", outOfServiceChip: false }
   );
 });
 
@@ -255,7 +255,11 @@ test("every member back on a running booking reads as already checked in", () =>
       bookingStatus: "ONGOING",
       checkedInAssetIds: ["m1", "m2"],
     }),
-    { tone: "PARTIALLY_CHECKED_IN", label: "Already checked in" }
+    {
+      tone: "PARTIALLY_CHECKED_IN",
+      label: "Already checked in",
+      outOfServiceChip: false,
+    }
   );
 });
 
@@ -270,7 +274,7 @@ test("one member still out keeps the kit on its own status", () => {
       bookingStatus: "ONGOING",
       checkedInAssetIds: ["m1"],
     }),
-    { tone: "CHECKED_OUT", label: "Checked out" }
+    { tone: "CHECKED_OUT", label: "Checked out", outOfServiceChip: false }
   );
 });
 
@@ -290,7 +294,11 @@ test("a quantity-tracked member is back when no units are left to reconcile", ()
       bookingStatus: "OVERDUE",
       checkedInAssetIds: [],
     }),
-    { tone: "PARTIALLY_CHECKED_IN", label: "Already checked in" }
+    {
+      tone: "PARTIALLY_CHECKED_IN",
+      label: "Already checked in",
+      outOfServiceChip: false,
+    }
   );
 });
 
@@ -307,7 +315,7 @@ test("a quantity-tracked member with units outstanding is not back", () => {
       bookingStatus: "ONGOING",
       checkedInAssetIds: [],
     }),
-    { tone: "AVAILABLE", label: "Available" }
+    { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
   );
 });
 
@@ -322,7 +330,7 @@ test("a finished booking with no check-out markers reads as returned", () => {
       checkedInAssetIds: [],
       checkedOutAssetIds: [],
     }),
-    { tone: "returned", label: "Returned" }
+    { tone: "returned", label: "Returned", outOfServiceChip: false }
   );
 });
 
@@ -338,7 +346,7 @@ test("a finished booking reads as returned when every member went out", () => {
       checkedInAssetIds: [],
       checkedOutAssetIds: ["m1", "m2", "other"],
     }),
-    { tone: "returned", label: "Returned" }
+    { tone: "returned", label: "Returned", outOfServiceChip: false }
   );
 });
 
@@ -357,7 +365,107 @@ test("a marker elsewhere on the booking leaves this kit's reading alone", () => 
       checkedInAssetIds: [],
       checkedOutAssetIds: ["added-later"],
     }),
-    { tone: "returned", label: "Returned" }
+    { tone: "returned", label: "Returned", outOfServiceChip: false }
+  );
+});
+
+/** A Camera Kit member that is out of service, as the booking detail sends it. */
+const brokenMember = (id: string): BookingAsset => ({
+  ...inKit(id, "kit-1", "Camera Kit"),
+  outOfServiceAt: "2026-12-01T09:30:00.000Z",
+});
+
+test("an available kit with an out-of-service member reads Out of service, not Available", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
+      bookingStatus: "RESERVED",
+      checkedInAssetIds: [],
+    }),
+    {
+      tone: "OUT_OF_SERVICE",
+      label: "Out of service",
+      outOfServiceChip: false,
+    }
+  );
+});
+
+test("a held kit with an out-of-service member keeps its status and gets the chip", () => {
+  for (const [status, label] of [
+    ["CHECKED_OUT", "Checked out"],
+    ["IN_CUSTODY", "In custody"],
+  ] as const) {
+    assert.deepEqual(
+      resolveBookingKitBadge({
+        kit: { ...cameraKit, status },
+        members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
+        bookingStatus: "ONGOING",
+        checkedInAssetIds: [],
+      }),
+      { tone: status, label, outOfServiceChip: true }
+    );
+  }
+});
+
+test("a kit already checked in keeps saying so, with the chip", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [brokenMember("m1")],
+      bookingStatus: "ONGOING",
+      checkedInAssetIds: ["m1"],
+    }),
+    {
+      tone: "PARTIALLY_CHECKED_IN",
+      label: "Already checked in",
+      outOfServiceChip: true,
+    }
+  );
+});
+
+test("an archived out-of-service member does not mark its kit", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [
+        inKit("m1", "kit-1", "Camera Kit"),
+        { ...brokenMember("m2"), archivedAt: "2026-12-02T09:30:00.000Z" },
+      ],
+      bookingStatus: "RESERVED",
+      checkedInAssetIds: [],
+    }),
+    { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
+  );
+});
+
+test("a returned kit says Returned alone, whatever its members are now", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [brokenMember("m1")],
+      bookingStatus: "COMPLETE",
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["m1"],
+    }),
+    { tone: "returned", label: "Returned", outOfServiceChip: false }
+  );
+});
+
+test("a kit that stayed behind on a finished booking shows its state now", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
+      bookingStatus: "COMPLETE",
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["m1"],
+    }),
+    {
+      tone: "OUT_OF_SERVICE",
+      label: "Out of service",
+      outOfServiceChip: false,
+    }
   );
 });
 
@@ -373,7 +481,7 @@ test("a kit that never fully left a finished booking is not returned", () => {
       checkedInAssetIds: [],
       checkedOutAssetIds: ["m1"],
     }),
-    { tone: "AVAILABLE", label: "Available" }
+    { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
   );
 });
 
@@ -791,7 +899,7 @@ test("a kit whose member never went out still reads as Available", () => {
       bookingStatus: "ONGOING",
       checkedInAssetIds: [],
     }),
-    { tone: "AVAILABLE", label: "Available" }
+    { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
   );
 });
 
@@ -803,7 +911,11 @@ test("a kit whose units are all back reads as already checked in", () => {
       bookingStatus: "ONGOING",
       checkedInAssetIds: [],
     }),
-    { tone: "PARTIALLY_CHECKED_IN", label: "Already checked in" }
+    {
+      tone: "PARTIALLY_CHECKED_IN",
+      label: "Already checked in",
+      outOfServiceChip: false,
+    }
   );
 });
 
@@ -829,7 +941,7 @@ test("a member on a second trip is not called back in", () => {
       bookingStatus: "ONGOING",
       checkedInAssetIds: [],
     }),
-    { tone: "AVAILABLE", label: "Available" }
+    { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
   );
 });
 
@@ -961,7 +1073,11 @@ test("an older server judges a member back in by what is left to reconcile", () 
       bookingStatus: "ONGOING",
       checkedInAssetIds: [],
     }),
-    { tone: "PARTIALLY_CHECKED_IN", label: "Already checked in" }
+    {
+      tone: "PARTIALLY_CHECKED_IN",
+      label: "Already checked in",
+      outOfServiceChip: false,
+    }
   );
 });
 

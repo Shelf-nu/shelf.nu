@@ -1,19 +1,23 @@
 /**
- * The asset list's filter chips, in order, and the status each one sends to
- * `GET /api/mobile/assets`.
+ * The filter chips of the asset list and the kits list, in order, and the
+ * status each one sends to `GET /api/mobile/assets` or `GET /api/mobile/kits`.
+ * Kits share the asset statuses and their words, so both lists show one set.
  *
- * "Available" leaves out out-of-service assets on a server that knows the
- * state. "Out of service" (`status=OUT_OF_SERVICE`) lists every out-of-service
- * asset whatever its status, and is shown only when the server's rows show it
- * knows the state (see `listCarriesOutOfService`): an older server answers an
- * unknown status with a 400. It comes last, so adding it never moves the index
- * of another chip (the "My custody" deep link opens by index).
+ * "Available" leaves out out-of-service assets, and kits with an
+ * out-of-service member, on a server that filters by the state. "Out of
+ * service" (`status=OUT_OF_SERVICE`) lists every such asset or kit whatever
+ * its status, and is shown only when the server says it accepts it (assets:
+ * `listCarriesOutOfService`, kits: `kitListFiltersOutOfService`): an older
+ * server refuses or fails on a status it does not know. It comes last, so
+ * adding it never moves the index of another chip (the "My custody" deep link
+ * opens by index).
  *
  * Pure (no React Native, Expo or `@/` imports) so its test runs under Node.
  *
  * @see ./asset-list-filters.test.ts
- * @see {@link file://../app/(tabs)/assets/index.tsx} the list
- * @see {@link file://./out-of-service.ts} listCarriesOutOfService
+ * @see {@link file://../app/(tabs)/assets/index.tsx} the asset list
+ * @see {@link file://../app/(tabs)/assets/kits/index.tsx} the kits list
+ * @see {@link file://./out-of-service.ts} the two server checks
  */
 import { ASSET_DISPLAY_STATE_LABELS, ASSET_STATUS_LABELS } from "@shelf/labels";
 
@@ -53,8 +57,8 @@ const WITH_OUT_OF_SERVICE: readonly AssetListFilter[] = [
 /**
  * The chips to show.
  *
- * @param serverKnowsOutOfService - Whether the list rows carry the
- *   out-of-service state
+ * @param serverKnowsOutOfService - Whether the list's server accepts the
+ *   `OUT_OF_SERVICE` status
  * @returns The chips, the same array for the same answer
  */
 export function assetListFilters(

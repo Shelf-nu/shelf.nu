@@ -29,7 +29,10 @@ import {
   fullCheckoutButton,
   heldBackInPicker,
   progressiveCheckoutView,
+  kitBadgeState,
+  kitListFiltersOutOfService,
   kitOutOfServiceAssets,
+  kitStateWords,
   listCarriesOutOfService,
   markOutOfServiceRows,
   outOfServiceActionFor,
@@ -44,6 +47,7 @@ import {
   takeOutOfServiceBody,
   takeOutOfServiceResult,
 } from "./out-of-service";
+import type { KitsResponse } from "./api/types";
 
 const OUT_AT = "2026-11-30T09:15:00.000Z";
 const ARCHIVED_AT = "2026-10-09T13:44:00.000Z";
@@ -166,14 +170,14 @@ describe("the status badge", () => {
     );
   });
 
-  test("a kit scan row holding an out-of-service member keeps its status and names the member", () => {
+  test("a kit scan row holding an out-of-service member reads as the kit badge does", () => {
     assert.deepEqual(
       scanRowStateWords({
         type: "kit",
         status: "AVAILABLE",
         hasOutOfServiceAssets: true,
       }),
-      ["Available", "Has out-of-service asset"]
+      ["Out of service"]
     );
     assert.deepEqual(
       scanRowStateWords({
@@ -218,6 +222,116 @@ describe("audit row", () => {
 
   test("an audit row from a server without the stamp names nothing", () => {
     assert.equal(auditRowStateWord({}), null);
+  });
+});
+
+describe("kit badge", () => {
+  test("an available kit with an out-of-service member reads Out of service, with no chip", () => {
+    assert.deepEqual(
+      kitBadgeState({ status: "AVAILABLE", hasOutOfServiceMember: true }),
+      {
+        state: "OUT_OF_SERVICE",
+        label: "Out of service",
+        outOfServiceChip: false,
+      }
+    );
+  });
+
+  test("In custody and Checked out win over Out of service, which becomes the chip", () => {
+    assert.deepEqual(
+      kitBadgeState({ status: "IN_CUSTODY", hasOutOfServiceMember: true }),
+      { state: "IN_CUSTODY", label: "In custody", outOfServiceChip: true }
+    );
+    assert.deepEqual(
+      kitBadgeState({ status: "CHECKED_OUT", hasOutOfServiceMember: true }),
+      { state: "CHECKED_OUT", label: "Checked out", outOfServiceChip: true }
+    );
+  });
+
+  test("a kit with every member in service shows its status", () => {
+    assert.deepEqual(
+      kitBadgeState({ status: "AVAILABLE", hasOutOfServiceMember: false }),
+      { state: "AVAILABLE", label: "Available", outOfServiceChip: false }
+    );
+  });
+
+  test("a kit status this build does not know keeps the server's word", () => {
+    assert.deepEqual(
+      kitBadgeState({ status: "IN_REPAIR", hasOutOfServiceMember: true }),
+      { state: "IN_REPAIR", label: "In repair", outOfServiceChip: true }
+    );
+  });
+
+  test("the words a screen reader hears name the chip too", () => {
+    assert.deepEqual(
+      kitStateWords({ status: "CHECKED_OUT", hasOutOfServiceMember: true }),
+      ["Checked out", "Has out-of-service asset"]
+    );
+    assert.deepEqual(
+      kitStateWords({ status: "AVAILABLE", hasOutOfServiceMember: true }),
+      ["Out of service"]
+    );
+  });
+});
+
+describe("the kits list's Out of service chip", () => {
+  /** An empty page as `GET /api/mobile/kits` answers without `statusFilters`. */
+  const emptyPage: KitsResponse = {
+    kits: [],
+    page: 1,
+    perPage: 20,
+    totalCount: 0,
+    totalPages: 0,
+  };
+
+  test("shows once the server names OUT_OF_SERVICE, even on an empty page", () => {
+    assert.equal(
+      kitListFiltersOutOfService({
+        ...emptyPage,
+        // The producer side is pinned in the webapp's
+        // `test/routes-tests/api+/mobile+/kits.test.ts`.
+        statusFilters: [
+          "AVAILABLE",
+          "IN_CUSTODY",
+          "CHECKED_OUT",
+          "OUT_OF_SERVICE",
+        ],
+      }),
+      true
+    );
+  });
+
+  test("stays away for a server that names a kit's out-of-service members but no filters", () => {
+    const page: KitsResponse = {
+      ...emptyPage,
+      kits: [
+        {
+          id: "k1",
+          name: "ZZ Camera Kit",
+          status: "AVAILABLE",
+          image: null,
+          imageExpiration: null,
+          _count: { assets: 2 },
+          category: null,
+          location: null,
+          custody: null,
+          outOfServiceAssets: [
+            {
+              id: "a2",
+              title: "Drone",
+              outOfServiceAt: OUT_AT,
+              outOfServiceReason: null,
+              outOfServiceUntil: null,
+            },
+          ],
+        },
+      ],
+    };
+    assert.equal(kitListFiltersOutOfService(page), false);
+    assert.equal(
+      kitListFiltersOutOfService({ ...page, statusFilters: ["AVAILABLE"] }),
+      false
+    );
   });
 });
 
@@ -329,8 +443,56 @@ describe("the asset screen's card", () => {
         by: null,
         expectedBack: "2026-12-15",
         overdue: false,
+        comesBack: null,
       }
     );
+  });
+
+  test("the card says whether the asset comes back bookable, in the web card's words", () => {
+    // `availableToBook`, `type` and `kit` as `api+/mobile+/assets.$assetId.ts`
+    // sends them, pinned in
+    // `apps/webapp/test/routes-tests/api+/mobile.assets.assetId.test.ts`.
+    const comesBack = (asset: {
+      availableToBook?: boolean;
+      type?: string;
+      kit?: { id: string } | null;
+      archivedAt?: string | null;
+    }) =>
+      outOfServiceCard({ outOfServiceAt: OUT_AT, ...asset }, at("2026-12-01"))
+        ?.comesBack;
+    const kit = { id: "kit-1" };
+
+    assert.equal(
+      comesBack({ availableToBook: true, type: "INDIVIDUAL", kit: null }),
+      "Comes back available for bookings."
+    );
+    assert.equal(
+      comesBack({ availableToBook: true, type: "INDIVIDUAL", kit }),
+      "Comes back available for bookings as part of its kit."
+    );
+    // A pool keeps units outside its kits, which are booked on their own.
+    assert.equal(
+      comesBack({ availableToBook: true, type: "QUANTITY_TRACKED", kit }),
+      "Comes back available for bookings."
+    );
+    assert.equal(
+      comesBack({ availableToBook: false, type: "INDIVIDUAL", kit }),
+      'Comes back not bookable: "Available for bookings" is off.'
+    );
+  });
+
+  test("the card leaves the bookable line out when it can't be told or doesn't hold", () => {
+    // A server that does not send the switch.
+    const noSwitch = { outOfServiceAt: OUT_AT, kit: null };
+    assert.equal(outOfServiceCard(noSwitch, at("2026-12-01"))?.comesBack, null);
+    // An archived asset can't be booked, back in service or not.
+    const archived = {
+      outOfServiceAt: OUT_AT,
+      archivedAt: OUT_AT,
+      availableToBook: true,
+      kit: null,
+    };
+    assert.equal(outOfServiceCard(archived, at("2026-12-01"))?.comesBack, null);
   });
 
   test("the card names who took it out, as the detail payload sends it", () => {

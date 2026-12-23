@@ -54,7 +54,6 @@ import { useAuth } from "@/lib/auth-context";
 import { userHasPermission } from "@/lib/permissions";
 import { isArchivedAsset } from "@/lib/archived-assets";
 import {
-  activeOutOfServiceMembers,
   assetStateWords,
   bookingOutOfServiceRefusal,
   fullCheckoutButton,
@@ -1808,9 +1807,6 @@ function BookingDetailScreen({ id }: { id: string }) {
         kit={row.kit}
         name={row.name}
         memberCount={row.members.length}
-        hasOutOfServiceMember={
-          activeOutOfServiceMembers(row.members).length > 0
-        }
         badge={resolveBookingKitBadge({
           kit: row.kit,
           members: row.members,

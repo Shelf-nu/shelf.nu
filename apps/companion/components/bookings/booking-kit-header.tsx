@@ -24,9 +24,10 @@
  * act on has an empty left slot, the same as an asset row in that state has no
  * tick box, and a tap on the row opens and closes it.
  *
- * A kit has no out-of-service state of its own. When a member is out of
- * service, a red "Has out-of-service asset" chip sits under the badge, as on
- * the kits list.
+ * A kit takes its out-of-service state from its members. An available kit with
+ * an out-of-service member has a red "Out of service" badge; one that is held,
+ * or already checked in, keeps its badge with a red "Has out-of-service asset"
+ * chip under it, as on the kits list.
  *
  * @see ../../lib/booking-kit-rows.ts — the rules this renders
  * @see ../../../webapp/app/components/booking/kit-row.tsx — the web row
@@ -62,11 +63,9 @@ type BookingKitHeaderProps = {
   /** How many of the kit's assets this booking holds. */
   memberCount: number;
   /**
-   * Whether an active member is out of service. Required, so the booking
-   * screen says what it knows; the header then carries the red chip.
+   * The status badge to show, with its out-of-service chip when it has one, or
+   * null when there is nothing to say.
    */
-  hasOutOfServiceMember: boolean;
-  /** The status badge to show, or null when there is nothing to say. */
   badge: BookingKitBadge | null;
   expanded: boolean;
   /**
@@ -117,7 +116,6 @@ export function BookingKitHeader({
   kit,
   name,
   memberCount,
-  hasOutOfServiceMember,
   badge,
   expanded,
   selectionState,
@@ -161,7 +159,7 @@ export function BookingKitHeader({
     `Kit: ${name}`,
     `${memberCount} ${memberCount === 1 ? "asset" : "assets"}`,
     badge ? badge.label : "no status",
-    hasOutOfServiceMember
+    badge?.outOfServiceChip
       ? ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()
       : null,
     expanded ? "expanded" : "collapsed",
@@ -175,6 +173,16 @@ export function BookingKitHeader({
   ]
     .filter(Boolean)
     .join(", ")}. ${pressLabel}`;
+
+  const pill =
+    badge && badgeColors ? (
+      <StatusPill
+        variant="row"
+        leading={badge.tone === "returned" ? "check" : "dot"}
+        colors={badgeColors}
+        label={badge.label}
+      />
+    ) : null;
 
   return (
     <TouchableOpacity
@@ -262,32 +270,17 @@ export function BookingKitHeader({
         ) : null}
       </View>
 
-      {badge && badgeColors && hasOutOfServiceMember ? (
+      {badge?.outOfServiceChip ? (
         <StatusChipStack variant="row">
-          <StatusPill
-            variant="row"
-            leading={badge.tone === "returned" ? "check" : "dot"}
-            colors={badgeColors}
-            label={badge.label}
-          />
+          {pill}
           <OutOfServiceChip
             variant="row"
             label={ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET}
           />
         </StatusChipStack>
-      ) : badge && badgeColors ? (
-        <StatusPill
-          variant="row"
-          leading={badge.tone === "returned" ? "check" : "dot"}
-          colors={badgeColors}
-          label={badge.label}
-        />
-      ) : hasOutOfServiceMember ? (
-        <OutOfServiceChip
-          variant="row"
-          label={ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET}
-        />
-      ) : null}
+      ) : (
+        pill
+      )}
 
       {isSelecting ? (
         <TouchableOpacity

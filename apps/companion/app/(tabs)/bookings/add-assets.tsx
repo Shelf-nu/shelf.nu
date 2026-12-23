@@ -60,7 +60,11 @@ import { markBookingDirty } from "@/lib/booking-refresh";
 import { archivedLeftOutNote } from "@/lib/archived-assets";
 import { ASSET_CHIP_LABELS, isOutOfService } from "@shelf/labels";
 import { OutOfServiceChip } from "@/components/asset-status-badge";
-import { heldBackInPicker, kitOutOfServiceAssets } from "@/lib/out-of-service";
+import {
+  heldBackInPicker,
+  kitOutOfServiceAssets,
+  kitStateWords,
+} from "@/lib/out-of-service";
 import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
@@ -698,6 +702,13 @@ export default function AddBookingAssetsScreen() {
         selected,
         outOfService: hasOutOfService,
       });
+      // Said only for a kit with an out-of-service member, before the members'
+      // names: "Out of service", or for a held kit its status and "Has
+      // out-of-service asset".
+      const stateWords = kitStateWords({
+        status: item.status,
+        hasOutOfServiceMember: hasOutOfService,
+      });
       return (
         <TouchableOpacity
           style={[
@@ -711,7 +722,7 @@ export default function AddBookingAssetsScreen() {
           accessibilityState={{ selected, disabled: blocked }}
           accessibilityLabel={`Kit ${item.name}${selected ? ", selected" : ""}${
             hasOutOfService
-              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}: ${outOfServiceTitles.join(
+              ? `, ${stateWords.join(", ")}: ${outOfServiceTitles.join(
                   ", "
                 )}, cannot be booked`
               : ""
@@ -738,7 +749,7 @@ export default function AddBookingAssetsScreen() {
                 {item.name}
               </Text>
               <Text style={styles.modelMeta} numberOfLines={2}>
-                Out of service: {outOfServiceTitles.join(", ")}
+                {stateWords.join(" \u2022 ")}: {outOfServiceTitles.join(", ")}
               </Text>
             </View>
           ) : (

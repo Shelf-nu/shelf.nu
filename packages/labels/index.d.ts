@@ -454,10 +454,10 @@ export type KitDisplayState =
     };
 
 /**
- * Which state the website's kit status badge shows. An available kit with an
- * out-of-service member reads "Out of service"; a kit in custody, checked out
- * or partly checked in keeps its status and gets `outOfServiceChip: true`;
- * otherwise the status.
+ * Which state a kit's status badge shows, on the website and in the phone app.
+ * An available kit with an out-of-service member reads "Out of service"; a kit
+ * in custody, checked out or partly checked in keeps its status and gets
+ * `outOfServiceChip: true`; otherwise the status.
  *
  * @param kit.status - the kit's status in the surface's context
  * @param kit.outOfServiceMemberCount - members out of service, archived ones
@@ -583,6 +583,21 @@ export declare const PUT_BACK_IN_SERVICE_RESULT: {
  */
 export declare function reinstatedOutOfServiceSentence(args: {
   availableToBook: boolean;
+}): string;
+
+/**
+ * The out-of-service card's line for the asset's stored "Available for
+ * bookings" switch, which putting it back leaves as it is: whether the asset
+ * comes back bookable, and through its kit or on its own. Not for an archived
+ * asset, which cannot be booked whatever its switch says.
+ *
+ * @param args.availableToBook - the stored switch
+ * @param args.isKitMember - whether the asset is an individually tracked
+ *   member of a kit, which is booked only through that kit
+ */
+export declare function outOfServiceBookableLine(args: {
+  availableToBook: boolean;
+  isKitMember: boolean;
 }): string;
 
 /**
