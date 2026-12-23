@@ -137,6 +137,21 @@ const dbMocks = vi.hoisted(() => {
           : []
       );
     }),
+    // Follows the withdraw: the code always expires, and its send time is
+    // cleared only while tries remain.
+    $executeRaw: vi.fn((_sql: TemplateStringsArray, ...values: unknown[]) => {
+      const [max, userId, purpose, codeHash] = values as [
+        number,
+        string,
+        string,
+        string,
+      ];
+      const row = find(userId, purpose);
+      if (!row || row.codeHash !== codeHash) return Promise.resolve(0);
+      row.expiresAt = new Date(0);
+      if (row.failedAttempts < max) row.sentAt = new Date(0);
+      return Promise.resolve(1);
+    }),
     accountConfirmationCode: {
       updateMany: vi.fn(
         ({ where, data }: { where: Where; data: Partial<Row> }) => {
@@ -424,6 +439,20 @@ describe("withdrawConfirmationCode", () => {
     await withdrawConfirmationCode(SETUP, second);
 
     expect(fake.rows[0].failedAttempts).toBe(1);
+  });
+
+  it("keeps the lockout when the tries ran out while the email was failing", async () => {
+    const code = await issue(SETUP);
+    for (let i = 0; i < CONFIRMATION_CODE_MAX_ATTEMPTS; i++) {
+      await spends(SETUP, wrongFor(code));
+    }
+
+    await withdrawConfirmationCode(SETUP, code);
+
+    expect(await issueConfirmationCode(SETUP)).toMatchObject({
+      issued: false,
+      locked: true,
+    });
   });
 
   it("leaves a newer code alone", async () => {

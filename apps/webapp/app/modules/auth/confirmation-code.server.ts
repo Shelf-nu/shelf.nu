@@ -191,9 +191,10 @@ export async function issueConfirmationCode(
 
 /**
  * Takes back a code that could not be emailed, so the user can ask for
- * another at once. The code stops working and its send time is cleared, but
- * the row and its count of wrong entries stay, so a failed send never resets
- * the tries. Only the row holding this very code is changed: a newer code
+ * another at once. The code always stops working. Its send time is cleared
+ * only while tries remain, in the same statement, so wrong entries made
+ * while the email was failing still hold back the next code. The row and its
+ * count stay. Only the row holding this very code is changed: a newer code
  * issued in the meantime stays.
  *
  * @param scope - The user, purpose and binding of the code
@@ -203,15 +204,16 @@ export async function withdrawConfirmationCode(
   scope: CodeScope,
   code: string
 ): Promise<void> {
-  const longAgo = new Date(0);
-  await db.accountConfirmationCode.updateMany({
-    where: {
-      userId: scope.userId,
-      purpose: scope.purpose,
-      codeHash: hashCode(scope, code),
-    },
-    data: { expiresAt: longAgo, sentAt: longAgo },
-  });
+  await db.$executeRaw`
+    UPDATE "AccountConfirmationCode" SET
+      "expiresAt" = to_timestamp(0) AT TIME ZONE 'UTC',
+      "sentAt" = CASE
+        WHEN "failedAttempts" >= ${CONFIRMATION_CODE_MAX_ATTEMPTS}::int
+        THEN "sentAt" ELSE to_timestamp(0) AT TIME ZONE 'UTC' END
+    WHERE "userId" = ${scope.userId}
+      AND "purpose" = ${scope.purpose}::"AccountConfirmationPurpose"
+      AND "codeHash" = ${hashCode(scope, code)}
+  `;
 }
 
 /** A code that {@link consumeConfirmationCode} spent. */
