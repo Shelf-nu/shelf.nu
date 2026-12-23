@@ -4,6 +4,7 @@ import { selectedBulkItemsCountAtom } from "~/atoms/list";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { tw } from "~/utils/tw";
 import BulkRemoveAssetsFromAuditDialog from "./bulk-remove-assets-from-audit-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { Button } from "../shared/button";
 import {
@@ -59,7 +60,9 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkRemoveAssetsFromAuditDialog />
+      <BulkDialogSession type="trash">
+        <BulkRemoveAssetsFromAuditDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}

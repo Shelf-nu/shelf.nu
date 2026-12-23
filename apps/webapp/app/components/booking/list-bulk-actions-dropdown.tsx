@@ -21,6 +21,7 @@ import { tw } from "~/utils/tw";
 import BulkPartialCheckinDialog from "./bulk-partial-checkin-dialog";
 import BulkPartialCheckoutDialog from "./bulk-partial-checkout-dialog";
 import BulkRemoveAssetAndKitDialog from "./bulk-remove-asset-and-kit-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { Button } from "../shared/button";
 import {
@@ -191,7 +192,9 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkRemoveAssetAndKitDialog />
+      <BulkDialogSession type="trash">
+        <BulkRemoveAssetAndKitDialog />
+      </BulkDialogSession>
       <BulkPartialCheckinDialog
         open={partialCheckinDialogOpen}
         setOpen={setPartialCheckinDialogOpen}

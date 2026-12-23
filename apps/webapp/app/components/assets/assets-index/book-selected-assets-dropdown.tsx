@@ -28,6 +28,7 @@ import { tw } from "~/utils/tw";
 import AddAssetsToExistingBookingDialog from "./add-assets-to-existing-booking-dialog";
 import { resolveBookSelectedDisabledReason } from "./book-selected-disabled-reason";
 import CreateBookingForSelectedAssetsDialog from "./create-booking-for-selected-assets-dialog";
+import { BulkDialogSession } from "../../bulk-update-dialog/bulk-dialog-session";
 
 export default function BookSelectedAssetsDropdown() {
   const isHydrated = useHydrated();
@@ -99,7 +100,9 @@ function ConditionalActionsDropdown() {
           action: PermissionAction.create,
         })}
       >
-        <CreateBookingForSelectedAssetsDialog />
+        <BulkDialogSession type="bookings">
+          <CreateBookingForSelectedAssetsDialog />
+        </BulkDialogSession>
       </When>
       <When
         truthy={userHasPermission({
@@ -108,7 +111,9 @@ function ConditionalActionsDropdown() {
           action: PermissionAction.update,
         })}
       >
-        <AddAssetsToExistingBookingDialog />
+        <BulkDialogSession type="booking-exist">
+          <AddAssetsToExistingBookingDialog />
+        </BulkDialogSession>
       </When>
 
       <DropdownMenu

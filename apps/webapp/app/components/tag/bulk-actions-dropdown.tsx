@@ -4,6 +4,7 @@ import { selectedBulkItemsCountAtom } from "~/atoms/list";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { tw } from "~/utils/tw";
 import BulkDeleteDialog from "./bulk-delete-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { ChevronRight } from "../icons/library";
 import { Button } from "../shared/button";
@@ -62,7 +63,9 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkDeleteDialog />
+      <BulkDialogSession type="trash">
+        <BulkDeleteDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}
