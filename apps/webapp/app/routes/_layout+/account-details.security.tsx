@@ -16,7 +16,8 @@
  *   authenticator they already have, or with the emailed code when this is
  *   their first.
  * - `confirm-enrollment`: checks the first code from the new authenticator.
- *   A user with no backup codes left also gets a new set.
+ *   Only the factor started in this session can be confirmed. A user with no
+ *   backup codes left also gets a new set.
  * - `remove-authenticator`: removes one of the user's own authenticators after
  *   a code from any of them. Removing the last one deletes the backup codes.
  * - `regenerate-backup-codes`: replaces the backup codes after a code.
@@ -463,6 +464,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
         // The emailed code is spent once the enrollment exists. It is kept
         // until then, so a failed start can be tried again with the same code.
         context.clearMfaSetupCode();
+        // Only this factor can be confirmed. A factor created outside Shelf
+        // never passed the checks above.
+        context.setEnrollingFactor(enrollment.factorId);
 
         return payload({
           factorId: enrollment.factorId,
@@ -478,7 +482,20 @@ export async function action({ context, request }: ActionFunctionArgs) {
           { shouldBeCaptured: false }
         );
 
-        // Only a factor that is still being added can be confirmed.
+        // Only the factor Shelf started adding in this session can be
+        // confirmed: starting it is where the user proved it is them.
+        if (context.getEnrollingFactor() !== factorId) {
+          throw new ShelfError({
+            cause: null,
+            message: "This setup is no longer active. Start again.",
+            additionalData: { factorId },
+            label: "Auth",
+            shouldBeCaptured: false,
+            status: 400,
+          });
+        }
+
+        // And only while it is still being added.
         const factors = await listVerifiedFactors(userId);
         if (factors.some((factor) => factor.id === factorId)) {
           throw factorNotFound(factorId);
@@ -500,6 +517,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           throw rejectedCode();
         }
         context.setSession(verified);
+        context.clearEnrollingFactor();
         lockedUntil = null;
 
         // The authenticator is active from here on and the factor can no

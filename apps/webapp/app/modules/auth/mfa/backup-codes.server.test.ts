@@ -37,15 +37,19 @@ const dbMocks = vi.hoisted(() => {
       store.rows.push(...data);
       return Promise.resolve({ count: data.length });
     }),
-    findMany: vi.fn(({ where }: { where: Partial<Row> }) =>
-      Promise.resolve(store.rows.filter((r) => matches(r, where)))
-    ),
     count: vi.fn(({ where }: { where: Partial<Row> }) =>
       Promise.resolve(store.rows.filter((r) => matches(r, where)).length)
     ),
   };
   return {
     mfaBackupCode: backupCode,
+    // Only `withdrawBackupCodes` uses raw SQL: a DELETE ... RETURNING of one
+    // user's rows, whose id is the only interpolated value.
+    $queryRaw: vi.fn((_sql: TemplateStringsArray, userId: string) => {
+      const removed = store.rows.filter((r) => r.userId === userId);
+      store.rows = store.rows.filter((r) => r.userId !== userId);
+      return Promise.resolve(removed);
+    }),
     // The callback form receives a transaction client; the same table serves.
     $transaction: vi.fn(
       (
@@ -200,19 +204,42 @@ describe("withdrawBackupCodes and restoreBackupCodes", () => {
     }
     expect(await consumeBackupCode("u1", codes[0])).toBe(false);
 
-    await restoreBackupCodes("u1", withdrawn);
+    expect(await restoreBackupCodes("u1", withdrawn)).toBe(true);
 
     expect(await countBackupCodes("u1")).toBe(10);
     expect(await consumeBackupCode("u1", codes[0])).toBe(true);
   });
 
-  it("reads and deletes in one transaction", async () => {
-    await generateBackupCodes("u1");
-    dbMocks.$transaction.mockClear();
-
+  it("deletes and reads back in one statement, so the result is exactly what it removed", async () => {
     await withdrawBackupCodes("u1");
 
-    expect(dbMocks.$transaction).toHaveBeenCalledTimes(1);
+    const sql = dbMocks.$queryRaw.mock.calls[0][0].join("?");
+    expect(sql).toMatch(/DELETE FROM "MfaBackupCode"/);
+    expect(sql).toMatch(/RETURNING "id", "codeHash", "createdAt"/);
+  });
+
+  it("keeps the withdrawn codes deleted when a new set was generated in between", async () => {
+    const oldCodes = await generateBackupCodes("u1");
+    const withdrawn = await withdrawBackupCodes("u1");
+    const newCodes = await generateBackupCodes("u1");
+
+    expect(await restoreBackupCodes("u1", withdrawn)).toBe(false);
+
+    expect(await countBackupCodes("u1")).toBe(10);
+    expect(await consumeBackupCode("u1", oldCodes[0])).toBe(false);
+    expect(await consumeBackupCode("u1", newCodes[0])).toBe(true);
+  });
+
+  it("checks and restores in one serializable transaction", async () => {
+    await generateBackupCodes("u1");
+    const withdrawn = await withdrawBackupCodes("u1");
+    dbMocks.$transaction.mockClear();
+
+    await restoreBackupCodes("u1", withdrawn);
+
+    expect(dbMocks.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: "Serializable",
+    });
   });
 
   it("writes nothing when there was nothing to put back", async () => {

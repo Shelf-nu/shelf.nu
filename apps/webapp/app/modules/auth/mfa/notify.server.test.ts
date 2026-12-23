@@ -119,6 +119,7 @@ describe("sendMfaSetupCodeEmail", () => {
     expect(payload.text).toContain("10 minutes");
     expect(payload.text).toContain("Was this not you?");
     expect(payload.text).toContain("The Shelf Team");
+    expect(payload.secretBody).toBe(true);
   });
 
   it.each([

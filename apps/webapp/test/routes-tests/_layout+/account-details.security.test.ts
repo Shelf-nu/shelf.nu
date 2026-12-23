@@ -16,7 +16,11 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sessionContext } from "@helpers/session-context";
 import type { AuthSession, MfaSetupCodeSlot } from "@server/session";
-import { authSessionKey, mfaSetupCodeSessionKey } from "@server/session";
+import {
+  authSessionKey,
+  mfaEnrollmentSessionKey,
+  mfaSetupCodeSessionKey,
+} from "@server/session";
 import {
   clearFailedCodeAttempts,
   getCodeLock,
@@ -145,10 +149,18 @@ function load() {
   } as LoaderFunctionArgs);
 }
 
-/** POSTs the given fields to the action as the signed-in user. */
+/**
+ * Posts the form to the action for a signed-in user.
+ *
+ * @param fields - The form fields
+ * @param seed - Session slots to start from. By default the session holds
+ *   `factor-new` as the factor this session started adding, which is what
+ *   `confirm-enrollment` requires.
+ * @returns The action's answer and the session store after it
+ */
 async function post(
   fields: Record<string, string>,
-  seed: Record<string, unknown> = {}
+  seed: Record<string, unknown> = { [mfaEnrollmentSessionKey]: "factor-new" }
 ) {
   const { context, store } = sessionContext({ signedIn });
   for (const [key, value] of Object.entries(seed)) store.set(key, value);
@@ -371,6 +383,8 @@ describe("account-details.security action: start-enrollment", () => {
       onSessionRestored: expect.any(Function),
     });
     expect(store.get(authSessionKey)).toEqual(rotated);
+    // Only this factor can be confirmed later.
+    expect(store.get(mfaEnrollmentSessionKey)).toBe("factor-new");
     expect(read(result).body).toMatchObject({
       factorId: "factor-new",
       qrCodeImage: "data:image/gif;base64,AAAA",
@@ -610,6 +624,20 @@ describe("account-details.security action: confirm-enrollment", () => {
     });
   });
 
+  it("forgets the factor once it is confirmed", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([]);
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+    vi.mocked(generateBackupCodes).mockResolvedValue(TEN_CODES);
+
+    const { store } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    expect(store.has(mfaEnrollmentSessionKey)).toBe(false);
+  });
+
   it("keeps the existing backup codes of a user who still has some", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
     vi.mocked(countBackupCodes).mockResolvedValue(7);
@@ -743,14 +771,38 @@ describe("account-details.security action: confirm-enrollment", () => {
     expect(body.backupCodesFailed).toBe(false);
   });
 
+  it.each([
+    ["was started elsewhere", { [mfaEnrollmentSessionKey]: "factor-other" }],
+    ["was never started in this session", {}],
+  ])(
+    "refuses a factor that %s, without checking the code or counting an attempt",
+    async (_label, seed) => {
+      const { result } = await post(
+        {
+          intent: "confirm-enrollment",
+          factorId: "factor-new",
+          code: "123456",
+        },
+        seed
+      );
+
+      const { status, body } = read(result);
+      expect(status).toBe(400);
+      expect(body.error?.message).toBe(
+        "This setup is no longer active. Start again."
+      );
+      expect(reserveCodeAttempt).not.toHaveBeenCalled();
+      expect(verifyFactorCode).not.toHaveBeenCalled();
+    }
+  );
+
   it("refuses a factor that is already verified, without counting an attempt", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
 
-    const { result } = await post({
-      intent: "confirm-enrollment",
-      factorId: phone.id,
-      code: "123456",
-    });
+    const { result } = await post(
+      { intent: "confirm-enrollment", factorId: phone.id, code: "123456" },
+      { [mfaEnrollmentSessionKey]: phone.id }
+    );
 
     expect(read(result).status).toBe(404);
     expect(reserveCodeAttempt).not.toHaveBeenCalled();

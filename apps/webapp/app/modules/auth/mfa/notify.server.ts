@@ -117,6 +117,8 @@ export async function sendMfaSetupCodeEmail({
       subject: MFA_SETUP_CODE_SUBJECT,
       html: await mfaSetupCodeEmailHtml({ firstName, code }),
       text: mfaSetupCodeEmailText({ firstName, code }),
+      // The body is the code: keep it out of the logs of a failed send.
+      secretBody: true,
     });
     if (!sent) {
       throw new ShelfError({

@@ -360,6 +360,12 @@ declare module "react-router" {
     getMfaSetupCode(): MfaSetupCodeSlot | null;
     /** Forget the emailed code. */
     clearMfaSetupCode(): void;
+    /** Remember the factor Shelf started adding, the only one it confirms. */
+    setEnrollingFactor(factorId: string): void;
+    /** The factor Shelf started adding in this session, or `null`. */
+    getEnrollingFactor(): string | null;
+    /** Forget the factor being added. */
+    clearEnrollingFactor(): void;
     /**
      * The flash error message related to session
      */

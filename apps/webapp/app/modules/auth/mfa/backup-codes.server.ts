@@ -151,37 +151,53 @@ export type WithdrawnBackupCodes = Array<{
  * that made them obsolete fails. Only hashes are held; the codes themselves
  * cannot be read from the result.
  *
+ * One `DELETE ... RETURNING` statement, so the result is exactly the rows
+ * this call removed: a code another request used in the meantime is not in
+ * it, and cannot come back through a restore.
+ *
  * @param userId - The user whose codes are taken out of use
  * @returns The deleted rows
  */
 export async function withdrawBackupCodes(
   userId: string
 ): Promise<WithdrawnBackupCodes> {
-  return db.$transaction(async (tx) => {
-    const rows = await tx.mfaBackupCode.findMany({
-      where: { userId },
-      select: { id: true, codeHash: true, createdAt: true },
-    });
-    await tx.mfaBackupCode.deleteMany({ where: { userId } });
-    return rows;
-  });
+  return db.$queryRaw<WithdrawnBackupCodes>`
+    DELETE FROM "MfaBackupCode"
+    WHERE "userId" = ${userId}
+    RETURNING "id", "codeHash", "createdAt"
+  `;
 }
 
 /**
- * Puts back codes that {@link withdrawBackupCodes} took out of use.
+ * Puts back codes that {@link withdrawBackupCodes} took out of use, but only
+ * into an empty set: when the user has codes again (a new set was generated
+ * in the meantime), the withdrawn ones stay deleted, because that new set
+ * replaced them. The check and the insert run in one serializable
+ * transaction, so a set generated at the same moment makes one of the two
+ * fail rather than both apply.
  *
  * @param userId - The user the codes belong to
  * @param withdrawn - The rows `withdrawBackupCodes` returned
+ * @returns Whether the codes were put back
  */
 export async function restoreBackupCodes(
   userId: string,
   withdrawn: WithdrawnBackupCodes
-): Promise<void> {
-  if (withdrawn.length === 0) return;
-  await db.mfaBackupCode.createMany({
-    data: withdrawn.map((row) => ({ ...row, userId })),
-    skipDuplicates: true,
-  });
+): Promise<boolean> {
+  if (withdrawn.length === 0) return false;
+  return db.$transaction(
+    async (tx) => {
+      if ((await tx.mfaBackupCode.count({ where: { userId } })) > 0) {
+        return false;
+      }
+      await tx.mfaBackupCode.createMany({
+        data: withdrawn.map((row) => ({ ...row, userId })),
+        skipDuplicates: true,
+      });
+      return true;
+    },
+    { isolationLevel: "Serializable" }
+  );
 }
 
 /**

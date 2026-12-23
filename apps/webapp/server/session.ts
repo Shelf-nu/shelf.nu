@@ -47,6 +47,14 @@ export type MfaSetupCodeSlot = {
   sentAt: number;
 };
 
+/**
+ * Cookie-session key of the factor the user is adding: set when Shelf starts
+ * an enrollment, required to confirm it. A factor created anywhere else (for
+ * example straight through the Supabase API) cannot be confirmed through
+ * Shelf.
+ */
+export const mfaEnrollmentSessionKey = "mfaEnrollingFactor";
+
 /** How long a pending sign-in stays valid: 10 minutes after creation. */
 export const PENDING_AUTH_MAX_AGE_MS = 10 * 60 * 1000;
 
@@ -117,11 +125,25 @@ export function buildSessionContext(session: SessionSlots) {
       session.set(authSessionKey, auth);
       session.unset(pendingAuthSessionKey);
     },
-    /** Signs out and drops any pending sign-in and any emailed setup code. */
+    /** Signs out and drops any pending sign-in and any two-factor setup state. */
     destroySession: () => {
       session.unset(authSessionKey);
       session.unset(pendingAuthSessionKey);
       session.unset(mfaSetupCodeSessionKey);
+      session.unset(mfaEnrollmentSessionKey);
+    },
+    /** Remembers the factor Shelf started adding for the user. */
+    setEnrollingFactor: (factorId: string) => {
+      session.set(mfaEnrollmentSessionKey, factorId);
+    },
+    /** The factor Shelf started adding in this session, or `null`. */
+    getEnrollingFactor: (): string | null => {
+      const factorId = session.get(mfaEnrollmentSessionKey);
+      return typeof factorId === "string" ? factorId : null;
+    },
+    /** Forgets the factor being added. */
+    clearEnrollingFactor: () => {
+      session.unset(mfaEnrollmentSessionKey);
     },
     /** Remembers the emailed code for a first authenticator. */
     setMfaSetupCode: (slot: MfaSetupCodeSlot) => {
