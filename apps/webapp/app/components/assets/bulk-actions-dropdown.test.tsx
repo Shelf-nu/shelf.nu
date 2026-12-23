@@ -196,8 +196,9 @@ describe("assets index bulk menu: custody of kit members", () => {
     });
   });
 
-  it("leaves Assign custody enabled for a quantity-tracked asset in a kit", () => {
+  it("leaves Assign custody enabled for a quantity-tracked asset in a kit, beside an individual one", () => {
     renderWithSelection([
+      row({ id: "drill" }),
       row({
         id: "batteries",
         title: "Batteries",
@@ -213,6 +214,70 @@ describe("assets index bulk menu: custody of kit members", () => {
     renderWithSelection([row({ id: "drill" }), row({ id: "saw" })]);
 
     expect(capturedDisabled["assign-custody"]).toBe(false);
+  });
+});
+
+describe("assets index bulk menu: custody of out-of-service assets", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capturedDisabled = {};
+  });
+
+  it("disables Assign custody up front and names the out-of-service asset", () => {
+    renderWithSelection([
+      row({ id: "drill" }),
+      row({
+        id: "zz-lens",
+        title: "ZZ Lens",
+        outOfServiceAt: "2026-12-01T09:30:00.000Z",
+      }),
+    ]);
+
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason:
+        '"ZZ Lens" is out of service and cannot be put into custody. Remove it from the list and try again.',
+    });
+  });
+
+  it("tells the reader of a single out-of-service asset how it gets back", () => {
+    const lens = row({
+      id: "zz-lens",
+      title: "ZZ Lens",
+      outOfServiceAt: "2026-12-01T09:30:00.000Z",
+    });
+
+    // An Administrator can put it back; a Self service member asks for it.
+    renderWithSelection([lens]);
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason:
+        '"ZZ Lens" is out of service and cannot be put into custody. Put it back in service first.',
+    });
+
+    caller.roles = [OrganizationRoles.SELF_SERVICE];
+    renderWithSelection([lens]);
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason:
+        '"ZZ Lens" is out of service and cannot be put into custody. Ask an admin or manager to put it back in service.',
+    });
+  });
+
+  it("names the out-of-service asset beside the kit-member reason", () => {
+    renderWithSelection([
+      row({
+        id: "tripod",
+        title: "Tripod",
+        assetKits: [{ kit: { id: "kit-camera", name: "Camera Kit" } }],
+      }),
+      row({
+        id: "zz-lens",
+        title: "ZZ Lens",
+        outOfServiceAt: "2026-12-01T09:30:00.000Z",
+      }),
+    ]);
+
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason: `${KIT_MEMBERS_REASON} "ZZ Lens" is out of service and cannot be put into custody. Remove it from the list and try again.`,
+    });
   });
 });
 

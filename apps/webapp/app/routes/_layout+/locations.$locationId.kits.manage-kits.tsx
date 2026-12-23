@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from "react";
 import type { Prisma } from "@prisma/client";
-import { KitStatus } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import { MapPin } from "lucide-react";
 import type {
@@ -60,6 +59,10 @@ import {
   outOfServiceKitMembers,
 } from "~/modules/kit/out-of-service-members";
 import { getPaginatedAndFilterableKits } from "~/modules/kit/service.server";
+import {
+  KIT_STATUS_FILTER_ITEMS,
+  KIT_STATUS_FILTER_LABELS,
+} from "~/modules/kit/status-filter";
 import { updateLocationKits } from "~/modules/location/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
@@ -297,7 +300,14 @@ export default function ManageLocationKits() {
 
       <Filters
         className="justify-between !border-t-0 border-b px-6 md:flex"
-        slots={{ "left-of-search": <StatusFilter statusItems={KitStatus} /> }}
+        slots={{
+          "left-of-search": (
+            <StatusFilter
+              statusItems={KIT_STATUS_FILTER_ITEMS}
+              labels={KIT_STATUS_FILTER_LABELS}
+            />
+          ),
+        }}
       />
 
       <TabsContent value="kits" asChild>

@@ -37,7 +37,8 @@ vi.mock("~/database/db.server", () => ({
           name: "Kit",
           description: null,
           status: "AVAILABLE",
-          _count: { assetKits: 0 },
+          _count: { assetKits: 3 },
+          assetKits: [{ id: "membership-lens" }],
         },
       ]),
     },
@@ -85,6 +86,28 @@ describe("command-palette search", () => {
       expect(db.kit.findMany).toHaveBeenCalled();
     }
   );
+
+  it("counts a kit's out-of-service members, so the result can say so", async () => {
+    const response = await search(["ADMIN"]);
+
+    expect(response).toMatchObject({
+      data: {
+        kits: [{ id: "kit-1", assetCount: 3, outOfServiceAssetCount: 1 }],
+      },
+    });
+    // An archived member does not mark its kit.
+    expect(vi.mocked(db.kit.findMany).mock.calls[0]).toMatchObject([
+      {
+        include: {
+          assetKits: {
+            where: {
+              asset: { archivedAt: null, outOfServiceAt: { not: null } },
+            },
+          },
+        },
+      },
+    ]);
+  });
 
   it.each([["SELF_SERVICE"], ["BASE"]])(
     "%s gets no locations or team members",

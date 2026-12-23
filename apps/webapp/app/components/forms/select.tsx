@@ -194,7 +194,7 @@ const SelectItem = React.forwardRef<
           ) : null}
         </div>
 
-        <span className="mr-[10px] flex size-3.5 h-auto w-[18px] items-center justify-center text-primary">
+        <span className="mr-[10px] flex size-3.5 h-auto w-[18px] shrink-0 items-center justify-center text-primary">
           <SelectPrimitive.ItemIndicator>
             <CheckIcon />
           </SelectPrimitive.ItemIndicator>

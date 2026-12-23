@@ -2,12 +2,12 @@ import { useAtomValue } from "jotai";
 import { useNavigation } from "react-router";
 import { useHydrated } from "remix-utils/use-hydrated";
 import { selectedBulkItemsAtom } from "~/atoms/list";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useUserData } from "~/hooks/use-user-data";
 import { isFormProcessing } from "~/utils/form";
-import { someKitMemberBlocksCustodyAssignment } from "~/utils/kits";
 import { isSelectingAllItems } from "~/utils/list";
 import {
   PermissionAction,
@@ -16,6 +16,7 @@ import {
 import { userHasPermission } from "~/utils/permissions/permission.validator.client";
 import { tw } from "~/utils/tw";
 import BulkAssignCustodyDialog from "./bulk-assign-custody-dialog";
+import { resolveKitAssignCustodyDisabledReason } from "./bulk-assign-custody-disabled-reason";
 import BulkDeleteDialog from "./bulk-delete-dialog";
 import KitBulkLocationUpdateDialog from "./bulk-location-update-dialog";
 import BulkReleaseCustodyDialog from "./bulk-release-custody-dialog";
@@ -83,15 +84,15 @@ function ConditionalDropdown() {
   const allKitsInCustody =
     allSelected || selectedKits.every((kit) => kit.status === "IN_CUSTODY");
 
-  const allKitsAvailable =
-    allSelected || selectedKits.every((kit) => kit.status === "AVAILABLE");
-
   const someKitsCheckedOut = selectedKits.some(
     (kit) => kit.status === "CHECKED_OUT"
   );
 
-  const someAssetsInsideKitsCheckedOutOrInCustody =
-    someKitMemberBlocksCustodyAssignment(selectedKits);
+  const canPutBack = useCanTakeAssetsOutOfService();
+  const assignCustodyDisabled = resolveKitAssignCustodyDisabledReason({
+    selectedKits,
+    canPutBack,
+  });
 
   const disabled = selectedKits.length === 0;
 
@@ -240,16 +241,7 @@ function ConditionalDropdown() {
                   type="assign-custody"
                   label={assignsSelfOnly ? "Take custody" : "Assign custody"}
                   onClick={closeMenu}
-                  disabled={
-                    !allKitsAvailable ||
-                    someAssetsInsideKitsCheckedOutOrInCustody
-                      ? {
-                          reason: someAssetsInsideKitsCheckedOutOrInCustody
-                            ? "Some of the asset(s) inside this kits are either checked out or in custody. You need to resolve that before you can assign custody."
-                            : "Some of the selected kits are not available",
-                        }
-                      : isLoading
-                  }
+                  disabled={assignCustodyDisabled || isLoading}
                 />
               </DropdownMenuItem>
             </When>

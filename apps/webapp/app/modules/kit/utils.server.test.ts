@@ -1,5 +1,6 @@
 /**
- * The kits list where-clause, and the custodian filter in particular.
+ * The kits list where-clause: the status filter, which follows the display
+ * rule, and the custodian filter.
  *
  * The custodian control is a multi-select: `DynamicDropdown` defaults to
  * `selectionMode: "append"` and seeds itself from `searchParams.getAll`, so the
@@ -20,10 +21,16 @@ import { describe, expect, it } from "vitest";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 
 import {
+  buildKitStatusWhere,
   getKitAnAssetLeaves,
   getKitsWhereInput,
   isOwnKitImagePath,
 } from "./utils.server";
+
+/** The members that mark a kit: out of service, archived ones left out. */
+const OUT_OF_SERVICE_MEMBER = {
+  asset: { archivedAt: null, outOfServiceAt: { not: null } },
+};
 
 describe("getKitsWhereInput", () => {
   const organizationId = "org-1";
@@ -147,7 +154,57 @@ describe("getKitsWhereInput", () => {
       },
     ]);
     expect(where.status).toBe("AVAILABLE");
+    expect(where.assetKits).toEqual({ none: OUT_OF_SERVICE_MEMBER });
   });
+
+  it("lists the kits with an out-of-service member for the Out of service filter", () => {
+    const where = getKitsWhereInput({
+      organizationId,
+      currentSearchParams: "status=OUT_OF_SERVICE",
+      allowedTeamMemberIds: "all",
+    });
+
+    expect(where).toEqual({
+      organizationId,
+      assetKits: { some: OUT_OF_SERVICE_MEMBER },
+    });
+  });
+
+  it.each(["ALL", "", "is:AVAILABLE"])(
+    "narrows nothing for the status value %j",
+    (status) => {
+      expect(
+        getKitsWhereInput({
+          organizationId,
+          currentSearchParams: new URLSearchParams({ status }).toString(),
+          allowedTeamMemberIds: "all",
+        })
+      ).toEqual({ organizationId });
+    }
+  );
+});
+
+describe("buildKitStatusWhere", () => {
+  it("leaves kits with an out-of-service member out of Available", () => {
+    expect(buildKitStatusWhere("AVAILABLE")).toEqual({
+      status: "AVAILABLE",
+      assetKits: { none: OUT_OF_SERVICE_MEMBER },
+    });
+  });
+
+  it("matches a kit with an out-of-service member whatever its status", () => {
+    // The pseudo value is no `KitStatus`: Prisma refuses it as one.
+    expect(buildKitStatusWhere("OUT_OF_SERVICE")).toEqual({
+      assetKits: { some: OUT_OF_SERVICE_MEMBER },
+    });
+  });
+
+  it.each(["IN_CUSTODY", "CHECKED_OUT"] as const)(
+    "keeps a held kit in %s, as its badge does",
+    (status) => {
+      expect(buildKitStatusWhere(status)).toEqual({ status });
+    }
+  );
 });
 
 describe("isOwnKitImagePath", () => {

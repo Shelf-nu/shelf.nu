@@ -4,6 +4,7 @@ import {
   getAssetCommandValue,
   getBookingCommandValue,
   getKitCommandValue,
+  getKitSubtitle,
   getLocationCommandValue,
   getTeamMemberCommandValue,
   getTeamMemberHref,
@@ -61,6 +62,7 @@ describe("getKitCommandValue", () => {
     description: "Professional camera equipment",
     status: "AVAILABLE",
     assetCount: 5,
+    outOfServiceAssetCount: 0,
   };
 
   it("includes the primary searchable fields", () => {
@@ -80,6 +82,32 @@ describe("getKitCommandValue", () => {
     expect(value).toContain("kit-456");
     expect(value).toContain("Camera Kit");
     expect(value).not.toContain("null");
+  });
+});
+
+describe("getKitSubtitle", () => {
+  const kit: KitSearchResult = {
+    id: "kit-456",
+    name: "Camera Kit",
+    description: null,
+    status: "AVAILABLE",
+    assetCount: 5,
+    outOfServiceAssetCount: 0,
+  };
+
+  it("words the state as the kit badge does", () => {
+    expect(getKitSubtitle({ ...kit, description: "For events" })).toBe(
+      "Available • 5 assets • For events"
+    );
+    expect(getKitSubtitle({ ...kit, status: "IN_CUSTODY" })).toBe(
+      "In custody • 5 assets"
+    );
+  });
+
+  it("never calls a kit with an out-of-service member available", () => {
+    expect(getKitSubtitle({ ...kit, outOfServiceAssetCount: 1 })).toBe(
+      "Out of service • 5 assets"
+    );
   });
 });
 
