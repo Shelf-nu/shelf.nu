@@ -63,20 +63,10 @@ export type NotificationsChangedPayload = {
   organizationId: string;
   /**
    * Server time, in ms, when the change was published. Two changes in a row
-   * are two distinct events because of it, and the inbox compares it with
-   * the time its list was read to tell whether a notification is new.
+   * are two distinct events because of it.
    */
   time: number;
-  /**
-   * What happened: a new notification arrived (`created`), rows were read
-   * (`read`), or rows changed otherwise, such as a delivery check or a
-   * deleted comment (`updated`).
-   */
-  reason: NotificationsChangeReason;
 };
-
-/** Why a person's notifications changed. */
-export type NotificationsChangeReason = "created" | "read" | "updated";
 
 /** The unread count as the count route and the layout loader send it. */
 export type UnreadNotificationCount = {

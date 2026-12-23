@@ -413,7 +413,7 @@ export async function markAllNotificationsRead({
       data: { readAt: new Date() },
     });
     if (count > 0) {
-      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+      publishNotificationsChanged({ userId, organizationId });
     }
     return count;
   } catch (cause) {

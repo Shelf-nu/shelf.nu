@@ -390,7 +390,6 @@ describe("markAllNotificationsRead", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
-      reason: "read",
     });
   });
 

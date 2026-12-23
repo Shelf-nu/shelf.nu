@@ -15,7 +15,6 @@ import {
   createMentionNotifications,
   createRoleMentions,
   getBookingMentionPickerUserIds,
-  getMentionNames,
   loadBookingMentionContext,
   queueMentionJobs,
 } from "~/modules/notification/service.server";
@@ -48,7 +47,6 @@ vi.mock("~/database/db.server", () => ({
 // builders stay real, so the queued jobs are the real ones.
 vi.mock("~/modules/notification/service.server", async (importOriginal) => ({
   ...(await importOriginal<typeof ServiceModule>()),
-  getMentionNames: vi.fn(),
   getBookingMentionPickerUserIds: vi.fn(),
   loadBookingMentionContext: vi.fn(),
   createMentionNotifications: vi.fn(),
@@ -173,9 +171,8 @@ describe("createBookingComment", () => {
     });
   });
 
-  it("refuses a chip for someone the picker no longer offers, naming them, and writes nothing", async () => {
+  it("refuses a chip for someone the picker no longer offers, with their id for the form, and writes nothing", async () => {
     vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([BOB]);
-    vi.mocked(getMentionNames).mockResolvedValue({ [ALICE]: "Alice Example" });
 
     await expect(
       createBookingComment({
@@ -185,53 +182,17 @@ describe("createBookingComment", () => {
       })
     ).rejects.toMatchObject({
       status: 400,
-      // The toast says what happened; the form shows why.
+      // The toast names nobody, so it never disagrees with the form, which
+      // names each person as the author's chip does, from these ids.
       title: "Comment not saved",
       message:
-        "Alice Example can no longer be mentioned here. Remove the mention and send again.",
+        "Someone in this comment can no longer be mentioned here. Remove the mention and send again.",
+      additionalData: { refusedUserIds: [ALICE] },
     });
 
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(createMentionNotifications).not.toHaveBeenCalled();
     expect(queueMentionJobs).not.toHaveBeenCalled();
-  });
-
-  it("names nobody to an author who may not open team member pages", async () => {
-    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([]);
-    vi.mocked(loadBookingMentionContext).mockResolvedValue(
-      authorContext(["BASE"]) as never
-    );
-
-    await expect(
-      createBookingComment({
-        ...BASE,
-        content: "@[0]",
-        mentionUserIds: [ALICE],
-      })
-    ).rejects.toMatchObject({
-      status: 400,
-      message:
-        "Someone in this comment can no longer be mentioned here. Remove the mention and send again.",
-    });
-    expect(getMentionNames).not.toHaveBeenCalled();
-  });
-
-  it("names everyone it refuses, in one sentence", async () => {
-    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([]);
-    vi.mocked(getMentionNames).mockResolvedValue({
-      [ALICE]: "Alice Example",
-      [BOB]: "Former member",
-    });
-
-    await expect(
-      createBookingComment({
-        ...BASE,
-        content: "@[0] @[1]",
-        mentionUserIds: [ALICE, BOB],
-      })
-    ).rejects.toThrow(
-      "Alice Example and Former member can no longer be mentioned here."
-    );
   });
 
   it(`refuses an eleventh person with a field error, and writes nothing`, async () => {
@@ -345,7 +306,6 @@ describe("createBookingComment", () => {
   it("refuses, and rolls back, a comment whose person left before the rows were written", async () => {
     // Bob passed the picker check but is no longer a member at the write.
     vi.mocked(createMentionNotifications).mockResolvedValue([ALICE]);
-    vi.mocked(getMentionNames).mockResolvedValue({ [BOB]: "Bob Example" });
 
     await expect(
       createBookingComment({
@@ -356,37 +316,11 @@ describe("createBookingComment", () => {
     ).rejects.toMatchObject({
       status: 400,
       message:
-        "Bob Example can no longer be mentioned here. Remove the mention and send again.",
+        "Someone in this comment can no longer be mentioned here. Remove the mention and send again.",
+      additionalData: { refusedUserIds: [BOB] },
     });
     expect(announceMentions).not.toHaveBeenCalled();
     expect(queueMentionJobs).not.toHaveBeenCalled();
-  });
-
-  it("names the people who left only after the transaction has ended", async () => {
-    vi.mocked(createMentionNotifications).mockResolvedValue([ALICE]);
-    const order: string[] = [];
-    vi.mocked(db.$transaction).mockImplementationOnce((async (
-      run: (client: typeof tx) => Promise<unknown>
-    ) => {
-      try {
-        return await run(tx);
-      } finally {
-        order.push("transaction ended");
-      }
-    }) as never);
-    vi.mocked(getMentionNames).mockImplementationOnce(() => {
-      order.push("names read");
-      return Promise.resolve({ [BOB]: "Bob Example" });
-    });
-
-    await expect(
-      createBookingComment({
-        ...BASE,
-        content: "hi @[0] and @[1]",
-        mentionUserIds: [ALICE, BOB],
-      })
-    ).rejects.toMatchObject({ status: 400 });
-    expect(order).toEqual(["transaction ended", "names read"]);
   });
 
   it("tells nobody and queues nothing when the transaction rolls back", async () => {

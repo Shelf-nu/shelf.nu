@@ -74,7 +74,6 @@ describe("marking read tells the reader's tabs", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
-      reason: "read",
     });
   });
 

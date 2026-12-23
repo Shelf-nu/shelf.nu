@@ -16,31 +16,22 @@ import {
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { NOTIFICATIONS_CHANGED_TYPE } from "./live-update";
-import type {
-  NotificationsChangedPayload,
-  NotificationsChangeReason,
-} from "./live-update";
+import type { NotificationsChangedPayload } from "./live-update";
 
 /**
  * Publishes that a person's notifications in a workspace changed. Never
  * throws: a missed update only leaves a tab's count stale until its next
  * page load, so it must not fail the write that caused it.
  *
- * A `read` change made in a request carries the tab that made it, so that
- * tab can ignore the event: it reloads its own data after the request.
- *
  * @param args.userId - Whose notifications changed
  * @param args.organizationId - The workspace they changed in
- * @param args.reason - What happened; see {@link NotificationsChangeReason}
  */
 export function publishNotificationsChanged({
   userId,
   organizationId,
-  reason,
 }: {
   userId: string;
   organizationId: string;
-  reason: NotificationsChangeReason;
 }): void {
   try {
     const payload: NotificationsChangedPayload = {
@@ -48,7 +39,6 @@ export function publishNotificationsChanged({
       recipientUserIds: [userId],
       organizationId,
       time: Date.now(),
-      reason,
     };
     publishNotification(JSON.stringify(payload));
   } catch (cause) {
@@ -72,16 +62,13 @@ export function publishNotificationsChanged({
  *
  * @param args.userIds - Whose notifications changed
  * @param args.organizationId - The workspace they changed in
- * @param args.reason - What happened; see {@link NotificationsChangeReason}
  */
 export function publishNotificationsChangedToMany({
   userIds,
   organizationId,
-  reason,
 }: {
   userIds: readonly string[];
   organizationId: string;
-  reason: Exclude<NotificationsChangeReason, "read">;
 }): void {
   const recipients = [...new Set(userIds)];
   if (recipients.length === 0) return;
@@ -92,7 +79,6 @@ export function publishNotificationsChangedToMany({
         recipientUserIds: chunk,
         organizationId,
         time: Date.now(),
-        reason,
       } satisfies NotificationsChangedPayload);
     const encoder = new TextEncoder();
     // The payload with no ids, then each id's quoted length and its comma.
@@ -170,7 +156,6 @@ export async function prepareNotificationsRemovedAnnouncement({
       publishNotificationsChangedToMany({
         userIds: rows.map(({ recipientUserId }) => recipientUserId),
         organizationId,
-        reason: "updated",
       });
   } catch (cause) {
     Logger.warn(

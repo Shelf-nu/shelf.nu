@@ -1,8 +1,8 @@
 /**
  * Tests for `NewBookingNote`: the comment form belongs to one booking.
  *
- * Going straight from one booking's activity page to another's (browser back
- * and forward, or a link in a comment) keeps the page mounted, so the form
+ * Going straight from one booking's activity page to another's with browser
+ * back and forward keeps the page mounted, so the form
  * must start fresh there: no draft and
  * no open editor carried over to the other booking.
  *

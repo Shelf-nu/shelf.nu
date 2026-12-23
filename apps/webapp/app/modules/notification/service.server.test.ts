@@ -363,7 +363,6 @@ describe("announceMentions", () => {
     expect(publishNotificationsChangedToMany).toHaveBeenCalledWith({
       userIds: ["user-a", "user-b"],
       organizationId: ORG,
-      reason: "created",
     });
     expect(sendPush).toHaveBeenCalledTimes(1);
     const [push] = vi.mocked(sendPush).mock.calls[0];

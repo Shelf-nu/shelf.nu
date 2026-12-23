@@ -10,7 +10,6 @@ import {
   createMentionNotifications,
   createRoleMentions,
   getBookingMentionPickerUserIds,
-  getMentionNames,
   loadBookingMentionContext,
   mentionEmailJob,
   mentionFanOutJob,
@@ -26,11 +25,6 @@ import {
   TOO_MANY_MENTIONS_MESSAGE,
 } from "~/utils/mention-markdoc";
 import type { MentionRole } from "~/utils/mention-markdoc";
-import {
-  PermissionAction,
-  PermissionEntity,
-  roleHasPermission,
-} from "~/utils/permissions/permission.data";
 import { mentionableRoleGroups } from "~/utils/permissions/role-access";
 
 const label = "Booking";
@@ -328,7 +322,7 @@ export async function createBookingComment({
     (id) => !allowedUserIds.includes(id)
   );
   if (refusedUserIds.length > 0) {
-    throw await staleChipError({
+    throw staleChipError({
       organizationId,
       bookingId,
       userId,
@@ -419,11 +413,10 @@ export async function createBookingComment({
     ]);
     return note;
   } catch (cause) {
-    // The refusal names people, which reads outside the transaction: it is
-    // built only once the transaction has rolled back and let go of its
-    // connection.
+    // Someone left between the picker check and the write: the same refusal
+    // as a stale chip, after the transaction has rolled back.
     if (cause instanceof MissedMentionsError) {
-      throw await staleChipError({
+      throw staleChipError({
         organizationId,
         bookingId,
         userId,
@@ -494,39 +487,6 @@ function mentionFieldError(
 }
 
 /**
- * Whether the author may open team member pages (`teamMemberProfile: read`),
- * which show every member's name.
- *
- * @returns `false` when the booking or the author is not in the workspace
- * @throws {ShelfError} If a database read fails
- */
-async function authorMayReadProfiles({
-  organizationId,
-  bookingId,
-  userId,
-}: {
-  organizationId: string;
-  bookingId: string;
-  userId: string;
-}): Promise<boolean> {
-  const context = await loadBookingMentionContext({
-    organizationId,
-    bookingId,
-    authorUserId: userId,
-    candidateUserIds: [],
-    withCommentAuthors: false,
-  });
-  return context
-    ? roleHasPermission({
-        roles: context.author.roles,
-        entity: PermissionEntity.teamMemberProfile,
-        action: PermissionAction.read,
-        workspace: context.workspace,
-      })
-    : false;
-}
-
-/**
  * What the author may do with the role chips they picked on this booking:
  * whether they may mention roles at all (`canMentionRoles`), and which of the
  * picked roles the picker still offers (`listOfferedRoleGroups`). Only the
@@ -563,15 +523,16 @@ async function offeredRolesFor({
 }
 
 /**
- * The refusal for chips naming people who can no longer be mentioned. Names
- * go only to an author who may already read them on the team member pages;
- * anyone else could otherwise learn a member's name from an id sent by hand.
+ * The refusal for chips naming people who can no longer be mentioned. It
+ * names nobody: the comment form names each person as the author's chip
+ * does, from `refusedUserIds`, and the toast says the same as anything the
+ * server could name, so the two never disagree. A chip the author did not
+ * pick here (a pasted one) shows "Someone in this comment" in the form too.
  *
  * @param args.refusedUserIds - The people who can no longer be mentioned
  * @returns The 400 error to throw
- * @throws {ShelfError} If a database read fails
  */
-async function staleChipError({
+function staleChipError({
   organizationId,
   bookingId,
   userId,
@@ -581,23 +542,11 @@ async function staleChipError({
   bookingId: string;
   userId: string;
   refusedUserIds: readonly string[];
-}): Promise<ShelfError> {
-  const named = await authorMayReadProfiles({
-    organizationId,
-    bookingId,
-    userId,
-  });
-  const names = named
-    ? await getMentionNames({ organizationId, userIds: [...refusedUserIds] })
-    : null;
+}): ShelfError {
   return new ShelfError({
     cause: null,
     title: COMMENT_NOT_SAVED_TITLE,
-    // The comment form names each person as their chip does, from
-    // `refusedUserIds`; this message is for any other reader of the answer.
-    message: staleMentionMessage(
-      names ? refusedUserIds.map((id) => names[id]) : null
-    ),
+    message: staleMentionMessage(null),
     additionalData: { userId, bookingId, organizationId, refusedUserIds },
     label,
     status: 400,

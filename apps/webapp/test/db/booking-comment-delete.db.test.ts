@@ -67,6 +67,10 @@ describe("deleting a comment during a role fan-out (real database)", () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let wrote: () => void = () => {};
+    const batchWrote = new Promise<void>((resolve) => {
+      wrote = resolve;
+    });
     const fanOutBatch = world.db.$transaction(
       async (tx) => {
         await service.createMentionNotifications(
@@ -78,11 +82,12 @@ describe("deleting a comment during a role fan-out (real database)", () => {
           },
           tx
         );
+        wrote();
         await released;
       },
       { timeout: 20_000 }
     );
-    await wait(500);
+    await batchWrote;
 
     const deleting = bookingNotes.deleteBookingNote({
       id: note.bookingNoteId,
@@ -96,15 +101,14 @@ describe("deleting a comment during a role fan-out (real database)", () => {
     await fanOutBatch;
     await deleting;
 
+    // Only the delete publishes here: the batch writes without announcing.
     const told = publishNotification.mock.calls
       .map(
         ([raw]) =>
           JSON.parse(String(raw)) as {
-            reason?: string;
             recipientUserIds?: string[];
           }
       )
-      .filter((payload) => payload.reason === "updated")
       .flatMap((payload) => payload.recipientUserIds ?? []);
     expect(told).toContain(world.users.base);
     expect(

@@ -52,11 +52,10 @@ afterEach(() => {
 });
 
 describe("publishNotificationsChanged", () => {
-  it("publishes a changed payload for the person, with its reason and no tab id", () => {
+  it("publishes a changed payload for the person, with no tab id", () => {
     publishNotificationsChanged({
       userId: "user-1",
       organizationId: "org-1",
-      reason: "created",
     });
 
     expect(published()).toEqual([
@@ -65,7 +64,6 @@ describe("publishNotificationsChanged", () => {
         recipientUserIds: ["user-1"],
         organizationId: "org-1",
         time: expect.any(Number),
-        reason: "created",
       },
     ]);
     // A build without this signal forwards a bus payload naming the
@@ -80,11 +78,9 @@ describe("publishNotificationsChanged", () => {
       publishNotificationsChanged({
         userId: "user-1",
         organizationId: "org-1",
-        reason: "read",
       })
     );
 
-    expect(published()[0]).toMatchObject({ reason: "read" });
     expect(published()[0]).not.toHaveProperty("originTabId");
   });
 
@@ -106,7 +102,6 @@ describe("publishNotificationsChangedToMany", () => {
     publishNotificationsChangedToMany({
       userIds,
       organizationId: "org-1",
-      reason: "created",
     });
 
     const payloads = listener.mock.calls.map(([raw]) => raw as string);
@@ -124,7 +119,6 @@ describe("publishNotificationsChangedToMany", () => {
       expect(payload).toMatchObject({
         type: NOTIFICATIONS_CHANGED_TYPE,
         organizationId: "org-1",
-        reason: "created",
       });
       expect(payload).not.toHaveProperty("senderId");
       expect(isNotificationsChangedPayload(payload)).toBe(true);
@@ -135,7 +129,6 @@ describe("publishNotificationsChangedToMany", () => {
     publishNotificationsChangedToMany({
       userIds: [],
       organizationId: "org-1",
-      reason: "created",
     });
     expect(listener).not.toHaveBeenCalled();
   });
@@ -194,7 +187,6 @@ describe("prepareNotificationsRemovedAnnouncement", () => {
     expect(published()).toEqual([
       expect.objectContaining({
         recipientUserIds: ["user-1", "user-2"],
-        reason: "updated",
       }),
     ]);
   });

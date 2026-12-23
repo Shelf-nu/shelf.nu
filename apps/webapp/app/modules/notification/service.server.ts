@@ -372,7 +372,6 @@ export async function announceMentions({
   publishNotificationsChangedToMany({
     userIds,
     organizationId,
-    reason: "created",
   });
   try {
     const [booking, names] = await Promise.all([
@@ -670,7 +669,7 @@ export async function markNotificationsRead({
       data: { readAt: new Date() },
     });
     if (count > 0) {
-      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+      publishNotificationsChanged({ userId, organizationId });
     }
     return count;
   } catch (cause) {

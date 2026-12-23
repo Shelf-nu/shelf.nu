@@ -26,7 +26,7 @@
  * @see {@link file://./../../components/layout/sidebar/notifications-nav-item.tsx}
  */
 import type { MouseEvent } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -263,15 +263,24 @@ export async function action({ context, request }: ActionFunctionArgs) {
 export default function NotificationsPage() {
   const { items, isFirstPage } = useLoaderData<typeof loader>();
   // Opening an unread row posts to this page; a refusal comes back here.
-  // It is shown until the reader marks something read: a later open
-  // replaces it anyway.
+  // The refusal shown when a mark starts goes away when that mark ends; one
+  // that arrives while a mark is running stays. A later open replaces it.
   const actionData = useActionData<InboxActionResult>();
   const [dismissedFor, setDismissedFor] = useState<unknown>(null);
   const marking = useFetchers().some(
-    (fetcher) => fetcher.key.startsWith("mark-") && fetcher.state !== "idle"
+    (fetcher) =>
+      (fetcher.key === MARK_ALL_FETCHER_KEY ||
+        fetcher.key.startsWith(MARK_ROW_FETCHER_KEY_PREFIX)) &&
+      fetcher.state !== "idle"
   );
+  const shownAtMarkStart = useRef<unknown>(null);
+  const wasMarking = useRef(false);
   useEffect(() => {
-    if (marking) setDismissedFor(actionData);
+    if (marking && !wasMarking.current) shownAtMarkStart.current = actionData;
+    if (!marking && wasMarking.current) {
+      setDismissedFor(shownAtMarkStart.current);
+    }
+    wasMarking.current = marking;
   }, [marking, actionData]);
   const openError =
     actionData !== dismissedFor ? actionData?.error?.message : undefined;
@@ -407,7 +416,7 @@ function InboxPagination() {
  */
 function MarkAllReadButton() {
   const fetcher = useFetcher<InboxActionResult>({
-    key: "mark-all-notifications-read",
+    key: MARK_ALL_FETCHER_KEY,
   });
   const disabled = useDisabled(fetcher);
   const unread = useUnreadNotificationCount();
@@ -432,6 +441,12 @@ function MarkAllReadButton() {
     </fetcher.Form>
   );
 }
+
+/** The "Mark all as read" fetcher's key. */
+const MARK_ALL_FETCHER_KEY = "mark-all-notifications-read";
+
+/** A row's "Mark as read" fetcher key, followed by the notification's id. */
+const MARK_ROW_FETCHER_KEY_PREFIX = "mark-notification-read-";
 
 /** What the page action answers: the rows it marked, or why it refused. */
 type InboxActionResult = { error?: { message: string } | null };
@@ -496,7 +511,7 @@ function isPlainLeftClick(event: MouseEvent) {
  */
 export function NotificationRow({ item }: { item: NotificationRowItem }) {
   const fetcher = useFetcher<InboxActionResult>({
-    key: `mark-notification-read-${item.id}`,
+    key: `${MARK_ROW_FETCHER_KEY_PREFIX}${item.id}`,
   });
   // Shown read while the call is in flight and once it succeeded; a refused
   // call shows the row unread again. `payload()` stamps `error: null` onto a
