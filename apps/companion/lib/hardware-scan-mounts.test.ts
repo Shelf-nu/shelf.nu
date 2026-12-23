@@ -393,6 +393,7 @@ describe("both scan screens", () => {
           screenFocused: "isFocused",
           canScan: "canTakeHardwareScan",
           onScan: "handleHardwareScan",
+          onCutScan: "showCutScan",
           scope,
           sameCode: "sameCodeMemory",
         });
@@ -741,7 +742,7 @@ describe("booking scanner wiring", () => {
     // clears a later result (`clearResultAfter`, behaviour-tested).
     assertSame(
       constNamed(source, "refusalShown"),
-      'useRefusalHold(scanResult?.type === "error" || scanResult?.type === "not_found" ? scanResult : null)'
+      'useRefusalHold(scanResult && scanResult.type !== "success" ? scanResult : null)'
     );
     const ownTimers = findAll(
       source,
@@ -751,6 +752,60 @@ describe("booking scanner wiring", () => {
         same(n.arguments[0], "() => setScanResult(null)")
     );
     assert.equal(ownTimers.length, 0);
+    // Which results clear themselves, in source order: an added row soon, a
+    // refused archived or out-of-service asset after a longer read.
+    const cleared = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) && n.expression.getText() === "clearResultAfter"
+    ).map((call) => {
+      const shown = callOf(previousStatement(call), "setScanResult");
+      const result = shown.arguments[0];
+      assert.ok(ts.isObjectLiteralExpression(result));
+      const type = result.properties.find(
+        (p): p is ts.PropertyAssignment =>
+          ts.isPropertyAssignment(p) && p.name.getText() === "type"
+      );
+      return `${type?.initializer.getText()} ${call.arguments[0].getText()}`;
+    });
+    const added = '"success" 1200';
+    const refused = '"error" 1800';
+    assert.deepEqual(cleared, [
+      ...[added, added, added, added],
+      ...[refused, added, added, added],
+      // The last two: a refused scanner label, an answered units sheet.
+      ...[refused, added, refused, added],
+    ]);
+  });
+
+  it("says when a scanner label did not arrive whole", () => {
+    const show = constNamed(source, "showCutScan");
+    assert.ok(ts.isCallExpression(show));
+    assertStatements(statementsOf(show.arguments[0]), [
+      'flashFrame("error");',
+      "Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);",
+      "announce(`${CUT_SCAN.title}. ${CUT_SCAN.message}`);",
+      'setScanResult({ type: "error", ...CUT_SCAN });',
+      "clearResultAfter(1800);",
+    ]);
+  });
+
+  it("opens a viewed item only when no scanner code waits", () => {
+    const open = constNamed(source, "openAfterCard");
+    const [timer] = statementsOf(open);
+    assertSame(
+      timer,
+      'setTimeout(() => { if (!hardwareQueueRef.current?.backlog()) { pushIntoTab("/(tabs)/assets", detailPath); } setScanResult(null); finalizeScan(); }, 950);'
+    );
+    const opened = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) && n.expression.getText() === "openAfterCard"
+    ).map((call) => call.arguments[0].getText());
+    assert.deepEqual(opened, [
+      "`/(tabs)/assets/kits/${kit.id}`",
+      "`/(tabs)/assets/${asset.id}`",
+    ]);
   });
 
   it("keeps a typed code in its field while the booking refreshes", () => {
@@ -838,7 +893,7 @@ describe("booking scanner wiring", () => {
     // stillMounted turns false when the scanner unmounts.
     assertHas(
       source,
-      "useEffect(() => () => { scannerMountedRef.current = false; }, []);"
+      "useEffect(() => { scannerMountedRef.current = true; return () => { scannerMountedRef.current = false; }; }, []);"
     );
 
     // The booking read: readBookingForScanner (behaviour-tested) marks the
@@ -927,8 +982,18 @@ describe("audit scanner wiring", () => {
   it("lets an error be read before the next scanner code", () => {
     assertSame(
       constNamed(source, "refusalShown"),
-      'useRefusalHold(toast?.type === "error" ? toast : null)'
+      'useRefusalHold(toast?.type === "error" || toast?.type === "duplicate" ? toast : null)'
     );
+  });
+
+  it("says when a scanner label did not arrive whole", () => {
+    const show = constNamed(source, "showCutScan");
+    assert.ok(ts.isCallExpression(show));
+    assertStatements(statementsOf(show.arguments[0]), [
+      "Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);",
+      "announce(`${CUT_SCAN.title}. ${CUT_SCAN.message}`);",
+      'showToast("error", CUT_SCAN.title, CUT_SCAN.message);',
+    ]);
   });
 
   it("leaves the count field unfocused when a hardware scan opened it", () => {
@@ -1010,7 +1075,7 @@ describe("QuantityInputSheet", () => {
   const source = parse("components/quantity-input-sheet.tsx");
 
   it("focuses its field on open unless told otherwise", () => {
-    // Callers that pass nothing (camera scans, chips) keep main's focus.
+    // Callers that pass nothing (camera scans, chips) focus the field on open.
     const binding = findOne(
       source,
       (n): n is ts.BindingElement =>

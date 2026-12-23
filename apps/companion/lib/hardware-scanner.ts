@@ -24,235 +24,420 @@ export type ScanSource = "camera" | "hardware";
 // ── Scan queue ──────────────────────────────────────────
 
 /**
- * The same code typed again within this window is one trigger press the
- * scanner sent twice, not a second press. A person cannot press a trigger
- * twice on purpose this fast; the camera's 3 s same-code cooldown does not
- * apply to hardware scans.
+ * The same code typed again this soon after the last one ended is one trigger
+ * press the scanner sent twice, not a second press. A person cannot press a
+ * trigger twice on purpose this fast; the camera's 3 s same-code cooldown
+ * does not apply to hardware scans.
  */
 export const HARDWARE_REPEAT_MS = 500;
 
 /**
- * Splits typed text into finished codes and the unfinished rest. Most
- * scanners press Enter, which submits the field; some insert the code with a
- * trailing line break instead, which lands here as text.
+ * The longest pause between two keys of one label. After a longer one, more
+ * text may be the same label or the next one, so the label is refused.
  *
- * @param text - The field's text.
- * @returns The trimmed, non-empty codes before each line break, and the text
- *   after the last one.
- */
-export function takeCompleteScans(text: string): {
-  scans: string[];
-  rest: string;
-} {
-  const parts = text.split(/\r\n|\r|\n/);
-  const rest = parts.pop() ?? "";
-  return {
-    scans: parts.map((part) => part.trim()).filter(Boolean),
-    rest,
-  };
-}
-
-/**
- * How long the field must stay unchanged after Enter before its text is taken
- * as one code. On Android the keyboard app commits typed characters on its
- * own schedule, while Enter goes straight to the field, so Enter can arrive
- * before the last characters of the same scan.
+ * On Android it is also how long after Enter a label's last keys may arrive:
+ * the keyboard app commits typed characters on its own schedule, while Enter
+ * goes straight to the field and can overtake them.
  */
 export const KEYSTROKE_SETTLE_MS = 200;
 
-/**
- * Text left in the field this long with no Enter is dropped. Only a scanner
- * types into the hidden field, and it finishes a code well within this time;
- * a stray tail must not become the start of the next code.
- */
+/** Text left in the field this long with no Enter is refused and dropped. */
 export const KEYSTROKE_STALE_MS = 1_500;
 
 /**
  * How long after a clear the field may still report its old text. React
- * Native ignores a clear when a key reached the field first, and that key's
- * change arrives right after. Added to the settle time this is
- * `HARDWARE_REPEAT_MS`, so it is over before a person presses again.
+ * Native ignores a clear when a key reached the field first, and a stuck
+ * device handles both late. A label inserted whole that begins with all of the
+ * previous one is refused within this time, so it can be generous.
  */
-export const CLEAR_LANDS_MS = HARDWARE_REPEAT_MS - KEYSTROKE_SETTLE_MS;
-
-/** What createKeystrokeCollector returns: the hidden field's event handlers. */
-export type KeystrokeCollector = {
-  /** The field's text changed (`onChangeText`). */
-  change: (fieldText: string) => void;
-  /** Enter was pressed (`onSubmitEditing`). */
-  submit: () => void;
-  /** True while a code whose Enter has arrived waits out the settle time. */
-  settling: () => boolean;
-  /**
-   * Hands over a code whose Enter has arrived without waiting for the
-   * settle time: the field is about to stop receiving keys (a sheet closes,
-   * the screen goes inactive, the field unmounts), so late characters can no
-   * longer arrive.
-   */
-  flush: () => void;
-  /** Drops everything typed so far (workspace or action switch). */
-  reset: () => void;
-};
+export const CLEAR_LANDS_MS = 1_500;
 
 /**
- * Turns what a keyboard-wedge scanner types into whole codes.
+ * Text that starts this soon after the field took focus, or after an Enter,
+ * may belong to the label before it: a scanner's keys come a few to tens of
+ * milliseconds apart, and a person hardly ever presses the trigger that fast.
+ */
+export const LABEL_JOINED_MS = 100;
+
+/**
+ * How many characters must match before text after an Enter is known to start
+ * like the label before it, and so to be the next label and not its end.
+ */
+const SAME_START_CHARS = 8;
+
+/**
+ * What createKeystrokeCollector returns: the hidden field's event handlers.
+ * `at` is always the event's own time (`timeStamp`), so a busy JS thread that
+ * handles an event late does not change what the event means.
+ */
+export type KeystrokeCollector = {
+  /** The field's text changed (`onChange`). */
+  change: (fieldText: string, at: number) => void;
+  /** Enter was pressed (`onSubmitEditing`). */
+  submit: (at: number) => void;
+  /** The field took focus (`onFocus`): keys arrive here from now on. */
+  focused: (at: number) => void;
+  /**
+   * The field lost focus (`onBlur`), or a switch of workspace or action
+   * happened: the rest of an unfinished label is lost, so the label is
+   * refused.
+   */
+  cut: () => void;
+  /** Takes keys again after `close` (a new collector already does). */
+  open: () => void;
+  /**
+   * The field stops being the one scans go to (a sheet opens, the screen goes
+   * inactive, the field unmounts): an unfinished label is refused, and
+   * anything the field still reports is ignored.
+   */
+  close: () => void;
+  /**
+   * True while the field holds text that was not handed over or refused yet:
+   * a label still being typed, or one whose Enter has arrived and that waits
+   * for its last keys.
+   */
+  holdsCode: () => boolean;
+};
+
+/** Runs something once nothing restarted it for a while. */
+function createQuietTimer(run: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return function restart(ms: number) {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      // One more turn: after a busy stretch a due timer can run before the
+      // key events that already wait, and those restart it.
+      timer = setTimeout(run, 1);
+    }, ms);
+  };
+}
+
+/**
+ * Turns what a keyboard-wedge scanner types into whole codes, and owns the
+ * hidden field's text: nothing else reads or clears it.
  *
- * A code ends at Enter or at a line break typed into the text. After Enter
- * the collector waits until the field has been quiet for `settleMs`, then
- * takes the whole text and clears the field. Clearing from JS fires no change
- * event, so the collector resets its own copy of the text. Text that waits
- * `staleMs` with no Enter is dropped.
+ * A code ends at Enter or at a line break typed into the text. On iOS, and
+ * for a line break everywhere, the events come in the order of the keys, so
+ * the code is taken at once. On Android a label's last keys, or all of them,
+ * can arrive after its Enter (`keysFollowEnter`), so an Enter waits:
+ * - Nothing more arrives for `KEYSTROKE_SETTLE_MS`: the text is the code.
+ * - Keys follow within `LABEL_JOINED_MS` and then stop: they are its end. With
+ *   no text before the Enter they are the whole label, however long it takes.
+ * - Keys follow without a pause among them, and start after
+ *   `LABEL_JOINED_MS` or like the label itself, and go on for longer than
+ *   `KEYSTROKE_SETTLE_MS` or up to their own Enter: they are the next label.
+ * - Anything else fits both: neither text is looked up. So does a label that
+ *   comes `LABEL_JOINED_MS` or more after its Enter, with no Enter after it.
  *
- * A clear may not land: React Native ignores one when a key reached the field
- * before it. The field then reports its old text with the new keys after it,
- * so for `CLEAR_LANDS_MS` a change that continues the old text counts only
- * from where that text ends.
+ * Only a whole label becomes a code. When it cannot be told that a text is
+ * one, it is refused (`onCut`), so the operator can scan it again: a label
+ * with no Enter, one cut by a lost focus or a switch, one with a pause in it,
+ * and text that starts within `LABEL_JOINED_MS` of the field taking focus,
+ * which is the rest of a label that started elsewhere.
  *
- * A second Enter inside the settle time ends a second code: the text is split
- * where each earlier Enter arrived, and characters that arrive after the last
- * Enter belong to the last code.
+ * What the events cannot tell apart, so a wrong code can still result:
+ * - A label that stops for longer than `KEYSTROKE_STALE_MS`: it is refused,
+ *   and its rest then looks like a new label.
+ * - A label without an Enter followed by the next one within
+ *   `KEYSTROKE_SETTLE_MS`.
+ * - On Android, a label that stops for `KEYSTROKE_SETTLE_MS` after its Enter
+ *   overtook its keys: what came until then is taken for all of it.
+ * - On Android, two labels less than `LABEL_JOINED_MS` apart when the first
+ *   one's Enter overtook its last keys.
  *
- * @param onCode - Receives each finished code, trimmed and non-empty, with the
- *   time its Enter (or line break) arrived: two codes handed over together
- *   still carry the moments they were pressed.
- * @param clearField - Empties the field.
- * @param settleMs - The quiet time after Enter.
- * @param staleMs - How long text may wait for an Enter.
- * @param now - Clock, for tests.
- * @returns The field's handlers `change`, `submit`, `flush` and `reset`, and
- *   `settling`.
+ * Text that was taken or refused may stay in the field: the collector knows
+ * how much of it is done with and reads only what follows. The field is
+ * emptied only once no change came for a while: React Native ignores a clear
+ * that is asked for before it has taken in the last change. It also ignores a
+ * clear when a newer key reached the field first; the field then reports its
+ * old text with the new keys after it.
+ *
+ * @param onCode - Receives each whole code, trimmed and non-empty, with the
+ *   time of its first key and of its Enter (or line break).
+ * @param onCut - A label was refused; called once per label.
+ * @param clearField - Empties the field; fires no change.
+ * @param keysFollowEnter - Enter can overtake a label's last keys (Android).
+ * @param now - The clock event times are on (`performance.now`).
+ * @returns The field's handlers, see `KeystrokeCollector`.
  */
 export function createKeystrokeCollector({
   onCode,
+  onCut,
   clearField,
-  settleMs = KEYSTROKE_SETTLE_MS,
-  staleMs = KEYSTROKE_STALE_MS,
-  now = Date.now,
+  keysFollowEnter,
+  now = () => performance.now(),
 }: {
-  onCode: (code: string, at: number) => void;
+  onCode: (code: string, times: { startedAt: number; endedAt: number }) => void;
+  onCut: () => void;
   clearField: () => void;
-  settleMs?: number;
-  staleMs?: number;
+  keysFollowEnter: boolean;
   now?: () => number;
 }): KeystrokeCollector {
-  /** Text typed after a line break, kept when the field was cleared. */
-  let carry = "";
-  /** The text typed since the last clear, as last reported. */
-  let field = "";
-  /** All the text the field last reported, old text of an ignored clear included. */
-  let reported = "";
-  /** What the field held at the last clear, while it may still hold it. */
-  let uncleared = "";
-  /** Ends the wait for a clear to land. */
-  let clearTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The field's text, as last reported. */
+  let shown = "";
+  /** The start of `shown` that was taken or refused. */
+  let done = "";
+  /** When the field was last asked to empty; null once a change answered. */
+  let clearedAt: number | null = null;
+  /** The label being typed: what follows `done`. */
+  let label = { startedAt: 0, whole: true, told: false };
+  /** The last change added several characters at once. */
+  let inserted = false;
+  /** An Enter that waits for keys it may have overtaken. */
+  let enter: {
+    /** Where it arrived in the typed text. */
+    pos: number;
+    at: number;
+    /** When the last key before it came. */
+    keyAt: number;
+    /** When the first key after it came. */
+    nextAt?: number;
+    /** The keys after it cannot simply be the label's end: there is a pause. */
+    paused?: boolean;
+  } | null = null;
+  /** When the last key or Enter happened. */
+  let lastAt = -Infinity;
+  /** When keys began to arrive here, or a label was cut. */
+  let joinedAt = -Infinity;
+  let closed = false;
+
+  /** What was typed and not taken or refused yet. */
+  const typed = () => shown.slice(done.length);
+
+  /** Refuses the label being typed, once. */
+  function refuse() {
+    if (!label.told) onCut();
+    label.told = true;
+  }
+
   /**
-   * Where each Enter arrived in `carry + field`, while a settle wait runs.
-   * Every mark but the last splits two codes.
+   * Takes in the field's text, leaving out what is done with.
+   *
+   * @returns False when the text may be the old one with keys after it, or a
+   *   new label that starts with the old one.
    */
-  let marks: { pos: number; at: number }[] = [];
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  /** Drops text that waited too long for an Enter (cleared on every change). */
-  let staleTimer: ReturnType<typeof setTimeout> | undefined;
-
-  function clearStale() {
-    clearTimeout(staleTimer);
+  function read(fieldText: string, at: number): boolean {
+    // An ignored clear is always followed by more than the old text.
+    const follows =
+      fieldText.length > done.length && fieldText.startsWith(done);
+    const cleared = clearedAt;
+    clearedAt = null;
+    shown = fieldText;
+    if (cleared === null) {
+      // Something else emptied the field.
+      if (!fieldText.startsWith(done)) done = "";
+      return true;
+    }
+    if (!follows || at - cleared >= CLEAR_LANDS_MS) {
+      done = "";
+      return true;
+    }
+    // A key from before the clear, or one more key after typed ones: the old
+    // text is still there. A scanner that inserts whole labels leaves both.
+    // After a label of one character, one more can be a new label of two.
+    const typedOne = !inserted && done.length > 1 && typed().length === 1;
+    return at < cleared || typedOne;
   }
 
-  function dropStale() {
-    // A settle wait owns the text: its Enter already arrived.
-    if (timer) return;
-    carry = "";
-    emptyField();
+  /** Hands over the first `length` typed characters, or refuses them. */
+  function take(length: number, endedAt: number) {
+    const code = typed().slice(0, length).trim();
+    done = shown.slice(0, done.length + length);
+    if (code && label.whole) {
+      onCode(code, { startedAt: label.startedAt, endedAt });
+    } else if (code) {
+      refuse();
+    }
+    label = { startedAt: endedAt, whole: true, told: false };
   }
 
-  function emptyField() {
-    if (field === "") return;
-    clearField();
-    field = "";
-    uncleared = reported;
-    clearTimer = setTimeout(() => {
-      uncleared = "";
-    }, CLEAR_LANDS_MS);
+  /**
+   * True when the text after a waiting Enter starts like the label before it.
+   * A label's last keys do not repeat its start, so it is another label. A
+   * text that is not a whole label has no known start to compare with.
+   */
+  function startsAgain(pos: number): boolean {
+    const start = typed().slice(0, Math.min(pos, SAME_START_CHARS));
+    return (
+      label.whole &&
+      start.length === SAME_START_CHARS &&
+      typed().slice(pos).startsWith(start)
+    );
   }
 
-  /** Takes a report of the field's text, leaving out what an ignored clear left. */
-  function readField(fieldText: string) {
-    // This report settles whether the last clear landed: the old text is still
-    // there, and stays until the next clear, or it is gone.
-    clearTimeout(clearTimer);
-    reported = fieldText;
-    // Exactly the old text is the same label again, inserted whole: an ignored
-    // clear is always followed by more than the old text.
-    if (fieldText !== uncleared && fieldText.startsWith(uncleared)) {
-      field = fieldText.slice(uncleared.length);
+  /** The text after a waiting Enter is another label: ends the first one. */
+  function endAtEnter() {
+    if (!enter) return;
+    const { pos, at, nextAt = at, paused } = enter;
+    enter = null;
+    const soon = nextAt - at < LABEL_JOINED_MS;
+    if (pos === 0) {
+      // Nothing to end: the text is one label. When the Enter was that
+      // label's own, a pause in the text can be where the next one starts.
+      if (soon && paused) label.whole = false;
       return;
     }
-    field = fieldText;
-    uncleared = "";
+    const apart = !paused && (!soon || startsAgain(pos));
+    if (!apart) label.whole = false;
+    take(pos, at);
+    // One refusal speaks for both labels.
+    label = { startedAt: nextAt, whole: apart, told: !apart };
   }
 
-  function finish() {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    // Line breaks in the text already handed over every code this wait was
-    // for: what is left is the start of the next code, which waits for its
-    // own Enter (or is dropped as stale).
-    if (marks.length === 0) return;
-    const text = carry + field;
-    const ends = marks.map((mark, i) => ({
-      pos: i === marks.length - 1 ? text.length : mark.pos,
-      at: mark.at,
-    }));
-    marks = [];
-    carry = "";
-    emptyField();
-    let start = 0;
-    for (const end of ends) {
-      const code = text.slice(start, end.pos).trim();
-      start = end.pos;
-      if (code) onCode(code, end.at);
+  /** Nothing followed a waiting Enter for a while: its label is over. */
+  function settled() {
+    if (!enter) return;
+    const { pos, at, nextAt = at, paused } = enter;
+    const again = startsAgain(pos);
+    if (paused || nextAt - at >= LABEL_JOINED_MS || again) {
+      // The start of a next label that stopped, or very late last keys: the
+      // rest may still come, so the text stays the label being typed.
+      enter.paused ||= !again;
+      endAtEnter();
+      return;
+    }
+    enter = null;
+    take(typed().length, at);
+  }
+
+  const restartSettle = createQuietTimer(() => {
+    settled();
+    restartQuiet();
+  });
+
+  /**
+   * The only place that empties the field: no change came for a while, so
+   * React Native has taken in the last one and does not ignore the clear.
+   */
+  const restartClear = createQuietTimer(() => {
+    if (typed().trim() !== "") refuse();
+    done = shown;
+    // Asking again would move the time that tells old text from new.
+    if (shown === "" || clearedAt !== null) return;
+    clearedAt = now();
+    clearField();
+  });
+
+  /** Empties the field soon after a label, later while one is being typed. */
+  function restartQuiet() {
+    restartClear(typed() === "" ? KEYSTROKE_SETTLE_MS : KEYSTROKE_STALE_MS);
+  }
+
+  /** Ends what was over before `at`, when JS was too busy to see it end. */
+  function catchUp(at: number) {
+    if (enter && at - lastAt >= KEYSTROKE_SETTLE_MS) settled();
+    if (!enter && typed().trim() !== "" && at - lastAt >= KEYSTROKE_STALE_MS) {
+      refuse();
+      done = shown;
     }
   }
 
-  function restartTimer() {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(finish, settleMs);
+  function cut() {
+    if (typed().trim() !== "") {
+      refuse();
+      // Keys that go on right after are the rest of the label.
+      joinedAt = now();
+    }
+    enter = null;
+    done = shown;
+    restartQuiet();
   }
 
   return {
-    change(fieldText) {
-      readField(fieldText);
-      const { scans, rest } = takeCompleteScans(carry + field);
-      if (scans.length > 0) {
-        // Line breaks ended these codes; earlier Enter positions no longer
-        // point into the text that is left.
-        carry = rest;
-        marks = [];
-        emptyField();
-        const at = now();
-        for (const scan of scans) onCode(scan, at);
+    change(fieldText, at) {
+      catchUp(at);
+      const before = typed();
+      const certain = read(fieldText, at);
+      if (closed) {
+        // Typed before the field closed, heard after it.
+        if (typed().trim() !== "") refuse();
+        done = shown;
+        return;
       }
-      if (timer) restartTimer();
-      clearStale();
-      if (carry + field !== "") staleTimer = setTimeout(dropStale, staleMs);
+      const gap = at - lastAt;
+      lastAt = at;
+      if (before === "") {
+        const joined = at - joinedAt < LABEL_JOINED_MS;
+        label = { startedAt: at, whole: certain && !joined, told: false };
+        // Uncertain text may be one whole label that starts with the old one.
+        inserted = !certain || typed().length > 1;
+        if (enter) enter.nextAt = at;
+      } else {
+        inserted ||= typed().length - before.length > 1;
+        if (!enter) {
+          if (gap >= KEYSTROKE_SETTLE_MS) {
+            label.whole = false;
+            // This may be the next label: it needs a message of its own.
+            label.told = false;
+          }
+        } else if (enter.nextAt === undefined) {
+          enter.nextAt = at;
+          // Late keys follow the ones before the Enter without a pause.
+          enter.paused =
+            at - enter.at < LABEL_JOINED_MS &&
+            at - enter.keyAt >= LABEL_JOINED_MS;
+        } else if (gap >= LABEL_JOINED_MS) {
+          enter.paused = true;
+        }
+      }
+      // Some scanners end a code with a line break instead of the Enter key.
+      if (enter && /\S[^]*[\r\n]/.test(typed().slice(enter.pos))) endAtEnter();
+      const text = typed();
+      const breaks = [...text.matchAll(/\r\n|\r|\n/g)];
+      if (breaks.length > 0) {
+        enter = null;
+        let from = 0;
+        for (const { 0: mark, index } of breaks) {
+          take(index + mark.length - from, at);
+          from = index + mark.length;
+        }
+        // What came before is over: the next key starts a label.
+        joinedAt = -Infinity;
+      } else if (enter) {
+        // A label's end never takes this long: these are the next label's.
+        if (enter.pos > 0 && at - enter.at >= KEYSTROKE_SETTLE_MS) endAtEnter();
+        else restartSettle(KEYSTROKE_SETTLE_MS);
+      }
+      restartQuiet();
     },
-    submit() {
-      marks.push({ pos: (carry + field).length, at: now() });
-      restartTimer();
+    submit(at) {
+      catchUp(at);
+      if (enter && typed().length === enter.pos) {
+        // A second Enter right after the first ends nothing. A later one may
+        // come before the next label: the first one's label is over.
+        if (at - enter.at < LABEL_JOINED_MS) return;
+        settled();
+      }
+      endAtEnter();
+      // Too late to belong to a text that was refused.
+      if (label.told && at - lastAt >= LABEL_JOINED_MS) {
+        take(typed().length, at);
+      }
+      if (keysFollowEnter) {
+        // The Enter of a label cut elsewhere: its last keys may still follow.
+        if (at - joinedAt < LABEL_JOINED_MS) joinedAt = at;
+        enter = { pos: typed().length, at, keyAt: lastAt };
+        lastAt = at;
+        restartSettle(KEYSTROKE_SETTLE_MS);
+      } else {
+        // In order, so the next key starts a label.
+        joinedAt = -Infinity;
+        take(typed().length, at);
+      }
+      restartQuiet();
     },
-    settling() {
-      return marks.length > 0 && (carry + field).trim() !== "";
+    focused(at) {
+      joinedAt = at;
     },
-    flush() {
-      if (timer) finish();
+    cut,
+    open() {
+      closed = false;
     },
-    reset() {
-      // A settle wait still running finds no marks and hands over nothing; a
-      // stale wait finds no text.
-      marks = [];
-      carry = "";
-      emptyField();
+    close() {
+      cut();
+      closed = true;
     },
+    holdsCode: () => typed().trim() !== "",
   };
 }
 
@@ -262,13 +447,18 @@ export type HardwareScanQueue = {
    * Adds a typed code. Blank codes and double sends are dropped.
    *
    * @param raw - The code as typed.
-   * @param at - When its Enter arrived (default: now); the double-send check
-   *   compares these.
+   * @param times - When its first key and its Enter arrived (default: now).
+   *   A code that starts right after the same code ended is a double send.
    */
-  push: (raw: string, at?: number) => void;
+  push: (raw: string, times?: { startedAt: number; endedAt: number }) => void;
+  /**
+   * Adds a label that was refused because it did not arrive whole. The
+   * operator is told in its turn, like a code: when the screen is free.
+   */
+  pushCut: () => void;
   /**
    * Registers something that may hold a code it has not pushed yet, such as a
-   * catcher's collector settling after Enter. Returns its unregister.
+   * catcher's collector while a label is typed or settles. Returns its unregister.
    *
    * @param holdsCode - True while it holds one; `backlog` then counts it.
    */
@@ -281,12 +471,12 @@ export type HardwareScanQueue = {
   start: () => void;
   /**
    * Drops waiting codes and stops (on unmount) until `start`: a code handed
-   * over afterwards, e.g. one a catcher flushes as it unmounts, is ignored.
+   * over afterwards, e.g. by a catcher that unmounts later, is ignored.
    */
   dispose: () => void;
   /**
-   * Codes waiting, being looked up or still settling in a source. A settling
-   * code is counted, never cut short: late characters may still arrive.
+   * Codes and refused labels waiting, being handled, or still being typed or
+   * settling in a source. Those are counted, never cut short: more keys may still arrive.
    */
   backlog: () => number;
 };
@@ -311,9 +501,10 @@ export const HARDWARE_RETRY_MS = 200;
  * all: `wake()` starts it again.
  *
  * @param submit - The screen's scan handler.
+ * @param showCut - Tells the operator that a label must be scanned again.
  * @param canSubmit - True when the screen can take a scan now.
  * @param isActive - True while the screen wants scans at all.
- * @param now - Clock, for tests.
+ * @param now - The clock of the codes' times, for tests.
  * @param settleMs - The pause after each scan.
  * @param retryMs - The interval between checks while the screen is busy.
  * @returns The queue: `push` codes in, `backlog` to count them, sources that
@@ -321,25 +512,28 @@ export const HARDWARE_RETRY_MS = 200;
  */
 export function createHardwareScanQueue({
   submit,
+  showCut,
   canSubmit,
   isActive = () => true,
-  now = Date.now,
+  now = () => performance.now(),
   settleMs = HARDWARE_SETTLE_MS,
   retryMs = HARDWARE_RETRY_MS,
 }: {
   submit: (code: string) => unknown;
+  showCut: () => void;
   canSubmit: () => boolean;
   isActive?: () => boolean;
   now?: () => number;
   settleMs?: number;
   retryMs?: number;
 }): HardwareScanQueue {
-  const pending: string[] = [];
+  /** Codes in order; null stands for a label that was refused. */
+  const pending: (string | null)[] = [];
   const sources = new Set<() => boolean>();
   let draining = false;
   let submitting = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
-  let last: { code: string; at: number } | null = null;
+  let last: { code: string; endedAt: number } | null = null;
   /** Set by `dispose()`: the screen is gone and nothing may run until `start()`. */
   let disposed = false;
 
@@ -359,10 +553,11 @@ export function createHardwareScanQueue({
           }, retryMs);
           return;
         }
-        const code = pending.shift() as string;
+        const code = pending.shift();
         submitting = true;
         try {
-          await submit(code);
+          if (code == null) showCut();
+          else await submit(code);
         } catch {
           // The screen reports its own failures; the queue only moves on.
         } finally {
@@ -376,15 +571,24 @@ export function createHardwareScanQueue({
   }
 
   return {
-    push(raw, at = now()) {
+    push(raw, { startedAt, endedAt } = { startedAt: now(), endedAt: now() }) {
       if (disposed) return;
       const code = raw.trim();
       if (!code) return;
-      if (last && last.code === code && at - last.at < HARDWARE_REPEAT_MS) {
+      if (
+        last?.code === code &&
+        startedAt - last.endedAt < HARDWARE_REPEAT_MS
+      ) {
         return;
       }
-      last = { code, at };
+      last = { code, endedAt };
       pending.push(code);
+      void drain();
+    },
+    pushCut() {
+      // One message is enough for labels refused right after each other.
+      if (disposed || pending.at(-1) === null) return;
+      pending.push(null);
       void drain();
     },
     wake() {
@@ -412,8 +616,8 @@ export function createHardwareScanQueue({
       pending.length = 0;
     },
     backlog() {
-      const settling = [...sources].filter((holdsCode) => holdsCode()).length;
-      return pending.length + (submitting ? 1 : 0) + settling;
+      const held = [...sources].filter((holdsCode) => holdsCode()).length;
+      return pending.length + (submitting ? 1 : 0) + held;
     },
   };
 }

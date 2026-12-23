@@ -204,15 +204,16 @@ export function submitListChanged(
  * - "refreshing": the booking is being read again after a send, and the one
  *   in hand is from before it.
  * - "scanning": a scan is still being looked up, its units sheet waits for
- *   an answer, or a scanner code is waiting to be looked up; the request takes the list as it is now, and the success
- *   OK clears the list, so that scan's row would be dropped unsent.
+ *   an answer, or a scanner code is waiting to be looked up; the request takes
+ *   the list as it is now, and the success OK clears the list, so that scan's
+ *   row would be dropped unsent.
  * - "list-changed": the list changed after the submit was tapped (a code
  *   was looked up behind the confirm dialog); the request would leave the
  *   new row out.
  *
  * @param s - The refresh hold, the processing lock, units-sheet lookups, an
- *   open (or opening) units sheet, scanner codes not looked up yet, and whether the list changed since the
- *   submit was tapped.
+ *   open (or opening) units sheet, scanner codes not looked up yet, and
+ *   whether the list changed since the submit was tapped.
  * @returns The reason to wait, or null when the submit may go.
  */
 export function bookingSubmitRefusal(s: {
@@ -230,6 +231,15 @@ export function bookingSubmitRefusal(s: {
   if (s.listChanged) return "list-changed";
   return null;
 }
+
+/**
+ * What the operator reads when a scanner label did not arrive whole (see
+ * `createKeystrokeCollector`): nothing was looked up.
+ */
+export const CUT_SCAN = {
+  title: "Scan not complete",
+  message: "Scan that label again.",
+};
 
 /**
  * What a refused booking submit tells the operator.
@@ -389,8 +399,9 @@ export async function readBookingForScanner<T>({
  * Runs the booking read that follows a send while scanner codes wait for it.
  * Scanner input and submits stay held from the start; the read repeats while
  * a newer read owns the booking. A failed read asks the operator to try
- * again or leave, never resuming on the booking from before the send, except
- * after a workspace switch, which already dropped the waiting codes.
+ * again or leave, never resuming on the booking from before the send. After a
+ * workspace switch it changes nothing more: the switch dropped the waiting
+ * codes and lifted this hold, and a hold set since belongs to another send.
  *
  * @param p.read - Reads the booking (`fetchBookingCtx`).
  * @param p.hold - Holds or releases scanner input and submits.
@@ -414,16 +425,13 @@ export function runPostSendRefresh(p: {
       // The scanner closed: its queue is gone and a message would land on
       // another screen.
       if (!p.stillMounted()) return;
+      if (p.workspaceChanged()) return;
       p.setRefreshing(false);
       const step = postSendNextStep(result);
       // Applied: the screen lifts the hold in the commit that shows it.
       if (step === "await-commit") return;
       if (step === "read-again") {
         attempt();
-        return;
-      }
-      if (p.workspaceChanged()) {
-        p.hold(false);
         return;
       }
       p.ask(attempt);

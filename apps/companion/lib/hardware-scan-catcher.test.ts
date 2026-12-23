@@ -25,8 +25,8 @@ import {
   act,
   createElement,
   StrictMode,
+  useEffect,
   useImperativeHandle,
-  useRef,
   useState,
   type Ref,
 } from "react";
@@ -47,6 +47,16 @@ type FakeField = {
   props: Record<string, unknown>;
 };
 
+/** What the catcher reads from a text field's event. */
+type FieldHandler = (event: {
+  timeStamp: number;
+  nativeEvent: { text: string };
+}) => void;
+const fieldEvent = (field: FakeField) => ({
+  timeStamp: Date.now(),
+  nativeEvent: { text: field.text },
+});
+
 /** The field React Native reports as focused, or null. */
 let currentlyFocused: FakeField | null = null;
 const fields: FakeField[] = [];
@@ -66,13 +76,13 @@ function makeField(testID: string): FakeField {
       }
       field.focused = true;
       currentlyFocused = field;
-      (field.props.onFocus as (() => void) | undefined)?.();
+      (field.props.onFocus as FieldHandler | undefined)?.(fieldEvent(field));
     },
     blur() {
       if (!field.focused) return;
       field.focused = false;
       if (currentlyFocused === field) currentlyFocused = null;
-      (field.props.onBlur as (() => void) | undefined)?.();
+      (field.props.onBlur as FieldHandler | undefined)?.(fieldEvent(field));
     },
     clear: () => {
       field.text = "";
@@ -145,6 +155,8 @@ before(async () => {
 
 beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10_000 });
+  // Event times and performance.now() share one clock on a device.
+  performance.now = () => Date.now();
   currentlyFocused = null;
   fields.length = 0;
   keyboardListeners.clear();
@@ -154,6 +166,7 @@ beforeEach(() => {
 
 /** Trees rendered by the running test, unmounted after it. */
 const mounted: ReactTestRenderer[] = [];
+const realNow = performance.now;
 afterEach(() => {
   for (const tree of mounted.splice(0)) {
     try {
@@ -163,9 +176,13 @@ afterEach(() => {
     }
   }
   mock.timers.reset();
+  performance.now = realNow;
 });
 
 after(() => mock.timers.reset());
+
+/** The field has taken focus, and a label may start. */
+const READY_MS = 300;
 
 /** Moves the fake clock, letting promises and React updates settle. */
 async function advance(ms: number) {
@@ -206,17 +223,20 @@ function catcherField(testID = "hardware-scan-catcher"): FakeField {
 function type(field: FakeField, text: string, enter = true) {
   act(() => {
     field.text += text;
-    (field.props.onChangeText as (t: string) => void)(field.text);
-    if (enter) (field.props.onSubmitEditing as () => void)();
+    (field.props.onChange as FieldHandler)(fieldEvent(field));
+    if (enter) (field.props.onSubmitEditing as FieldHandler)(fieldEvent(field));
   });
 }
 
 /** A queue that records what reaches it. */
 function recordingQueue() {
-  const pushed: Array<{ code: string; at: number | undefined }> = [];
-  const sources: Array<() => boolean> = [];
+  const pushed: { code: string; at: number | undefined }[] = [];
+  /** Labels the operator is told to scan again. */
+  const cuts: number[] = [];
+  const sources: (() => boolean)[] = [];
   const queue: HardwareScanQueue = {
-    push: (code, at) => pushed.push({ code, at }),
+    push: (code, times) => pushed.push({ code, at: times?.endedAt }),
+    pushCut: () => cuts.push(Date.now()),
     registerSource: (holdsCode) => {
       sources.push(holdsCode);
       return () => sources.splice(sources.indexOf(holdsCode), 1);
@@ -227,7 +247,7 @@ function recordingQueue() {
     dispose: () => {},
     backlog: () => 0,
   };
-  return { queue, pushed, sources };
+  return { queue, pushed, cuts, sources };
 }
 
 type CatcherProps = Parameters<
@@ -332,7 +352,7 @@ describe("HardwareScanCatcher", () => {
   it("hands each code to the queue with its Enter time after the settle", async () => {
     const { queue, pushed } = recordingQueue();
     renderCatcher({ active: true, queue });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "ABC123");
     const enterAt = Date.now();
     assert.deepEqual(pushed, []);
@@ -343,7 +363,7 @@ describe("HardwareScanCatcher", () => {
   it("tells the queue about a settling code without cutting it short", async () => {
     const { queue, pushed, sources } = recordingQueue();
     renderCatcher({ active: true, queue });
-    await advance(200);
+    await advance(READY_MS);
     const field = catcherField();
     type(field, "ABC1");
     assert.equal(sources[0](), true);
@@ -357,12 +377,14 @@ describe("HardwareScanCatcher", () => {
     assert.equal(sources[0](), false);
   });
 
-  it("drops text typed before a reset key change", async () => {
-    const { queue, pushed } = recordingQueue();
+  it("refuses text typed before a reset key change", async () => {
+    const { queue, pushed, cuts } = recordingQueue();
     const catcher = renderCatcher({ active: true, queue, resetKey: "org-a" });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "HALF", false);
     catcher.update({ resetKey: "org-b" });
+    assert.equal(cuts.length, 1);
+    await advance(READY_MS);
     type(catcherField(), "NEXT");
     await advance(250);
     assert.deepEqual(
@@ -374,7 +396,7 @@ describe("HardwareScanCatcher", () => {
   it("keeps typed text when the reset key stays the same", async () => {
     const { queue, pushed } = recordingQueue();
     const catcher = renderCatcher({ active: true, queue, resetKey: "org-a" });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "HAL", false);
     catcher.update({ resetKey: "org-a", reclaimKey: 1 });
     type(catcherField(), "F");
@@ -385,12 +407,14 @@ describe("HardwareScanCatcher", () => {
     );
   });
 
-  it("on going inactive, sends a finished code now, drops a half one, and lets go of focus", async () => {
-    const { queue, pushed } = recordingQueue();
+  it("on going inactive, refuses a half label and lets go of focus", async () => {
+    const { queue, pushed, cuts } = recordingQueue();
     const catcher = renderCatcher({ active: true, queue });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "DONE");
+    await advance(250);
     catcher.update({ active: false });
+    assert.equal(cuts.length, 0);
     assert.deepEqual(
       pushed.map((p) => p.code),
       ["DONE"]
@@ -398,17 +422,29 @@ describe("HardwareScanCatcher", () => {
     assert.equal(catcherField().focused, false);
 
     catcher.update({ active: true });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "HALF", false);
     catcher.update({ active: false });
+    assert.equal(cuts.length, 1);
     catcher.update({ active: true });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "FRESH");
     await advance(250);
     assert.deepEqual(
       pushed.map((p) => p.code),
       ["DONE", "FRESH"]
     );
+  });
+
+  it("refuses a label that is heard only after it went inactive", async () => {
+    const { queue, pushed, cuts } = recordingQueue();
+    const catcher = renderCatcher({ active: true, queue });
+    await advance(READY_MS);
+    catcher.update({ active: false });
+    type(catcherField(), "LATE");
+    await advance(250);
+    assert.deepEqual(pushed, []);
+    assert.equal(cuts.length, 1);
   });
 
   it("takes focus back after a blur that followed a touch", async () => {
@@ -466,12 +502,12 @@ describe("HardwareScanCatcher", () => {
   it("lets go of focus in the background and takes it back in front", async () => {
     const { queue, pushed } = recordingQueue();
     renderCatcher({ active: true, queue });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "HALF", false);
     appState("background");
     assert.equal(catcherField().focused, false);
     appState("active");
-    await advance(200);
+    await advance(READY_MS);
     assert.equal(catcherField().focused, true);
     type(catcherField(), "AFTER");
     await advance(250);
@@ -513,16 +549,29 @@ describe("HardwareScanCatcher", () => {
     assert.equal(catcherField().focused, false);
   });
 
-  it("hands over a settling code when it unmounts", async () => {
-    const { queue, pushed } = recordingQueue();
+  it("when it unmounts right after an Enter, keeps the code on iOS", async () => {
+    platform.OS = "ios";
+    const { queue, pushed, cuts } = recordingQueue();
     const catcher = renderCatcher({ active: true, queue });
-    await advance(200);
+    await advance(READY_MS);
     type(catcherField(), "LAST");
     act(() => catcher.tree.unmount());
     assert.deepEqual(
       pushed.map((p) => p.code),
       ["LAST"]
     );
+    assert.equal(cuts.length, 0);
+  });
+
+  it("when it unmounts right after an Enter, refuses the code on Android", async () => {
+    // Its last keys may still have been on their way.
+    const { queue, pushed, cuts } = recordingQueue();
+    const catcher = renderCatcher({ active: true, queue });
+    await advance(READY_MS);
+    type(catcherField(), "LAST");
+    act(() => catcher.tree.unmount());
+    assert.deepEqual(pushed, []);
+    assert.equal(cuts.length, 1);
   });
 
   it("takes focus back when the reclaim key changes", async () => {
@@ -542,7 +591,7 @@ describe("HardwareScanCatcher", () => {
     const first = recordingQueue();
     const second = recordingQueue();
     const catcher = renderCatcher({ active: true, queue: first.queue });
-    await advance(200);
+    await advance(READY_MS);
     catcher.update({ queue: second.queue });
     type(catcherField(), "NEWQ");
     await advance(250);
@@ -667,6 +716,7 @@ describe("useHardwareScanQueue", () => {
     screenFocused: boolean;
     canScan: () => boolean;
     onScan: (code: string) => unknown;
+    onCutScan: () => void;
     scope: string;
     sameCode: { lastScanRef: { current: string }; cancel: () => void };
   };
@@ -675,7 +725,10 @@ describe("useHardwareScanQueue", () => {
   function renderQueue(props: HookProps) {
     const holder: { queue: HardwareScanQueue | null } = { queue: null };
     function Harness(p: HookProps) {
-      holder.queue = catcherModule.useHardwareScanQueue(p);
+      const queue = catcherModule.useHardwareScanQueue(p);
+      useEffect(() => {
+        holder.queue = queue;
+      }, [queue]);
       return null;
     }
     let tree: ReactTestRenderer | undefined;
@@ -705,10 +758,22 @@ describe("useHardwareScanQueue", () => {
       onScan: (code) => {
         scanned.push(code);
       },
+      onCutScan: () => {
+        scanned.push("CUT");
+      },
       scope: "org-a:view",
       sameCode: { lastScanRef: { current: "" }, cancel: () => {} },
     };
   }
+
+  it("shows a refused label through the newest handler", async () => {
+    const scanned: string[] = [];
+    const hook = renderQueue({ ...baseProps([]), canScan: () => false });
+    hook.queue().pushCut();
+    hook.update(baseProps(scanned));
+    await advance(400);
+    assert.deepEqual(scanned, ["CUT"]);
+  });
 
   it("still takes codes after React re-runs its effects", async () => {
     // Strict Mode runs each effect's cleanup and then the effect again on a
@@ -838,7 +903,10 @@ describe("useRefusalHold", () => {
   it("holds for the reading time of each error, not once it is gone", async () => {
     let held = () => false;
     function Harness({ refusal }: { refusal: object | null }) {
-      held = catcherModule.useRefusalHold(refusal);
+      const reads = catcherModule.useRefusalHold(refusal);
+      useEffect(() => {
+        held = reads;
+      }, [reads]);
       return null;
     }
     const first = createElement(Harness, { refusal: null });
@@ -873,7 +941,10 @@ describe("useScanProcessing results", () => {
     const { useScanProcessing } = await import("../hooks/use-scan-processing");
     let screen!: Processing;
     function Harness() {
-      screen = useScanProcessing({ resetTimer: () => {} });
+      const processing = useScanProcessing({ resetTimer: () => {} });
+      useEffect(() => {
+        screen = processing;
+      });
       return null;
     }
     act(() => {
@@ -912,7 +983,10 @@ describe("useScanListTaps", () => {
   function listTapsUnder(fieldActive: boolean | null): string {
     let seen = "";
     function List() {
-      seen = catcherModule.useScanListTaps();
+      const taps = catcherModule.useScanListTaps();
+      useEffect(() => {
+        seen = taps;
+      }, [taps]);
       return null;
     }
     const list = createElement(List);

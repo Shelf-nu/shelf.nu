@@ -109,6 +109,8 @@ export function useScanListTaps(): "always" | "never" {
  *   Read on every attempt, so it must read refs, not state.
  * @param onScan - The screen's scan handler. The next code waits until the
  *   returned promise settles.
+ * @param onCutScan - Shows that a label did not arrive whole and must be
+ *   scanned again. The message must count as an error for `useRefusalHold`.
  * @param scope - Any value; when it changes, waiting codes are dropped.
  * @param sameCode - The screen's same-code memory and its cooldown cancel
  *   (`useScanCooldown`).
@@ -120,6 +122,7 @@ export function useHardwareScanQueue({
   screenFocused,
   canScan,
   onScan,
+  onCutScan,
   scope,
   sameCode,
 }: {
@@ -127,17 +130,18 @@ export function useHardwareScanQueue({
   screenFocused: boolean;
   canScan: () => boolean;
   onScan: (code: string) => unknown;
+  onCutScan: () => void;
   scope: string;
   sameCode: { lastScanRef: { current: string }; cancel: () => void };
 }): HardwareScanQueue {
   const activeRef = useRef(active);
-  const latest = useRef({ canScan, onScan, sameCode });
+  const latest = useRef({ canScan, onScan, onCutScan, sameCode });
   // Layout effects run before the screen paints and before any timer the
   // queue set, so a sheet a scan just opened is seen by the next attempt.
   useLayoutEffect(() => {
     activeRef.current = active;
-    latest.current = { canScan, onScan, sameCode };
-  }, [active, canScan, onScan, sameCode]);
+    latest.current = { canScan, onScan, onCutScan, sameCode };
+  }, [active, canScan, onScan, onCutScan, sameCode]);
 
   const [queue] = useState(() =>
     createHardwareScanQueue({
@@ -146,6 +150,7 @@ export function useHardwareScanQueue({
         clearSameCodeMemory(memory.lastScanRef, memory.cancel);
         return scan(code);
       },
+      showCut: () => latest.current.onCutScan(),
       canSubmit: () => latest.current.canScan(),
       isActive: () => activeRef.current,
     })
@@ -214,7 +219,7 @@ type CatcherProps = {
    */
   reclaimKey?: unknown;
   /**
-   * Any value; when it changes, text typed so far is dropped (workspace or
+   * Any value; when it changes, a label being typed is refused (workspace or
    * action switch), so a code started before the switch never runs after it.
    */
   resetKey?: unknown;
@@ -230,9 +235,8 @@ type CatcherProps = {
  * another field's keyboard closes and when `reclaimKey` changes. A blur with
  * no touch is keyboard or D-pad navigation: the field leaves focus alone
  * until the next touch. It never takes focus from a field the user is typing
- * in. When `active` turns false it lets go of focus,
- * so a key typed while another screen or sheet is in front does not land
- * here.
+ * in. When `active` turns false it lets go of focus, so a key typed while
+ * another screen or sheet is in front does not land here.
  *
  * @param props - See {@link CatcherProps}.
  * @returns A 1x1 invisible text field.
@@ -253,13 +257,18 @@ export function HardwareScanCatcher({
 
   const [collector] = useState(() =>
     createKeystrokeCollector({
-      onCode: (code, at) => queueRef.current.push(code, at),
+      onCode: (code, times) => queueRef.current.push(code, times),
+      onCut: () => queueRef.current.pushCut(),
       clearField: () => inputRef.current?.clear(),
+      keysFollowEnter: Platform.OS === "android",
     })
   );
-  // A code still settling after Enter counts as waiting, so a submit or a
+  // A code still being typed or settling counts as waiting, so a submit or a
   // completed audit waits for it.
-  useEffect(() => queue.registerSource(collector.settling), [queue, collector]);
+  useEffect(
+    () => queue.registerSource(collector.holdsCode),
+    [queue, collector]
+  );
   const [keeper] = useState(() =>
     createFocusKeeper({
       // React Native focuses or blurs only when that changes something.
@@ -288,19 +297,14 @@ export function HardwareScanCatcher({
   useEffect(() => {
     const holdsFocus = active && appActive;
     holdsFocusRef.current = holdsFocus;
-    // Keys stop arriving here: a code whose Enter already arrived goes on now
-    // rather than after the settle time, so it is counted and kept. Text with
-    // no Enter yet is dropped, so it can never prefix the next scan.
-    if (!holdsFocus) {
-      collector.flush();
-      collector.reset();
-    }
+    if (holdsFocus) collector.open();
+    else collector.close();
     keeper.setActive(holdsFocus);
   }, [active, appActive, keeper, collector]);
 
   // Also runs on mount, where the collector is empty and this changes nothing.
   useEffect(() => {
-    collector.reset();
+    collector.cut();
   }, [resetKey, collector]);
 
   useEffect(() => {
@@ -351,9 +355,9 @@ export function HardwareScanCatcher({
       keyboardHide.remove();
       keyboardShow.remove();
       // A pending reclaim finds no field (refs are detached before this runs).
-      // A code whose Enter arrived goes on (a sheet's catcher unmounts while
-      // the screen's queue lives on).
-      collector.flush();
+      // The screen's queue lives on when a sheet's catcher unmounts: a label
+      // cut by that is refused there.
+      collector.close();
     };
   }, [keeper, collector]);
 
@@ -370,10 +374,18 @@ export function HardwareScanCatcher({
       showSoftInputOnFocus={false}
       // Enter submits and the field keeps focus for the next scan.
       submitBehavior="submit"
-      onSubmitEditing={collector.submit}
-      onChangeText={collector.change}
-      onBlur={() => keeper.blurred(touches ? touches.recentlyTouched() : true)}
-      onFocus={keeper.focused}
+      onSubmitEditing={(event) => collector.submit(event.timeStamp)}
+      onChange={(event) =>
+        collector.change(event.nativeEvent.text, event.timeStamp)
+      }
+      onBlur={() => {
+        collector.cut();
+        keeper.blurred(touches ? touches.recentlyTouched() : true);
+      }}
+      onFocus={(event) => {
+        collector.focused(event.timeStamp);
+        keeper.focused();
+      }}
       autoCapitalize="none"
       autoCorrect={false}
       autoComplete="off"

@@ -181,6 +181,7 @@ import {
   bookingScannerCatcherActive,
   bookingSubmitRefusal,
   editedRowListed,
+  CUT_SCAN,
   scanListTaps,
   submitListChanged,
   submitRefusalAlert,
@@ -523,12 +524,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const [refreshingBooking, setRefreshingBooking] = useState(false);
   /** False once the scanner has unmounted, for continuations that outlive it. */
   const scannerMountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Set here too: React can run this again while the scanner stays mounted.
+    scannerMountedRef.current = true;
+    return () => {
       scannerMountedRef.current = false;
-    },
-    []
-  );
+    };
+  }, []);
   /**
    * Returns to the booking after a flow sent its scans. The guard's ref is
    * set here, synchronously: the effect above only follows state after a
@@ -1010,6 +1012,27 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     endScan(isProcessingRef);
     setIsProcessing(false);
     startCooldown();
+  };
+
+  /**
+   * Opens a scanned item's page once its success card could be read. Leaving
+   * the scanner drops waiting scanner codes, so when the operator has already
+   * scanned the next label the scanner stays and runs that one.
+   *
+   * @param detailPath - The item's page in the Assets tab.
+   */
+  const openAfterCard = (
+    detailPath: `/(tabs)/assets/${string}` | `/(tabs)/assets/kits/${string}`
+  ) => {
+    setTimeout(() => {
+      if (!hardwareQueueRef.current?.backlog()) {
+        // Cross-surface nav must go through pushIntoTab so the Assets tab is
+        // rooted at its list and "back" works (see navigation.ts).
+        pushIntoTab("/(tabs)/assets", detailPath);
+      }
+      setScanResult(null);
+      finalizeScan();
+    }, 950);
   };
 
   /**
@@ -1702,18 +1725,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               }`,
             });
 
-            const kitDetailId = kit.id;
-            setTimeout(() => {
-              // Cross-surface nav must go through pushIntoTab so the Assets
-              // stack (which hosts the kits screens) is rooted and "back"
-              // works.
-              pushIntoTab(
-                "/(tabs)/assets",
-                `/(tabs)/assets/kits/${kitDetailId}`
-              );
-              setScanResult(null);
-              finalizeScan();
-            }, 950);
+            openAfterCard(`/(tabs)/assets/kits/${kit.id}`);
             return;
           }
 
@@ -2162,13 +2174,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             message: `${asset.category?.name || "Asset"} \u2022 ${statusLabel}`,
           });
 
-          setTimeout(() => {
-            // Cross-surface nav must go through pushIntoTab so the Assets
-            // tab is rooted at its list and "back" works (see navigation.ts).
-            pushIntoTab("/(tabs)/assets", `/(tabs)/assets/${asset.id}`);
-            setScanResult(null);
-            finalizeScan();
-          }, 950);
+          openAfterCard(`/(tabs)/assets/${asset.id}`);
           return;
         }
 
@@ -2272,8 +2278,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         finalizeScan();
       }
     },
-    // why: finalizeScan, isProcessingRef, lastScanRef, setIsProcessing and
-    // setScanResult are stable across renders (refs and setState identities) or
+    // why: finalizeScan, openAfterCard, isProcessingRef, lastScanRef,
+    // setIsProcessing and setScanResult are stable across renders (refs and setState identities) or
     // would cause render storms if listed; intentionally excluded. setCurrentOrg is
     // likewise stable (a useCallback with no deps in OrgProvider). `organizations`
     // IS listed: refreshing the org list hands over a new array without changing
@@ -2356,11 +2362,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       isBookingMode && !isBookingAddMode && bookingCtx === null;
   }, [isBookingMode, isBookingAddMode, bookingCtx]);
 
-  /** True just after a scan was refused, so its card can be read. */
+  /**
+   * True just after a scan was refused (an item already in the list too), so
+   * its card can be read.
+   */
   const refusalShown = useRefusalHold(
-    scanResult?.type === "error" || scanResult?.type === "not_found"
-      ? scanResult
-      : null
+    scanResult && scanResult.type !== "success" ? scanResult : null
   );
 
   /** Whether a hardware scan may start now (see useHardwareScanQueue). */
@@ -2384,6 +2391,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     (code: string) => handleBarCodeScanned({ data: code, source: "hardware" }),
     [handleBarCodeScanned]
   );
+
+  /** A scanner label that did not arrive whole: the operator scans it again. */
+  const showCutScan = useCallback(() => {
+    flashFrame("error");
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    announce(`${CUT_SCAN.title}. ${CUT_SCAN.message}`);
+    setScanResult({ type: "error", ...CUT_SCAN });
+    clearResultAfter(1800);
+  }, [flashFrame, setScanResult, clearResultAfter]);
 
   /**
    * The screen catches hardware scans while nothing else is asking for input.
@@ -2425,6 +2441,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     screenFocused: isFocused,
     canScan: canTakeHardwareScan,
     onScan: handleHardwareScan,
+    onCutScan: showCutScan,
     scope: hardwareScanScope,
     sameCode: sameCodeMemory,
   });
@@ -3006,8 +3023,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * open until the send succeeds (the send closes it), so a refusal keeps
    * every answer for a retry. A refusal that names rows (archived or out of
    * service) closes it too: the same list would be refused again until those
-   * rows are removed. No other sheet is open here: both callers run
-   * from the drawer's submit, through an Alert.
+   * rows are removed. So does a caller that does not send because a scan is
+   * pending or the list changed: the operator checks the list and submits
+   * again. No other sheet is open here: both callers run from the drawer's
+   * submit, through an Alert.
    *
    * @param questions The source questions this check-out reaches.
    * @param send The request, given the sheet's answers when it asked.

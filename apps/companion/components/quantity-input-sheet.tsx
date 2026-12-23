@@ -163,7 +163,7 @@ type Props = {
   hardwareScanQueue?: HardwareScanQueue;
   /**
    * The scan screen's scope (workspace, and action on the Scan tab). When it
-   * changes, a code still being typed into the sheet is dropped, so a code
+   * changes, a code still being typed into the sheet is refused, so a code
    * typed before a switch never runs after it, even if the sheet then closes.
    */
   hardwareScanScope?: string;

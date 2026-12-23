@@ -68,6 +68,7 @@ import { createTouchSignal, type ScanSource } from "@/lib/hardware-scanner";
 import {
   auditCanTakeScan,
   auditCatcherActive,
+  CUT_SCAN,
 } from "@/lib/hardware-scan-gates";
 import {
   useToastNotification,
@@ -1265,8 +1266,13 @@ function AuditScannerContent() {
   /** The camera's frame callback; the handler's processing lock drops frames during a lookup. */
   const handleCameraScan = useCameraScanHandler(handleBarCodeScanned, false);
 
-  /** True just after an error came up, so its message can be read. */
-  const refusalShown = useRefusalHold(toast?.type === "error" ? toast : null);
+  /**
+   * True just after an error or an "Already Scanned" came up, so its message
+   * can be read.
+   */
+  const refusalShown = useRefusalHold(
+    toast?.type === "error" || toast?.type === "duplicate" ? toast : null
+  );
 
   /**
    * Whether a hardware scan may start now: no lookup holds the lock (a count
@@ -1289,6 +1295,13 @@ function AuditScannerContent() {
     (code: string) => handleBarCodeScanned({ data: code, source: "hardware" }),
     [handleBarCodeScanned]
   );
+
+  /** A scanner label that did not arrive whole: the operator scans it again. */
+  const showCutScan = useCallback(() => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    announce(`${CUT_SCAN.title}. ${CUT_SCAN.message}`);
+    showToast("error", CUT_SCAN.title, CUT_SCAN.message);
+  }, [showToast]);
 
   /**
    * The screen catches hardware scans while nothing else is asking for input.
@@ -1313,6 +1326,7 @@ function AuditScannerContent() {
     screenFocused: isFocused,
     canScan: canTakeHardwareScan,
     onScan: handleHardwareScan,
+    onCutScan: showCutScan,
     scope: currentOrg?.id ?? "",
     sameCode: sameCodeMemory,
   });

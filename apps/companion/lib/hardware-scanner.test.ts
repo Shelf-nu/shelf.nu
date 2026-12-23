@@ -30,539 +30,807 @@ function slowHandler() {
   };
 }
 
-describe("takeCompleteScans", () => {
-  it("returns each code before a line break and the unfinished rest", () => {
-    assert.deepEqual(hw.takeCompleteScans(" ABC-1 \nXYZ\r\n\nPAR"), {
-      scans: ["ABC-1", "XYZ"],
-      rest: "PAR",
-    });
-  });
-
-  it("returns no codes while no line break was typed", () => {
-    assert.deepEqual(hw.takeCompleteScans("https://eam.sh/abc"), {
-      scans: [],
-      rest: "https://eam.sh/abc",
-    });
-  });
-});
-
 describe("createKeystrokeCollector", () => {
-  /** A collector wired to a fake field, with no settle wait. */
-  function collectorRig() {
-    const codes: string[] = [];
-    let clears = 0;
-    const collector = hw.createKeystrokeCollector({
-      onCode: (code) => codes.push(code),
-      clearField: () => {
-        clears += 1;
-      },
-      settleMs: 5,
-    });
-    return { collector, codes, clears: () => clears };
-  }
-
-  const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
-
-  it("takes the whole code when Enter arrives before its last characters", async () => {
-    const rig = collectorRig();
-    rig.collector.change("http://localhost:3584/q");
-    rig.collector.submit();
-    rig.collector.change("http://localhost:3584/qr/abc123");
-    await settled();
-    assert.deepEqual(rig.codes, ["http://localhost:3584/qr/abc123"]);
-    assert.equal(rig.clears(), 1);
-  });
-
-  it("reads the next code after clearing the field, with no change event", async () => {
-    const rig = collectorRig();
-    rig.collector.change("FIRST");
-    rig.collector.submit();
-    await settled();
-
-    rig.collector.change("SECOND");
-    rig.collector.submit();
-    await settled();
-    assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
-    assert.equal(rig.clears(), 2);
-  });
-
-  it("keeps two scans apart when the second arrives inside the settle time", async () => {
-    const rig = collectorRig();
-    rig.collector.change("FIRST");
-    rig.collector.submit();
-    rig.collector.change("FIRSTSECOND");
-    rig.collector.submit();
-    await settled();
-    assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
-  });
-
-  it("keeps the start of the next code when line breaks end the settle wait's codes", async () => {
-    const rig = collectorRig();
-    rig.collector.change("FIRST");
-    rig.collector.submit();
-    // The rest arrives with its own line break: FIRST ends there, and the
-    // text after it is the start of the next code.
-    rig.collector.change("FIRST\nSEC");
-    await settled();
-    rig.collector.change("OND");
-    rig.collector.submit();
-    await settled();
-    assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
-  });
-
-  it("tells when a code whose Enter arrived is still settling", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const collector = hw.createKeystrokeCollector({
-      onCode: () => {},
-      clearField: () => {},
-    });
-    collector.submit();
-    assert.equal(collector.settling(), false, "a bare Enter is no code");
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    collector.change("ABC-1");
-    assert.equal(collector.settling(), false, "no Enter yet");
-    collector.submit();
-    assert.equal(collector.settling(), true);
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.equal(collector.settling(), false, "handed over");
-  });
-
-  it("hands over a code on flush without waiting for the settle time", () => {
-    const codes: string[] = [];
-    const rig = hw.createKeystrokeCollector({
-      onCode: (code) => codes.push(code),
-      clearField: () => {},
-      settleMs: 10_000,
-    });
-    rig.change("ABC-1");
-    rig.flush();
-    assert.deepEqual(codes, []);
-    rig.submit();
-    rig.flush();
-    assert.deepEqual(codes, ["ABC-1"]);
-  });
-
-  it("leaves no old settle deadline behind after a flush", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const codes: string[] = [];
-    const collector = hw.createKeystrokeCollector({
-      onCode: (code) => codes.push(code),
-      clearField: () => {},
-    });
-    collector.change("FIRST");
-    collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 10);
-    collector.flush();
-    collector.change("SEC");
-    collector.submit();
-    // FIRST's own deadline passes here; SEC still waits for its last keys.
-    t.mock.timers.tick(20);
-    collector.change("SECOND");
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(codes, ["FIRST", "SECOND"]);
-  });
-
-  it("drops a code still settling on reset", async () => {
-    const rig = collectorRig();
-    rig.collector.change("OLD");
-    rig.collector.submit();
-    rig.collector.reset();
-    await settled();
-    assert.deepEqual(rig.codes, []);
-
-    rig.collector.change("NEW");
-    rig.collector.submit();
-    await settled();
-    assert.deepEqual(rig.codes, ["NEW"]);
-  });
-
-  it("takes a code ended by a typed line break without waiting", () => {
-    const rig = collectorRig();
-    rig.collector.change("SAM-0042\nSAM-00");
-    assert.deepEqual(rig.codes, ["SAM-0042"]);
-
-    rig.collector.change("43\n");
-    assert.deepEqual(rig.codes, ["SAM-0042", "SAM-0043"]);
-  });
-
-  it("drops text that waits too long for an Enter", async () => {
-    const codes: string[] = [];
-    let clears = 0;
-    const collector = hw.createKeystrokeCollector({
-      onCode: (code) => codes.push(code),
-      clearField: () => {
-        clears += 1;
-      },
-      settleMs: 5,
-      staleMs: 10,
-    });
-    collector.change("qr/e2e");
-    await settled();
-    assert.equal(clears, 1);
-
-    collector.change("SAM-0042");
-    collector.submit();
-    await new Promise<void>((resolve) => setTimeout(resolve, 8));
-    assert.deepEqual(codes, ["SAM-0042"]);
-  });
-
-  it("sends nothing for an Enter on an empty field", async () => {
-    const rig = collectorRig();
-    rig.collector.submit();
-    await settled();
-    assert.deepEqual(rig.codes, []);
-    assert.equal(rig.clears(), 0);
-  });
-
-  it("restarts the settle wait when characters arrive after Enter", async () => {
-    // Enter, then the tail of the same code arrives before the settle time
-    // ends: the wait starts again, so the code is not cut at the old deadline.
-    const codes: string[] = [];
-    const collector = hw.createKeystrokeCollector({
-      onCode: (code) => codes.push(code),
-      clearField: () => {},
-      settleMs: 60,
-    });
-    collector.change("http://localhost/q");
-    collector.submit();
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    collector.change("http://localhost/qr/abc123");
-    // Past the first deadline (60 ms after Enter) but inside the restarted one.
-    await new Promise((resolve) => setTimeout(resolve, 35));
-    assert.deepEqual(codes, []);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    assert.deepEqual(codes, ["http://localhost/qr/abc123"]);
-  });
-
-  it("hands each code over with the time its Enter arrived", async () => {
-    let t = 1_000;
-    const codes: [string, number][] = [];
-    const collector = hw.createKeystrokeCollector({
-      onCode: (code, at) => codes.push([code, at]),
-      clearField: () => {},
-      settleMs: 5,
-      now: () => t,
-    });
-    collector.change("SAME");
-    collector.submit();
-    t = 1_600;
-    collector.change("SAMESAME");
-    collector.submit();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(codes, [
-      ["SAME", 1_000],
-      ["SAME", 1_600],
-    ]);
-  });
-});
-
-describe("createKeystrokeCollector on a field that keeps its text", () => {
   /**
-   * A collector on a fake native field: typed characters add to the field's
-   * text, each change reports the whole text, and only `clearField` empties
-   * it. Codes are recorded with their Enter time.
+   * A collector on a field that follows React Native: it reports its whole
+   * text, and `restore` puts back what an ignored clear left in it. Events
+   * happen now unless a test gives them another time.
    */
-  function fieldRig({
-    settleMs = 5,
-    staleMs = 1_000,
-  }: { settleMs?: number; staleMs?: number } = {}) {
+  function rig(t: TestContext, os: "ios" | "android" = "android") {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10_000 });
+    const codes: string[] = [];
+    const times: { startedAt: number; endedAt: number }[] = [];
+    let cuts = 0;
+    let clears = 0;
     let text = "";
-    let t = 1_000;
-    const codes: [string, number][] = [];
     const collector = hw.createKeystrokeCollector({
-      onCode: (code, at) => codes.push([code, at]),
+      onCode: (code, at) => {
+        codes.push(code);
+        times.push(at);
+      },
+      onCut: () => {
+        cuts += 1;
+      },
       clearField: () => {
+        clears += 1;
         text = "";
       },
-      settleMs,
-      staleMs,
-      now: () => t,
+      keysFollowEnter: os === "android",
+      now: () => Date.now(),
     });
-    return {
+    const r = {
       collector,
       codes,
-      names: () => codes.map(([code]) => code),
-      type(chars: string) {
+      times,
+      cuts: () => cuts,
+      clears: () => clears,
+      wait(ms: number) {
+        for (let i = 0; i < ms; i += 1) t.mock.timers.tick(1);
+      },
+      /** Inserts text in one change. */
+      insert(chars: string, at = Date.now()) {
         text += chars;
-        collector.change(text);
+        collector.change(text, at);
       },
-      enter: () => collector.submit(),
-      setNow(value: number) {
-        t = value;
+      /** Puts text back that an ignored clear left in the field. */
+      restore(chars: string) {
+        text = chars;
       },
-    };
-  }
-
-  const wait = (ms: number) =>
-    new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-  it("starts the stale wait again on every keystroke", async () => {
-    const rig = fieldRig({ staleMs: 40 });
-    rig.type("A");
-    await wait(25);
-    rig.type("B");
-    await wait(25);
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.names(), ["AB"]);
-  });
-
-  it("keeps a code whose stale wait ends during its settle wait", async () => {
-    const rig = fieldRig({ settleMs: 40, staleMs: 20 });
-    rig.type("ABC");
-    await wait(10);
-    rig.enter();
-    await wait(70);
-    assert.deepEqual(rig.names(), ["ABC"]);
-  });
-
-  it("drops the text after a line break once it goes stale", async () => {
-    const rig = fieldRig({ staleMs: 15 });
-    rig.type("FIRST\nSEC");
-    await wait(30);
-    rig.type("OND");
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.names(), ["FIRST", "OND"]);
-  });
-
-  it("sends nothing for a second Enter once the field was cleared", async () => {
-    const rig = fieldRig();
-    rig.type("A");
-    rig.enter();
-    await wait(20);
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.names(), ["A"]);
-  });
-
-  it("drops half-typed text after a code once it goes stale", async () => {
-    const rig = fieldRig({ staleMs: 15 });
-    rig.type("A");
-    rig.enter();
-    await wait(20);
-    rig.type("HALF");
-    await wait(30);
-    rig.type("NEXT");
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.names(), ["A", "NEXT"]);
-  });
-
-  it("does not put a line break's rest in front of later codes", async () => {
-    const rig = fieldRig();
-    rig.type("FIRST");
-    rig.enter();
-    rig.type("\nSEC");
-    rig.type("OND");
-    rig.enter();
-    await wait(20);
-    rig.type("THIRD");
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.names(), ["FIRST", "SECOND", "THIRD"]);
-  });
-
-  it("after a reset, stamps a code with its own Enter time", async () => {
-    const rig = fieldRig();
-    rig.type("LONGER");
-    rig.enter();
-    rig.collector.reset();
-    rig.setNow(2_000);
-    rig.type("AB");
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.codes, [["AB", 2_000]]);
-  });
-
-  it("drops a line break's rest on reset", async () => {
-    const rig = fieldRig();
-    rig.type("FIRST\nSEC");
-    rig.collector.reset();
-    rig.type("NEW");
-    rig.enter();
-    await wait(20);
-    assert.deepEqual(rig.names(), ["FIRST", "NEW"]);
-  });
-});
-
-describe("createKeystrokeCollector when a clear does not land", () => {
-  const FIRST = "https://app.shelf.nu/qr/firstcode1";
-  const SECOND = "https://app.shelf.nu/qr/secondcod2";
-
-  /**
-   * A collector on a fake native field that follows React Native's rule: a
-   * clear carries the number of the last change JS has seen, and the field
-   * ignores it when a newer change already happened there. `type` changes the
-   * field at once; `deliver` is when JS hears about it.
-   */
-  function racingRig() {
-    let text = "";
-    let nativeCount = 0;
-    let jsCount = 0;
-    let ignoredClears = 0;
-    const events: { text: string; count: number }[] = [];
-    const codes: string[] = [];
-    const collector = hw.createKeystrokeCollector({
-      onCode: (code) => codes.push(code),
-      clearField: () => {
-        if (jsCount === nativeCount) text = "";
-        else ignoredClears += 1;
-      },
-    });
-    const rig = {
-      collector,
-      codes,
-      ignoredClears: () => ignoredClears,
-      fieldText: () => text,
-      type(chars: string) {
-        text += chars;
-        nativeCount += 1;
-        events.push({ text, count: nativeCount });
-      },
-      deliver() {
-        for (const event of events.splice(0)) {
-          jsCount = event.count;
-          collector.change(event.text);
+      enter: (at = Date.now()) => collector.submit(at),
+      /** Types a label key by key, 20 ms apart, without an Enter. */
+      type(label: string) {
+        for (const char of label) {
+          r.insert(char);
+          r.wait(20);
         }
       },
-      typeKeys(chars: string) {
-        for (const char of chars) {
-          rig.type(char);
-          rig.deliver();
-        }
-      },
-      /** Types a code and Enter, then lets the settle time pass. */
-      scan(t: TestContext, code: string) {
-        rig.typeKeys(code);
-        collector.submit();
-        t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-      },
-      /** Types `next` so its first key reaches the field just before the clear. */
-      scanRacing(t: TestContext, code: string, next: string) {
-        rig.typeKeys(code);
-        collector.submit();
-        t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 1);
-        rig.type(next[0]);
-        t.mock.timers.tick(1);
-        rig.deliver();
-        rig.typeKeys(next.slice(1));
-      },
     };
-    return rig;
+    return r;
   }
 
-  it("hands over two codes whole when the second starts as the field is cleared", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scanRacing(t, FIRST, SECOND);
-    assert.equal(rig.ignoredClears(), 1);
-    assert.equal(rig.fieldText(), FIRST + SECOND);
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(rig.codes, [FIRST, SECOND]);
-    assert.equal(rig.fieldText(), "");
+  it("takes a code at its Enter on iOS, with the times of its keys", (t) => {
+    const r = rig(t, "ios");
+    r.type("AB1");
+    r.enter();
+    assert.deepEqual(r.codes, ["AB1"]);
+    assert.deepEqual(r.times, [{ startedAt: 10_000, endedAt: 10_060 }]);
+    assert.equal(r.collector.holdsCode(), false);
   });
 
-  it("keeps the codes apart when the second takes longer to type than a clear takes", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scanRacing(t, FIRST, SECOND.slice(0, 5));
-    t.mock.timers.tick(hw.CLEAR_LANDS_MS);
-    rig.typeKeys(SECOND.slice(5));
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(rig.codes, [FIRST, SECOND]);
+  it("waits for a label's last keys after Enter on Android", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS - 1);
+    r.insert("123");
+    assert.equal(r.collector.holdsCode(), true);
+    r.wait(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(r.codes, []);
+    r.wait(1);
+    assert.deepEqual(r.codes, ["ABC123"]);
+    assert.deepEqual(r.times, [{ startedAt: 10_000, endedAt: 10_000 }]);
+    assert.equal(r.cuts(), 0);
   });
 
-  it("hands over every code of a run in which every clear is ignored", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scanRacing(t, "AAA", "BBB");
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 1);
-    rig.type("C");
-    t.mock.timers.tick(1);
-    rig.deliver();
-    rig.typeKeys("CC");
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.equal(rig.ignoredClears(), 2);
-    assert.deepEqual(rig.codes, ["AAA", "BBB", "CCC"]);
+  it("ends a label at its Enter when keys go on longer than the wait", (t) => {
+    const r = rig(t);
+    r.insert("FIRST");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS);
+    r.type("SECOND");
+    // The sixth key came 200 ms after the Enter.
+    assert.deepEqual(r.codes, ["FIRST"]);
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["FIRST", "SECOND"]);
+    assert.deepEqual(r.times[1], { startedAt: 10_100, endedAt: 10_220 });
+    assert.equal(r.cuts(), 0);
   });
 
-  it("counts the same label twice when its second press races the clear", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scanRacing(t, FIRST, FIRST);
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(rig.codes, [FIRST, FIRST]);
+  it("ends a label at its Enter when a second Enter follows", (t) => {
+    const r = rig(t);
+    r.insert("FIRST");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("SECOND");
+    r.enter();
+    assert.deepEqual(r.codes, ["FIRST"]);
   });
 
-  it("does not repeat a code ended by a line break when its clear is ignored", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.typeKeys("AAA");
-    rig.type("\n");
-    rig.type("B");
-    rig.deliver();
-    rig.typeKeys("BB");
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(rig.codes, ["AAA", "BBB"]);
+  it("refuses both labels when the second starts too soon to tell", (t) => {
+    const r = rig(t);
+    r.insert("FIRST");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS - 1);
+    r.insert("SECOND");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1, "one message for both");
+    r.wait(300);
+    r.insert("THIRD");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["THIRD"]);
   });
 
-  it("counts the same label twice when it is inserted whole into a cleared field", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    for (let press = 0; press < 2; press += 1) {
-      rig.type(FIRST);
-      rig.deliver();
-      rig.collector.submit();
-      t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+  it("knows the next label by its start, however soon it comes", (t) => {
+    const r = rig(t);
+    r.insert("LABEL-000-1");
+    r.enter();
+    r.insert("LABEL-000-2");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["LABEL-000-1", "LABEL-000-2"]);
+  });
+
+  it("does not compare starts with a text that is not a whole label", (t) => {
+    const r = rig(t);
+    // Each label's last key comes after its Enter, then the next label soon.
+    for (const last of ["Z", "Z", "Z22"]) {
+      r.insert("LABEL-000");
+      r.enter();
+      r.wait(50);
+      r.insert(last);
+      r.wait(hw.LABEL_JOINED_MS);
     }
-    assert.equal(rig.ignoredClears(), 0);
-    assert.deepEqual(rig.codes, [FIRST, FIRST]);
+    r.wait(hw.KEYSTROKE_SETTLE_MS);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.collector.holdsCode(), false);
   });
 
-  it("does not cut a typed code that begins with the code before it", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scan(t, "AB1");
-    rig.scan(t, "AB12");
-    assert.deepEqual(rig.codes, ["AB1", "AB12"]);
+  it("takes only a full match of the start for the next label", (t) => {
+    const r = rig(t);
+    // Seven characters repeat; a label's own end could do that.
+    r.insert("1111111");
+    r.enter();
+    r.insert("1111111");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
   });
 
-  it("does not cut a code inserted whole that begins with the code before it", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scan(t, "AB1");
-    t.mock.timers.tick(hw.CLEAR_LANDS_MS);
-    rig.type("AB12");
-    rig.deliver();
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(rig.codes, ["AB1", "AB12"]);
+  it("refuses when keys after an Enter pause: last keys, then a label", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(50);
+    r.insert("123");
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("XY");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
   });
 
-  it("gives each clear its own time to land", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const rig = racingRig();
-    rig.scan(t, "AAA");
-    // The wait that began at AAA's clear ends while BBB's clear is racing.
-    t.mock.timers.tick(hw.CLEAR_LANDS_MS - hw.KEYSTROKE_SETTLE_MS - 10);
-    rig.typeKeys("BBB");
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS - 1);
-    rig.type("C");
-    t.mock.timers.tick(1);
-    t.mock.timers.tick(20);
-    rig.deliver();
-    rig.typeKeys("CC");
-    rig.collector.submit();
-    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
-    assert.deepEqual(rig.codes, ["AAA", "BBB", "CCC"]);
+  it("refuses when keys after an Enter pause and then stop", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(50);
+    r.insert("123");
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("XY");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("refuses when a next label starts and stops within the wait", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("DE");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+    // The rest of that label still belongs to it.
+    r.wait(200);
+    r.insert("F");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+  });
+
+  for (const [pause, codes] of [
+    [hw.LABEL_JOINED_MS - 1, ["ABC1"]],
+    [hw.LABEL_JOINED_MS, []],
+  ] as const) {
+    it(`judges last keys that come ${pause} ms after the others`, (t) => {
+      const r = rig(t);
+      r.insert("ABC");
+      r.wait(50);
+      r.enter();
+      r.wait(pause - 50);
+      r.insert("1");
+      r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+      assert.deepEqual(r.codes, codes);
+    });
+  }
+
+  it("refuses keys around an Enter with a pause between them", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.wait(150);
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS - 1);
+    r.insert("1");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("refuses text whose Enter came too late, also when JS was busy", (t) => {
+    const r = rig(t, "ios");
+    r.insert("ABC");
+    r.enter(Date.now() + hw.KEYSTROKE_STALE_MS);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("judges the wait by the keys' own times when JS was busy", (t) => {
+    const r = rig(t);
+    r.wait(2_000);
+    // All handled at once: two whole labels, the first with late last keys.
+    r.insert("ABC", 10_000);
+    r.enter(10_000);
+    r.insert("1", 10_060);
+    r.insert("ABC", 10_060 + hw.KEYSTROKE_SETTLE_MS);
+    r.enter(10_900);
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["ABC1", "ABC"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("lets waiting keys go first when a due wait ends", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS);
+    r.insert("1", 10_050);
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["ABC1"]);
+  });
+
+  it("takes a label that comes whole after its Enter, at any pace", (t) => {
+    const r = rig(t);
+    for (const [label, pause] of [
+      ["AB-12", 300],
+      ["XY-34", 1_000],
+      ["CD-56", 2_000],
+    ] as const) {
+      r.enter();
+      r.wait(5);
+      r.insert(label);
+      r.wait(pause);
+    }
+    assert.deepEqual(r.codes, ["AB-12", "XY-34", "CD-56"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("waits for all of a label typed after its Enter", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.type("LONGER-THAN-THE-WAIT");
+    r.wait(hw.KEYSTROKE_SETTLE_MS - 20);
+    assert.deepEqual(r.codes, []);
+    r.wait(1);
+    assert.deepEqual(r.codes, ["LONGER-THAN-THE-WAIT"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("ends nothing at an Enter with no text around it", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.wait(150);
+    r.type("LABEL");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["LABEL"]);
+    r.wait(2_000);
+    r.enter();
+    r.wait(150);
+    // No Enter of its own, and too late to belong to that one.
+    r.insert("ALONE");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["LABEL"]);
+    r.wait(hw.KEYSTROKE_STALE_MS + 1);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("takes a slow label with its own Enter after an earlier one", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.wait(150);
+    r.insert("SL");
+    r.wait(120);
+    r.insert("OW");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["SLOW"]);
+  });
+
+  it("waits for last keys after an Enter that is sent twice", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(5);
+    r.enter();
+    r.wait(5);
+    r.insert("1");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["ABC1"]);
+  });
+
+  it("counts from the newest Enter when several come before a label", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.wait(150);
+    r.enter();
+    r.wait(5);
+    r.insert("LABEL");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["LABEL"]);
+  });
+
+  it("refuses two labels when an Enter may belong to either", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.insert("FIRST");
+    r.wait(hw.LABEL_JOINED_MS);
+    // The second label's Enter, before its keys.
+    r.enter();
+    r.wait(5);
+    r.insert("SECOND");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+    r.wait(hw.KEYSTROKE_STALE_MS + hw.KEYSTROKE_SETTLE_MS);
+    r.enter();
+    r.insert("THIRD");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["THIRD"]);
+  });
+
+  it("does not join a label after its Enter to one before its Enter", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.insert("FIRST");
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("SECOND");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("gives a later second Enter to the label that follows it", (t) => {
+    const r = rig(t);
+    r.insert("FIRST");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS);
+    r.enter();
+    assert.deepEqual(r.codes, ["FIRST"]);
+    r.wait(5);
+    r.insert("SECOND");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["FIRST", "SECOND"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("says so again when a refused text keeps the next label with it", (t) => {
+    const r = rig(t);
+    // Its last keys pause too long after its Enter: refused.
+    r.insert("SAM-0");
+    r.enter();
+    r.wait(50);
+    r.insert("0");
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("02");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.equal(r.cuts(), 1);
+    r.wait(200);
+    r.type("AB-12");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 2, "AB-12 is lost with no message");
+    r.type("CD-34");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["CD-34"]);
+  });
+
+  it("takes the labels after a refused one when Enter comes first", (t) => {
+    const r = rig(t);
+    r.insert("LABEL-000-1");
+    // Its Enter never came; each of these comes before its own label.
+    for (const last of ["2", "3", "4"]) {
+      r.wait(700);
+      r.enter();
+      r.wait(5);
+      r.insert(`LABEL-000-${last}`);
+    }
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["LABEL-000-3", "LABEL-000-4"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("does not take the rest of a cut label after its Enter", (t) => {
+    const r = rig(t);
+    r.collector.focused(Date.now());
+    r.wait(60);
+    r.enter();
+    r.wait(50);
+    r.insert("9");
+    r.wait(hw.KEYSTROKE_STALE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("keeps a refused text refused when its Enter came first", (t) => {
+    const r = rig(t);
+    r.collector.focused(Date.now());
+    r.enter();
+    r.insert("REST");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("refuses a label with a pause in it, on both platforms", (t) => {
+    const r = rig(t, "ios");
+    r.type("AB");
+    r.wait(hw.KEYSTROKE_SETTLE_MS - 20);
+    r.type("CD");
+    r.enter();
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+    r.type("AB");
+    r.wait(hw.KEYSTROKE_SETTLE_MS - 21);
+    r.type("CD");
+    r.enter();
+    assert.deepEqual(r.codes, ["ABCD"]);
+  });
+
+  it("refuses text left without an Enter, once, and empties the field", (t) => {
+    const r = rig(t);
+    r.insert("STRAY");
+    r.wait(hw.KEYSTROKE_STALE_MS);
+    assert.equal(r.collector.holdsCode(), true);
+    r.wait(1);
+    assert.equal(r.cuts(), 1);
+    assert.equal(r.clears(), 1);
+    assert.equal(r.collector.holdsCode(), false);
+    r.wait(5_000);
+    assert.equal(r.cuts(), 1);
+    assert.equal(r.clears(), 1);
+  });
+
+  it("does not add old text without an Enter to a label heard late", (t) => {
+    const r = rig(t, "ios");
+    r.wait(3_000);
+    r.insert("OLD", 10_000);
+    r.insert("NEW", 10_000 + hw.KEYSTROKE_STALE_MS);
+    r.enter(12_000);
+    assert.deepEqual(r.codes, ["NEW"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("ignores an Enter with no text, and a second one", (t) => {
+    const r = rig(t);
+    r.enter();
+    r.insert("ABC");
+    r.enter();
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["ABC"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("drops blank text without a message", (t) => {
+    const r = rig(t);
+    r.insert("  ");
+    assert.equal(r.collector.holdsCode(), false);
+    r.collector.cut();
+    r.insert("  ");
+    r.wait(hw.KEYSTROKE_STALE_MS + 1);
+    assert.equal(r.cuts(), 0);
+  });
+
+  for (const mark of ["\n", "\r", "\r\n"]) {
+    it(`ends codes at the line break ${JSON.stringify(mark)}`, (t) => {
+      const r = rig(t);
+      r.insert(`AAA${mark}BBB${mark}CC`);
+      assert.deepEqual(r.codes, ["AAA", "BBB"]);
+      r.insert(`C${mark}`);
+      assert.deepEqual(r.codes, ["AAA", "BBB", "CCC"]);
+      r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+      assert.equal(r.clears(), 1);
+      assert.equal(r.cuts(), 0);
+    });
+  }
+
+  it("takes an Enter and a line break after one label as one end", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.insert("\n");
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["ABC"]);
+  });
+
+  it("does not join a label ended by a line break to one ended by Enter", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("DEF\n");
+    assert.deepEqual(r.codes, ["ABC", "DEF"]);
+  });
+
+  it("refuses text that starts right after the field took focus", (t) => {
+    const r = rig(t, "ios");
+    r.collector.focused(10_000);
+    // Heard late: the key's own time counts.
+    r.wait(400);
+    r.insert("REST", 10_000 + hw.LABEL_JOINED_MS - 1);
+    r.enter();
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+    r.collector.focused(11_000);
+    r.insert("WHOLE", 11_000 + hw.LABEL_JOINED_MS);
+    r.enter(11_200);
+    assert.deepEqual(r.codes, ["WHOLE"]);
+  });
+
+  it("takes the label after a rest that was only its end mark", (t) => {
+    const r = rig(t, "ios");
+    r.collector.focused(10_000);
+    r.insert("\n");
+    r.insert("WHOLE\n");
+    assert.deepEqual(r.codes, ["WHOLE"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("takes the label after a rest that was only an Enter, on iOS", (t) => {
+    for (const os of ["ios", "android"] as const) {
+      const r = rig(t, os);
+      r.collector.focused(10_000);
+      r.enter();
+      r.insert("WHOLE");
+      r.enter();
+      r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+      // On Android it may also be the end of the label that Enter overtook.
+      assert.deepEqual(r.codes, os === "ios" ? ["WHOLE"] : []);
+      assert.equal(r.cuts(), os === "ios" ? 0 : 1);
+      t.mock.timers.reset();
+    }
+  });
+
+  it("takes a whole label inserted together with a rest", (t) => {
+    const r = rig(t);
+    r.collector.focused(10_000);
+    r.insert("REST\nWHOLE\n");
+    assert.deepEqual(r.codes, ["WHOLE"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("refuses a cut label and its rest, not the next one", (t) => {
+    const r = rig(t, "ios");
+    r.insert("HAL");
+    r.collector.cut();
+    assert.equal(r.cuts(), 1);
+    assert.equal(r.clears(), 0, "a clear right after a change is ignored");
+    r.wait(20);
+    r.insert("F");
+    r.enter();
+    assert.deepEqual(r.codes, []);
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("NEXT");
+    r.enter();
+    assert.deepEqual(r.codes, ["NEXT"]);
+  });
+
+  it("refuses a code cut while it waits after its Enter", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.collector.cut();
+    r.wait(5_000);
+    assert.deepEqual(r.codes, []);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("takes the next label whole after a cut during the wait", (t) => {
+    const r = rig(t);
+    r.insert("ABC");
+    r.enter();
+    r.collector.cut();
+    r.wait(hw.LABEL_JOINED_MS);
+    r.insert("LONGER");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["LONGER"]);
+  });
+
+  it("takes nothing while closed, and says so once", (t) => {
+    const r = rig(t, "ios");
+    r.collector.close();
+    assert.equal(r.cuts(), 0);
+    r.insert("LA");
+    r.insert("TE");
+    r.enter();
+    assert.equal(r.collector.holdsCode(), false);
+    assert.equal(r.cuts(), 1);
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.equal(r.clears(), 1);
+    r.collector.open();
+    r.wait(200);
+    r.insert("NEXT");
+    r.enter();
+    assert.deepEqual(r.codes, ["NEXT"]);
+  });
+
+  it("empties the field between steady scans", (t) => {
+    const r = rig(t);
+    for (let press = 1; press <= 3; press += 1) {
+      r.insert("ABC");
+      r.enter();
+      r.wait(1_000);
+      assert.equal(r.clears(), press);
+    }
+  });
+
+  it("reads all of a label when something else emptied the field", (t) => {
+    const r = rig(t, "ios");
+    r.insert("AAA");
+    r.enter();
+    r.restore("");
+    r.insert("BBBB");
+    r.enter();
+    assert.deepEqual(r.codes, ["AAA", "BBBB"]);
+  });
+
+  it("reads past text that an ignored clear left in the field", (t) => {
+    const r = rig(t, "ios");
+    r.type("AAA");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.equal(r.clears(), 1);
+    r.restore("AAA");
+    // Typed: one more character after the old text.
+    r.insert("B");
+    r.insert("C");
+    r.enter();
+    assert.deepEqual(r.codes, ["AAA", "BC"]);
+    assert.equal(r.cuts(), 0);
+  });
+
+  it("reads past old text when the key came before the clear", (t) => {
+    const r = rig(t, "ios");
+    r.insert("AAA");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.restore("AAA");
+    r.insert("BBB", Date.now() - 1);
+    r.enter();
+    assert.deepEqual(r.codes, ["AAA", "BBB"]);
+  });
+
+  it("refuses an inserted label that may start with the old text", (t) => {
+    const r = rig(t, "ios");
+    r.insert("AB1");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.wait(hw.CLEAR_LANDS_MS - 1);
+    r.insert("AB12");
+    r.enter();
+    assert.deepEqual(r.codes, ["AB1"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("never reads the end of a label as a code after such a refusal", (t) => {
+    const r = rig(t, "ios");
+    r.insert("AB1");
+    for (const label of ["AB12", "AB123"]) {
+      r.enter();
+      r.wait(hw.KEYSTROKE_SETTLE_MS + hw.CLEAR_LANDS_MS - 1);
+      r.insert(label);
+    }
+    r.enter();
+    assert.deepEqual(r.codes, ["AB1"]);
+    assert.equal(r.cuts(), 2);
+  });
+
+  it("refuses it when only the last part of the old text was inserted", (t) => {
+    const r = rig(t);
+    r.insert("A");
+    r.insert("1234");
+    r.enter();
+    r.wait(2 * hw.KEYSTROKE_SETTLE_MS + 2);
+    assert.equal(r.clears(), 1);
+    // The next label is the old one and one character more.
+    r.insert("A12345");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    assert.deepEqual(r.codes, ["A1234"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("refuses it after a label of one character too", (t) => {
+    const r = rig(t, "ios");
+    r.insert("7");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.insert("7123");
+    r.enter();
+    assert.deepEqual(r.codes, ["7"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("refuses it one character longer than a label of one", (t) => {
+    const r = rig(t, "ios");
+    r.insert("7");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.insert("71");
+    r.enter();
+    assert.deepEqual(r.codes, ["7"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("reads past old text when the field was stuck for a second", (t) => {
+    const r = rig(t, "ios");
+    r.type("AB1");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.wait(1_000);
+    r.restore("AB1");
+    r.type("CD2");
+    r.enter();
+    assert.deepEqual(r.codes, ["AB1", "CD2"]);
+  });
+
+  it("refuses it when the field lost focus after the clear", (t) => {
+    const r = rig(t, "ios");
+    r.insert("AB1");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.collector.cut();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    // Heard late: it was inserted just before.
+    r.insert("AB12", Date.now() - 5);
+    r.enter();
+    assert.deepEqual(r.codes, ["AB1"]);
+    assert.equal(r.cuts(), 1);
+  });
+
+  it("takes that label once the clear has surely landed", (t) => {
+    const r = rig(t, "ios");
+    r.insert("AB1");
+    r.enter();
+    r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    r.wait(hw.CLEAR_LANDS_MS);
+    r.insert("AB12");
+    r.enter();
+    assert.deepEqual(r.codes, ["AB1", "AB12"]);
+  });
+
+  it("takes the same label again, inserted whole into the empty field", (t) => {
+    const r = rig(t, "ios");
+    for (let press = 0; press < 2; press += 1) {
+      r.insert("AB1");
+      r.enter();
+      r.wait(hw.KEYSTROKE_SETTLE_MS + 1);
+    }
+    assert.deepEqual(r.codes, ["AB1", "AB1"]);
   });
 });
 
@@ -571,10 +839,12 @@ describe("createHardwareScanQueue", () => {
   function queueFor(
     submit: (code: string) => unknown,
     canSubmit: () => boolean = () => true,
-    now?: () => number
+    now?: () => number,
+    showCut: () => void = () => {}
   ) {
     return hw.createHardwareScanQueue({
       submit,
+      showCut,
       canSubmit,
       now,
       settleMs: 0,
@@ -756,8 +1026,8 @@ describe("createHardwareScanQueue", () => {
   });
 
   it("ignores codes handed over after it was disposed", async () => {
-    // A catcher that unmounts after the screen's queue flushes its last code
-    // into the disposed queue; nothing may run against the gone screen.
+    // A catcher can unmount after the screen's queue; what it hands over then
+    // may not run against the gone screen.
     const calls: string[] = [];
     const queue = queueFor((code) => calls.push(code));
     queue.dispose();
@@ -786,15 +1056,47 @@ describe("createHardwareScanQueue", () => {
   });
 
   it("judges double sends by when each press happened", async () => {
-    // Two presses of the same label 600 ms apart, handed over together by the
-    // collector: both count, because their Enter times are 600 ms apart.
+    // A press is sent twice when it starts right after the last one ended,
+    // however long typing takes and whenever both are handed over.
     const calls: string[] = [];
     const queue = queueFor((code) => calls.push(code));
-    queue.push("SAME", 1_000);
-    queue.push("SAME", 1_600);
+    const end = 1_700 + hw.HARDWARE_REPEAT_MS;
+    queue.push("SAME", { startedAt: 1_000, endedAt: 1_700 });
+    queue.push("SAME", { startedAt: end - 1, endedAt: 5_000 });
+    queue.push("NEXT", { startedAt: 6_000, endedAt: 6_700 });
+    queue.push("NEXT", {
+      startedAt: 6_700 + hw.HARDWARE_REPEAT_MS,
+      endedAt: 7_900,
+    });
     await tick();
     await tick();
-    assert.deepEqual(calls, ["SAME", "SAME"]);
+    assert.deepEqual(calls, ["SAME", "NEXT", "NEXT"]);
+  });
+
+  it("tells about refused labels in their turn, once in a row", async () => {
+    let busy = true;
+    const calls: string[] = [];
+    const queue = queueFor(
+      (code) => calls.push(code),
+      () => !busy,
+      undefined,
+      () => calls.push("CUT")
+    );
+    queue.push("A");
+    queue.pushCut();
+    queue.pushCut();
+    queue.push("B");
+    queue.pushCut();
+    assert.equal(queue.backlog(), 4);
+    busy = false;
+    queue.wake();
+    await tick();
+    await tick();
+    assert.deepEqual(calls, ["A", "CUT", "B", "CUT"]);
+    queue.pushCut();
+    queue.dispose();
+    queue.pushCut();
+    assert.equal(queue.backlog(), 0);
   });
 
   it("does not keep retrying while the screen is inactive", async () => {
@@ -803,6 +1105,7 @@ describe("createHardwareScanQueue", () => {
     const calls: string[] = [];
     const queue = hw.createHardwareScanQueue({
       submit: (code) => calls.push(code),
+      showCut: () => {},
       canSubmit: () => {
         checks += 1;
         return true;

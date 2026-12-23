@@ -468,7 +468,7 @@ describe("runPostSendRefresh", () => {
     let mounted = true;
     let switched = false;
     let retry: (() => void) | null = null;
-    const pending: Array<(r: BookingReadResultForTest) => void> = [];
+    const pending: ((r: BookingReadResultForTest) => void)[] = [];
     runPostSendRefresh({
       read: () => {
         log.push("read");
@@ -539,11 +539,12 @@ describe("runPostSendRefresh", () => {
     ]);
   });
 
-  it("releases the hold without asking after a workspace switch", async () => {
+  it("leaves the new workspace's hold and spinner alone after a switch", async () => {
+    // The switch lifted this refresh's hold; one set since is another send's.
     const r = rig(["failed"]);
     r.switchWorkspace();
     await r.answer();
-    assert.deepEqual(r.log.slice(-2), ["no spinner", "release"]);
+    assert.deepEqual(r.log, ["hold", "spinner", "read"]);
   });
 
   it("does nothing more once the scanner closed", async () => {
