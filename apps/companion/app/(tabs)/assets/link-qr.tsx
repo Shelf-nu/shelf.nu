@@ -35,15 +35,11 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type AssetListItem } from "@/lib/api";
 import { useOrg } from "@/lib/org-context";
-import {
-  fontSize,
-  spacing,
-  borderRadius,
-  formatStatus,
-  hitSlop,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { assetStateWords } from "@/lib/out-of-service";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { playScanSound } from "@/lib/scan-sound";
@@ -72,7 +68,7 @@ function LinkQrContent() {
   const router = useRouter();
   const { qrId } = useLocalSearchParams<{ qrId?: string }>();
   const { currentOrg } = useOrg();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
 
   const [assets, setAssets] = useState<AssetListItem[]>([]);
@@ -284,10 +280,6 @@ function LinkQrContent() {
 
   const renderAsset = useCallback(
     ({ item }: { item: AssetListItem }) => {
-      const badge = statusBadge[item.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
       const isLinkingThis = linkingAssetId === item.id;
 
       return (
@@ -296,9 +288,9 @@ function LinkQrContent() {
           onPress={() => handleSelect(item)}
           disabled={linkingAssetId !== null}
           activeOpacity={0.6}
-          accessibilityLabel={`Link QR code to ${item.title}, ${formatStatus(
-            item.status
-          )}${item.category ? `, ${item.category.name}` : ""}`}
+          accessibilityLabel={`Link QR code to ${item.title}, ${assetStateWords(
+            { status: item.status, outOfServiceAt: item.outOfServiceAt }
+          ).join(", ")}${item.category ? `, ${item.category.name}` : ""}`}
           accessibilityRole="button"
         >
           {item.thumbnailImage || item.mainImage ? (
@@ -327,19 +319,20 @@ function LinkQrContent() {
           {isLinkingThis ? (
             <ActivityIndicator size="small" color={colors.muted} />
           ) : (
-            <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-              <View
-                style={[styles.statusDot, { backgroundColor: badge.text }]}
-              />
-              <Text style={[styles.statusText, { color: badge.text }]}>
-                {formatStatus(item.status)}
-              </Text>
-            </View>
+            // The list endpoint returns active assets only, so no row is archived.
+            <AssetStatusBadge
+              variant="row"
+              asset={{
+                status: item.status,
+                archivedAt: null,
+                outOfServiceAt: item.outOfServiceAt,
+              }}
+            />
           )}
         </TouchableOpacity>
       );
     },
-    [colors, statusBadge, styles, linkingAssetId, handleSelect]
+    [colors, styles, linkingAssetId, handleSelect]
   );
 
   // Opened without a QR id (should never happen from the scanner) — there is
@@ -564,25 +557,6 @@ const useStyles = createStyles((colors, shadows) => ({
   assetCategory: {
     fontSize: fontSize.sm,
     color: colors.muted,
-  },
-
-  // Status badge — pill shape like the assets list
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
 
   // Empty / error states
