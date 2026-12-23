@@ -24,8 +24,10 @@ import {
 import { tw } from "~/utils/tw";
 
 /**
- * The list filter behind each statistics figure, so each figure's number is
- * the length of the list it opens.
+ * The list filter behind each statistics figure: each figure opens the rows it
+ * counts. The figures and the list are two reads, and a completed audit's
+ * figures keep the lines it was completed with (`auditResultLines`), so after
+ * an asset is deleted its figure can be higher than its list.
  */
 export const STAT_FILTERS: Record<AuditResultFigure["key"], AuditFilterType> = {
   expected: "EXPECTED",

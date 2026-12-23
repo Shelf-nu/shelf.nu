@@ -340,12 +340,19 @@ export function TextLoader({
 export function DefaultLoadingState({
   qrId,
   error,
+  title,
 }: {
   qrId: string;
   error?: string;
+  /**
+   * The item's name, when the row knows it: a scan the server refused keeps
+   * its asset's data, so its row names what was scanned.
+   */
+  title?: string | null;
 }) {
   return (
     <div className="max-w-full">
+      {title ? <p className="font-medium text-gray-900">{title}</p> : null}
       <p>
         Code: <span className="font-semibold">{qrId}</span>
       </p>{" "}

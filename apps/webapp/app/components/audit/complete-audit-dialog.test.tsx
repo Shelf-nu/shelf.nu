@@ -9,16 +9,25 @@
  * @see {@link file://./complete-audit-dialog.tsx}
  */
 import type { ComponentProps } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { summarizeAudit } from "~/modules/audit/quantity";
-import CompleteAuditDialog from "./complete-audit-dialog";
+import {
+  RESULT_READ_FAILED_REASON,
+  RESULT_UPDATING_REASON,
+} from "./audit-count-flow";
+import CompleteAuditDialog, {
+  CompleteAuditDialogWithRefresh,
+} from "./complete-audit-dialog";
 
 // why: the notice reads the route's action data and the dialog its submission
 // state, which only exist inside a mounted data router. `Form` is reduced to a
 // plain form for the same reason.
 const mockActionData = vi.fn();
+// why: the header dialog reads the saved result again through the router's
+// revalidation, a network round trip; each case settles it by hand.
+const mockRevalidate = vi.fn<() => Promise<void>>();
 
 vi.mock("react-router", async () => {
   const actual = await vi.importActual("react-router");
@@ -26,6 +35,7 @@ vi.mock("react-router", async () => {
     ...actual,
     useActionData: () => mockActionData(),
     useNavigation: () => ({ state: "idle" }),
+    useRevalidator: () => ({ revalidate: mockRevalidate, state: "idle" }),
     Form: ({ children, ...props }: ComponentProps<"form">) => (
       <form {...props}>{children}</form>
     ),
@@ -211,5 +221,126 @@ describe("CompleteAuditDialog", () => {
     expect(submit()?.hasAttribute("disabled")).toBe(true);
     // The reason shows inside the dialog, not only behind its overlay.
     expect(dialog.textContent).toContain("Reload to see the audit as it is.");
+  });
+
+  /** A saved result read before any scan: everything still to be found. */
+  const BEFORE_THE_SCANS = summarizeAudit({
+    isAuditCompleted: true,
+    lines: { expected: 10, found: 0, missing: 10, unexpected: 0 },
+    rows: [],
+  });
+
+  /**
+   * Opens the dialog, then gives it `props`: completion is held while it is
+   * open (the scanner opens it, then holds it for the read), and a held
+   * trigger cannot be clicked.
+   */
+  function openThenRender(
+    props: Partial<ComponentProps<typeof CompleteAuditDialog>>
+  ) {
+    const { rerender } = render(
+      <CompleteAuditDialog auditName="ZZ Test Audit" result={RESULT} />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+    rerender(
+      <CompleteAuditDialog
+        auditName="ZZ Test Audit"
+        result={RESULT}
+        {...props}
+      />
+    );
+    return screen.getByRole("alertdialog");
+  }
+
+  it("shows no figures from before the scans while it reads the result again", () => {
+    mockActionData.mockReturnValue(undefined);
+    const dialog = openThenRender({
+      result: BEFORE_THE_SCANS,
+      resultStatus: "updating",
+      disabled: true,
+      disabledReason: RESULT_UPDATING_REASON,
+    });
+
+    expect(dialog).not.toHaveTextContent("No assets were scanned");
+    expect(dialog).not.toHaveTextContent("Audit Summary");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      RESULT_UPDATING_REASON
+    );
+    // Said once, in place of the figures, not again as an alert.
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the figures once the read is back", () => {
+    mockActionData.mockReturnValue(undefined);
+    const dialog = openThenRender({ result: BEFORE_THE_SCANS });
+
+    expect(dialog).toHaveTextContent("No assets were scanned");
+    expect(dialog).toHaveTextContent("Audit Summary");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says the figures could not be read, rather than show older ones", () => {
+    mockActionData.mockReturnValue(undefined);
+    const dialog = openThenRender({
+      result: BEFORE_THE_SCANS,
+      resultStatus: "failed",
+      disabled: true,
+      disabledReason: RESULT_READ_FAILED_REASON,
+    });
+
+    expect(dialog).not.toHaveTextContent("Audit Summary");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      RESULT_READ_FAILED_REASON
+    );
+  });
+
+  it("keeps a different reason that holds completion while it reads", () => {
+    mockActionData.mockReturnValue(undefined);
+    openThenRender({
+      resultStatus: "updating",
+      disabled: true,
+      disabledReason:
+        "Saving 1 scan. You can complete the audit once it is saved.",
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Saving 1 scan.");
+  });
+});
+
+describe("CompleteAuditDialogWithRefresh", () => {
+  it("reads the saved result again when it opens and waits for it", async () => {
+    mockActionData.mockReturnValue(undefined);
+    let settle: () => void = () => {};
+    mockRevalidate.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        })
+    );
+    render(
+      <CompleteAuditDialogWithRefresh
+        auditName="ZZ Test Audit"
+        result={RESULT}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+
+    expect(mockRevalidate).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog")).not.toHaveTextContent(
+      "Audit Summary"
+    );
+    const submit = [
+      ...screen.getByRole("alertdialog").querySelectorAll("button"),
+    ].find((button) => button.getAttribute("type") === "submit");
+    expect(submit?.hasAttribute("disabled")).toBe(true);
+
+    await act(async () => {
+      settle();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Audit Summary");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

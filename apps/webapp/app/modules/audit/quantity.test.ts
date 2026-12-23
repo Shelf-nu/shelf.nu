@@ -152,7 +152,7 @@ describe("totalAuditUnits", () => {
 });
 
 describe("describeAuditUnits", () => {
-  it("words the totals, naming rows not counted", () => {
+  it("words the totals, naming rows without a count", () => {
     expect(
       describeAuditUnits({
         quantityRows: 2,
@@ -164,7 +164,7 @@ describe("describeAuditUnits", () => {
         unexpectedUnits: 0,
         unexpectedUncountedRows: 0,
       })
-    ).toBe("Units: 8 of 20 found, 6 short, 1 asset not counted.");
+    ).toBe("Units: 8 of 20 found, 6 short, 1 asset without a count.");
   });
 
   it("names the units short of what was expected", () => {
@@ -227,7 +227,7 @@ describe("unlisted pools without a count", () => {
       unexpectedUncountedRows: 1,
     });
     expect(describeAuditUnits(totals!)).toBe(
-      "Units: 0 counted on 1 quantity-tracked asset not on the list, 1 asset not counted."
+      "Units: 0 counted on 1 quantity-tracked asset not on the list, 1 asset without a count."
     );
   });
 });
@@ -694,6 +694,18 @@ describe("describeAuditCompletion", () => {
     ).toContain("(**99%**)");
   });
 
+  it("rounds to the nearest percent, as the audit's other percentages do", () => {
+    expect(
+      describeAuditCompletion(
+        summarizeAudit({
+          isAuditCompleted: true,
+          lines: { expected: 3, found: 2, missing: 1, unexpected: 0 },
+          rows: [],
+        })
+      )
+    ).toContain("(**67%**)");
+  });
+
   it("keeps an exact share exact", () => {
     // why: (29 / 50) * 100 is 57.99999999999999 in floating point.
     expect(
@@ -753,7 +765,7 @@ describe("describeDrawerUnits", () => {
     expect(describeDrawerUnits(totals)).toBe("Units counted: 4/4 • 2 short");
   });
 
-  it("names rows not counted and units not on the list", () => {
+  it("names rows without a count and units not on the list", () => {
     const totals = totalAuditUnits(
       [
         {
@@ -773,7 +785,7 @@ describe("describeDrawerUnits", () => {
     )!;
 
     expect(describeDrawerUnits(totals)).toBe(
-      "Units counted: 0/6 • 1 not counted • 5 not on the list"
+      "Units counted: 0/6 • 1 without a count • 5 not on the list"
     );
   });
 

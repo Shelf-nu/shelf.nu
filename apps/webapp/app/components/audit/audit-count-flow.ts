@@ -217,6 +217,8 @@ export function hasUnsavedCounts(
  *   being retried, by name
  * @param args.isRefreshingResult - the dialog is reading the saved result
  *   fresh, so its summary may not include the latest scans yet
+ * @param args.resultReadFailed - the dialog's latest read of the saved result
+ *   failed, so the figures it has are older than the audit
  * @param args.failingRecountNames - saved scans whose new count failed to
  *   save and is being retried; removing such a row would remove a scan the
  *   audit holds, so the way out offered is a reload, which keeps the count
@@ -229,6 +231,7 @@ export function completeAuditDisabledReason({
   hasUnsavedCount,
   failingScanNames = [],
   isRefreshingResult = false,
+  resultReadFailed = false,
   failingRecountNames = [],
 }: {
   removeRefusal: string | null;
@@ -237,6 +240,7 @@ export function completeAuditDisabledReason({
   hasUnsavedCount: boolean;
   failingScanNames?: readonly string[];
   isRefreshingResult?: boolean;
+  resultReadFailed?: boolean;
   failingRecountNames?: readonly string[];
 }): string | null {
   if (removeRefusal !== null) {
@@ -265,11 +269,25 @@ export function completeAuditDisabledReason({
   if (hasUnsavedCount) {
     return "Saving a count. You can complete the audit once it is saved.";
   }
-  if (isRefreshingResult) {
-    return "Updating the audit's figures. You can complete it in a moment.";
-  }
+  if (isRefreshingResult) return RESULT_UPDATING_REASON;
+  if (resultReadFailed) return RESULT_READ_FAILED_REASON;
   return null;
 }
+
+/**
+ * Why completion waits while the Complete Audit dialog reads the saved result
+ * again. The dialog shows it in place of its figures (see
+ * `CompleteAuditDialog`'s `resultStatus`).
+ */
+export const RESULT_UPDATING_REASON =
+  "Updating the audit's figures. You can complete it in a moment.";
+
+/**
+ * Why completion waits when that read failed: the figures on screen are older
+ * than the audit, so they are not shown and not confirmed.
+ */
+export const RESULT_READ_FAILED_REASON =
+  "The audit's latest figures could not be read. Close this dialog and open it again to retry.";
 
 /**
  * What to tell the auditor who saves a recount on a row whose scan the server

@@ -6370,6 +6370,15 @@ describe("getAuditResult", () => {
         unexpectedAssetCount: true,
       },
     });
+    // The rows are read for this workspace's audit only.
+    expect(mockDb.auditAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          auditSessionId: "audit-1",
+          auditSession: { organizationId: "org-1" },
+        },
+      })
+    );
     // Completed, so the missing pool's units are short, not uncounted.
     expect(result.units).toMatchObject({ shortUnits: 2, uncountedRows: 0 });
   });
@@ -6752,7 +6761,8 @@ describe("completeAuditSession, result", () => {
     expect(sendAuditCompletedEmail).toHaveBeenCalledWith(
       expect.objectContaining({ result })
     );
-    // The event reports the same lines as the note.
+    // The event reports the same lines as the note, and keeps the split
+    // and the units short, which the rows lose when an asset is deleted.
     expect(recordEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "AUDIT_COMPLETED",
@@ -6761,6 +6771,9 @@ describe("completeAuditSession, result", () => {
           foundCount: 1,
           missingCount: 0,
           unexpectedCount: 0,
+          countedShortCount: 1,
+          notCountedCount: 0,
+          shortUnits: 2,
         },
       }),
       expect.anything()

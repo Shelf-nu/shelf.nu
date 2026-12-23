@@ -6,7 +6,8 @@
  * from the scanner (see its `shouldRevalidate`), so the result is read fresh
  * when the dialog opens and again when a scan saved while it is open leaves
  * the save queue. Until the latest of those reads is back, completion is
- * held, so it never confirms a summary from before the latest scans.
+ * held and the dialog shows that its figures are being updated in place of
+ * them, so it never shows or confirms a summary from before the latest scans.
  *
  * @see {@link file://./../components/audit/audit-drawer.tsx}
  * @see {@link file://./../routes/_layout+/audits.$auditId.tsx}
@@ -21,8 +22,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *   is open means one was saved, so the result is read again
  * @param args.revalidate - reads the saved result again (the router's
  *   revalidation), settling when the new result is in
- * @returns `isRefreshing`, true while completion should wait for a read, and
- *   `onDialogOpenChange`, to call on every open and close of the dialog
+ * @returns `isRefreshing`, true while completion should wait for a read;
+ *   `refreshFailed`, true when the latest read failed, so the figures on
+ *   screen are older than the audit; and `onDialogOpenChange`, to call on
+ *   every open and close of the dialog
  */
 export function useCompletionResultRefresh({
   pendingScanCount,
@@ -30,18 +33,31 @@ export function useCompletionResultRefresh({
 }: {
   pendingScanCount: number;
   revalidate: () => Promise<void>;
-}): { isRefreshing: boolean; onDialogOpenChange: (open: boolean) => void } {
+}): {
+  isRefreshing: boolean;
+  refreshFailed: boolean;
+  onDialogOpenChange: (open: boolean) => void;
+} {
   const [isReading, setIsReading] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   // Reads can overlap (one on opening, one per scan saved while open): only
-  // the latest one to start may end the hold.
+  // the latest one to start may end the hold or report a failure.
   const latestReadRef = useRef(0);
   const read = useCallback(() => {
     latestReadRef.current += 1;
     const thisRead = latestReadRef.current;
     setIsReading(true);
-    void revalidate().finally(() => {
-      if (latestReadRef.current === thisRead) setIsReading(false);
-    });
+    setRefreshFailed(false);
+    revalidate().then(
+      () => {
+        if (latestReadRef.current === thisRead) setIsReading(false);
+      },
+      () => {
+        if (latestReadRef.current !== thisRead) return;
+        setIsReading(false);
+        setRefreshFailed(true);
+      }
+    );
   }, [revalidate]);
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -66,5 +82,9 @@ export function useCompletionResultRefresh({
     if (isDialogOpen && pendingScanCount < wasPending) read();
   }, [pendingScanCount, isDialogOpen, read]);
 
-  return { isRefreshing: isReading || isReadDue, onDialogOpenChange };
+  return {
+    isRefreshing: isReading || isReadDue,
+    refreshFailed,
+    onDialogOpenChange,
+  };
 }

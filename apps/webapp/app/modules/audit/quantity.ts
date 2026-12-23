@@ -232,13 +232,13 @@ function assets(count: number): string {
 
 /**
  * The units line under an audit's statistics, e.g. "Units: 8 of 14 found, 6
- * short, 1 asset not counted; 5 more on 1 quantity-tracked asset not on the
+ * short, 1 asset without a count; 5 more on 1 quantity-tracked asset not on the
  * list." One wording for every surface that reports an audit's result.
  */
 export function describeAuditUnits(totals: AuditUnitTotals): string {
   const unexpectedUncounted =
     totals.unexpectedUncountedRows > 0
-      ? `, ${assets(totals.unexpectedUncountedRows)} not counted`
+      ? `, ${assets(totals.unexpectedUncountedRows)} without a count`
       : "";
   const unexpected = `${totals.unexpectedUnits} ${
     totals.quantityRows > 0 ? "more" : "counted"
@@ -251,7 +251,7 @@ export function describeAuditUnits(totals: AuditUnitTotals): string {
   const short = totals.shortUnits > 0 ? `, ${totals.shortUnits} short` : "";
   const uncounted =
     totals.uncountedRows > 0
-      ? `, ${assets(totals.uncountedRows)} not counted`
+      ? `, ${assets(totals.uncountedRows)} without a count`
       : "";
   const extra = totals.unexpectedRows > 0 ? `; ${unexpected}` : "";
   return `Units: ${totals.foundUnits} of ${totals.expectedUnits} found${short}${uncounted}${extra}.`;
@@ -259,9 +259,10 @@ export function describeAuditUnits(totals: AuditUnitTotals): string {
 
 /**
  * The units line under the scan drawer's title, shorter than
- * {@link describeAuditUnits}: "Units counted: 4/4 • 2 short • 1 not counted
- * • 5 not on the list • 1 not on the list without a count". The shortfall is row by row, so it shows even when a
- * row counted above expectation brings the total up to what was expected.
+ * {@link describeAuditUnits}: "Units counted: 4/4 • 2 short • 1 without a
+ * count • 5 not on the list • 1 not on the list without a count". The
+ * shortfall is row by row, so it shows even when a row counted above
+ * expectation brings the total up to what was expected.
  */
 export function describeDrawerUnits(totals: AuditUnitTotals): string {
   const parts: string[] = [];
@@ -270,7 +271,7 @@ export function describeDrawerUnits(totals: AuditUnitTotals): string {
   }
   if (totals.shortUnits > 0) parts.push(`${totals.shortUnits} short`);
   if (totals.uncountedRows > 0) {
-    parts.push(`${totals.uncountedRows} not counted`);
+    parts.push(`${totals.uncountedRows} without a count`);
   }
   // Rows not on the list: their counted units, and apart, the rows without a
   // count, so a missing count never reads as a counted 0.
@@ -663,13 +664,14 @@ export function auditResultFigures(
 }
 
 /**
- * The share of expected lines fully found, rounded down so a shortfall never
- * reads as 100%.
+ * The share of expected lines fully found, rounded to the nearest percent as
+ * every other audit percentage is (2 of 3 reads 67%), except that a shortfall
+ * never reads as 100%: 199 of 200 reads 99%.
  */
 function foundPercentage(result: AuditResult): number {
-  return result.expected > 0
-    ? Math.floor((result.found * 100) / result.expected)
-    : 0;
+  if (result.expected <= 0) return 0;
+  const percent = Math.round((result.found * 100) / result.expected);
+  return result.found < result.expected ? Math.min(percent, 99) : percent;
 }
 
 /**

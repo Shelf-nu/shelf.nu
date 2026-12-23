@@ -514,6 +514,16 @@ describe("audit receipt, its line counts", () => {
   it("counts an open audit's lines from the rows it prints", async () => {
     const result = await receiptOf(null);
 
+    // Read for this workspace's audit only, before the 404 and assignee checks.
+    expect(db.auditAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          auditSessionId: "audit-1",
+          auditSession: { organizationId: "org-1" },
+        },
+      })
+    );
+
     expect(result.assets).toHaveLength(3);
     expect(result.lineCounts).toEqual({
       expected: 2,

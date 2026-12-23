@@ -194,8 +194,9 @@ export function assertAuditAcceptsComments(
  * refused. If the comment takes the lock first, the transition's own guarded
  * write waits, and the comment becomes part of the audit before it closes.
  *
- * A comment write takes no audit-asset row locks, so locking the session first
- * here cannot invert the order the scan path uses.
+ * Every audit writer takes this row first too (`lockAuditSession`, FOR NO
+ * KEY UPDATE, which this FOR UPDATE waits for and blocks), so comments and
+ * writers queue on the one row and never lock in two orders.
  *
  * @param auditSessionId - The audit the comment belongs to
  * @param organizationId - Its organization
@@ -2708,7 +2709,10 @@ export async function getAuditResult(
         },
       }),
       db.auditAsset.findMany({
-        where: { auditSessionId },
+        where: {
+          auditSessionId,
+          auditSession: { organizationId: options.organizationId },
+        },
         select: AUDIT_RESULT_ROW_SELECT,
       }),
     ],
@@ -2864,13 +2868,17 @@ export async function removeAuditScan(
 
       // Recompute aggregates from the rows rather than incrementing, so the
       // session's numbers cannot drift from what its rows actually say.
+      // `missingAssetCount` counts every expected row not located, PENDING
+      // included: creation starts it at every expected asset, a scan takes
+      // one off, and adding or removing assets moves it with the expected
+      // count.
       const [foundAssetCount, missingAssetCount, unexpectedAssetCount] =
         await Promise.all([
           tx.auditAsset.count({
             where: { auditSessionId, expected: true, status: "FOUND" },
           }),
           tx.auditAsset.count({
-            where: { auditSessionId, expected: true, status: "MISSING" },
+            where: { auditSessionId, expected: true, status: { not: "FOUND" } },
           }),
           tx.auditAsset.count({
             where: { auditSessionId, expected: false, status: "UNEXPECTED" },
@@ -3397,11 +3405,16 @@ export async function completeAuditSession({
           auditSessionId: sessionId,
           // `foundCount` is every expected line located, at any count, as
           // the session's `foundAssetCount` counts it.
+          // The split of the located lines and the units short are kept
+          // too: the rows that give them go when an asset is deleted.
           meta: {
             expectedCount: result.expected,
             foundCount: result.located,
             missingCount: result.missing,
             unexpectedCount: result.unexpected,
+            countedShortCount: result.countedShort,
+            notCountedCount: result.notCounted,
+            shortUnits: result.units?.shortUnits ?? 0,
           },
         },
         tx

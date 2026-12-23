@@ -191,6 +191,16 @@ describe("removeAuditScan", () => {
         unexpectedAssetCount: 1,
       },
     });
+    // Missing counts every expected row not located, a PENDING one included,
+    // as creation and scanning count it (the real-database case is in
+    // test/db/audit-scan-concurrency.db.test.ts).
+    expect(db.auditAsset.count).toHaveBeenCalledWith({
+      where: {
+        auditSessionId: "audit-1",
+        expected: true,
+        status: { not: "FOUND" },
+      },
+    });
   });
 
   it("emits AUDIT_ASSET_SCAN_REMOVED so the scan's removal reaches reports", async () => {

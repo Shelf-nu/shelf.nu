@@ -162,7 +162,12 @@ export function AuditItemRow({
       rejectItemType="kit"
       rejectItemMessage={AUDIT_KIT_REJECTED_MESSAGE}
       renderLoading={(pendingQrId: string, error?: string) => (
-        <DefaultLoadingState qrId={pendingQrId} error={error} />
+        <DefaultLoadingState
+          qrId={pendingQrId}
+          error={error}
+          // A refused scan keeps its asset's data, so its row names it.
+          title={error ? item?.data?.title : undefined}
+        />
       )}
       renderItem={(data: any) => {
         const isAsset = itemType === "asset";

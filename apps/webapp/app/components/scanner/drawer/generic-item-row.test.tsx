@@ -22,7 +22,7 @@ import { createStore } from "jotai/vanilla";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { scannedItemsAtom } from "~/atoms/qr-scanner";
-import { GenericItemRow } from "./generic-item-row";
+import { DefaultLoadingState, GenericItemRow } from "./generic-item-row";
 
 // why: testing the fetch → atom-write pipeline without a real network
 // call. Installed via `spyOn` (not a module mock) so it takes effect
@@ -358,5 +358,30 @@ describe("GenericItemRow removeDisabledReason", () => {
     expect(button).not.toHaveAttribute("aria-disabled");
     fireEvent.click(button);
     expect(onRemove).toHaveBeenCalledWith("qr-1");
+  });
+});
+
+describe("DefaultLoadingState", () => {
+  it("names the asset of a refused scan above its code and the reason", () => {
+    render(
+      <DefaultLoadingState
+        qrId="qr-1"
+        error="Not saved: the asset was deleted."
+        title="ZZ Laptop"
+      />
+    );
+
+    expect(screen.getByText("ZZ Laptop")).toBeInTheDocument();
+    expect(screen.getByText("qr-1")).toBeInTheDocument();
+    expect(
+      screen.getByText("Not saved: the asset was deleted.")
+    ).toBeInTheDocument();
+  });
+
+  it("shows only the code while the item is fetched", () => {
+    const { container } = render(<DefaultLoadingState qrId="qr-2" />);
+
+    expect(container).toHaveTextContent("Code: qr-2");
+    expect(container.querySelectorAll("p")).toHaveLength(1);
   });
 });

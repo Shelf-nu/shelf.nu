@@ -1,6 +1,11 @@
 import { useState, useRef } from "react";
 import { CheckCircle2, X } from "lucide-react";
-import { Form } from "react-router";
+import { Form, useRevalidator } from "react-router";
+import {
+  completeAuditDisabledReason,
+  RESULT_READ_FAILED_REASON,
+  RESULT_UPDATING_REASON,
+} from "~/components/audit/audit-count-flow";
 import { AuditImageUploadSection } from "~/components/audit/audit-image-upload-box";
 import { ScanSubmitFailureAlert } from "~/components/scanner/drawer/scan-submit-failure-alert";
 import { Button } from "~/components/shared/button";
@@ -14,6 +19,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "~/components/shared/modal";
+import { useCompletionResultRefresh } from "~/hooks/use-completion-result-refresh";
 import { useDisabled } from "~/hooks/use-disabled";
 import type { AuditResult, AuditResultFigure } from "~/modules/audit/quantity";
 import {
@@ -30,6 +36,33 @@ const FIGURE_TONE: Record<AuditResultFigure["key"], string> = {
   notCounted: "text-warning-600",
   missing: "text-error-600",
   unexpected: "text-warning-600",
+};
+
+/** Whether a Complete Audit dialog's result is the audit as it is now. */
+export type CompletionResultStatus = "current" | "updating" | "failed";
+
+/**
+ * The dialog's result status from its owner's refresh state (see
+ * `useCompletionResultRefresh`).
+ *
+ * @param isRefreshing - the saved result is being read again
+ * @param refreshFailed - the latest read failed
+ */
+export function completionResultStatus(
+  isRefreshing: boolean,
+  refreshFailed: boolean
+): CompletionResultStatus {
+  if (isRefreshing) return "updating";
+  return refreshFailed ? "failed" : "current";
+}
+
+/** The line the dialog shows in place of its figures, by result status. */
+const RESULT_STATUS_LINE: Record<
+  Exclude<CompletionResultStatus, "current">,
+  string
+> = {
+  updating: RESULT_UPDATING_REASON,
+  failed: RESULT_READ_FAILED_REASON,
 };
 
 type CompleteAuditDialogProps = {
@@ -62,6 +95,13 @@ type CompleteAuditDialogProps = {
    */
   result: AuditResult;
   /**
+   * Whether `result` is the audit as it is now. While the saved result is
+   * read again (`updating`) or that read failed (`failed`), the figures, the
+   * units line and the no-scans warning are not shown, and a line says why in
+   * their place: they may be from before the latest scans.
+   */
+  resultStatus?: CompletionResultStatus;
+  /**
    * Called when the dialog opens or closes. The scanner refreshes the audit's
    * result when it opens, and again for scans saved while it is open, so the
    * summary includes them.
@@ -85,8 +125,15 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
+  resultStatus = "current",
   onOpenChange,
 }: CompleteAuditDialogProps) {
+  const statusLine =
+    resultStatus === "current" ? null : RESULT_STATUS_LINE[resultStatus];
+  // The reason that holds completion is shown above the footer, unless the
+  // status line already says it in place of the figures.
+  const showDisabledReason =
+    Boolean(disabled && disabledReason) && disabledReason !== statusLine;
   const [open, setOpen] = useState(false);
   // Every open and close goes through here, the header's X included, so the
   // owner always knows whether the dialog is open.
@@ -153,38 +200,57 @@ export default function CompleteAuditDialog({
                 . This action cannot be undone.
               </p>
 
-              {result.located + result.unexpected === 0 ? (
-                <div className="rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
-                  No assets were scanned. Completing now marks all{" "}
-                  <span className="font-semibold">{result.expected}</span>{" "}
-                  expected assets as missing.
-                </div>
-              ) : null}
-
-              <div className="rounded-lg bg-gray-50 p-4">
-                <h4 className="mb-2 text-sm font-semibold text-gray-700">
-                  Audit Summary
-                </h4>
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  {auditResultFigures(result, { isAuditCompleted: true }).map(
-                    (figure) => (
-                      <div key={figure.key} className="flex justify-between">
-                        <span className="text-gray-600">{`${figure.label}:`}</span>
-                        <span
-                          className={tw("font-medium", FIGURE_TONE[figure.key])}
-                        >
-                          {figure.value}
-                        </span>
-                      </div>
-                    )
+              {statusLine ? (
+                <p
+                  role="status"
+                  className={tw(
+                    "rounded-lg p-4 text-sm",
+                    resultStatus === "failed"
+                      ? "border border-warning-300 bg-warning-25 text-warning-800"
+                      : "bg-gray-50 text-gray-600"
                   )}
-                </div>
-                {result.unitsAtCompletion ? (
-                  <p className="mt-3 text-sm text-gray-600">
-                    {describeAuditUnits(result.unitsAtCompletion)}
-                  </p>
-                ) : null}
-              </div>
+                >
+                  {statusLine}
+                </p>
+              ) : (
+                <>
+                  {result.located + result.unexpected === 0 ? (
+                    <div className="rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
+                      No assets were scanned. Completing now marks all{" "}
+                      <span className="font-semibold">{result.expected}</span>{" "}
+                      expected assets as missing.
+                    </div>
+                  ) : null}
+
+                  <div className="rounded-lg bg-gray-50 p-4">
+                    <h4 className="mb-2 text-sm font-semibold text-gray-700">
+                      Audit Summary
+                    </h4>
+                    <div className="grid grid-cols-2 gap-2 text-sm">
+                      {auditResultFigures(result, {
+                        isAuditCompleted: true,
+                      }).map((figure) => (
+                        <div key={figure.key} className="flex justify-between">
+                          <span className="text-gray-600">{`${figure.label}:`}</span>
+                          <span
+                            className={tw(
+                              "font-medium",
+                              FIGURE_TONE[figure.key]
+                            )}
+                          >
+                            {figure.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {result.unitsAtCompletion ? (
+                      <p className="mt-3 text-sm text-gray-600">
+                        {describeAuditUnits(result.unitsAtCompletion)}
+                      </p>
+                    ) : null}
+                  </div>
+                </>
+              )}
 
               <div className="space-y-2">
                 <label
@@ -215,7 +281,7 @@ export default function CompleteAuditDialog({
               operator confirms again. */}
           <ScanSubmitFailureAlert />
 
-          {disabled && disabledReason ? (
+          {showDisabledReason ? (
             <p
               role="alert"
               className="mt-2 rounded border border-warning-300 bg-warning-25 px-3 py-2 text-[13px] text-warning-800"
@@ -244,5 +310,47 @@ export default function CompleteAuditDialog({
         </Form>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/**
+ * The Complete Audit dialog of a page whose loader holds the saved result
+ * (the audit's header). The result is read again when the dialog opens, and
+ * completion waits for that read, as in the scanner, so the summary is never
+ * from before scans saved elsewhere since the page loaded.
+ *
+ * @param props.auditName - the audit's name, for the confirmation
+ * @param props.result - the saved result from the page's loader
+ */
+export function CompleteAuditDialogWithRefresh({
+  auditName,
+  result,
+}: {
+  auditName: string;
+  result: AuditResult;
+}) {
+  const revalidator = useRevalidator();
+  const { isRefreshing, refreshFailed, onDialogOpenChange } =
+    useCompletionResultRefresh({
+      pendingScanCount: 0,
+      revalidate: revalidator.revalidate,
+    });
+  const disabledReason = completeAuditDisabledReason({
+    removeRefusal: null,
+    pendingScanCount: 0,
+    isRemovingScan: false,
+    hasUnsavedCount: false,
+    isRefreshingResult: isRefreshing,
+    resultReadFailed: refreshFailed,
+  });
+  return (
+    <CompleteAuditDialog
+      auditName={auditName}
+      result={result}
+      resultStatus={completionResultStatus(isRefreshing, refreshFailed)}
+      disabled={disabledReason !== null}
+      disabledReason={disabledReason}
+      onOpenChange={onDialogOpenChange}
+    />
   );
 }
