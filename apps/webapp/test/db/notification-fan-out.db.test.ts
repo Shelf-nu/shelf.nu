@@ -22,7 +22,11 @@ import type * as Service from "~/modules/notification/service.server";
 
 // why: pg-boss is not started in tests; the queue writes are observed
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { mentionQueue: "mention-queue", pushQueue: "push-queue" },
+  QueueNames: {
+    mentionQueue: "mention-queue",
+    mentionEmailQueue: "mention-email-queue",
+    pushQueue: "push-queue",
+  },
   scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 

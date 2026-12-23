@@ -45,11 +45,14 @@ const MENTION_WORKER_OPTIONS = {
  * The email worker runs one job at a time per machine, and each job sends its
  * emails one after another with a pause between them
  * (`MENTION_EMAIL_SEND_INTERVAL_MS`), so mention emails reach the mail server
- * at a steady, bounded rate however many people a comment names.
+ * at a steady, bounded rate however many people a comment names. It fetches
+ * up to five jobs per poll: pg-boss waits out the poll interval after each
+ * fetch, and most email jobs send nothing (the person already read the
+ * comment), so one job per poll would cap the queue at twelve jobs a minute.
  */
 const MENTION_EMAIL_WORKER_OPTIONS = {
   newJobCheckIntervalSeconds: 5,
-  teamSize: 1,
+  teamSize: 5,
   teamConcurrency: 1,
   includeMetadata: true,
 } as const;

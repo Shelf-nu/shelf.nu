@@ -198,10 +198,14 @@ export function MarkdownNoteForm({
   // refusal in a row loads it again too.
   useEffect(() => {
     if (outcome.status === "accepted") setIsEditing(false);
-    if (outcome.status === "rejected" && mentionsApi) {
-      forgetMentionCandidates(mentionsApi);
-    }
-  }, [mentionsApi, outcome.status, setIsEditing, fetcher.data]);
+    if (outcome.status !== "rejected") return;
+    if (mentionsApi) forgetMentionCandidates(mentionsApi);
+    // The editor stepped aside while the note was sending, which took focus
+    // from it: give it back, once it shows again, so the author can fix the
+    // text straight away.
+    const frame = requestAnimationFrame(() => editorRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [editorRef, mentionsApi, outcome.status, setIsEditing, fetcher.data]);
 
   // Combine refs for both Zorm and our form state
   const combinedFormRef = useCallback(

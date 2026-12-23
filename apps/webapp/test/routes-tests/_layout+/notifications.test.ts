@@ -15,9 +15,15 @@ import { db } from "~/database/db.server";
 import {
   encodeInboxCursor,
   NOTIFICATION_WRITE_MAX_MS,
+  NOTIFICATION_INBOX_MAX_PER_PAGE,
 } from "~/modules/notification/inbox.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
-import { action, loader } from "~/routes/_layout+/notifications";
+import {
+  action,
+  loader,
+  NotificationsActionSchema,
+  shownUnreadIds,
+} from "~/routes/_layout+/notifications";
 
 // @vitest-environment node
 
@@ -271,5 +277,35 @@ describe("notifications page action", () => {
 
     expect(response.init?.status).toBe(405);
     expect(db.notification.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("shownUnreadIds and the mark-all field", () => {
+  it("sends the unread rows on screen, comma separated, and no read row", () => {
+    expect(
+      shownUnreadIds([
+        { id: "n-3", unread: true },
+        { id: "n-2", unread: false },
+        { id: "n-1", unread: true },
+      ])
+    ).toBe("n-3,n-1");
+    expect(shownUnreadIds([{ id: "n-1", unread: false }])).toBe("");
+  });
+
+  it("accepts a full page of the largest size", () => {
+    const fullPage = shownUnreadIds(
+      Array.from({ length: NOTIFICATION_INBOX_MAX_PER_PAGE }, (_, i) => ({
+        id: String(i).padStart(64, "x"),
+        unread: true,
+      }))
+    );
+
+    expect(
+      NotificationsActionSchema.safeParse({
+        intent: "markAll",
+        listedAt: "1",
+        shownIds: fullPage,
+      }).success
+    ).toBe(true);
   });
 });

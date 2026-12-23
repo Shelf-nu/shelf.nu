@@ -44,7 +44,7 @@ export const NOTIFICATION_EXCERPT_MAX_LENGTH = 160;
 export const NOTIFICATION_INBOX_PER_PAGE = 20;
 
 /** The most rows one page may hold, whatever the request asks for. */
-const NOTIFICATION_INBOX_MAX_PER_PAGE = 100;
+export const NOTIFICATION_INBOX_MAX_PER_PAGE = 100;
 
 /** One row of the inbox, as the page shows it. */
 export type NotificationInboxItem = {

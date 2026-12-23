@@ -45,7 +45,10 @@ export type MentionEmailJob = {
   afterRecipientUserId?: string;
 };
 
-/** Every job on the mention queue. */
+/**
+ * Every mention job: `fanOut` on the mention queue, `email` on the mention
+ * email queue.
+ */
 export type MentionJob = MentionFanOutJob | MentionEmailJob;
 
 /**

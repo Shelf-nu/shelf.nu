@@ -1,11 +1,12 @@
 /**
  * Tests for the delayed mention email job: who it emails, what one email
- * lists, the claim on `emailQueuedAt`, and what it does when queueing fails.
+ * lists, the claim on `emailQueuedAt`, and what it does when sending fails.
  *
  * The job reads the rows as they are when it runs, so every case arranges
  * what the database holds at that moment and asserts on the email handed to
- * the email queue. That two jobs running at once never list the same row is
- * pinned against a real database in `mention-email.server.db.test.ts`.
+ * `triggerEmail`. That two jobs running at once never list the same row is
+ * pinned against a real database in
+ * `test/db/notification-mention-email.db.test.ts`.
  *
  * @see {@link file://./mention-email.server.ts}
  */
@@ -38,8 +39,8 @@ vi.mock("~/database/db.server", () => ({
   },
 }));
 
-// why: queueing writes to pg-boss; the email handed to the queue is the
-// assertion
+// why: sending talks to the mail server; the email handed to triggerEmail is
+// the assertion
 vi.mock("~/emails/email.worker.server", () => ({ triggerEmail: vi.fn() }));
 
 // why: the job builders are imported by the real service module, which
@@ -161,17 +162,37 @@ beforeEach(() => {
 
 describe("deliverMentionEmail", () => {
   it("pauses after each email it sends, so one job sends at most four a second", async () => {
-    const wait = vi.spyOn(globalThis, "setTimeout");
-    arrange({ rows: [pending("n-1", "note-1")] });
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    /** Lets the job's awaited reads and writes settle. */
+    const settle = async () => {
+      for (let step = 0; step < 50; step += 1) await Promise.resolve();
+    };
+    try {
+      arrange({
+        waiting: [
+          { recipientUserId: "user-a", authorUserId: "user-author" },
+          { recipientUserId: "user-b", authorUserId: "user-author" },
+        ],
+      });
 
-    await deliverMentionEmail(JOB, RUNS);
+      const run = deliverMentionEmail(JOB, RUNS);
+      await settle();
+      expect(triggerEmail).toHaveBeenCalledTimes(1);
 
-    expect(MENTION_EMAIL_SEND_INTERVAL_MS).toBe(250);
-    expect(wait).toHaveBeenCalledWith(
-      expect.any(Function),
-      MENTION_EMAIL_SEND_INTERVAL_MS
-    );
-    wait.mockRestore();
+      // The second email waits for the whole pause.
+      await vi.advanceTimersByTimeAsync(MENTION_EMAIL_SEND_INTERVAL_MS - 1);
+      await settle();
+      expect(triggerEmail).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(triggerEmail).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(MENTION_EMAIL_SEND_INTERVAL_MS);
+      expect(await run).toBe(2);
+      expect(MENTION_EMAIL_SEND_INTERVAL_MS).toBe(250);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends one email listing every unread mention of the person on the booking", async () => {
@@ -297,7 +318,7 @@ describe("deliverMentionEmail", () => {
       .mockResolvedValueOnce(undefined);
 
     await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
-      "A mention email could not be sent."
+      "The mention email job did not finish."
     );
 
     expect(triggerEmail).toHaveBeenCalledTimes(2);
@@ -368,7 +389,7 @@ describe("deliverMentionEmail", () => {
     vi.mocked(queueMentionJobs).mockResolvedValueOnce(false);
 
     await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
-      "A mention email could not be sent."
+      "The mention email job did not finish."
     );
     expect(checkNotificationDelivery).toHaveBeenCalledTimes(
       MAX_RECIPIENTS_PER_EMAIL_JOB

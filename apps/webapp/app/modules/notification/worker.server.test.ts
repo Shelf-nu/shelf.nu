@@ -143,13 +143,13 @@ describe("registerMentionWorkers", () => {
     );
   });
 
-  it("runs the email jobs on their own queue, one at a time", async () => {
+  it("runs the email jobs on their own queue, one at a time, fetching a few per poll", async () => {
     await registerMentionWorkers();
 
     expect(scheduler.work).toHaveBeenCalledWith(
       QueueNames.mentionEmailQueue,
       expect.objectContaining({
-        teamSize: 1,
+        teamSize: 5,
         teamConcurrency: 1,
         includeMetadata: true,
       }),

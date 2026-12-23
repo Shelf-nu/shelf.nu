@@ -207,7 +207,9 @@ export function mentionMenuEmptyText({
   atLimit: boolean;
 }): string {
   if (loading) return "Loading who you can mention.";
-  if (failed) return "Who you can mention could not be loaded. Try again.";
+  if (failed) {
+    return "Who you can mention could not be loaded. Type @ again to retry.";
+  }
   if (offered === 0) return "There is no one you can mention here.";
   if (atLimit) {
     return `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people.`;

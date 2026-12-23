@@ -169,7 +169,9 @@ export async function deliverMentionEmail(
   if (failure) {
     throw new ShelfError({
       cause: failure,
-      message: "A mention email could not be sent.",
+      // An email that could not be sent, or a next run that could not be
+      // queued: either way the retry finishes the job.
+      message: "The mention email job did not finish.",
       additionalData: { organizationId, bookingNoteId, bookingId },
       label: "Notification",
     });

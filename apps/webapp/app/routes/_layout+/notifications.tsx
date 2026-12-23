@@ -82,10 +82,27 @@ import { tw } from "~/utils/tw";
 import { requiredNumberFromString } from "~/utils/zod-numeric";
 
 /**
- * The longest `shownIds` the action reads: a full page of ids and commas,
- * with room to spare.
+ * The longest `shownIds` the action reads: a full page of the inbox's largest
+ * size (`NOTIFICATION_INBOX_MAX_PER_PAGE`, 100 rows) of ids up to 64
+ * characters, with their commas. The route test pins that a full page fits.
  */
 const MAX_SHOWN_IDS_LENGTH = 100 * 65;
+
+/**
+ * The unread rows a list shows, as "Mark all as read" sends them: their ids,
+ * comma separated.
+ *
+ * @param items - The rows on screen
+ * @returns The unread ids, joined by commas; empty when none is unread
+ */
+export function shownUnreadIds(
+  items: readonly { id: string; unread: boolean }[]
+): string {
+  return items
+    .filter((item) => item.unread)
+    .map((item) => item.id)
+    .join(",");
+}
 
 /** The writes the page makes. */
 export const NotificationsActionSchema = z.discriminatedUnion("intent", [
@@ -361,10 +378,7 @@ function MarkAllReadButton() {
   const disabled = useDisabled(fetcher);
   const unread = useUnreadNotificationCount();
   const { listedAt, items } = useLoaderData<typeof loader>();
-  const shownIds = items
-    .filter((item) => item.unread)
-    .map((item) => item.id)
-    .join(",");
+  const shownIds = shownUnreadIds(items);
 
   return (
     <fetcher.Form method="post" action={NOTIFICATIONS_PAGE_PATH}>

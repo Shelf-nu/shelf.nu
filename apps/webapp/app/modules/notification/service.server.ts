@@ -99,21 +99,32 @@ export const FORMER_MEMBER_NAME = "Former member";
 export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 
 /**
- * Retries for the jobs on the mention queue: 3, starting 30 seconds apart and
+ * Retries for the mention jobs (both queues): 3, starting 30 seconds apart and
  * doubling. Each job is safe to run again (see the job modules), and on its
  * last attempt the worker logs it with its ids before it fails.
  *
- * Expiry: a fan-out job writes a few batches of 500 rows; an email job sends
- * at most `MAX_RECIPIENTS_PER_EMAIL_JOB` emails, one after another, which
- * takes about a minute, well inside five. An email that fails releases its
- * rows, so the job's retry sends it again; the ones already sent are not
- * sent twice.
+ * Expiry: a fan-out job writes a few batches of 500 rows, well inside five
+ * minutes. An email job gets thirty ({@link MENTION_EMAIL_JOB_OPTIONS}). An
+ * email that fails releases its rows, so the job's retry sends it again; the
+ * ones already sent are not sent twice.
  */
 const MENTION_JOB_OPTIONS = {
   retryLimit: 3,
   retryDelay: 30,
   retryBackoff: true,
   expireInSeconds: 5 * 60,
+} as const;
+
+/**
+ * An email job sends at most `MAX_RECIPIENTS_PER_EMAIL_JOB` emails one after
+ * another, about a minute when the mail server answers at once. The worker
+ * fetches a few jobs at a time and runs them one by one, and a job's expiry
+ * counts from its fetch, so the expiry covers the jobs ahead of it in the
+ * batch and a slow mail server (several seconds an email) with room to spare.
+ */
+const MENTION_EMAIL_JOB_OPTIONS = {
+  ...MENTION_JOB_OPTIONS,
+  expireInSeconds: 30 * 60,
 } as const;
 
 /** The workspace switches the mention rules read. */
@@ -422,7 +433,7 @@ export function mentionEmailJob(
       job.roleMentionId ?? job.bookingNoteId,
       ...(job.afterRecipientUserId ? [job.afterRecipientUserId] : []),
     ].join(":"),
-    ...MENTION_JOB_OPTIONS,
+    ...MENTION_EMAIL_JOB_OPTIONS,
   };
 }
 

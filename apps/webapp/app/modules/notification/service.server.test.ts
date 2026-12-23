@@ -433,6 +433,8 @@ describe("the mention queue jobs", () => {
       data: { kind: "email", organizationId: ORG, bookingNoteId: "note-1" },
       singletonKey: "mention-email:note-1",
       retryLimit: 3,
+      // Sending up to 50 emails, behind the jobs fetched with it.
+      expireInSeconds: 30 * 60,
     });
     expect(job.startAfter).toEqual(
       new Date(commentedAt.getTime() + MENTION_EMAIL_DELAY_SECONDS * 1000)

@@ -178,6 +178,8 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     expect(editorBox()).not.toHaveClass("hidden");
     expect(screen.queryByLabelText("Sending your note")).toBeNull();
     await expectDraftKept(view, "Ask Sam about the lens");
+    // Focus is back in the editor, ready for the fix.
+    await waitFor(() => expect(view.hasFocus()).toBe(true));
   });
 
   it("enables the controls again once the refusal arrives", async () => {

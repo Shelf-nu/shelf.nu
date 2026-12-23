@@ -22,6 +22,7 @@ import {
   createEditorSchema,
   serializeEditorDocument,
 } from "~/modules/editor-v2/markdoc-utils";
+import { MAX_MENTIONS_PER_NOTE } from "~/utils/mention-markdoc";
 import {
   clearMentionCandidateCache,
   forgetMentionCandidates,
@@ -124,6 +125,90 @@ async function setup(
 }
 
 describe("useMentionMenu", () => {
+  it("says the list could not be loaded when the route keeps failing", async () => {
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    const { hook } = await setup("hi @");
+    await act(async () => {});
+
+    expect(hook.result.current.mentionOptions).toEqual([]);
+    expect(hook.result.current.mentionEmptyText).toBe(
+      "Who you can mention could not be loaded. Type @ again to retry."
+    );
+  });
+
+  it("asks for a failed list again when the menu opens", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    // The editor opens without "@": the first load fails.
+    const { editor, hook, sync } = await setup("hi ");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      editor.dispatch(editor.state.tr.insertText("@"));
+    });
+    sync();
+    await act(async () => {});
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, BASE_USERS]);
+  });
+
+  it("says there is no one to mention when the route offers nobody", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: null, users: [], roles: [] }), {
+        status: 200,
+      })
+    );
+    const { hook } = await setup("hi @");
+
+    expect(hook.result.current.mentionEmptyText).toBe(
+      "There is no one you can mention here."
+    );
+  });
+
+  it("says the comment is at its limit once it names the most people, roles aside", async () => {
+    /** An editor whose comment names `people` people and one role. */
+    async function withChips(people: number) {
+      const mount = document.createElement("div");
+      document.body.appendChild(mount);
+      const chips = Array.from({ length: people }, (_, i) =>
+        schema.node("mention", { id: `user-${i}`, name: `ZZ ${i}` })
+      );
+      const editor = new EditorView(mount, {
+        state: EditorState.create({
+          doc: schema.node("doc", null, [
+            schema.node("paragraph", null, [
+              ...chips,
+              schema.node("mention", { id: "role:BASE", name: "Base users" }),
+              schema.text(" @zz"),
+            ]),
+          ]),
+        }),
+      });
+      view = editor;
+      editor.dispatch(
+        editor.state.tr.setSelection(Selection.atEnd(editor.state.doc))
+      );
+      const hook = renderHook(() =>
+        useMentionMenu(CONFIG, schema, { current: editor })
+      );
+      await act(async () => {});
+      act(() => hook.result.current.updateMention(editor.state, editor));
+      return hook;
+    }
+
+    const atLimit = await withChips(MAX_MENTIONS_PER_NOTE);
+    expect(atLimit.result.current.mentionEmptyText).toBe(
+      `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people.`
+    );
+    view?.destroy();
+
+    // The role chip does not count toward the limit.
+    const belowLimit = await withChips(MAX_MENTIONS_PER_NOTE - 1);
+    expect(belowLimit.result.current.mentionEmptyText).toBe(
+      "No one to mention matches."
+    );
+  });
+
   it("opens on @ and offers the people the route sent", async () => {
     const { hook } = await setup("hi @");
 
