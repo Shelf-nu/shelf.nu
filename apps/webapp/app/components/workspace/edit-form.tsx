@@ -985,8 +985,7 @@ const WorkspaceScimTokensSection = ({
             </Button>
             <Button
               type="button"
-              variant="primary"
-              className="bg-error-500 hover:bg-error-600"
+              variant="danger"
               onClick={async () => {
                 if (tokenToDelete) {
                   await deleteFetcher.submit(

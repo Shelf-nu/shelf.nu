@@ -139,3 +139,37 @@ export function darkenColor(hex: string, factor: number = 0.5): string {
     return hex;
   }
 }
+
+/**
+ * Lighten a hex colour by moving each channel toward white.
+ * Used for text on user-chosen colours in dark mode.
+ *
+ * @param hex - The colour to lighten
+ * @param factor - How far toward white, 0 (unchanged) to 1 (white)
+ * @returns The lightened colour, or the input when it cannot be parsed
+ */
+export function lightenColor(hex: string, factor: number = 0.5): string {
+  try {
+    return overlayColor("#ffffff", hex, factor);
+  } catch {
+    return hex;
+  }
+}
+
+/**
+ * Inline style for a chip tinted with a user-chosen colour (category and
+ * tag badges): a 20% tint behind text in the same hue. The text colour for
+ * each theme travels as a CSS variable, and the `user-color-chip` class in
+ * global.css picks the dark shade on light pages and the light shade on dark
+ * ones, so the chip stays legible in both themes.
+ *
+ * @param color - The user's colour, as `#RRGGBB`
+ * @returns Style props; pair them with the `user-color-chip` class
+ */
+export function userColorChipStyle(color: string): Record<string, string> {
+  return {
+    backgroundColor: `${color}33`,
+    "--user-color-text-light": darkenColor(color, 0.5),
+    "--user-color-text-dark": lightenColor(color, 0.55),
+  };
+}

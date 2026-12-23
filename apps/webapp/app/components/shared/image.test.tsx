@@ -73,4 +73,18 @@ describe("Image", () => {
       "/static/images/asset-placeholder.jpg"
     );
   });
+
+  it("puts a stored image on white on dark screens, so a transparent logo stays readable", () => {
+    render(<Image imageId="img_1" alt="logo" updatedAt={UPDATED_AT} />);
+    expect(screen.getByRole("img", { name: "logo" })).toHaveClass(
+      "[@media_screen]:dark:bg-always-white"
+    );
+  });
+
+  it("leaves the placeholder without the white background", () => {
+    render(<Image alt="none" />);
+    expect(screen.getByRole("img", { name: "none" })).not.toHaveClass(
+      "[@media_screen]:dark:bg-always-white"
+    );
+  });
 });

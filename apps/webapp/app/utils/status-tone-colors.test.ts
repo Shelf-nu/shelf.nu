@@ -34,8 +34,9 @@ describe("toneBadgeColors", () => {
     (tone) => {
       const colors = toneBadgeColors(tone);
 
-      expect(colors?.bg).toMatch(/^#[0-9A-Fa-f]{6}$/);
-      expect(colors?.text).toMatch(/^#[0-9A-Fa-f]{6}$/);
+      // Badge colours read theme variables so they follow dark mode.
+      expect(colors?.bg).toMatch(/^rgb\(var\(--badge-[a-z]+-bg\)\)$/);
+      expect(colors?.text).toMatch(/^rgb\(var\(--badge-[a-z]+-text\)\)$/);
     }
   );
 

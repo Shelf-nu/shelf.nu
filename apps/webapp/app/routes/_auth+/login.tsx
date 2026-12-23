@@ -321,7 +321,7 @@ export default function IndexLoginForm() {
             <div className="w-full border-t border-gray-300" />
           </div>
           <div className="relative flex justify-center text-sm">
-            <span className="bg-white px-2 text-gray-500">
+            <span className="bg-canvas px-2 text-gray-500">
               Or use a{" "}
               <strong title="One Time Password (OTP) is the most secure way to login. We will send you a code to your email.">
                 One Time Password

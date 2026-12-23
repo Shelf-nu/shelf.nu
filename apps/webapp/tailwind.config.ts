@@ -1,5 +1,13 @@
 import type { Config } from "tailwindcss";
-import colors from "tailwindcss/colors";
+import plugin from "tailwindcss/plugin";
+import {
+  buildTailwindColors,
+  buildBadgeTailwindColors,
+  buildDarkTremorColors,
+  buildTextTailwindColors,
+  buildThemeBaseStyles,
+  tokenColor,
+} from "./app/config/theme-palette";
 
 export default {
   content: [
@@ -89,78 +97,29 @@ export default {
       fontFamily: {
         inter: ["Inter", "sans-serif"],
       },
+      // Every colour reads a CSS variable defined by the theme plugin below,
+      // so `.dark` on <html> switches the whole app. Values live in
+      // app/config/theme-palette.ts. `white` and `black` stay fixed here:
+      // only `bg-white` (a surface) and `text-black` (ink) switch, through
+      // `backgroundColor` and `textColor` below, so white labels on coloured
+      // buttons and black overlays keep their colour in both themes.
       colors: {
         white: "#ffffff",
         black: "#000000",
-        muted: colors.gray[200],
-        gray: {
-          25: "#FCFCFD",
-          50: "#F9FAFB",
-          100: "#F2F4F7",
-          200: "#EAECF0",
-          300: "#D0D5DD",
-          400: "#98A2B3",
-          500: "#667085",
-          600: "#475467",
-          700: "#344054",
-          800: "#1D2939",
-          900: "#101828",
+        ...buildTailwindColors(),
+        canvas: tokenColor("canvas"),
+        surface: tokenColor("surface"),
+        ink: tokenColor("ink"),
+        "logo-ink": tokenColor("logo-ink"),
+        danger: {
+          hover: tokenColor("danger-hover"),
         },
-        primary: {
-          DEFAULT: "#EF6820",
-          25: "#FEFAF5",
-          50: "#FEF6EE",
-          100: "#FDEAD7",
-          200: "#F9DBAF",
-          300: "#F7B27A",
-          400: "#F38744",
-          500: "#EF6820",
-          600: "#EF6820",
-          700: "#EF6820",
-          800: "#932F19",
-          900: "#772917",
-        },
-        error: {
-          25: "#FFFBFA",
-          50: "#FEF3F2",
-          100: "#FEE4E2",
-          200: "#FECDCA",
-          300: "#FDA29B",
-          400: "#F97066",
-          500: "#F04438",
-          600: "#D92D20",
-          700: "#B42318",
-          800: "#912018",
-          900: "#7A271A",
-        },
-        warning: {
-          25: "#FFFCF5",
-          50: "#FFFAEB",
-          100: "#FEF0C7",
-          200: "#FEDF89",
-          300: "#FEC84B",
-          400: "#FDB022",
-          500: "#F79009",
-          600: "#DC6803",
-          700: "#B54708",
-          800: "#93370D",
-          900: "#7A2E0E",
-        },
-        success: {
-          25: "#F6FEF9",
-          50: "#ECFDF3",
-          100: "#D1FADF",
-          200: "#A6F4C5",
-          300: "#6CE9A6",
-          400: "#32D583",
-          500: "#12B76A",
-          600: "#039855",
-          700: "#027A48",
-          800: "#05603A",
-          900: "#054F31",
-        },
+        // Badge pairs from app/utils/badge-colors.ts, as classes:
+        // bg-badge-orange-bg, text-badge-orange-text.
+        badge: buildBadgeTailwindColors(),
+        muted: tokenColor("muted"),
         ring: {
-          DEFAULT: "#EAF2FF",
+          DEFAULT: tokenColor("ring"),
         },
         tremor: {
           brand: {
@@ -191,38 +150,11 @@ export default {
             inverted: "#ffffff", // white
           },
         },
-        // dark mode
-        "dark-tremor": {
-          brand: {
-            faint: "#0B1229", // custom
-            muted: "#172554", // blue-950
-            subtle: "#1e40af", // blue-800
-            DEFAULT: "#3b82f6", // blue-500
-            emphasis: "#60a5fa", // blue-400
-            inverted: "#030712", // gray-950
-          },
-          background: {
-            muted: "#131A2B", // custom
-            subtle: "#1f2937", // gray-800
-            DEFAULT: "#111827", // gray-900
-            emphasis: "#d1d5db", // gray-300
-          },
-          border: {
-            DEFAULT: "#1f2937", // gray-800
-          },
-          ring: {
-            DEFAULT: "#1f2937", // gray-800
-          },
-          content: {
-            subtle: "#4b5563", // gray-600
-            DEFAULT: "#6b7280", // gray-500
-            emphasis: "#e5e7eb", // gray-200
-            strong: "#f9fafb", // gray-50
-            inverted: "#000000", // black
-          },
-        },
+        // Tremor's `dark:` classes apply under `.dark`; these read the
+        // palette so charts match the cards around them in dark mode.
+        "dark-tremor": buildDarkTremorColors(),
         sidebar: {
-          DEFAULT: "var(--sidebar-background)",
+          DEFAULT: tokenColor("surface"),
           foreground: "hsl(var(--sidebar-foreground))",
           primary: "hsl(var(--sidebar-primary))",
           "primary-foreground": "hsl(var(--sidebar-primary-foreground))",
@@ -232,14 +164,53 @@ export default {
         },
       },
 
+      backgroundColor: {
+        white: tokenColor("surface"),
+        // For the few fills that are white in both themes: switch knobs,
+        // paper previews, QR code backgrounds.
+        "always-white": "#ffffff",
+        // Dim layers behind menus and modals, the few dark chips with white
+        // labels (image remove buttons, the unsaved-changes bar) and the
+        // scanner's camera surface: dark in both themes. Light values equal
+        // gray-700, gray-900 and slate-800.
+        backdrop: { DEFAULT: "#344054", deep: "#101828", slate: "#1e293b" },
+      },
+      // Text-only dark values for the 500 and 600 shades that are too faint
+      // as text on the dark surface (TEXT_SHADES in theme-palette.ts). Fills
+      // and borders keep the shared colour.
+      textColor: {
+        black: tokenColor("ink"),
+        ...buildTextTailwindColors(),
+      },
+      // White outlines separate stacked avatars and focus rings from the
+      // surface they sit on, so they follow the surface too.
+      borderColor: {
+        white: tokenColor("surface"),
+        // Outlines on surfaces that stay dark in both themes (the
+        // unsaved-changes bar, the scanner's camera overlay).
+        "always-white": "#ffffff",
+      },
+      ringOffsetColor: {
+        white: tokenColor("surface"),
+        // The gap between a field and its focus ring (`ring-offset-2` with no
+        // colour) is the surface it sits on. Tailwind writes this value into
+        // the base layer as is, so it has no `<alpha-value>`.
+        DEFAULT: "rgb(var(--color-surface))",
+      },
+      // The default ring (`ring-2` with no colour) is blue-500's hex. Tailwind
+      // cannot read a CSS-variable colour here and would fall back to a paler
+      // blue, so the hex is set directly.
+      ringColor: {
+        DEFAULT: "#3b82f6",
+      },
       boxShadow: {
-        DEFAULT: "0px 1px 2px rgba(16, 24, 40, 0.05)",
-        sm: "0px 1px 3px rgba(16, 24, 40, 0.1), 0px 1px 2px rgba(16, 24, 40, 0.06)",
-        md: "0px 4px 8px -2px rgba(16, 24, 40, 0.1), 0px 2px 4px -2px rgba(16, 24, 40, 0.06)",
-        lg: "0px 12px 16px -4px rgba(16, 24, 40, 0.08), 0px 4px 6px -2px rgba(16, 24, 40, 0.03)",
-        xl: "0px 20px 24px -4px rgba(16, 24, 40, 0.08), 0px 8px 8px -4px rgba(16, 24, 40, 0.03)",
-        "2xl": "0px 24px 48px -12px rgba(16, 24, 40, 0.18)",
-        "3xl": "0px 32px 64px -12px rgba(16, 24, 40, 0.14)",
+        DEFAULT: "0px 1px 2px rgb(var(--color-shadow) / 0.05)",
+        sm: "0px 1px 3px rgb(var(--color-shadow) / 0.1), 0px 1px 2px rgb(var(--color-shadow) / 0.06)",
+        md: "0px 4px 8px -2px rgb(var(--color-shadow) / 0.1), 0px 2px 4px -2px rgb(var(--color-shadow) / 0.06)",
+        lg: "0px 12px 16px -4px rgb(var(--color-shadow) / 0.08), 0px 4px 6px -2px rgb(var(--color-shadow) / 0.03)",
+        xl: "0px 20px 24px -4px rgb(var(--color-shadow) / 0.08), 0px 8px 8px -4px rgb(var(--color-shadow) / 0.03)",
+        "2xl": "0px 24px 48px -12px rgb(var(--color-shadow) / 0.18)",
+        "3xl": "0px 32px 64px -12px rgb(var(--color-shadow) / 0.14)",
         "tremor-input": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
         "tremor-card":
           "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)",
@@ -356,8 +327,54 @@ export default {
     },
   ],
   plugins: [
+    // Defines the colour variables every token above reads: light on :root,
+    // dark on .dark, light again on printed roots and in print. See
+    // buildThemeBaseStyles in app/config/theme-palette.ts.
+    plugin(({ addBase }) => {
+      addBase(buildThemeBaseStyles());
+    }),
     require("@tailwindcss/typography"),
     require("@tailwindcss/forms"),
+    // @tailwindcss/forms paints fields and checkboxes a fixed white. These
+    // attribute selectors outrank the plugin's `input:where(...)` ones, so
+    // the surface colour wins; they sit in the base layer, so a bg-* utility
+    // on a field still wins, and a checked box keeps its own fill (`:checked`
+    // outranks them).
+    plugin(({ addBase }) => {
+      // Every field @tailwindcss/forms styles, with selectors that match or
+      // outrank its own.
+      const fields = [
+        "[type='text']",
+        "input:where(:not([type]))",
+        "[type='email']",
+        "[type='url']",
+        "[type='password']",
+        "[type='number']",
+        "[type='date']",
+        "[type='datetime-local']",
+        "[type='month']",
+        "[type='search']",
+        "[type='tel']",
+        "[type='time']",
+        "[type='week']",
+        "[multiple]",
+        "textarea",
+        "select",
+        "[type='checkbox']",
+        "[type='radio']",
+      ];
+      addBase({
+        [fields.join(", ")]: {
+          backgroundColor: "rgb(var(--color-surface))",
+        },
+        // The plugin also gives a focused field a fixed white ring offset,
+        // which shows wherever a field adds `ring-offset-*`; it is the
+        // surface here too.
+        [fields.map((field) => `${field}:focus`).join(", ")]: {
+          "--tw-ring-offset-color": "rgb(var(--color-surface))",
+        },
+      });
+    }),
     require("@tailwindcss/aspect-ratio"),
     require("tailwind-scrollbar"),
     require("tailwindcss-animate"),

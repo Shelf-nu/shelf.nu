@@ -172,6 +172,27 @@
       }
     },
     {
+      // Colours follow dark mode through the theme tokens; a hand-typed colour
+      // in a class string does not.
+      "files": ["app/**/*.ts", "app/**/*.tsx"],
+      "rules": {
+        "local-rules/no-hardcoded-colors": "error"
+      }
+    },
+    {
+      // Allowlist for no-hardcoded-colors: printed and emailed surfaces stay
+      // light whatever the app theme. settings.emails.tsx draws a macOS window
+      // title bar (its red, yellow and green dots) around the email preview.
+      "files": [
+        "app/emails/**",
+        "app/components/**/*-pdf.tsx",
+        "app/routes/_layout+/settings.emails.tsx"
+      ],
+      "rules": {
+        "local-rules/no-hardcoded-colors": "off"
+      }
+    },
+    {
       "files": ["scripts/**/*.ts"],
       "rules": {
         "no-console": "off",

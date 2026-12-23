@@ -16,14 +16,27 @@
 }
 
 :root {
-  --tw-ring-color: #eaf2ff;
-  --sidebar-background: theme(colors.white);
+  --tw-ring-color: rgb(var(--color-ring));
   --sidebar-foreground: 240 5.3% 26.1%;
   --sidebar-primary: 240 5.9% 10%;
   --sidebar-primary-foreground: 0 0% 98%;
   --sidebar-accent: 240 4.8% 95.9%;
   --sidebar-accent-foreground: 240 5.9% 10%;
   --sidebar-border: 220 13% 91%;
+}
+
+/**
+ * Dark theme values for the sidebar's HSL tokens, from the same phone palette
+ * as the colour variables in tailwind.config.ts (gray-700, gray-900, gray-100
+ * and gray-200 in their dark form).
+ */
+.dark {
+  --sidebar-foreground: 210 17.4% 82%;
+  --sidebar-primary: 210 66.7% 96.5%;
+  --sidebar-primary-foreground: 215 21.4% 11%;
+  --sidebar-accent: 215 15.4% 15.3%;
+  --sidebar-accent-foreground: 210 66.7% 96.5%;
+  --sidebar-border: 212 11.9% 21.4%;
 }
 
 html {
@@ -34,7 +47,7 @@ html {
 }
 
 body {
-  @apply bg-white text-text-sm text-gray-900;
+  @apply bg-canvas text-text-sm text-gray-900;
 }
 
 h1,
@@ -142,11 +155,11 @@ dialog {
 }
 
 .dialog > .scrollable-content::-webkit-scrollbar-thumb {
-  @apply rounded-br-lg rounded-tr-lg bg-[#a0a0a0];
+  @apply rounded-br-lg rounded-tr-lg bg-gray-400;
 }
 
 .dialog > .scrollable-content::-webkit-scrollbar-track {
-  @apply rounded-br-lg rounded-tr-lg bg-[#e2e2e2];
+  @apply rounded-br-lg rounded-tr-lg bg-gray-200;
 }
 
 .responsive-filters .form-wrapper {
@@ -169,11 +182,11 @@ dialog {
 }
 
 .switch > span {
-  filter: drop-shadow(0px 1px 2px rgba(16, 24, 40, 0.06))
-    drop-shadow(0px 1px 3px rgba(16, 24, 40, 0.1));
+  filter: drop-shadow(0px 1px 2px rgb(var(--color-shadow) / 0.06))
+    drop-shadow(0px 1px 3px rgb(var(--color-shadow) / 0.1));
 }
 .required-input-label:after {
-  color: #e32;
+  @apply text-error-500;
   content: " *";
   display: inline;
 }
@@ -271,7 +284,11 @@ dialog {
   top: 8px;
   bottom: 11px;
   width: 60px;
-  background: linear-gradient(to right, rgba(255, 255, 255, 0) 0%, #fff 100%);
+  background: linear-gradient(
+    to right,
+    rgb(var(--color-surface) / 0) 0%,
+    rgb(var(--color-surface)) 100%
+  );
   pointer-events: none;
   z-index: 1;
   display: none;
@@ -398,4 +415,105 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
 
 .pseudo-border-bottom {
   @apply after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-gray-200 after:content-[''] hover:bg-gray-100;
+}
+
+/**
+ * Chips tinted with a user-chosen colour (categories, coloured tags). See
+ * `userColorChipStyle` in utils/color-contrast.ts. Light pages take the dark
+ * shade and multiply the tint into the page; dark pages take the light shade
+ * and lay the tint on top.
+ */
+.user-color-chip {
+  color: var(--user-color-text-light);
+  mix-blend-mode: multiply;
+}
+
+.dark .user-color-chip {
+  color: var(--user-color-text-dark);
+  mix-blend-mode: normal;
+}
+
+/* Printed previews keep the chip as it prints. */
+.dark :is(.theme-light, .pdf-wrapper) .user-color-chip {
+  color: var(--user-color-text-light);
+  mix-blend-mode: multiply;
+}
+
+/**
+ * The stock "no image" and "no profile picture" pictures and the pale empty-
+ * state illustrations. On dark pages they are inverted so they read as dark
+ * shapes with light details instead of bright discs and squares.
+ */
+.dark img[src$="/static/images/asset-placeholder.jpg"],
+.dark img[src$="/static/images/default_pfp.jpg"],
+.dark img[src$="/static/images/empty-state.svg"],
+.dark img[src$="/static/images/no-notes.svg"] {
+  filter: invert(0.9) hue-rotate(180deg);
+}
+
+/* Printed previews keep the pictures as they print. */
+.dark
+  :is(.theme-light, .pdf-wrapper)
+  img[src$="/static/images/asset-placeholder.jpg"],
+.dark
+  :is(.theme-light, .pdf-wrapper)
+  img[src$="/static/images/default_pfp.jpg"],
+.dark
+  :is(.theme-light, .pdf-wrapper)
+  img[src$="/static/images/empty-state.svg"],
+.dark :is(.theme-light, .pdf-wrapper) img[src$="/static/images/no-notes.svg"] {
+  filter: none;
+}
+
+/**
+ * Show an element in one theme only, e.g. the two versions of the Shelf logo
+ * (dark lettering for light pages, white lettering for dark ones).
+ */
+.dark .only-light-theme,
+:root:not(.dark) .only-dark-theme,
+.dark :is(.theme-light, .pdf-wrapper) .only-dark-theme {
+  display: none;
+}
+
+.dark :is(.theme-light, .pdf-wrapper) .only-light-theme {
+  display: revert;
+}
+
+/**
+ * Paper is always light. Browsers drop backgrounds when printing, so a dark
+ * page prints with the light theme: the colour variables are restated in
+ * tailwind's base layer (buildThemeBaseStyles), and the rules below restate
+ * what CSS here switches on `.dark` (sidebar tokens, the theme-only logos,
+ * user-colour chips, the placeholder image inversion). Markdown inverts on
+ * screens only (`[@media_screen]:dark:prose-invert`).
+ */
+@media print {
+  .dark {
+    --sidebar-foreground: 240 5.3% 26.1%;
+    --sidebar-primary: 240 5.9% 10%;
+    --sidebar-primary-foreground: 0 0% 98%;
+    --sidebar-accent: 240 4.8% 95.9%;
+    --sidebar-accent-foreground: 240 5.9% 10%;
+    --sidebar-border: 220 13% 91%;
+  }
+
+  .dark .only-light-theme {
+    display: revert;
+  }
+
+  .dark .only-dark-theme {
+    display: none;
+  }
+
+  .dark .user-color-chip {
+    color: var(--user-color-text-light);
+    mix-blend-mode: multiply;
+  }
+
+  .dark img[src$="/static/images/asset-placeholder.jpg"],
+  .dark img[src$="/static/images/default_pfp.jpg"],
+  .dark img[src$="/static/images/empty-state.svg"],
+  .dark img[src$="/static/images/no-notes.svg"] {
+    filter: none;
+  }
 }

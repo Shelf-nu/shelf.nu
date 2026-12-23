@@ -27,7 +27,6 @@ import { useDisabled } from "~/hooks/use-disabled";
 import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open";
 import { getValidationErrors } from "~/utils/http";
 import type { DataOrErrorResponse } from "~/utils/http.server";
-import { tw } from "~/utils/tw";
 import { BookingActionTrigger } from "./booking-action-trigger";
 import type { BookingActionTriggerVariant } from "./booking-action-trigger";
 import { CancelBookingSchema } from "./forms/forms-schema";
@@ -146,13 +145,7 @@ export function CancelBookingDialog({
                   Go back
                 </Button>
               </AlertDialogCancel>
-              <Button
-                type="submit"
-                className={tw(
-                  "border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
-                )}
-                disabled={disabled}
-              >
+              <Button variant="danger" type="submit" disabled={disabled}>
                 Cancel booking
               </Button>
             </div>

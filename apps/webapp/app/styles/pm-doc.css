@@ -2,12 +2,12 @@
   max-width: none;
   /* font-size: 1rem; */
   line-height: 1.6;
-  color: #101828;
+  color: rgb(var(--color-gray-900));
 }
 
 .pm-doc strong {
   font-weight: 600;
-  color: #101828;
+  color: rgb(var(--color-gray-900));
 }
 
 .pm-doc em {
@@ -17,12 +17,12 @@
 .pm-doc code {
   display: inline-block;
   border-radius: 0.375rem;
-  background-color: #f2f4f7;
+  background-color: rgb(var(--color-gray-100));
   padding: 0.125rem 0.25rem;
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
     Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 0.75rem;
-  color: #344054;
+  color: rgb(var(--color-gray-700));
 }
 
 .pm-doc a {
@@ -31,7 +31,7 @@
 }
 
 .pm-doc a:hover {
-  color: #ef6820;
+  color: rgb(var(--color-primary-500));
 }
 
 /* Link chips (`LinkChip`) inside notes keep their own look: no underline,
@@ -41,20 +41,20 @@
 }
 
 .pm-doc a.link-chip:hover {
-  color: #101828;
+  color: rgb(var(--color-gray-900));
 }
 
 .pm-doc hr {
   margin: 1.5rem 0;
   border: 0;
-  border-top: 1px solid #eaecf0;
+  border-top: 1px solid rgb(var(--color-gray-200));
 }
 
 .pm-doc blockquote {
   margin: 0;
-  border-left: 2px solid #eaecf0;
+  border-left: 2px solid rgb(var(--color-gray-200));
   padding-left: 1rem;
-  color: #475467;
+  color: rgb(var(--color-gray-600));
 }
 
 .pm-doc blockquote p {
@@ -129,13 +129,13 @@
 
 .pm-doc table td,
 .pm-doc table th {
-  border: 1px solid #eaecf0;
+  border: 1px solid rgb(var(--color-gray-200));
   padding: 0.75rem 1.5rem;
-  color: #475467;
+  color: rgb(var(--color-gray-600));
 }
 
 .pm-doc table th {
-  background-color: #f9fafb;
+  background-color: rgb(var(--color-gray-50));
   font-weight: 500;
 }
 
