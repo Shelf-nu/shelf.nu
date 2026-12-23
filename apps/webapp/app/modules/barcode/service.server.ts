@@ -29,6 +29,7 @@ import {
   assertNoShelfQrBarcodes,
   findShelfQrValues,
 } from "./shelf-qr-guard.server";
+import type { ShelfQrClient } from "./shelf-qr-guard.server";
 import { validateBarcodeValue, normalizeBarcodeValue } from "./validation";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
@@ -1048,7 +1049,7 @@ export async function updateBarcodes({
   kitId?: Kit["id"];
   organizationId: Organization["id"];
   userId: User["id"];
-  tx?: BarcodeReleaseClient;
+  tx?: BarcodeReleaseClient & ShelfQrClient;
 }): Promise<void> {
   const client = tx ?? db;
   try {
@@ -1086,7 +1087,7 @@ export async function updateBarcodes({
 
     // A Shelf QR is refused on the barcodes taking a value only: a row the
     // item already holds unchanged does not block the save.
-    await assertNoShelfQrBarcodes(barcodes, heldValueById);
+    await assertNoShelfQrBarcodes(barcodes, heldValueById, client);
 
     const barcodesTakingAValue = barcodes.filter(
       (barcode) =>

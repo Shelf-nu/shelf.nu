@@ -950,6 +950,33 @@ describe("updateBarcodes", () => {
     expect(order).toEqual(["deleteMany", "deleteMany", "update", "create"]);
   });
 
+  it("looks up Shelf QR codes through the caller's transaction", async () => {
+    const tx = {
+      barcode: { findMany: vitest.fn().mockResolvedValue([]) },
+      qr: { findMany: vitest.fn().mockResolvedValue([{ id: "cm4abc1234" }]) },
+    };
+
+    const error = await updateBarcodes({
+      barcodes: [
+        {
+          type: BarcodeType.ExternalQR,
+          value: "http://localhost:3000/qr/cm4abc1234",
+        },
+      ],
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      tx: tx as never,
+    }).catch((e) => e);
+
+    expect(error).toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(tx.qr.findMany).toHaveBeenCalledTimes(1);
+    expect(db.qr.findMany).not.toHaveBeenCalled();
+  });
+
   it("leaves a value clash inside a caller's transaction to the caller", async () => {
     const clash = Object.assign(new Error("Unique constraint failed"), {
       code: "P2002",

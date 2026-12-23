@@ -14,6 +14,7 @@
 import { BarcodeType } from "@prisma/client";
 
 import { db } from "~/database/db.server";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
 import { getShelfQrId } from "~/utils/qr-code";
@@ -21,6 +22,9 @@ import { getShelfQrId } from "~/utils/qr-code";
 import { normalizeBarcodeValue } from "./validation";
 
 const label: ErrorLabel = "Barcode";
+
+/** A client that can read QR codes: the root client or a transaction. */
+export type ShelfQrClient = Pick<ExtendedPrismaClient, "qr">;
 
 /** The sentence every surface shows when a Shelf QR is offered as a barcode. */
 export const SHELF_QR_AS_BARCODE_MESSAGE =
@@ -76,10 +80,13 @@ function shelfQrIdOf(value: string): string | null {
  * unique across them. No query runs when no value is shaped like a Shelf QR.
  *
  * @param values - Barcode values, as stored or as typed
+ * @param client - The transaction the caller is in, so the lookup does not
+ *   wait for a second connection; the root client otherwise
  * @returns The values (exactly as given) that are existing Shelf QR codes
  */
 export async function findShelfQrValues(
-  values: string[]
+  values: string[],
+  client: ShelfQrClient = db
 ): Promise<Set<string>> {
   const qrIdByValue = new Map<string, string>();
   for (const value of values) {
@@ -92,7 +99,7 @@ export async function findShelfQrValues(
     return new Set();
   }
 
-  const codes = await db.qr.findMany({
+  const codes = await client.qr.findMany({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: only whether each id exists is used, never its data; a Shelf QR is refused whichever workspace owns it
     where: { id: { in: [...new Set(qrIdByValue.values())] } },
     select: { id: true },
@@ -119,11 +126,13 @@ export async function findShelfQrValues(
  * @param barcodes - The submitted barcodes, in form order
  * @param heldValueById - The item's stored barcode values by barcode id, when
  *   an existing item is being edited
+ * @param client - The transaction the caller is in; the root client otherwise
  * @throws {ShelfError} 400 with a field error per Shelf QR value
  */
 export async function assertNoShelfQrBarcodes(
   barcodes: { id?: string; type: BarcodeType; value: string }[],
-  heldValueById?: Map<string, string>
+  heldValueById?: Map<string, string>,
+  client: ShelfQrClient = db
 ): Promise<void> {
   const candidates = barcodes
     .map((barcode, index) => ({
@@ -145,7 +154,8 @@ export async function assertNoShelfQrBarcodes(
   }
 
   const shelfQrValues = await findShelfQrValues(
-    candidates.map(({ value }) => value)
+    candidates.map(({ value }) => value),
+    client
   );
   if (shelfQrValues.size === 0) {
     return;
