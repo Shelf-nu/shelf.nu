@@ -274,7 +274,7 @@ describe("matching on every name a person goes by", () => {
 describe("describeMentionMenu", () => {
   const base = {
     open: true,
-    emptyText: "No one to mention matches.",
+    emptyText: "No one matches.",
     options: PEOPLE,
     index: 1,
   };
@@ -294,7 +294,7 @@ describe("describeMentionMenu", () => {
 
   it("says why the list is empty", () => {
     expect(describeMentionMenu({ ...base, options: [] })).toBe(
-      "No one to mention matches."
+      "No one matches."
     );
   });
 });
@@ -315,6 +315,6 @@ describe("mentionMenuEmptyText", () => {
     expect(mentionMenuEmptyText({ ...base, atLimit: true })).toBe(
       `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people.`
     );
-    expect(mentionMenuEmptyText(base)).toBe("No one to mention matches.");
+    expect(mentionMenuEmptyText(base)).toBe("No one matches.");
   });
 });

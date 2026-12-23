@@ -6,9 +6,13 @@
  * arrived, rows were read somewhere else (another tab, the phone), or a
  * comment or booking with notifications was deleted. The stream also sends
  * a sync event each time it (re)connects.
- * On either, this tab fetches the count with a plain `fetch`. Nothing polls,
- * no page loader re-runs, and a failed fetch is ignored: the last good count
- * stays, and no error can reach an error boundary.
+ * On either, this tab fetches the count with a plain `fetch`, after a random
+ * wait of 1 to 2 seconds ({@link countFetchDelayMs}); events inside that wait
+ * share the one fetch. A sync skips the fetch when the count it would replace
+ * was read in the last {@link RECENT_COUNT_MS}, as it is right after a page
+ * load. The count is fetched only on these events, no page loader re-runs,
+ * and a failed fetch is ignored: the last good count stays, and no error can
+ * reach an error boundary.
  *
  * Of the loader's count and a fetched one, the one the server read last wins
  * (`countedAt`), whichever arrived first.
@@ -31,10 +35,12 @@ import { atom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useRouteLoaderData } from "react-router";
 import { useEventSource } from "remix-utils/sse/react";
 import {
+  countFetchDelayMs,
   isNotificationsChangedPayload,
   NOTIFICATIONS_CHANGED_EVENT,
   NOTIFICATIONS_SYNC_EVENT,
   NOTIFICATIONS_UNREAD_COUNT_PATH,
+  RECENT_COUNT_MS,
 } from "~/modules/notification/live-update";
 import type { UnreadNotificationCount } from "~/modules/notification/live-update";
 import type { loader } from "~/routes/_layout+/_layout";
@@ -194,6 +200,21 @@ export function useNotificationCountListener() {
     },
   };
 
+  // One fetch after a short random wait; events inside the wait share it,
+  // and a sync among them still counts as one.
+  const pendingFetch = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSync = useRef(false);
+  const refreshSoon = useCallback((onSync: boolean) => {
+    pendingSync.current = pendingSync.current || onSync;
+    if (pendingFetch.current) return;
+    pendingFetch.current = setTimeout(() => {
+      pendingFetch.current = null;
+      const sync = pendingSync.current;
+      pendingSync.current = false;
+      void latest.current.refresh({ onSync: sync });
+    }, countFetchDelayMs());
+  }, []);
+
   useEffect(() => {
     if (!changed) return;
     let payload: unknown;
@@ -206,16 +227,35 @@ export function useNotificationCountListener() {
     const current = latest.current;
     if (payload.organizationId !== current.organizationId) return;
     if (payload.originTabId && payload.originTabId === current.tabId) return;
-    void current.refresh();
+    refreshSoon(false);
     if (payload.reason === "created") {
       const createdAt = payload.time;
       setLatestCreatedAt((current) => Math.max(current, createdAt));
     }
-  }, [changed, setLatestCreatedAt]);
+  }, [changed, setLatestCreatedAt, refreshSoon]);
 
   useEffect(() => {
-    if (synced) void latest.current.refresh({ onSync: true });
-  }, [synced]);
+    if (!synced) return;
+    // Both times are the server's, so the browser's clock plays no part.
+    const serverNow = Number(synced);
+    const { organizationId: orgId, loader: loaded } = latest.current;
+    const live = store.get(liveUnreadNotificationCountAtom);
+    const newest = Math.max(
+      loaded.countedAt,
+      live && live.organizationId === orgId ? live.countedAt : 0
+    );
+    if (Number.isFinite(serverNow) && serverNow - newest < RECENT_COUNT_MS) {
+      return;
+    }
+    refreshSoon(true);
+  }, [synced, refreshSoon, store]);
+
+  useEffect(
+    () => () => {
+      if (pendingFetch.current) clearTimeout(pendingFetch.current);
+    },
+    []
+  );
 }
 
 /** Mounts {@link useNotificationCountListener}. Renders nothing. */

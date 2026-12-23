@@ -26,8 +26,8 @@
  * mention's members are written only by its fan-out job, so a lost fan-out
  * job reaches nobody until it is queued again by hand from the log.
  *
- * Read state: {@link markNotificationsRead} and
- * {@link markRecordNotificationsRead} are called from actions, never from a
+ * Read state: {@link markNotificationsRead} and `markAllNotificationsRead`
+ * (`inbox.server.ts`) are called from actions, never from a
  * loader, so loading a page does not write.
  *
  * @see {@link file://./mention-eligibility.server.ts} who can be mentioned
@@ -83,7 +83,6 @@ import type {
   MentionFanOutJob,
   MentionJob,
   NotificationDeliveryCheck,
-  NotificationRecordRef,
   SupportedMentionNoteRef,
 } from "./types";
 import { PUSH_MESSAGES } from "../push/messages";
@@ -99,9 +98,10 @@ export const FORMER_MEMBER_NAME = "Former member";
 export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 
 /**
- * Retries for the mention jobs (both queues): 3, starting 30 seconds apart and
- * doubling. Each job is safe to run again (see the job modules), and on its
- * last attempt the worker logs it with its ids before it fails.
+ * Retries for a fan-out job: 3, starting 30 seconds apart and doubling. Each
+ * job is safe to run again (see the job modules). When its last attempt fails
+ * the worker logs it with its ids; an attempt that expires is retried or
+ * dropped by pg-boss without reaching the worker's log.
  *
  * Expiry: a fan-out job writes a few batches of 500 rows, well inside five
  * minutes. An email job gets thirty ({@link MENTION_EMAIL_JOB_OPTIONS}). An
@@ -124,6 +124,12 @@ const MENTION_JOB_OPTIONS = {
  */
 const MENTION_EMAIL_JOB_OPTIONS = {
   ...MENTION_JOB_OPTIONS,
+  // Twelve retries five minutes apart: a mail server down for an hour still
+  // gets the emails afterwards. The claim on each row keeps a retry from
+  // sending an email that already went out.
+  retryLimit: 12,
+  retryDelay: 5 * 60,
+  retryBackoff: false,
   expireInSeconds: 30 * 60,
 } as const;
 
@@ -460,7 +466,9 @@ export function mentionFanOutJob(
  *
  * Never rejects: a failure to queue is logged with every job's ids so it can
  * be fixed by hand, and never fails the action that caused it. Nothing sweeps
- * for a lost job; it costs at most one push or one email.
+ * for a lost job: a lost email job costs the emails it would have sent, and a
+ * lost fan-out job reaches none of its role's members until it is queued
+ * again from the log.
  *
  * @param jobs - The jobs, built by {@link mentionEmailJob} and
  *   {@link mentionFanOutJob}
@@ -595,11 +603,7 @@ export async function checkNotificationDelivery(
           user: {
             select: {
               notificationPreference: {
-                select: {
-                  pushEnabled: true,
-                  mentions: true,
-                  mentionEmails: true,
-                },
+                select: { mentionEmails: true },
               },
             },
           },
@@ -631,11 +635,7 @@ export async function checkNotificationDelivery(
 
   // No preference row means every switch is on.
   const preference = membership.user.notificationPreference;
-  return {
-    deliver: true,
-    push: (preference?.pushEnabled ?? true) && (preference?.mentions ?? true),
-    email: preference?.mentionEmails ?? true,
-  };
+  return { deliver: true, email: preference?.mentionEmails ?? true };
 }
 
 /**
@@ -678,50 +678,6 @@ export async function markNotificationsRead({
       cause,
       message: "Something went wrong while marking notifications as read.",
       additionalData: { userId, organizationId },
-      label,
-    });
-  }
-}
-
-/**
- * Marks read every notification the caller has about one record, for when
- * they open that record's activity.
- * When a row changes, the caller's open tabs are told to fetch their count.
- *
- * @param args.userId - The signed-in person
- * @param args.organizationId - Their current workspace
- * @param args.record - The record whose activity they opened
- * @returns How many rows became read
- * @throws {ShelfError} If the database write fails
- */
-export async function markRecordNotificationsRead({
-  userId,
-  organizationId,
-  record,
-}: {
-  userId: string;
-  organizationId: string;
-  record: NotificationRecordRef;
-}): Promise<number> {
-  try {
-    const { count } = await db.notification.updateMany({
-      where: {
-        recipientUserId: userId,
-        organizationId,
-        readAt: null,
-        mention: record,
-      },
-      data: { readAt: new Date() },
-    });
-    if (count > 0) {
-      publishNotificationsChanged({ userId, organizationId, reason: "read" });
-    }
-    return count;
-  } catch (cause) {
-    throw new ShelfError({
-      cause,
-      message: "Something went wrong while marking notifications as read.",
-      additionalData: { userId, organizationId, record },
       label,
     });
   }

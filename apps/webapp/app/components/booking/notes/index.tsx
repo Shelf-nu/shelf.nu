@@ -168,7 +168,9 @@ export const BookingNotes = () => {
         </Button>
       ) : null}
       <NewBookingNote fetcher={fetcher} />
-      {hasNotes ? (
+      {/* The note being sent shows here too, so the first comment on an
+          empty list appears at once. */}
+      {hasNotes || optimisticNote ? (
         <LinkTitlesProvider value={linkTitles}>
           <MentionNamesProvider value={allMentionNames}>
             <ul className="notes-list mt-8 w-full">
@@ -186,7 +188,7 @@ export const BookingNotes = () => {
                 />
               )}
               {/* Render all existing notes */}
-              {(booking.notes as NoteWithUser[]).map((note) => (
+              {((booking.notes ?? []) as NoteWithUser[]).map((note) => (
                 <Note
                   key={note.id}
                   note={note}

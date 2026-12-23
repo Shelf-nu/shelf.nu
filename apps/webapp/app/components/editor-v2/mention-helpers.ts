@@ -214,7 +214,7 @@ export function mentionMenuEmptyText({
   if (atLimit) {
     return `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people.`;
   }
-  return "No one to mention matches.";
+  return "No one matches.";
 }
 
 /**

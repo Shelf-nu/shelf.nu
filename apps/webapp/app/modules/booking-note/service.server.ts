@@ -828,17 +828,25 @@ export async function deleteBookingNote({
 }) {
   try {
     // Deleting the comment deletes its notifications too: read who had
-    // unread ones now, and tell them once the delete has committed.
-    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
-      organizationId,
-      records: { bookingNoteId: id },
-    });
-    const result = await db.bookingNote.deleteMany({
-      where: {
-        id,
-        userId,
-        booking: { id: bookingId, organizationId },
-      },
+    // unread ones, and tell them once the delete has committed. The comment's
+    // row is locked first, so a role fan-out cannot add a mention between the
+    // read and the delete: its insert waits for this transaction, then fails
+    // on the deleted comment.
+    const { result, announceRemoved } = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "BookingNote" WHERE id = ${id} FOR UPDATE`;
+      const announce = await prepareNotificationsRemovedAnnouncement({
+        organizationId,
+        records: { bookingNoteId: id },
+        client: tx,
+      });
+      const deleted = await tx.bookingNote.deleteMany({
+        where: {
+          id,
+          userId,
+          booking: { id: bookingId, organizationId },
+        },
+      });
+      return { result: deleted, announceRemoved: announce };
     });
 
     /**

@@ -125,6 +125,47 @@ describe("BookingNotes", () => {
     ).toBeInTheDocument();
   });
 
+  describe("while a comment is sending", () => {
+    /** The fetcher holding a comment on its way to the server. */
+    function sending(content: string) {
+      const formData = new FormData();
+      formData.set("content", content);
+      useFetcherMock.mockReturnValue({
+        Form: ({ children, ...props }: any) => (
+          <form {...props}>{children}</form>
+        ),
+        state: "submitting",
+        data: null,
+        formData,
+        submit: vi.fn(),
+      } as never);
+    }
+
+    it("shows the comment above the saved ones", () => {
+      sending("Lenses are packed");
+
+      render(<BookingNotes />);
+
+      const items = screen.getAllByRole("listitem");
+      expect(items[0]).toHaveTextContent("Lenses are packed");
+      expect(items[1]).toHaveTextContent("Bring lenses");
+    });
+
+    it("shows the first comment on a booking with none yet, instead of the empty state", () => {
+      useLoaderDataMock.mockReturnValue({
+        booking: { id: "booking-42", name: "Studio Session", notes: [] },
+        mentionNames: {},
+        mentionMemberIds: [],
+      });
+      sending("First comment here");
+
+      render(<BookingNotes />);
+
+      expect(screen.getByText("First comment here")).toBeInTheDocument();
+      expect(screen.queryByAltText("Graphic for no notes")).toBeNull();
+    });
+  });
+
   describe("a link to one comment", () => {
     const scrollIntoView = vi.fn();
 

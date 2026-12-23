@@ -70,7 +70,9 @@ export const AuditNotes = () => {
           {AUDIT_CLOSED_TO_COMMENTS_MESSAGE}
         </p>
       )}
-      {hasNotes ? (
+      {/* The note being sent shows here too, so the first comment on an
+          empty list appears at once. */}
+      {hasNotes || optimisticNote ? (
         <LinkTitlesProvider value={linkTitles}>
           <ul className="notes-list mt-8 w-full">
             {/* Render optimistic note using the same Note component */}
@@ -83,7 +85,7 @@ export const AuditNotes = () => {
               />
             )}
             {/* Render all existing notes */}
-            {(session.notes as NoteWithUser[]).map((note) => (
+            {((session.notes ?? []) as NoteWithUser[]).map((note) => (
               <Note
                 key={note.id}
                 note={note}

@@ -29,7 +29,6 @@ import {
   getUnreadNotificationIdsForNotes,
   loadBookingMentionContext,
   markNotificationsRead,
-  markRecordNotificationsRead,
   mentionEmailJob,
   mentionFanOutJob,
   queueMentionJobs,
@@ -432,7 +431,10 @@ describe("the mention queue jobs", () => {
       name: QueueNames.mentionEmailQueue,
       data: { kind: "email", organizationId: ORG, bookingNoteId: "note-1" },
       singletonKey: "mention-email:note-1",
-      retryLimit: 3,
+      // An hour of retries, five minutes apart, outlasts a mail outage.
+      retryLimit: 12,
+      retryDelay: 5 * 60,
+      retryBackoff: false,
       // Sending up to 50 emails, behind the jobs fetched with it.
       expireInSeconds: 30 * 60,
     });
@@ -516,13 +518,10 @@ describe("checkNotificationDelivery", () => {
     roles: OrganizationRoles[],
     {
       workspace = {},
-      pushEnabled,
-      mentions = true,
-      mentionEmails = true,
+      mentionEmails,
     }: {
       workspace?: Partial<typeof ALL_TOGGLES_OFF>;
-      pushEnabled?: boolean;
-      mentions?: boolean;
+      /** Left out: the member has no preference row. */
       mentionEmails?: boolean;
     } = {}
   ) =>
@@ -531,9 +530,7 @@ describe("checkNotificationDelivery", () => {
       organization: { ...ALL_TOGGLES_OFF, ...workspace },
       user: {
         notificationPreference:
-          pushEnabled === undefined
-            ? null
-            : { pushEnabled, mentions, mentionEmails },
+          mentionEmails === undefined ? null : { mentionEmails },
       },
     }) as never;
 
@@ -552,7 +549,6 @@ describe("checkNotificationDelivery", () => {
 
     expect(await checkNotificationDelivery(notification)).toEqual({
       deliver: true,
-      push: true,
       email: true,
     });
     expect(db.userOrganization.findFirst).toHaveBeenCalledWith(
@@ -567,47 +563,14 @@ describe("checkNotificationDelivery", () => {
     );
   });
 
-  it("reports push off when the recipient switched push off", async () => {
-    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
-      membership([OrganizationRoles.ADMIN], { pushEnabled: false })
-    );
-    vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking);
-
-    expect(await checkNotificationDelivery(notification)).toEqual({
-      deliver: true,
-      push: false,
-      email: true,
-    });
-  });
-
-  it("reports push off when only the mentions switch is off", async () => {
-    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
-      membership([OrganizationRoles.ADMIN], {
-        pushEnabled: true,
-        mentions: false,
-      })
-    );
-    vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking);
-
-    expect(await checkNotificationDelivery(notification)).toEqual({
-      deliver: true,
-      push: false,
-      email: true,
-    });
-  });
-
   it("reports email off when the mention email switch is off", async () => {
     vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
-      membership([OrganizationRoles.ADMIN], {
-        pushEnabled: true,
-        mentionEmails: false,
-      })
+      membership([OrganizationRoles.ADMIN], { mentionEmails: false })
     );
     vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking);
 
     expect(await checkNotificationDelivery(notification)).toEqual({
       deliver: true,
-      push: true,
       email: false,
     });
   });
@@ -684,7 +647,7 @@ describe("checkNotificationDelivery", () => {
         ...notification,
         recipientUserId: "user-creator",
       })
-    ).toEqual({ deliver: true, push: true, email: true });
+    ).toEqual({ deliver: true, email: true });
   });
 
   it("throws for a row with no mention instead of skipping it", async () => {
@@ -740,27 +703,6 @@ describe("read state", () => {
       })
     ).toBe(0);
     expect(db.notification.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("marks everything about one record read", async () => {
-    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 3 });
-
-    const count = await markRecordNotificationsRead({
-      userId: "user-1",
-      organizationId: ORG,
-      record: { bookingId: "booking-1" },
-    });
-
-    expect(count).toBe(3);
-    expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: {
-        recipientUserId: "user-1",
-        organizationId: ORG,
-        readAt: null,
-        mention: { bookingId: "booking-1" },
-      },
-      data: { readAt: expect.any(Date) },
-    });
   });
 
   it("lists the caller's unread rows about the given comments only, oldest first", async () => {

@@ -83,7 +83,7 @@ const SWITCH_COPY: Record<SettingsSwitchKey, { label: string; help: string }> =
     },
     mentionEmails: {
       label: "Mention emails",
-      help: "About ten minutes after someone mentions you in a comment, if you have not read it yet. One email per booking, with every unread comment in it.",
+      help: "About ten minutes after someone mentions you in a comment, if you have not read it yet. One email per booking, with every unread comment that mentions you in it.",
     },
   };
 

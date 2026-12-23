@@ -9,8 +9,8 @@ import {
 import { prepareNotificationsRemovedAnnouncement } from "../notification/live-update.server";
 
 // why: testing booking note service logic without executing actual database operations
-vi.mock("~/database/db.server", () => ({
-  db: {
+vi.mock("~/database/db.server", () => {
+  const db = {
     bookingNote: {
       create: vi.fn(),
       createMany: vi.fn(),
@@ -21,8 +21,13 @@ vi.mock("~/database/db.server", () => ({
       findFirst: vi.fn(),
       findMany: vi.fn(),
     },
-  },
-}));
+    $queryRaw: vi.fn(),
+    // The transaction runs its callback on the same mock, so the calls
+    // inside it are asserted like any other.
+    $transaction: vi.fn((run: (tx: unknown) => unknown) => run(db)),
+  };
+  return { db };
+});
 
 // why: a delete tells the readers of the notifications it removes through
 // the cross-machine bus; the read and the moment of the announcement are
@@ -325,7 +330,44 @@ describe("BookingNote Service", () => {
       expect(prepareNotificationsRemovedAnnouncement).toHaveBeenCalledWith({
         organizationId: "org-1",
         records: { bookingNoteId: "note-1" },
+        client: mockDb.db,
       });
+      expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
+    });
+
+    it("locks the comment's row before it reads who to tell and deletes it", async () => {
+      const order: string[] = [];
+      //@ts-expect-error missing vitest type
+      mockDb.db.$queryRaw.mockImplementation(
+        (strings: TemplateStringsArray) => {
+          order.push(strings.join("?"));
+          return Promise.resolve([]);
+        }
+      );
+      vi.mocked(prepareNotificationsRemovedAnnouncement).mockImplementationOnce(
+        () => {
+          order.push("read");
+          return Promise.resolve(announceRemovedNotifications);
+        }
+      );
+      //@ts-expect-error missing vitest type
+      mockDb.db.bookingNote.deleteMany.mockImplementation(() => {
+        order.push("delete");
+        return Promise.resolve({ count: 1 });
+      });
+
+      await deleteBookingNote({
+        id: "note-1",
+        bookingId: "booking-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      });
+
+      expect(order).toEqual([
+        'SELECT id FROM "BookingNote" WHERE id = ? FOR UPDATE',
+        "read",
+        "delete",
+      ]);
       expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
     });
 

@@ -186,9 +186,7 @@ describe("useMentionMenu", () => {
     await act(async () => {});
     act(() => hook.result.current.updateMention(editor.state, editor));
 
-    expect(hook.result.current.mentionEmptyText).toBe(
-      "No one to mention matches."
-    );
+    expect(hook.result.current.mentionEmptyText).toBe("No one matches.");
   });
 
   it("asks for a failed list again when the menu opens", async () => {
@@ -259,9 +257,7 @@ describe("useMentionMenu", () => {
 
     // The role chip does not count toward the limit.
     const belowLimit = await withChips(MAX_MENTIONS_PER_NOTE - 1);
-    expect(belowLimit.result.current.mentionEmptyText).toBe(
-      "No one to mention matches."
-    );
+    expect(belowLimit.result.current.mentionEmptyText).toBe("No one matches.");
   });
 
   it("opens on @ and offers the people the route sent", async () => {
@@ -291,9 +287,7 @@ describe("useMentionMenu", () => {
     const { hook } = await setup("@");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(hook.result.current.mentionEmptyText).toBe(
-      "No one to mention matches."
-    );
+    expect(hook.result.current.mentionEmptyText).toBe("No one matches.");
     expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, BASE_USERS]);
   });
 
@@ -634,7 +628,7 @@ describe("MentionMenu", () => {
         id="menu"
         state={state}
         options={[SAM, ZOE]}
-        emptyText="No one to mention matches."
+        emptyText="No one matches."
         selectedIndex={1}
         onSelect={vi.fn()}
         onPick={vi.fn()}
@@ -667,7 +661,7 @@ describe("MentionMenu", () => {
       id: "menu",
       state,
       options: [SAM, ZOE],
-      emptyText: "No one to mention matches.",
+      emptyText: "No one matches.",
       onSelect: vi.fn(),
       onPick: vi.fn(),
     };
@@ -685,7 +679,7 @@ describe("MentionMenu", () => {
         id="menu"
         state={state}
         options={[SAM, ZOE]}
-        emptyText="No one to mention matches."
+        emptyText="No one matches."
         selectedIndex={0}
         onSelect={vi.fn()}
         onPick={onPick}
@@ -703,20 +697,20 @@ describe("MentionMenu", () => {
         id="menu"
         state={state}
         options={[]}
-        emptyText="No one to mention matches."
+        emptyText="No one matches."
         selectedIndex={0}
         onSelect={vi.fn()}
         onPick={vi.fn()}
       />
     );
-    expect(screen.getByText("No one to mention matches.")).toBeInTheDocument();
+    expect(screen.getByText("No one matches.")).toBeInTheDocument();
 
     rerender(
       <MentionMenu
         id="menu"
         state={null}
         options={[SAM]}
-        emptyText="No one to mention matches."
+        emptyText="No one matches."
         selectedIndex={0}
         onSelect={vi.fn()}
         onPick={vi.fn()}

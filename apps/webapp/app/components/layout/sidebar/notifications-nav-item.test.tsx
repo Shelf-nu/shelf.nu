@@ -27,6 +27,7 @@ import {
   NOTIFICATIONS_CHANGED_EVENT,
   NOTIFICATIONS_CHANGED_TYPE,
   NOTIFICATIONS_SYNC_EVENT,
+  RECENT_COUNT_MS,
 } from "~/modules/notification/live-update";
 import NotificationsNavItem, {
   formatUnreadCount,
@@ -58,6 +59,13 @@ vi.mock("remix-utils/sse/react", () => ({
 }));
 
 // why: the real hook patches `window.fetch`, which the test DOM keeps
+// why: a tab waits 1 to 2 seconds before it fetches the count; these tests
+// fetch at once
+vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  countFetchDelayMs: () => 0,
+}));
+
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
@@ -250,9 +258,40 @@ describe("Notifications sidebar item", () => {
     fetchCount.mockResolvedValue(countAnswer(4));
     await renderItem(2);
 
-    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "1"));
+    // Server time: long enough after the layout read its count.
+    act(() =>
+      stream.send(NOTIFICATIONS_SYNC_EVENT, String(LOADER_AT + RECENT_COUNT_MS))
+    );
 
     await waitFor(() => expect(shownCount()).toBe("4"));
+  });
+
+  it("fetches nothing when the stream connects right after the layout read the count", async () => {
+    fetchCount.mockResolvedValue(countAnswer(4));
+    await renderItem(2);
+
+    act(() =>
+      stream.send(
+        NOTIFICATIONS_SYNC_EVENT,
+        String(LOADER_AT + RECENT_COUNT_MS - 1)
+      )
+    );
+    await settle();
+
+    expect(fetchCount).not.toHaveBeenCalled();
+    expect(shownCount()).toBe("2");
+  });
+
+  it("fetches once for changes that arrive together", async () => {
+    fetchCount.mockResolvedValue(countAnswer(3));
+    await renderItem(2);
+
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await waitFor(() => expect(shownCount()).toBe("3"));
+    await settle();
+
+    expect(fetchCount).toHaveBeenCalledTimes(1);
   });
 
   it("never lets an older answer replace a newer one", async () => {
@@ -269,6 +308,7 @@ describe("Notifications sidebar item", () => {
 
     // Two changes; the first request answers last, with an older count.
     act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await settle();
     act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
     await waitFor(() => expect(shownCount()).toBe("5"));
     answerFirst(countAnswer(7, LOADER_AT + 10));

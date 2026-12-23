@@ -9,10 +9,17 @@
  */
 import { useSyncExternalStore } from "react";
 import { OrganizationRoles } from "@prisma/client";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createStore, Provider } from "jotai";
-import { createRoutesStub, Outlet } from "react-router";
+import { createRoutesStub, data, Outlet } from "react-router";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -51,6 +58,13 @@ vi.mock("remix-utils/sse/react", () => ({
 }));
 
 // why: the real hook patches `window.fetch`, which the test DOM keeps
+// why: a tab waits 1 to 2 seconds before it fetches the count; these tests
+// fetch at once
+vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  countFetchDelayMs: () => 0,
+}));
+
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
@@ -97,13 +111,16 @@ const inboxRow = (id: string) => ({
  * @param options.layoutCount - The unread count the layout loader sends, with
  *   the server time it was read; a failed read sends 0 with time 0
  * @param options.store - The Jotai store to render in, when the test reads it
+ * @param options.action - What the page action answers
  */
 function renderInbox({
   layoutCount = { count: 1, countedAt: 1 },
   store = createStore(),
+  action = () => ({ error: null, marked: 1 }),
 }: {
   layoutCount?: { count: number; countedAt: number };
   store?: ReturnType<typeof createStore>;
+  action?: () => unknown;
 } = {}) {
   const inboxLoads = vi.fn();
   const Stub = createRoutesStub([
@@ -148,6 +165,7 @@ function renderInbox({
               listedAt: inboxLoads.mock.calls.length > 1 ? 3_000 : 1_000,
             };
           },
+          action,
           Component: NotificationsPage,
         },
       ],
@@ -241,7 +259,7 @@ describe("the count fetched when the stream connects", () => {
     renderInbox();
     await screen.findByText("Comment n-1");
 
-    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "1"));
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
 
     expect(
       await screen.findByRole("link", { name: "New notifications" })
@@ -254,7 +272,7 @@ describe("the count fetched when the stream connects", () => {
     renderInbox({ layoutCount: { count: 0, countedAt: 0 }, store });
     await screen.findByText("Comment n-1");
 
-    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "1"));
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
 
     // The fetched count is stored, so the sidebar recovers.
     await waitFor(() =>
@@ -279,6 +297,41 @@ describe("Mark all as read", () => {
       expect(new FormData(form).get("intent")).toBe("markAll");
       expect(new FormData(form).get("listedAt")).toBe("1000");
     }
+  });
+});
+
+describe("a refused inbox action", () => {
+  const refused = () =>
+    data(
+      { error: { message: "The inbox could not be updated." } },
+      { status: 500 }
+    );
+
+  it("says why when Mark all as read is refused", async () => {
+    renderInbox({ action: refused });
+    await screen.findByText("Comment n-1");
+
+    // The header renders the button once per screen size.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Mark all as read" })[0]
+    );
+
+    // Every copy of the button shares the one fetcher, so each says why.
+    const alerts = await screen.findAllByRole("alert");
+    for (const alert of alerts) {
+      expect(alert).toHaveTextContent("The inbox could not be updated.");
+    }
+  });
+
+  it("says why when opening an unread notification is refused", async () => {
+    renderInbox({ action: refused });
+    await screen.findByText("Comment n-1");
+
+    fireEvent.click(screen.getByText("Comment n-1"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The inbox could not be updated."
+    );
   });
 });
 

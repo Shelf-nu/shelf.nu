@@ -195,6 +195,19 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
+  it("hides the last refusal while the corrected comment is sending", async () => {
+    const { answer } = renderOpenForm();
+    answer(fetcherIn("submitting"));
+    await act(async () => {
+      answer(fetcherIn("idle", { error: { message: "Too long." } }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Too long.");
+
+    answer(fetcherIn("submitting", { error: { message: "Too long." } }));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("closes once the comment is saved", async () => {
     const { answer, isOpen } = renderOpenForm();
 
@@ -204,6 +217,28 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     });
 
     await waitFor(() => expect(isOpen()).toBe(false));
+  });
+});
+
+describe("MarkdownNoteForm, when it goes away", () => {
+  it("leaves no editor marked open for the next form that shares the flag", () => {
+    const editing = atom(true);
+    const store = createStore();
+    const { unmount } = render(
+      <Provider store={store}>
+        <MarkdownNoteForm
+          fetcher={fetcherIn("idle")}
+          editingAtom={editing}
+          action="/bookings/b-1/activity"
+          formId="LeavingNote"
+        />
+      </Provider>
+    );
+    expect(store.get(editing)).toBe(true);
+
+    unmount();
+
+    expect(store.get(editing)).toBe(false);
   });
 });
 

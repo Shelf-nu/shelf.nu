@@ -21,8 +21,28 @@ export const NOTIFICATIONS_CHANGED_TYPE = "notificationsChanged";
 /** The SSE event name the stream uses for that payload. */
 export const NOTIFICATIONS_CHANGED_EVENT = "notifications-changed";
 
-/** The SSE event the stream sends when it (re)connects. */
+/**
+ * The SSE event the stream sends when it (re)connects. Its data is the
+ * server's time, in milliseconds.
+ */
 export const NOTIFICATIONS_SYNC_EVENT = "notifications-sync";
+
+/**
+ * A count the server read this recently needs no new fetch when the stream
+ * (re)connects: the page just loaded, or another event just fetched it.
+ */
+export const RECENT_COUNT_MS = 10_000;
+
+/**
+ * How long a tab waits before it fetches the count: a random 1 to 2 seconds.
+ * One role mention or one deploy reaches every tab of many people at once,
+ * and the wait spreads their fetches out.
+ *
+ * @returns The wait, in milliseconds
+ */
+export function countFetchDelayMs(): number {
+  return 1000 + Math.random() * 1000;
+}
 
 /** The resource route that answers the current workspace's unread count. */
 export const NOTIFICATIONS_UNREAD_COUNT_PATH =

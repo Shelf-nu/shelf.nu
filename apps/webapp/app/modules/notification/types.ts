@@ -71,13 +71,6 @@ export type SupportedMentionNoteRef = Extract<
   { bookingNoteId: string }
 >;
 
-/** The record a notification is about, for marking everything on it read. */
-export type NotificationRecordRef =
-  | { bookingId: string }
-  | { assetId: string }
-  | { auditSessionId: string }
-  | { locationId: string };
-
 /** Why a notification is not delivered to its recipient. */
 export type NotificationSkipReason =
   /** The recipient is no longer a member of the workspace. */
@@ -95,11 +88,6 @@ export type NotificationDeliveryCheck =
   | { deliver: false; reason: NotificationSkipReason }
   | {
       deliver: true;
-      /**
-       * Whether the recipient wants a push for a mention: their push master
-       * switch and their `mentions` switch are both on.
-       */
-      push: boolean;
       /** Whether the recipient's mention email switch is on. */
       email: boolean;
     };

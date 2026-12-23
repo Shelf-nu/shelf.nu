@@ -10,10 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import { publishNotificationsChanged } from "./live-update.server";
-import {
-  markNotificationsRead,
-  markRecordNotificationsRead,
-} from "./service.server";
+import { markNotificationsRead } from "./service.server";
 
 // @vitest-environment node
 
@@ -81,22 +78,6 @@ describe("marking read tells the reader's tabs", () => {
     });
   });
 
-  it("publishes after a record's rows were marked read", async () => {
-    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 2 });
-
-    await markRecordNotificationsRead({
-      userId: READER,
-      organizationId: ORG,
-      record: { bookingId: "booking-1" },
-    });
-
-    expect(publishNotificationsChanged).toHaveBeenCalledWith({
-      userId: READER,
-      organizationId: ORG,
-      reason: "read",
-    });
-  });
-
   it("publishes nothing when no row changed", async () => {
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
 
@@ -104,11 +85,6 @@ describe("marking read tells the reader's tabs", () => {
       userId: READER,
       organizationId: ORG,
       notificationIds: ["someone-elses"],
-    });
-    await markRecordNotificationsRead({
-      userId: READER,
-      organizationId: ORG,
-      record: { bookingId: "booking-1" },
     });
 
     expect(publishNotificationsChanged).not.toHaveBeenCalled();

@@ -1517,8 +1517,9 @@ export function describeAuditPhoto(photo, { format, now = new Date() }) {
 
 /**
  * How well one of a person's names matches what an author typed after "@" in
- * the mention picker: `"wordStart"`, `"anywhere"` or `null`. Shared by the
- * web and phone pickers so both offer the same people for the same text.
+ * the mention picker: `"wordStart"`, `"anywhere"` or `null`. It lives here so
+ * a phone picker, when one is built, offers the same people for the same
+ * text as the web one.
  *
  * Every term (display name, first name, last name, both together, username,
  * the name the workspace knows them by) is lowercased and its spaces

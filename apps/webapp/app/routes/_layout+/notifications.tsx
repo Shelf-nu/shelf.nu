@@ -36,6 +36,7 @@ import {
   data,
   Link,
   redirect,
+  useActionData,
   useFetcher,
   useLoaderData,
   useSubmit,
@@ -257,6 +258,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
  */
 export default function NotificationsPage() {
   const { items, isFirstPage } = useLoaderData<typeof loader>();
+  // Opening an unread row posts to this page; a refusal comes back here.
+  const actionData = useActionData<InboxActionResult>();
+  const openError = actionData?.error?.message;
 
   return (
     <>
@@ -264,6 +268,8 @@ export default function NotificationsPage() {
         <MarkAllReadButton />
       </Header>
       <ListContentWrapper className="mb-4">
+        {/* A fragment: the wrapper takes elements, never a bare null. */}
+        <>{openError ? <InboxError message={openError} /> : null}</>
         <NewNotificationsButton />
         <div className="-mx-4 overflow-hidden border border-gray-200 bg-white md:mx-0 md:rounded">
           {/* The true empty state is the newest page only. An older page can
@@ -374,7 +380,9 @@ function InboxPagination() {
  * rows on screen included.
  */
 function MarkAllReadButton() {
-  const fetcher = useFetcher({ key: "mark-all-notifications-read" });
+  const fetcher = useFetcher<InboxActionResult>({
+    key: "mark-all-notifications-read",
+  });
   const disabled = useDisabled(fetcher);
   const unread = useUnreadNotificationCount();
   const { listedAt, items } = useLoaderData<typeof loader>();
@@ -392,7 +400,26 @@ function MarkAllReadButton() {
       >
         {disabled ? "Marking..." : "Mark all as read"}
       </Button>
+      {fetcher.state === "idle" && fetcher.data?.error ? (
+        <InboxError message={fetcher.data.error.message} />
+      ) : null}
     </fetcher.Form>
+  );
+}
+
+/** What the page action answers: the rows it marked, or why it refused. */
+type InboxActionResult = { error?: { message: string } | null };
+
+/**
+ * A refused inbox action, in the server's words.
+ *
+ * @param props.message - The server's message
+ */
+function InboxError({ message }: { message: string }) {
+  return (
+    <p role="alert" className="mt-2 text-sm text-error-500">
+      {message}
+    </p>
   );
 }
 
@@ -442,7 +469,7 @@ function isPlainLeftClick(event: MouseEvent) {
  * @param props.item - The row
  */
 export function NotificationRow({ item }: { item: NotificationRowItem }) {
-  const fetcher = useFetcher<{ error?: unknown }>({
+  const fetcher = useFetcher<InboxActionResult>({
     key: `mark-notification-read-${item.id}`,
   });
   // Shown read while the call is in flight and once it succeeded; a refused
@@ -486,7 +513,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
         <span
           data-testid="notification-first-line"
           className={tw(
-            "text-gray-900",
+            "break-words text-gray-900",
             unread ? "font-semibold" : "font-normal"
           )}
         >
@@ -552,6 +579,11 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
           ) : null}
         </div>
       )}
+      {fetcher.state === "idle" && fetcher.data?.error ? (
+        <div className="px-4 pb-3">
+          <InboxError message={fetcher.data.error.message} />
+        </div>
+      ) : null}
     </div>
   );
 }

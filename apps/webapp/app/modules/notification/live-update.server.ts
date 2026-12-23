@@ -142,14 +142,18 @@ export type NotificationRecordsToDelete =
  *
  * @param args.organizationId - The workspace the records are in
  * @param args.records - The bookings, or the one comment, being deleted
+ * @param args.client - The delete's transaction, when the read must see
+ *   what that transaction's locks hold still; the plain client otherwise
  * @returns Call it after the delete committed
  */
 export async function prepareNotificationsRemovedAnnouncement({
   organizationId,
   records,
+  client = db,
 }: {
   organizationId: string;
   records: NotificationRecordsToDelete;
+  client?: Pick<typeof db, "notification">;
 }): Promise<() => void> {
   try {
     const mention =
@@ -159,7 +163,7 @@ export async function prepareNotificationsRemovedAnnouncement({
     if ("bookingIds" in records && records.bookingIds.length === 0) {
       return () => {};
     }
-    const rows = await db.notification.findMany({
+    const rows = await client.notification.findMany({
       where: { organizationId, readAt: null, mention },
       select: { recipientUserId: true },
       distinct: ["recipientUserId"],

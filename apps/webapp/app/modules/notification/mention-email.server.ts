@@ -65,7 +65,7 @@ import { USER_NAME_SELECT } from "../user/fields";
 export const MAX_RECIPIENTS_PER_EMAIL_JOB = 50;
 
 /**
- * The pause after each mention email, so a job sends at most four a second
+ * The pause after each mention email, so one machine sends at most four mention emails a second
  * and a large role mention reaches the mail server at a steady rate.
  */
 export const MENTION_EMAIL_SEND_INTERVAL_MS = 250;

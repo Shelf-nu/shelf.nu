@@ -154,14 +154,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(checkNotificationDelivery).mockResolvedValue({
     deliver: true,
-    push: true,
     email: true,
   });
   vi.mocked(triggerEmail).mockResolvedValue(undefined);
 });
 
 describe("deliverMentionEmail", () => {
-  it("pauses after each email it sends, so one job sends at most four a second", async () => {
+  it("pauses after each email it sends, so one machine sends at most four a second", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     /** Lets the job's awaited reads and writes settle. */
     const settle = async () => {
@@ -316,7 +315,6 @@ describe("deliverMentionEmail", () => {
     arrange();
     vi.mocked(checkNotificationDelivery).mockResolvedValue({
       deliver: true,
-      push: true,
       email: false,
     });
 

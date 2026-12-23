@@ -44,6 +44,13 @@ vi.mock("remix-utils/sse/react", () => ({
 }));
 
 // why: the real hook patches `window.fetch`, which the test DOM keeps
+// why: a tab waits 1 to 2 seconds before it fetches the count; these tests
+// fetch at once
+vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  countFetchDelayMs: () => 0,
+}));
+
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 

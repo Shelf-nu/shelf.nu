@@ -173,16 +173,24 @@
   padding: 0.0625rem 0.25rem;
   font-weight: 500;
   color: #175cd3;
-  white-space: nowrap;
+  /* A long name wraps inside the chip, which keeps its look on each line. */
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* A chip that links to the person's team member page: the chip itself is
    the link, underlined only on hover (note links are underlined otherwise). */
+/* A person's chip is a link: it keeps the chip's blue, where a plain link in
+   a note takes the text colour and turns orange on hover. Hover text is
+   #1849a9 on the chip's background, 7.4:1. */
 .pm-doc a.mention-chip {
+  color: #175cd3;
   text-decoration: none;
 }
 
 .pm-doc a.mention-chip:hover {
+  color: #1849a9;
   text-decoration: underline;
 }
 

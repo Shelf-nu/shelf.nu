@@ -39,8 +39,9 @@ gets one email ten minutes later if they still have not read it.
    It never uses the shared `email-queue`, so booking and invite emails
    waiting there for a retry never wait behind mention emails.
 
-A job that fails to queue is logged to Sentry with its ids. A job that uses up
-its retries is logged on its last attempt. Nothing sweeps for lost jobs. For
+A job that fails to queue is logged to Sentry with its ids. A job whose last
+attempt fails is logged with its ids; an attempt that expires is retried or
+dropped by pg-boss without reaching that log. Nothing sweeps for lost jobs. For
 people named in a comment, a lost job costs at most one email: their inbox
 rows, count and push never depend on a job. A role mention's members are
 written only by its fan-out job, so a lost fan-out job reaches nobody until it
@@ -49,12 +50,18 @@ is queued again by hand from the logged `roleMentionId`.
 An email job handles at most 50 recipients a run and queues a follow-on job
 for the rest, starting after the last recipient it handled. The
 `mention-email-queue` worker runs one job at a time per machine, and a job
-pauses 250 ms after each email, so mention emails go out at most four a
-second. 300 people take 300 times (the mail server's reply time + 250 ms):
+pauses 250 ms after each email (sent or refused), so one machine sends at
+most four mention emails a second. 300 people take 300 times (the mail server's reply time + 250 ms):
 about a minute and a half when the server answers at once, about six minutes
 when it takes a second per email. An email that fails releases its rows and
-the job retries (3 times, from 30 seconds apart); one already sent is not
-sent again.
+the job retries: 12 times, 5 minutes apart, so a mail server that is down for
+an hour still gets the emails afterwards. One already sent is not sent again.
+A fan-out job retries 3 times, from 30 seconds apart, doubling.
+
+A comment can hold up to 50 mention chips, counting each time a person is
+named (`MAX_MENTION_TAGS_PER_NOTE`), and mention up to 10 distinct people.
+A chip is stored as a much longer tag than its placeholder, so the chip limit
+bounds how far a comment grows past the length checked on its text.
 
 ## Rules
 

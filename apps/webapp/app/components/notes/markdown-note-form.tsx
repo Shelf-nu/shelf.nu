@@ -136,8 +136,15 @@ export function MarkdownNoteForm({
   // While the note is on its way the page already shows it (each notes list
   // renders the note being sent), so the editor steps aside instead of
   // showing the same text a second time. It stays mounted: a refusal brings
-  // it back with the text and chips as they were.
-  const sending = isFormProcessing(fetcher.state);
+  // it back with the text and chips as they were. An accepted note counts as
+  // sending until the editor has closed, so the full editor never shows again
+  // for the render between the answer and the close.
+  const sending =
+    isFormProcessing(fetcher.state) || outcome.status === "accepted";
+
+  // A form that goes away (another booking, another page) leaves no editor
+  // marked open for the next form that shares the flag.
+  useEffect(() => () => setIsEditing(false), [setIsEditing]);
 
   /**
    * Smart blur handler that only collapses the editor when appropriate.
@@ -302,7 +309,7 @@ export function MarkdownNoteForm({
         {hasError ? (
           <div className="text-sm text-error-500">{hasError}</div>
         ) : null}
-        {isEditing && outcome.message ? (
+        {isEditing && outcome.message && !sending ? (
           <div role="alert" className="mt-2 text-sm text-error-500">
             {outcome.message}
           </div>

@@ -2625,9 +2625,10 @@ model Notification {
   // When the recipient saw it. Null means unread.
   readAt DateTime?
 
-  // When an email covering this row was handed to the email queue. Set by the
-  // mention email job as its claim, before it queues the email, so two jobs
-  // never email the same row; set back to null when queueing fails.
+  // When the mention email job claimed this row to email it. Set before the
+  // job sends the email, so two jobs never email the same row; set back to
+  // null when the send fails, so a retry sends it. The name predates the
+  // direct send: the job hands the email to the mail server itself.
   emailQueuedAt DateTime?
 
   createdAt DateTime @default(now())
