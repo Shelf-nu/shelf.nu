@@ -175,6 +175,80 @@ export async function createConsumptionLog({
 }
 
 /* -------------------------------------------------------------------------- */
+/*                            createConsumptionLogs                           */
+/* -------------------------------------------------------------------------- */
+
+/** One CHECKOUT or RETURN entry for {@link createConsumptionLogs}. */
+export type ConsumptionLogEntry = Omit<CreateConsumptionLogArgs, "tx">;
+
+/**
+ * Writes several CHECKOUT / RETURN entries in one insert: the batched form of
+ * {@link createConsumptionLog}, with the same rules per entry (a positive
+ * quantity, `stockChange` 0). For writers inside a transaction that log many
+ * entries at once, such as a check-in returning units over several slices and
+ * assets, so the write costs one query however many entries there are.
+ *
+ * @param entries - The entries to write. Nothing is written when empty
+ * @param tx - Optional Prisma interactive transaction client
+ * @returns The number of entries written
+ * @throws {ShelfError} 400 if any quantity is not positive (nothing is
+ *   written); 500 if the database write fails
+ */
+export async function createConsumptionLogs(
+  entries: readonly ConsumptionLogEntry[],
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- why: same Prisma tx typing gap as createConsumptionLog
+  tx?: any
+): Promise<number> {
+  if (entries.length === 0) return 0;
+  try {
+    if (entries.some((entry) => entry.quantity <= 0)) {
+      throw new ShelfError({
+        cause: null,
+        message: "Quantity must be greater than zero.",
+        label,
+        status: 400,
+      });
+    }
+
+    const client = tx ?? db;
+    const { count } = await client.consumptionLog.createMany({
+      data: entries.map((entry) => ({
+        assetId: entry.assetId,
+        category: entry.category,
+        quantity: entry.quantity,
+        userId: entry.userId,
+        note: entry.note ?? null,
+        bookingId: entry.bookingId ?? null,
+        bookingAssetId: entry.bookingAssetId ?? null,
+        custodianId: entry.custodianId ?? null,
+        locationId: entry.locationId ?? null,
+        stockChange: 0,
+      })),
+    });
+    return count;
+  } catch (cause) {
+    if (cause instanceof ShelfError) {
+      throw cause;
+    }
+
+    throw new ShelfError({
+      cause,
+      message:
+        "Something went wrong while creating the consumption logs. Please try again or contact support.",
+      additionalData: {
+        entries: entries.map(({ assetId, category, quantity, userId }) => ({
+          assetId,
+          category,
+          quantity,
+          userId,
+        })),
+      },
+      label,
+    });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /*                            getConsumptionLogs                              */
 /* -------------------------------------------------------------------------- */
 
