@@ -2883,45 +2883,52 @@ function reserveAssetConflictError(
 }
 
 /**
- * Refuses a reservation when another booking holds one of its individually
- * tracked assets over the window, judged inside the reservation's transaction.
+ * The individually tracked assets among `assetIds` that another booking holds
+ * over the window, read inside the caller's transaction.
  *
- * Call it after the transaction has locked the booking's asset rows
- * (`lockAndAssertBookingDeparturesAreInService`). The conflict read before
- * the transaction is not enough on its own: two drafts for the same asset
- * both pass it, then wait for the same row lock. Read again under the lock,
- * the second sees the first one's committed reservation. The booking's
- * assets are read here too, so an asset added since the first read is judged.
+ * Call it once the transaction has locked those asset rows. A conflict read
+ * taken before the lock is not enough on its own: two bookings taking the
+ * same asset both pass it, then wait for the same row. Read under the lock,
+ * the second sees what the first one committed.
  *
- * @param tx - The reservation's transaction, holding the asset row locks
- * @param args.bookingId - The booking being reserved
+ * Quantity-tracked assets never count as held here: their units are judged by
+ * the pool guard, and a kit made of them by
+ * {@link assertKitsNotBookedElsewhere}. Archived assets are left out: each
+ * caller has its own rule for them.
+ *
+ * @param tx - The caller's transaction, holding the asset row locks
+ * @param args.assetIds - The assets to judge
+ * @param args.bookingId - The booking taking them; its own slices never conflict
  * @param args.organizationId - Its workspace
- * @param args.from - The reservation window's start
- * @param args.to - The reservation window's end
- * @throws {ShelfError} 400 "Booking conflict" naming the assets another
- *   booking holds, with `additionalData.assetIds`
+ * @param args.from - The window's start
+ * @param args.to - The window's end
+ * @returns The held assets, by title
  */
-async function assertAssetsNotBookedElsewhereUnderLock(
+async function findAssetsBookedElsewhere(
   tx: Pick<ExtendedPrismaClient, "asset">,
   {
+    assetIds,
     bookingId,
     organizationId,
     from,
     to,
   }: {
+    assetIds: Asset["id"][];
     bookingId: Booking["id"];
     organizationId: Booking["organizationId"];
     from: Date;
     to: Date;
   }
-) {
+): Promise<Array<{ id: string; title: string }>> {
   const assets = await tx.asset.findMany({
-    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: judges every asset already on the booking; archived ones are refused by their own guard
-    where: { organizationId, bookingAssets: { some: { bookingId } } },
+    where: { id: { in: assetIds }, organizationId, archivedAt: null },
     select: {
       id: true,
       title: true,
       status: true,
+      // why: `hasAssetBookingConflicts` exempts QUANTITY_TRACKED assets only
+      // when it can see the type. Without it, a pool another booking holds a
+      // few units of reads as booked.
       type: true,
       bookingAssets: {
         ...createBookingConflictConditions({
@@ -2935,12 +2942,7 @@ async function assertAssetsNotBookedElsewhereUnderLock(
     orderBy: { title: "asc" },
   });
 
-  const conflicted = assets.filter((asset) =>
-    hasAssetBookingConflicts(asset, bookingId)
-  );
-  if (conflicted.length > 0) {
-    throw reserveAssetConflictError(bookingId, conflicted);
-  }
+  return assets.filter((asset) => hasAssetBookingConflicts(asset, bookingId));
 }
 
 /**
@@ -3026,13 +3028,6 @@ export async function reserveBooking({
                   // outer read happens before the working-hours and settings
                   // queries, so its copy would be stale at exactly the moment
                   // it mattered.
-                  // Needed for the QUANTITY_TRACKED windowed-availability
-                  // guard's shortfall message (see the DRAFT → RESERVED
-                  // transaction below).
-                  unitOfMeasure: true,
-                  // Groups the standalone INDIVIDUAL rows by model for the
-                  // model reservation guard in the same transaction.
-                  assetModelId: true,
                   // Names the kit a standalone INDIVIDUAL row holds, for the
                   // out-of-service guard in the same transaction.
                   assetKits: { select: { kitId: true } },
@@ -3086,7 +3081,8 @@ export async function reserveBooking({
 
     // Backstop for issue #382: every path that adds assets to a booking
     // refuses archived ones, but a booking is the last place to catch any that
-    // got in another way, before it commits to a pickup.
+    // got in another way, before it commits to a pickup. Asked again below,
+    // once the transaction holds the asset rows.
     await assertAssetsAreNotArchived({
       assetIds: [
         ...new Set(bookingFound.bookingAssets.map((ba) => ba.asset.id)),
@@ -3096,7 +3092,9 @@ export async function reserveBooking({
       actorUserId: userId,
     });
 
-    /** Server-side conflict validation to prevent race conditions */
+    // Refuses a known conflict before anything is locked. It cannot see a
+    // reservation that commits after this read: the asset and kit checks
+    // inside the transaction below, under the row locks, decide that.
     if (from && to && bookingFound.bookingAssets) {
       const conflictedAssets = bookingFound.bookingAssets
         .map((ba) => ba.asset)
@@ -3251,51 +3249,6 @@ export async function reserveBooking({
       });
     }
 
-    /**
-     * QUANTITY_TRACKED windowed-availability guard, run atomically with the
-     * DRAFT → RESERVED status flip.
-     *
-     * The conflict check above (`hasAssetBookingConflicts`) only catches
-     * INDIVIDUAL-asset date collisions — it always returns `false` for
-     * QUANTITY_TRACKED rows (their whole premise is that several bookings
-     * legitimately share the same asset's pool). Without this guard a
-     * DRAFT booking whose QT asset already exceeds the windowed pool
-     * (e.g. built before other bookings consumed the stock, or hand-typed
-     * with too high a quantity) could commit straight to RESERVED
-     * unchecked — the over-commit-on-create bug this wiring closes.
-     *
-     * Uses `bookingFound.bookingAssets` (already loaded above, outside the
-     * tx) rather than a fresh read for WHICH assets/quantities to check —
-     * mirrors `checkoutBooking`'s existing precedent (its own
-     * `qtyTrackedBookingAssets`/`uniqueQtyTrackedAssetIds` are derived the
-     * same way). Only the POOL read itself (`assertAssetQuantitiesAvailable`
-     * → `getAssetAvailabilityBatch`) needs to be transaction-fresh and
-     * lock-guarded — that's the number racing writers can change; this
-     * booking's own composition cannot change concurrently through any
-     * other code path while this request is in flight. Aggregates BOTH
-     * standalone (`assetKitId: null`) and kit-driven `BookingAsset` rows per
-     * unique asset id, since both compete for the same physical pool.
-     *
-     * Mirrors `checkoutBookingWritesWithinTx`'s pattern: lock every unique
-     * QT asset via `lockEveryAssetForQuantityUpdate` (one statement,
-     * serializing concurrent writers on the same assets) before reading
-     * availability, all inside the SAME transaction as the status write,
-     * so the read-then-decide can't race a sibling reservation/checkout/quantity-adjustment.
-     */
-    // Only STANDALONE (free-pool) slices are validated against `bookable`.
-    // Kit-driven slices (`assetKitId != null`) draw from their kit's own
-    // allocation, which `getAssetAvailability` already subtracts from the pool
-    // via `inKits` — validating them against the free pool too would
-    // double-count and reject a booking whose kit legitimately owns those units
-    // (e.g. an asset entirely allocated to a kit has `bookable = 0`, yet
-    // reserving a booking that contains that kit must still succeed). Codex P1.
-    const qtyTrackedBookingAssets = bookingFound.bookingAssets.filter(
-      (ba) => isQuantityTracked(ba.asset) && ba.assetKitId == null
-    );
-    const uniqueQtyTrackedAssetIds = Array.from(
-      new Set(qtyTrackedBookingAssets.map((ba) => ba.asset.id))
-    );
-
     // The guards below lock and measure every quantity-tracked asset and
     // every model on the booking, so the body grows with the booking. They
     // must stay inside the transaction that flips the status, which needs
@@ -3347,15 +3300,35 @@ export async function reserveBooking({
        * a toggle either committed before that read or waits for this
        * transaction.
        */
-      // Constant-cost probes, not a materialised list. Both questions are
-      // existence questions, and this runs inside the transaction that goes on
-      // to take a per-asset advisory lock for every QT asset below — loading N
-      // slices and their assets here would widen that lock window for nothing.
-      const sliceCount = await tx.bookingAsset.count({
+      // Every guard below judges these rows, never the ones read before the
+      // transaction: until the booking row is locked, an item can still join,
+      // leave or change amount. The booking and kit writes that change a
+      // booking's items lock that row first, so after it they wait. Read
+      // before the kit, model and asset locks, because it names what they
+      // lock.
+      const slices = await tx.bookingAsset.findMany({
         where: { bookingId: id },
+        select: {
+          assetId: true,
+          assetKitId: true,
+          sourceKitId: true,
+          quantity: true,
+          asset: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              // Names the unit in the quantity guard's shortfall message.
+              unitOfMeasure: true,
+              // Groups the INDIVIDUAL units by model for the model guards.
+              assetModelId: true,
+            },
+          },
+        },
       });
+      const sliceAssetIds = [...new Set(slices.map((slice) => slice.assetId))];
 
-      if (sliceCount === 0) {
+      if (slices.length === 0) {
         const modelRequestCount = await tx.bookingModelRequest.count({
           where: { bookingId: id },
         });
@@ -3379,15 +3352,15 @@ export async function reserveBooking({
        * reaches the draft through a kit without ever passing the add-time
        * guards. Quantity-tracked rows are judged by the quantity guard below.
        */
-      const namedIndividualAssets = bookingFound.bookingAssets
-        .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
-        .map((ba) => ba.asset);
+      const namedIndividualAssets = slices
+        .filter((slice) => slice.asset.type === AssetType.INDIVIDUAL)
+        .map((slice) => slice.asset);
       const namedModelIds = namedIndividualAssets
         .map((asset) => asset.assetModelId)
         .filter((assetModelId): assetModelId is string => !!assetModelId);
 
       // Only worth asking when the booking actually holds assets.
-      if (sliceCount > 0) {
+      if (slices.length > 0) {
         // An out-of-service asset, or a kit holding one, cannot be reserved.
         // Asked before the availability probe: an asset that is both out of
         // service and not bookable is refused by name, with the way out.
@@ -3396,8 +3369,7 @@ export async function reserveBooking({
         // order: the kits, then every model the two model-pool guards below
         // measure, then every asset on the booking with the kits' current
         // members. The quantity and model locks below re-take rows already
-        // held. The slices are read here, under the booking row lock, so an
-        // asset added since the read above is judged too.
+        // held.
         await lockAndAssertBookingDeparturesAreInService(
           tx,
           {
@@ -3407,7 +3379,7 @@ export async function reserveBooking({
             actorUserId: userId,
           },
           {
-            assetIds: bookingFound.bookingAssets.map((ba) => ba.asset.id),
+            assetIds: sliceAssetIds,
             lockModels: () =>
               lockModelsForOutstandingRequests(tx, {
                 bookingId: id,
@@ -3417,22 +3389,33 @@ export async function reserveBooking({
           }
         );
 
-        // The asset and kit conflict checks again, now that this
-        // transaction holds the asset and kit rows: another reservation of
-        // the same assets has either committed (and is seen here) or waits
-        // for these locks.
-        await assertAssetsNotBookedElsewhereUnderLock(tx, {
+        // The archived, asset and kit checks again, now that this transaction
+        // holds the kit and asset rows: an archive, or another reservation of
+        // the same asset or kit, has either committed (and is seen here) or
+        // waits for these locks. Keep them below the locks: asked above, two
+        // reservations of one asset both pass.
+        await assertAssetsAreNotArchived(
+          {
+            assetIds: sliceAssetIds,
+            organizationId,
+            fix: "remove-from-booking",
+            actorUserId: userId,
+          },
+          tx
+        );
+        const conflictedAssets = await findAssetsBookedElsewhere(tx, {
+          assetIds: sliceAssetIds,
           bookingId: id,
           organizationId,
           from,
           to,
         });
+        if (conflictedAssets.length > 0) {
+          throw reserveAssetConflictError(id, conflictedAssets);
+        }
         await assertKitsNotBookedElsewhere(
           {
-            slices: await tx.bookingAsset.findMany({
-              where: { bookingId: id },
-              select: { assetId: true, assetKitId: true, sourceKitId: true },
-            }),
+            slices,
             bookingId: id,
             from,
             to,
@@ -3467,7 +3450,7 @@ export async function reserveBooking({
        * and the lock below takes the standalone pools alone.
        */
       const sourcesInPlay =
-        sliceCount > 0 &&
+        slices.length > 0 &&
         (await bookingSourcesInPlay(tx, {
           organizationId,
           bookingId: bookingFound.id,
@@ -3478,6 +3461,37 @@ export async function reserveBooking({
             organizationId,
           })
         : [];
+
+      /**
+       * QUANTITY_TRACKED windowed-availability guard, run atomically with the
+       * DRAFT → RESERVED status flip.
+       *
+       * The asset conflict check (`hasAssetBookingConflicts`) only catches
+       * INDIVIDUAL-asset date collisions: it always returns `false` for
+       * QUANTITY_TRACKED rows (their whole premise is that several bookings
+       * legitimately share the same asset's pool). This guard is what refuses
+       * a DRAFT whose QT asset exceeds the windowed pool (built before other
+       * bookings consumed the stock, or typed with too high a quantity).
+       *
+       * Both sides are read under locks held until the status write: what the
+       * booking asks for (`slices`, under its row lock) and what the pool has
+       * left (under the asset row locks). A sibling reservation, checkout or
+       * quantity adjustment therefore waits. Mirrors
+       * `checkoutBookingWritesWithinTx`'s pattern.
+       */
+      // Only STANDALONE (free-pool) slices are validated against `bookable`.
+      // Kit-driven slices (`assetKitId != null`) draw from their kit's own
+      // allocation, which `getAssetAvailability` already subtracts from the
+      // pool via `inKits`: validating them against the free pool too would
+      // double-count and reject a booking whose kit legitimately owns those
+      // units (an asset entirely allocated to a kit has `bookable = 0`, yet
+      // reserving a booking that contains that kit must still succeed).
+      const qtyTrackedSlices = slices.filter(
+        (slice) => isQuantityTracked(slice.asset) && slice.assetKitId == null
+      );
+      const uniqueQtyTrackedAssetIds = Array.from(
+        new Set(qtyTrackedSlices.map((slice) => slice.assetId))
+      );
 
       // One statement locks every quantity-tracked asset on the booking,
       // standalone and kit, in a deterministic (sorted) global order, so two
@@ -3498,16 +3512,16 @@ export async function reserveBooking({
 
       if (uniqueQtyTrackedAssetIds.length > 0) {
         const assetById = new Map(
-          qtyTrackedBookingAssets.map((ba) => [ba.asset.id, ba.asset])
+          qtyTrackedSlices.map((slice) => [slice.assetId, slice.asset])
         );
 
         // Sum the requested units per unique QT asset across the standalone
         // BookingAsset rows that reference it (kit rows excluded above).
         const requestedQtyByAssetId = new Map<string, number>();
-        for (const ba of qtyTrackedBookingAssets) {
+        for (const slice of qtyTrackedSlices) {
           requestedQtyByAssetId.set(
-            ba.asset.id,
-            (requestedQtyByAssetId.get(ba.asset.id) ?? 0) + ba.quantity
+            slice.assetId,
+            (requestedQtyByAssetId.get(slice.assetId) ?? 0) + slice.quantity
           );
         }
 
@@ -3773,6 +3787,11 @@ export async function reserveBooking({
       message: isLikeShelfError(cause)
         ? cause.message
         : "Could not reserve the booking.",
+      // ShelfError inherits title, status and shouldBeCaptured from its cause,
+      // but not `additionalData`: a refusal lists the refused ids there.
+      additionalData: isLikeShelfError(cause)
+        ? cause.additionalData
+        : undefined,
     });
   }
 }
@@ -23669,50 +23688,15 @@ async function addScannedAssetsToBookingWithinTx(
     bookingWindow?.from &&
     bookingWindow.to
   ) {
-    const candidates = await tx.asset.findMany({
-      where: {
-        id: { in: allScannedAssetIds },
-        organizationId,
-        archivedAt: null,
-      },
-      select: {
-        id: true,
-        title: true,
-        status: true,
-        // why: `hasAssetBookingConflicts` exempts QUANTITY_TRACKED assets only
-        // when it can see the type. Without it, a pool another booking holds a
-        // few units of reads as booked, and a kit sharing that pool with a
-        // reserved sibling kit is refused. Units are judged further down: a
-        // kit's own slice by the kit rule, standalone units by the pool guard.
-        type: true,
-        // Bookings reach assets through the `BookingAsset` pivot, which is
-        // what `hasAssetBookingConflicts` reads and what the
-        // conflict-conditions helper returns.
-        bookingAssets: {
-          ...createBookingConflictConditions({
-            currentBookingId: bookingId,
-            fromDate: departureFrom ?? bookingWindow.from,
-            toDate: bookingWindow.to,
-          }),
-          select: {
-            booking: { select: { id: true, status: true } },
-          },
-        },
-      },
+    // Units of a quantity-tracked pool are judged further down: a kit's own
+    // slice by the kit rule, standalone units by the pool guard.
+    const conflicted = await findAssetsBookedElsewhere(tx, {
+      assetIds: allScannedAssetIds,
+      bookingId,
+      organizationId,
+      from: departureFrom ?? bookingWindow.from,
+      to: bookingWindow.to,
     });
-
-    // Typed locally because `tx` is `any` (the dynamic extended Prisma
-    // client's tx type doesn't reduce to `Prisma.TransactionClient`).
-    type ConflictCandidate = {
-      id: string;
-      title: string;
-      status: string;
-      type: string;
-      bookingAssets: Array<{ booking: { id: string; status: string } }>;
-    };
-    const conflicted = (candidates as ConflictCandidate[]).filter((asset) =>
-      hasAssetBookingConflicts(asset, bookingId)
-    );
 
     if (conflicted.length > 0) {
       const conflictedNames = conflicted

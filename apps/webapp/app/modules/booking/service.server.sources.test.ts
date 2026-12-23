@@ -31,7 +31,10 @@ import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import type * as availabilityModule from "~/modules/asset/availability.server";
-import { getAssetAvailabilityBatch } from "~/modules/asset/availability.server";
+import {
+  assertAssetQuantitiesAvailable,
+  getAssetAvailabilityBatch,
+} from "~/modules/asset/availability.server";
 import {
   attributeDispositionsByBookingAsset,
   checkoutSessionsToLogsByAsset,
@@ -540,7 +543,13 @@ function fakeSliceFindMany(args: { where?: Record<string, unknown> }) {
       .filter((slice) => sliceMatches(slice, where))
       .map((slice) => ({
         ...slice,
-        asset: { id: slice.assetId, title: slice.assetId },
+        asset: {
+          id: slice.assetId,
+          title: slice.assetId,
+          type: store.assetTypes[slice.assetId] ?? AssetType.INDIVIDUAL,
+          unitOfMeasure: null,
+          assetModelId: null,
+        },
       }))
   );
 }
@@ -966,6 +975,11 @@ describe("reserveBooking", () => {
     await reserveBooking(params);
 
     expect(admitWindowChange).toHaveBeenCalledTimes(1);
+    // The pool-wide guard measures the joined slice as well.
+    expect(assertAssetQuantitiesAvailable).toHaveBeenCalledWith(
+      [expect.objectContaining({ assetId: "qt-1", requestedQuantity: 2 })],
+      expect.objectContaining({ tx })
+    );
     expect(bookingLockOrder()).toBeLessThan(
       firstCallOrder(db.bookingAsset.findMany)
     );
