@@ -166,7 +166,7 @@ export function AuditItemRow({
           qrId={pendingQrId}
           error={error}
           // A refused scan keeps its asset's data, so its row names it.
-          title={error ? item?.data?.title : undefined}
+          title={refusedRowTitle(item, error)}
         />
       )}
       renderItem={(data: any) => {
@@ -450,6 +450,23 @@ type RenderAuditItemsArgs = {
 /** Why a row can't be removed while its own save request is on its way. */
 export const SAVING_SCAN_REMOVE_REASON =
   "Saving this scan. You can remove it once it is saved.";
+
+/**
+ * The asset's name for a row whose scan was refused: the row keeps the asset's
+ * data to show what was scanned, so its error state names it. Undefined while
+ * a row is still being fetched, which has no name yet.
+ *
+ * @param item - the scanned row
+ * @param error - the row's error, when it has one
+ */
+export function refusedRowTitle(
+  item: ScanListItem | undefined,
+  error: string | undefined
+): string | undefined {
+  return error && item?.data && "title" in item.data
+    ? item.data.title
+    : undefined;
+}
 
 /**
  * Why a scanned row can't be removed right now: its own save request is on

@@ -19,6 +19,7 @@ import {
 } from "./audit-count-flow";
 import CompleteAuditDialog, {
   CompleteAuditDialogWithRefresh,
+  completionResultStatus,
 } from "./complete-audit-dialog";
 
 // why: the notice reads the route's action data and the dialog its submission
@@ -342,5 +343,14 @@ describe("CompleteAuditDialogWithRefresh", () => {
 
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Audit Summary");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+describe("completionResultStatus", () => {
+  it("reads updating while a read is on its way, failed after a failed one", () => {
+    expect(completionResultStatus(true, false)).toBe("updating");
+    expect(completionResultStatus(true, true)).toBe("updating");
+    expect(completionResultStatus(false, true)).toBe("failed");
+    expect(completionResultStatus(false, false)).toBe("current");
   });
 });

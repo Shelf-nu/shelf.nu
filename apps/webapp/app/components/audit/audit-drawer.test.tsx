@@ -21,8 +21,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { auditSessionAtom } from "~/atoms/qr-scanner";
 import { summarizeAudit } from "~/modules/audit/quantity";
 
-import AuditDrawer from "./audit-drawer";
 import { RESULT_UPDATING_REASON } from "./audit-count-flow";
+import AuditDrawer from "./audit-drawer";
 
 // why: the drawer's removal fetcher, the saved result's revalidation and the
 // dialog's form need a mounted data router; `revalidate` is a network round
@@ -94,8 +94,8 @@ function renderDrawer() {
         contextLabel="Location"
         contextName="ZZ Test Room"
         expectedAssets={[
-          { id: "a1", name: "ZZ Laptop", type: "asset" },
-          { id: "a2", name: "ZZ Camera", type: "asset" },
+          { id: "a1", name: "ZZ Laptop", type: "asset", auditStatus: "found" },
+          { id: "a2", name: "ZZ Camera", type: "asset", auditStatus: "found" },
         ]}
         savedResult={SAVED}
         defaultExpanded

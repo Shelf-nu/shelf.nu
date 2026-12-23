@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  refusedRowTitle,
   removeDisabledReasonFor,
   SAVING_SCAN_REMOVE_REASON,
   scannedAssetServiceBadges,
@@ -62,5 +63,22 @@ describe("removeDisabledReasonFor", () => {
   it("gives no reason once the row's save has answered", () => {
     expect(removeDisabledReasonFor(row("done"), saving)).toBeUndefined();
     expect(removeDisabledReasonFor(undefined, saving)).toBeUndefined();
+  });
+});
+
+describe("refusedRowTitle", () => {
+  const row = {
+    type: "asset",
+    codeType: "qr",
+    data: { id: "a1", title: "ZZ Laptop" },
+  } as never;
+
+  it("names the asset of a row with an error", () => {
+    expect(refusedRowTitle(row, "Not saved: gone")).toBe("ZZ Laptop");
+  });
+
+  it("names nothing while the row is fetched", () => {
+    expect(refusedRowTitle(row, undefined)).toBeUndefined();
+    expect(refusedRowTitle(undefined, "Not found")).toBeUndefined();
   });
 });
