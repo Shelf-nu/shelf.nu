@@ -14,11 +14,17 @@
  * @see {@link file://../qr/service.server.ts} `validateImportQrCodes`
  * @see {@link file://../barcode/service.server.ts} `parseBarcodesFromImportData`
  */
-import type { BarcodeType, Organization } from "@prisma/client";
+import { BarcodeType } from "@prisma/client";
+import type { Organization } from "@prisma/client";
 import { db } from "~/database/db.server";
 import type { CreateAssetFromContentImportPayload } from "~/modules/asset/types";
 import { MAX_BARCODES_PER_ITEM } from "~/modules/barcode/constants";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
+import {
+  SHELF_QR_AS_EXTRA_CODE_MESSAGE,
+  findExistingShelfQrIds,
+  getShelfQrCandidateId,
+} from "~/modules/barcode/shelf-qr.server";
 import {
   normalizeBarcodeValue,
   validateBarcodeValue,
@@ -199,7 +205,7 @@ async function collectBarcodeProblems({
   organizationId: Organization["id"];
 }): Promise<ImportRowError[]> {
   const errors: ImportRowError[] = [];
-  const occurrencesByValue = new Map<string, BarcodeOccurrence[]>();
+  const validOccurrences: BarcodeOccurrence[] = [];
 
   for (const [index, asset] of data.entries()) {
     const row = spreadsheetRowNumber(index);
@@ -223,9 +229,7 @@ async function collectBarcodeProblems({
           });
           continue;
         }
-        const occurrences = occurrencesByValue.get(value) ?? [];
-        occurrences.push({ row, type, value });
-        occurrencesByValue.set(value, occurrences);
+        validOccurrences.push({ row, type, value });
       }
     }
     // The same ceiling the asset form applies.
@@ -236,6 +240,26 @@ async function collectBarcodeProblems({
         message: `This row has ${rowBarcodeCount} barcodes. An asset can have up to ${MAX_BARCODES_PER_ITEM}.`,
       });
     }
+  }
+
+  const existingShelfQrIds = await findExistingShelfQrIds(validOccurrences);
+  const occurrencesByValue = new Map<string, BarcodeOccurrence[]>();
+
+  for (const occurrence of validOccurrences) {
+    if (occurrence.type === BarcodeType.ExternalQR) {
+      const qrId = getShelfQrCandidateId(occurrence.value);
+      if (qrId && existingShelfQrIds.has(qrId)) {
+        errors.push({
+          row: occurrence.row,
+          title: "Shelf QR code",
+          message: SHELF_QR_AS_EXTRA_CODE_MESSAGE,
+        });
+        continue;
+      }
+    }
+    const occurrences = occurrencesByValue.get(occurrence.value) ?? [];
+    occurrences.push(occurrence);
+    occurrencesByValue.set(occurrence.value, occurrences);
   }
 
   for (const [value, occurrences] of occurrencesByValue) {

@@ -95,6 +95,7 @@ import {
 import {
   assertBarcodeCountWithinLimit,
   assertBarcodeIdsBelongToItem,
+  assertBarcodesAreNotShelfQr,
   assertBarcodeValuesValid,
   explainBarcodeValueConflict,
   updateBarcodes,
@@ -1135,6 +1136,9 @@ export async function createAsset({
   writeLocationNote?: boolean;
 }) {
   assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+  if (barcodes && barcodes.length > 0) {
+    await assertBarcodesAreNotShelfQr(barcodes);
+  }
 
   // Server-side validation for quantity-tracked assets
   if (isQuantityTracked(type)) {

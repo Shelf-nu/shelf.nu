@@ -300,6 +300,7 @@ vitest.mock("~/modules/qr/service.server", () => ({
 vitest.mock("~/modules/barcode/service.server", () => ({
   assertBarcodeCountWithinLimit: vitest.fn(),
   assertBarcodeIdsBelongToItem: vitest.fn(),
+  assertBarcodesAreNotShelfQr: vitest.fn(),
   assertBarcodeValuesValid: vitest.fn(),
   explainBarcodeValueConflict: vitest.fn(),
   releaseUnattachedBarcodes: vitest.fn(),
