@@ -3,14 +3,14 @@
  *
  * {@link BaseDrawer} is `position: fixed` and animates between its collapsed
  * and expanded sizes, so its height has to be an explicit pixel value rather
- * than something the content decides. Keeping that arithmetic here — away from
- * refs, observers and render order — is what makes it checkable.
+ * than something the content decides. Keeping that arithmetic here, away from
+ * refs, observers and render order, is what makes it checkable.
  *
  * The one invariant worth stating: **a drawer is never taller than the screen
  * it sits on.** It is anchored to the bottom edge, so surplus height goes off
  * the TOP of the viewport, taking the drag handle with it. A drawer in that
  * state cannot be collapsed, cannot be scrolled back into view, and hides its
- * own submit button — the page is simply stuck. Chrome measured from rendered
+ * own submit button, the page is simply stuck. Chrome measured from rendered
  * content (a header listing one row per reserved model, say) has no natural
  * ceiling, which is why the clamp lives here and not at any single call site.
  *
@@ -47,7 +47,7 @@ export const SCANNER_DRAWER_SPACING = 8;
  * title, so the drawer is always recognisable and re-openable.
  *
  * It yields to a viewport shorter than itself. Holding the floor there would
- * push the drawer past the top of the screen and strand the handle — the one
+ * push the drawer past the top of the screen and strand the handle, the one
  * outcome the floor exists to prevent.
  */
 export const MIN_DRAWER_HEIGHT = 148;
@@ -65,11 +65,13 @@ export type ResolveDrawerHeightArgs = {
    * only the fallback for the first frame.
    */
   scannerInputBottom?: number | null;
+  /** Bottom of the camera controls, which must stay above the drawer handle. */
+  cameraControlsBottom?: number | null;
   /** `window.innerHeight`, or `0` before the browser has reported one. */
   viewportHeight: number;
   /**
-   * Measured height of the drawer's fixed chrome — handle, custom header
-   * content, title bar and pinned footer — or `null` for drawers that carry no
+   * Measured height of the drawer's fixed chrome, handle, custom header
+   * content, title bar and pinned footer, or `null` for drawers that carry no
    * custom header content and size their collapsed state from a constant.
    */
   chromeHeight: number | null;
@@ -96,15 +98,20 @@ export function resolveDrawerHeight({
   expanded,
   isScannerMode,
   scannerInputBottom = null,
+  cameraControlsBottom = null,
   viewportHeight,
   chromeHeight,
   footerHeight,
   hasBody,
   collapsedHeight,
 }: ResolveDrawerHeightArgs): number {
+  const cameraGap =
+    cameraControlsBottom === null
+      ? DRAWER_TOP_GAP
+      : Math.max(DRAWER_TOP_GAP, cameraControlsBottom + SCANNER_DRAWER_SPACING);
   // Chrome that cannot give up height: the handle and title line the floor
   // stands for, plus the pinned footer. The custom header is deliberately
-  // excluded — it shrinks and scrolls, so it is not owed room here, and
+  // excluded, it shrinks and scrolls, so it is not owed room here, and
   // counting it would make an expanded drawer grow to hold a header that was
   // always going to yield.
   //
@@ -121,7 +128,7 @@ export function resolveDrawerHeight({
             ? scannerInputBottom === null
               ? SCANNER_INPUT_GAP
               : scannerInputBottom + SCANNER_DRAWER_SPACING
-            : DRAWER_TOP_GAP),
+            : cameraGap),
         unshrinkableChrome
       )
     : chromeHeight ??
@@ -134,7 +141,10 @@ export function resolveDrawerHeight({
   }
 
   const floor = Math.min(MIN_DRAWER_HEIGHT, viewportHeight);
-  const ceiling = Math.max(viewportHeight - DRAWER_TOP_GAP, floor);
+  const ceiling = Math.max(
+    viewportHeight - (isScannerMode ? DRAWER_TOP_GAP : cameraGap),
+    floor
+  );
 
   return Math.min(Math.max(natural, floor), ceiling);
 }

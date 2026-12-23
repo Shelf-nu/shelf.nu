@@ -251,7 +251,10 @@ export const CodeScanner = ({
     >
       <div className="relative size-full overflow-hidden">
         {!forceMode && (
-          <div className="absolute inset-x-0 top-0 z-30 flex w-full items-center justify-between gap-2 bg-white px-4 py-2 text-gray-900">
+          <div
+            data-scanner-controls
+            className="absolute inset-x-0 top-0 z-30 flex w-full items-center justify-between gap-2 bg-white px-4 py-2 text-gray-900"
+          >
             <div
               className={tw(
                 "flex min-w-0 items-center gap-2",
@@ -558,7 +561,7 @@ function ScannerMode({
   );
 }
 
-/** Internal state for the camera stream — constraints, active device, and
+/** Internal state for the camera stream, constraints, active device, and
  * whether we've already tried a fallback after a failed getUserMedia call. */
 type CameraStateValue = {
   videoConstraints: MediaTrackConstraints;
@@ -799,7 +802,7 @@ function CameraMode({
   // <video> element lifecycle. When paused, we cancel any in-flight frame
   // processing; when unpaused, we kick off processFrame once the video's
   // metadata is available. Consolidated into a single effect to satisfy
-  // react-doctor/no-effect-event-handler — previously split into two
+  // react-doctor/no-effect-event-handler, previously split into two
   // effects that both reacted to the same dependency set.
   useEffect(() => {
     const videoElement = videoRef.current?.video;

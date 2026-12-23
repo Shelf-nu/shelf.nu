@@ -25,7 +25,7 @@ type BaseDrawerProps = {
   emptyStateContent?: ReactNode | ((expanded: boolean) => ReactNode);
   headerContent?: ReactNode;
   /**
-   * Action area pinned below the scrolling item list — typically the drawer's
+   * Action area pinned below the scrolling item list, typically the drawer's
    * submit form.
    *
    * It belongs here rather than at the end of `children` because a drawer's
@@ -65,12 +65,10 @@ export default function BaseDrawer({
   // viewfinder stays visible.
   const mode = useGlobalModeViaObserver();
 
-  // Seeded from the mode the drawer MOUNTS into, not just from later switches:
-  // on a desktop-width viewport scanner mode is already active on the first
-  // render, so a reconciler that fires only on a CHANGE of mode would leave
-  // that drawer collapsed forever.
+  // Camera mode starts collapsed even when a caller requests an expanded
+  // list. Scanner mode starts expanded because it has no viewfinder.
   const [expanded, setExpanded] = useState(
-    defaultExpanded || mode === "scanner"
+    mode !== "camera" && (defaultExpanded || mode === "scanner")
   );
   const { vh } = useViewportHeight();
 
@@ -85,31 +83,30 @@ export default function BaseDrawer({
   const [chromeHeight, setChromeHeight] = useState<number | null>(null);
   const [footerHeight, setFooterHeight] = useState(0);
 
-  // Snap to the new mode's preferred state whenever the mode toggles. The
-  // previous mode is compared during render and the state reconciled in place
-  // — the recommended pattern for adjusting state on a prop/observer change,
-  // per
-  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
-  // This handles switches only; the mount case is seeded above.
-  // Bottom of the code-entry panel in scanner mode, so the drawer starts just
-  // below it whatever chrome the page puts above the scanner. `null` until
-  // measured (and outside scanner mode), which falls back to a fixed gap.
+  // The drawer follows the measured scanner input or camera controls, so
+  // its handle remains below the controls when page chrome moves or resizes.
   const [scannerInputBottom, setScannerInputBottom] = useState<number | null>(
     null
   );
+  const [cameraControlsBottom, setCameraControlsBottom] = useState<
+    number | null
+  >(null);
   useEffect(() => {
-    if (mode !== "scanner") {
-      setScannerInputBottom(null);
+    const setBottom =
+      mode === "scanner" ? setScannerInputBottom : setCameraControlsBottom;
+    const panel = document.querySelector<HTMLElement>(
+      mode === "scanner"
+        ? "[data-scanner-input-panel]"
+        : "[data-scanner-controls]"
+    );
+    if (!panel) {
+      setBottom(null);
       return;
     }
-    const panel = document.querySelector<HTMLElement>(
-      "[data-scanner-input-panel]"
-    );
-    if (!panel) return;
 
     const measure = () => {
       const next = Math.round(panel.getBoundingClientRect().bottom);
-      setScannerInputBottom((current) => (current === next ? current : next));
+      setBottom((current) => (current === next ? current : next));
     };
     measure();
 
@@ -212,6 +209,7 @@ export default function BaseDrawer({
             expanded,
             isScannerMode: mode === "scanner",
             scannerInputBottom,
+            cameraControlsBottom,
             viewportHeight: vh,
             // Only drawers with custom header content are measured; the rest
             // fall back to the `collapsedHeight` constant plus the footer.
@@ -251,7 +249,7 @@ export default function BaseDrawer({
                 The header is the one piece of chrome that yields. Handle,
                 title bar and footer are `shrink-0` and the body has a zero
                 basis, so when the clamped height cannot hold everything the
-                deficit has to land somewhere — and anywhere else means the
+                deficit has to land somewhere, and anywhere else means the
                 pinned action renders past the bottom of a `fixed` box, with
                 no scroll path to it. The outer wrapper absorbs the deficit
                 and scrolls; the inner div keeps its natural height so the
@@ -280,7 +278,7 @@ export default function BaseDrawer({
               )}
             </div>
 
-            {/* Body — the only part that scrolls. `min-h-0` is load-bearing:
+            {/* Body, the only part that scrolls. `min-h-0` is load-bearing:
                 without it a flex item refuses to shrink below its content, so
                 a long list would push the footer out of the drawer entirely
                 instead of scrolling inside it. */}
@@ -301,7 +299,7 @@ export default function BaseDrawer({
               </div>
             )}
 
-            {/* Footer — pinned below the scroll area so the drawer's action
+            {/* Footer, pinned below the scroll area so the drawer's action
                 stays reachable no matter how long the list gets. */}
             {footer ? (
               <div className="shrink-0" ref={footerRef}>
