@@ -62,12 +62,15 @@ const CODE_NOT_YOU =
   "Someone is signed in to your account and tried to move it to another email address. Do not share this code. Reset your password right away, then contact our support team.";
 
 /**
- * The words of the "was this not you" notice after the change.
+ * The words of the "was this not you" notice after the change. The support
+ * address is optional configuration, so it is named only when set.
  *
- * @returns The notice, naming the support address
+ * @returns The notice
  */
 const changedNotYou = () =>
-  `Contact our support team right away at ${SUPPORT_EMAIL}. Reply from this address so we can confirm the account is yours.`;
+  `Contact our support team right away${
+    SUPPORT_EMAIL ? ` at ${SUPPORT_EMAIL}` : ""
+  }. Reply from this address so we can confirm the account is yours.`;
 
 /**
  * The greeting line.

@@ -41,8 +41,9 @@ send more emails nor reuse a code. Only a keyed hash of each code is stored. See
 ### Changing the account email
 
 Changing the email address in **Account details > General** needs two codes:
-the one Supabase sends to the new address, and one Shelf sends to the current
-address. So a signed-in session alone cannot move an account to an address its
+one for the new address, which Supabase generates, and one for the current
+address, which Shelf generates. Shelf sends both emails through its own mail
+setup. So a signed-in session alone cannot move an account to an address its
 owner does not hold, and from there take it over with a password reset. The
 current-address code is bound to the requested new address, works for 10
 minutes, counts towards the [wrong-code limit](#wrong-code-limit), and new codes
