@@ -690,10 +690,14 @@ describe("the reason a failing recount holds Complete Audit", () => {
     [recounted]: { ...POOL_COUNT, foundQuantity: 9, unsaved: true },
   };
   const ONE =
-    'The new count for "Camera A" could not be saved and is being retried. Once your other scans and counts are saved, reload the page to keep the count the audit holds.';
+    'The new count for "Camera A" could not be saved and is being retried. Once your other changes are saved, reload the page to keep the count the audit holds.';
 
   /** The reason as the scanner computes it, through the same helpers. */
-  function reasonFor(items: ScanListItems, failingRecounts: string[]) {
+  function reasonFor(
+    items: ScanListItems,
+    failingRecounts: string[],
+    isRemovingScan = false
+  ) {
     const listed = new Set(
       Object.values(items)
         .map((item) => item?.data?.id)
@@ -702,13 +706,13 @@ describe("the reason a failing recount holds Complete Audit", () => {
     return completeAuditDisabledReason({
       removeRefusal: null,
       pendingScanCount: countScansToSave(items, counts, new Set()),
-      isRemovingScan: false,
+      isRemovingScan,
       hasUnsavedCount: hasUnsavedCounts(counts, listed),
       failingRecountNames: failingScanNames(items, failingRecounts),
     });
   }
 
-  it("names the asset and says to reload once the other scans and counts are saved", () => {
+  it("names the asset and says to reload once the other changes are saved", () => {
     expect(reasonFor({ "qr-a": recountedRow }, [recounted])).toBe(ONE);
   });
 
@@ -719,13 +723,17 @@ describe("the reason a failing recount holds Complete Audit", () => {
     expect(reasonFor(items, [recounted])).toBe(ONE);
   });
 
+  it("holds Complete Audit with the same words while a removal is on its way", () => {
+    expect(reasonFor({ "qr-a": recountedRow }, [recounted], true)).toBe(ONE);
+  });
+
   it("counts several failing recounts", () => {
     const items = {
       "qr-a": recountedRow,
       "qr-c": scan("pool-c", { title: "Camera C" }),
     };
     expect(reasonFor(items, [recounted, "pool-c"])).toBe(
-      "2 new counts could not be saved and are being retried. Once your other scans and counts are saved, reload the page to keep the counts the audit holds."
+      "2 new counts could not be saved and are being retried. Once your other changes are saved, reload the page to keep the counts the audit holds."
     );
   });
 });

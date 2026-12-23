@@ -209,7 +209,7 @@ export function hasUnsavedCounts(
  * whose save keeps failing: it is retried, but may never land, so the reason
  * names it and the way out (removing its row). Then a saved scan whose
  * recount keeps failing: its way out is a reload once the auditor's other
- * scans and counts are saved.
+ * changes (scans, counts, removals) are saved.
  *
  * @param args.removeRefusal - the server's message for a refused removal
  * @param args.pendingScanCount - scans not saved yet (see `countScansToSave`)
@@ -250,13 +250,14 @@ export function completeAuditDisabledReason({
   if (failingScanNames.length > 1) {
     return `${failingScanNames.length} scans could not be saved and are being retried. Remove their rows to complete the audit without them.`;
   }
-  // The way out is a reload, which would lose scans and counts not saved
-  // yet, so the advice waits for them in its own words.
+  // The way out is a reload, which would lose changes not saved yet (a scan
+  // or count still saving, a code still being looked up, a removal on its
+  // way), so the advice waits for them in its own words.
   if (failingRecountNames.length === 1) {
-    return `The new count for "${failingRecountNames[0]}" could not be saved and is being retried. Once your other scans and counts are saved, reload the page to keep the count the audit holds.`;
+    return `The new count for "${failingRecountNames[0]}" could not be saved and is being retried. Once your other changes are saved, reload the page to keep the count the audit holds.`;
   }
   if (failingRecountNames.length > 1) {
-    return `${failingRecountNames.length} new counts could not be saved and are being retried. Once your other scans and counts are saved, reload the page to keep the counts the audit holds.`;
+    return `${failingRecountNames.length} new counts could not be saved and are being retried. Once your other changes are saved, reload the page to keep the counts the audit holds.`;
   }
   if (pendingScanCount > 0) {
     return pendingScanCount === 1
