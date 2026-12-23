@@ -447,6 +447,23 @@ export const SAVING_SCAN_REMOVE_REASON =
   "Saving this scan. You can remove it once it is saved.";
 
 /**
+ * Why a scanned row can't be removed right now: its own save request is on
+ * its way (see `scanRemovalPlan`, which refuses the click for the same reason).
+ *
+ * @param item - the scanned row
+ * @param isSavingScan - whether an asset's save request is on its way
+ * @returns the reason, or undefined when the row can be removed
+ */
+export function removeDisabledReasonFor(
+  item: ScanListItem | undefined,
+  isSavingScan?: (assetId: string) => boolean
+): string | undefined {
+  return item?.data?.id && isSavingScan?.(item.data.id)
+    ? SAVING_SCAN_REMOVE_REASON
+    : undefined;
+}
+
+/**
  * Renders the scanned audit rows, in scan order.
  *
  * Returns a fragment rather than a wrapper component so the keyed rows stay the
@@ -482,11 +499,7 @@ export function renderAuditScannedRows({
           showLocation={showLocation}
           auditCounts={auditCounts}
           onEditCount={onEditCount}
-          removeDisabledReason={
-            item?.data?.id && isSavingScan?.(item.data.id)
-              ? SAVING_SCAN_REMOVE_REASON
-              : undefined
-          }
+          removeDisabledReason={removeDisabledReasonFor(item, isSavingScan)}
         />
       ))}
     </>

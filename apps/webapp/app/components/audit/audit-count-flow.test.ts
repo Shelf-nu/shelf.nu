@@ -20,6 +20,7 @@ import {
   cancelDiscardsScan,
   completeAuditDisabledReason,
   countExpectation,
+  countSavePlan,
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
@@ -32,6 +33,7 @@ import {
   nextFirstCountPrompt,
   recountPromptFor,
   refusedRecountMessage,
+  scanRemovalPlan,
   scansOnList,
 } from "./audit-count-flow";
 
@@ -526,5 +528,152 @@ describe("the reason a failing scan holds Complete Audit", () => {
     ).toBe(
       "2 scans could not be saved and are being retried. Remove their rows to complete the audit without them."
     );
+  });
+});
+
+describe("scanRemovalPlan", () => {
+  const saving = (id: string) => id === "busy";
+  const confirmed = (id: string) => id === "saved";
+
+  it("sends nothing while the row's own save is on its way", () => {
+    expect(
+      scanRemovalPlan({
+        item: scan("busy"),
+        qrId: "qr-busy",
+        inAuditSession: true,
+        isSavingScan: saving,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "wait" });
+  });
+
+  it("marks the removal of a scan this page never saw saved as unconfirmed", () => {
+    const plan = scanRemovalPlan({
+      item: scan("failing"),
+      qrId: "qr-failing",
+      inAuditSession: true,
+      isSavingScan: saving,
+      isScanConfirmed: confirmed,
+    });
+    expect(plan.kind).toBe("send");
+    if (plan.kind !== "send") return;
+    expect(plan.assetId).toBe("failing");
+    expect(Object.fromEntries(plan.form.entries())).toEqual({
+      intent: "remove-scan",
+      assetId: "failing",
+      qrId: "qr-failing",
+      unconfirmed: "true",
+    });
+  });
+
+  it("sends a confirmed scan's removal without the unconfirmed mark", () => {
+    const plan = scanRemovalPlan({
+      item: scan("saved"),
+      qrId: "qr-saved",
+      inAuditSession: true,
+      isSavingScan: saving,
+      isScanConfirmed: confirmed,
+    });
+    expect(plan.kind).toBe("send");
+    if (plan.kind !== "send") return;
+    expect(plan.form.has("unconfirmed")).toBe(false);
+    expect(plan.form.get("intent")).toBe("remove-scan");
+  });
+
+  it("only clears the list for a row with an error, which was never saved", () => {
+    expect(
+      scanRemovalPlan({
+        item: { ...scan("refused"), error: "Not saved: gone" },
+        qrId: "qr-refused",
+        inAuditSession: true,
+        isSavingScan: saving,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "listOnly" });
+  });
+
+  it("only clears the list outside an audit, or for a row that is not an asset", () => {
+    expect(
+      scanRemovalPlan({
+        item: scan("saved"),
+        qrId: "qr-saved",
+        inAuditSession: false,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "listOnly" });
+    expect(
+      scanRemovalPlan({
+        item: { ...scan("kit-1"), type: "kit" } as never,
+        qrId: "qr-kit",
+        inAuditSession: true,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "listOnly" });
+  });
+});
+
+describe("countSavePlan", () => {
+  const prompt = {
+    assetId: "pool-1",
+    expectedQuantity: 14,
+    unitOfMeasure: "pcs",
+  };
+  const held = { "pool-1": { ...POOL_COUNT, foundQuantity: 9 } };
+
+  it("keeps no count for a scan the server refused, and says how to retry", () => {
+    const plan = countSavePlan({
+      prompt,
+      foundQuantity: 12,
+      auditCounts: held,
+      refusedScans: new Map([["pool-1", "The asset was deleted."]]),
+      isSaved: true,
+    });
+    expect(plan.kind).toBe("refused");
+    if (plan.kind !== "refused") return;
+    expect(plan.message).toContain("Remove the row and scan the code again");
+  });
+
+  it("hands a recount the count the audit held before it", () => {
+    expect(
+      countSavePlan({
+        prompt,
+        foundQuantity: 12,
+        auditCounts: held,
+        refusedScans: new Map(),
+        isSaved: true,
+      })
+    ).toEqual({
+      kind: "save",
+      count: {
+        expectedQuantity: 14,
+        foundQuantity: 12,
+        unitOfMeasure: "pcs",
+        unsaved: true,
+      },
+      heldCount: 9,
+    });
+  });
+
+  it("holds null for a recount of a scan saved without a count", () => {
+    const plan = countSavePlan({
+      prompt,
+      foundQuantity: 12,
+      auditCounts: {},
+      refusedScans: new Map(),
+      isSaved: true,
+    });
+    expect(plan).toMatchObject({ kind: "save", heldCount: null });
+  });
+
+  it("sends a first count with nothing held", () => {
+    const plan = countSavePlan({
+      prompt,
+      foundQuantity: 12,
+      auditCounts: held,
+      refusedScans: new Map(),
+      isSaved: false,
+    });
+    expect(plan.kind).toBe("save");
+    expect(plan).not.toHaveProperty("heldCount");
   });
 });

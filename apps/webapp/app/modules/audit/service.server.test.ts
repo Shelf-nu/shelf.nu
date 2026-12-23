@@ -3478,6 +3478,16 @@ describe("audit service", () => {
 
       expect(result).toMatchObject({ status: "recorded" });
       expect(mockDb.auditScan.create).toHaveBeenCalled();
+      // The completed audit's counters move with it: they are the lines its
+      // result reports once completed (`auditResultLines`).
+      expect(mockDb.auditSession.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            foundAssetCount: { increment: 1 },
+            missingAssetCount: { increment: -1 },
+          }),
+        })
+      );
     });
 
     it("refuses the scan when the audit is gone by the time the lock is granted", async () => {
@@ -6327,6 +6337,10 @@ describe("getAuditResult", () => {
     );
     mockDb.auditSession.findFirst.mockResolvedValue({
       completedAt: new Date("2026-12-01T10:00:00Z"),
+      expectedAssetCount: 1,
+      foundAssetCount: 0,
+      missingAssetCount: 1,
+      unexpectedAssetCount: 0,
     });
     // A pool the completed audit never found.
     mockDb.auditAsset.findMany.mockResolvedValue([
@@ -6348,10 +6362,89 @@ describe("getAuditResult", () => {
     );
     expect(mockDb.auditSession.findFirst).toHaveBeenCalledWith({
       where: { id: "audit-1", organizationId: "org-1" },
-      select: { completedAt: true },
+      select: {
+        completedAt: true,
+        expectedAssetCount: true,
+        foundAssetCount: true,
+        missingAssetCount: true,
+        unexpectedAssetCount: true,
+      },
     });
     // Completed, so the missing pool's units are short, not uncounted.
     expect(result.units).toMatchObject({ shortUnits: 2, uncountedRows: 0 });
+  });
+
+  it("keeps a completed audit's lines from its counters after an asset's row is gone", async () => {
+    // why: the snapshot is a batch transaction; earlier cases replace the
+    // mock with the interactive form only.
+    mockDb.$transaction.mockImplementationOnce((queries: unknown) =>
+      Promise.all(queries as Promise<unknown>[])
+    );
+    // Completed with 10 expected, 9 found, 1 missing. One found asset was
+    // deleted since, which took its row: 9 rows are left.
+    mockDb.auditSession.findFirst.mockResolvedValue({
+      completedAt: new Date("2026-12-01T10:00:00Z"),
+      expectedAssetCount: 10,
+      foundAssetCount: 9,
+      missingAssetCount: 1,
+      unexpectedAssetCount: 0,
+    });
+    const found = {
+      expected: true,
+      status: "FOUND",
+      expectedQuantity: null,
+      foundQuantity: null,
+    };
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      // A pool counted 1 of 2: the rows still split the located lines.
+      { ...found, expectedQuantity: 2, foundQuantity: 1 },
+      ...Array.from({ length: 7 }, () => found),
+      { ...found, status: "MISSING" },
+    ]);
+
+    const result = await getAuditResult("audit-1", {
+      organizationId: "org-1",
+    });
+
+    expect(result).toMatchObject({
+      expected: 10,
+      located: 9,
+      found: 8,
+      countedShort: 1,
+      notCounted: 0,
+      missing: 1,
+      unexpected: 0,
+      isAuditCompleted: true,
+    });
+  });
+
+  it("counts an open audit's lines from its rows, not its counters", async () => {
+    // why: the snapshot is a batch transaction; earlier cases replace the
+    // mock with the interactive form only.
+    mockDb.$transaction.mockImplementationOnce((queries: unknown) =>
+      Promise.all(queries as Promise<unknown>[])
+    );
+    mockDb.auditSession.findFirst.mockResolvedValue({
+      completedAt: null,
+      expectedAssetCount: 10,
+      foundAssetCount: 9,
+      missingAssetCount: 0,
+      unexpectedAssetCount: 0,
+    });
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      {
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+    ]);
+
+    const result = await getAuditResult("audit-1", {
+      organizationId: "org-1",
+    });
+
+    expect(result).toMatchObject({ expected: 1, located: 1, missing: 0 });
   });
 
   it("reads an open audit's removed scan as not counted in that snapshot", async () => {
@@ -6544,7 +6637,7 @@ describe("completeAuditSession, result", () => {
     vi.clearAllMocks();
   });
 
-  it("writes the session's missing count from the rows the result read", async () => {
+  it("writes the session's line counters from the rows the result read", async () => {
     mockDb.auditSession.findUnique.mockResolvedValue({
       id: "audit-1",
       status: "ACTIVE",
@@ -6592,9 +6685,16 @@ describe("completeAuditSession, result", () => {
       hints: { locale: "en-US", timeZone: "UTC" } as never,
     });
 
+    // All four, so the completed audit keeps these lines when an asset is
+    // deleted later (`auditResultLines` reads them once it is completed).
     expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ missingAssetCount: 1 }),
+        data: expect.objectContaining({
+          expectedAssetCount: 2,
+          foundAssetCount: 1,
+          missingAssetCount: 1,
+          unexpectedAssetCount: 0,
+        }),
       })
     );
   });

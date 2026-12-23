@@ -355,7 +355,7 @@ describe("removeAuditScan for a scan the caller never saw saved", () => {
     expect(db.auditScan.delete).not.toHaveBeenCalled();
   });
 
-  it("removes another auditor's scan for a confirmed row, as before the flag", async () => {
+  it("removes another auditor's scan when the removal is not marked onlyOwnScan", async () => {
     vi.mocked(db.auditScan.findFirst).mockResolvedValue({
       id: "scan-other",
       scannedById: "user-2",

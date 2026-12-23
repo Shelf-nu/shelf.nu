@@ -30,6 +30,7 @@ import {
   completeAuditDisabledReason,
   hasUnsavedCounts,
   recountPromptFor,
+  scanRemovalPlan,
   scansOnList,
 } from "~/components/audit/audit-count-flow";
 import {
@@ -577,39 +578,29 @@ export default function AuditDrawer({
   const handleRemove = useCallback(
     (qrId: string) => {
       const scannedItem = items[qrId];
-      // Its save is on its way: the button is disabled for that, and a click
-      // that beat the re-render does nothing.
-      if (scannedItem?.data?.id && isSavingScan?.(scannedItem.data.id)) {
-        return;
-      }
-      // A row with an error was never saved: it leaves the list only.
-      if (
-        auditSession &&
-        scannedItem?.type === "asset" &&
-        scannedItem.data?.id &&
-        !scannedItem.error
-      ) {
-        const formData = new FormData();
-        formData.append("intent", "remove-scan");
-        formData.append("assetId", scannedItem.data.id);
-        formData.append("qrId", qrId);
-        if (!isScanConfirmed?.(scannedItem.data.id)) {
-          formData.append("unconfirmed", "true");
-        }
-
+      const plan = scanRemovalPlan({
+        item: scannedItem,
+        qrId,
+        inAuditSession: Boolean(auditSession),
+        isSavingScan,
+        isScanConfirmed,
+      });
+      if (plan.kind === "wait") return;
+      if (plan.kind === "send" && auditSession) {
+        const formData = plan.form;
         removalAuditIdRef.current = auditSession.id;
         void removeScanFetcher.submit(formData, {
           method: "post",
           action: `/audits/${auditSession.id}/scan`,
         });
 
-        onScanRemoved?.(scannedItem.data.id);
+        onScanRemoved?.(plan.assetId);
 
         // The server clears the row's count with the scan.
-        const count = auditCounts[scannedItem.data.id];
+        const count = auditCounts[plan.assetId];
         if (count) {
           mergeAuditCounts({
-            [scannedItem.data.id]: {
+            [plan.assetId]: {
               ...count,
               foundQuantity: null,
               unsaved: false,

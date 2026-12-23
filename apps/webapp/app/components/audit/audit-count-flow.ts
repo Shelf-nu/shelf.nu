@@ -496,3 +496,112 @@ export function duplicateScanAction({
     message: notice.message,
   };
 }
+
+/**
+ * What removing a scanned row does:
+ * - `wait`: the row's own save request is on its way, so nothing happens (its
+ *   remove button is disabled for that; this covers a click that beat the
+ *   re-render). A removal sent now could reach the server first, find
+ *   nothing, and leave the scan saved.
+ * - `listOnly`: the row leaves the list and nothing is sent: a row with an
+ *   error was never saved, and a row outside an audit has nothing to remove.
+ * - `send`: the removal goes to the server with `form`. A scan this page never
+ *   saw saved is marked `unconfirmed`, so the server removes it only if the
+ *   caller recorded it (`onlyOwnScan` in `removeAuditScan`).
+ */
+export type ScanRemovalPlan =
+  | { kind: "wait" }
+  | { kind: "listOnly" }
+  | { kind: "send"; assetId: string; form: FormData };
+
+/**
+ * Decides what removing a scanned row does (see {@link ScanRemovalPlan}).
+ *
+ * @param args.item - the row being removed
+ * @param args.qrId - the code the row was scanned with
+ * @param args.inAuditSession - the drawer belongs to an audit
+ * @param args.isSavingScan - whether an asset's save request is on its way
+ * @param args.isScanConfirmed - whether this page saw an asset's scan saved
+ *   (saved here, restored from the audit, or a saved scan being re-sent)
+ * @returns the plan
+ */
+export function scanRemovalPlan({
+  item,
+  qrId,
+  inAuditSession,
+  isSavingScan,
+  isScanConfirmed,
+}: {
+  item: ScanListItem | undefined;
+  qrId: string;
+  inAuditSession: boolean;
+  isSavingScan?: (assetId: string) => boolean;
+  isScanConfirmed?: (assetId: string) => boolean;
+}): ScanRemovalPlan {
+  const assetId = item?.data?.id;
+  if (assetId && isSavingScan?.(assetId)) return { kind: "wait" };
+  if (!inAuditSession || item?.type !== "asset" || !assetId || item.error) {
+    return { kind: "listOnly" };
+  }
+  const form = new FormData();
+  form.append("intent", "remove-scan");
+  form.append("assetId", assetId);
+  form.append("qrId", qrId);
+  if (!isScanConfirmed?.(assetId)) form.append("unconfirmed", "true");
+  return { kind: "send", assetId, form };
+}
+
+/**
+ * What saving a count from the count prompt does:
+ * - `refused`: the asset's scan was refused for good, so the count is not
+ *   kept and `message` says how to retry (see {@link refusedRecountMessage});
+ * - `save`: `count` goes into `auditCountsAtom`, unsaved until the hook sends
+ *   it. For a saved scan (a recount), `heldCount` is the count the audit held
+ *   before this one, read before it is written over, so the hook can put it
+ *   back if the server refuses the recount; it is absent for a first count.
+ */
+export type CountSavePlan =
+  | { kind: "refused"; message: string }
+  | { kind: "save"; count: AuditCount; heldCount?: number | null };
+
+/**
+ * Decides what saving a count does (see {@link CountSavePlan}).
+ *
+ * @param args.prompt - the open count prompt
+ * @param args.foundQuantity - the count entered
+ * @param args.auditCounts - `auditCountsAtom` before this count
+ * @param args.refusedScans - refused scans by asset id, with the server's message
+ * @param args.isSaved - the asset's scan is saved, so this is a recount
+ * @returns the plan
+ */
+export function countSavePlan({
+  prompt,
+  foundQuantity,
+  auditCounts,
+  refusedScans,
+  isSaved,
+}: {
+  prompt: Pick<
+    AuditCountPrompt,
+    "assetId" | "expectedQuantity" | "unitOfMeasure"
+  >;
+  foundQuantity: number;
+  auditCounts: Readonly<Record<string, AuditCount | undefined>>;
+  refusedScans: ReadonlyMap<string, string>;
+  isSaved: boolean;
+}): CountSavePlan {
+  const refusal = refusedRecountMessage(prompt.assetId, refusedScans);
+  if (refusal) return { kind: "refused", message: refusal };
+  const count: AuditCount = {
+    expectedQuantity: prompt.expectedQuantity,
+    foundQuantity,
+    unitOfMeasure: prompt.unitOfMeasure,
+    unsaved: true,
+  };
+  if (!isSaved) return { kind: "save", count };
+  return {
+    kind: "save",
+    count,
+    heldCount: auditCounts[prompt.assetId]?.foundQuantity ?? null,
+  };
+}

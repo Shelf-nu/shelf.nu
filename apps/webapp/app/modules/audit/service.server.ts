@@ -88,6 +88,7 @@ import type {
 } from "./quantity";
 import {
   auditLineCountsFromRows,
+  auditResultLines,
   auditUnitScope,
   expectedQuantityFor,
   locatedLineKind,
@@ -2648,12 +2649,17 @@ const AUDIT_RESULT_ROW_SELECT = {
  * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
- * The line counts and the split come from one read of the audit's rows, the
- * audit's record (see `auditLineCountsFromRows`). Whether the audit is
- * completed decides how a MISSING row without a count reads, so without
- * `isAuditCompleted` the rows and the audit's `completedAt` are read in one
- * snapshot: an audit completed in between cannot pair its MISSING rows with
- * an open state.
+ * Without `isAuditCompleted`, the audit's completion state, its counters and
+ * its rows are read in one snapshot. An open audit's line counts come from
+ * its rows; a completed audit keeps the lines it was completed with, its
+ * counters, and its rows only split them (`auditResultLines`). Whether the
+ * audit is completed also decides how a MISSING row without a count reads, so
+ * an audit completed in between cannot pair its MISSING rows with an open
+ * state.
+ *
+ * With `isAuditCompleted` (completion, from inside its transaction, before it
+ * writes the counters) the line counts come from the rows; completion then
+ * writes them to the counters.
  *
  * @param auditSessionId - the audit, already org-checked by the caller
  * @param options.isAuditCompleted - the completion state, when the caller
@@ -2693,7 +2699,13 @@ export async function getAuditResult(
     [
       db.auditSession.findFirst({
         where: { id: auditSessionId, organizationId: options.organizationId },
-        select: { completedAt: true },
+        select: {
+          completedAt: true,
+          expectedAssetCount: true,
+          foundAssetCount: true,
+          missingAssetCount: true,
+          unexpectedAssetCount: true,
+        },
       }),
       db.auditAsset.findMany({
         where: { auditSessionId },
@@ -2704,7 +2716,7 @@ export async function getAuditResult(
     { isolationLevel: "RepeatableRead" }
   );
   return summarizeAudit({
-    lines: auditLineCountsFromRows(rows),
+    lines: auditResultLines({ session, rows }),
     rows,
     isAuditCompleted: isAuditCompleted(session),
   });
@@ -3352,10 +3364,15 @@ export async function completeAuditSession({
         auditSessionId: sessionId,
         organizationId,
         allowedStatuses: [AuditStatus.PENDING, AuditStatus.ACTIVE],
+        // The counters keep the lines this result reports, so the audit
+        // reads the same after an asset is deleted (`auditResultLines`).
         data: {
           status: AuditStatus.COMPLETED,
           completedAt: new Date(),
+          expectedAssetCount: result.expected,
+          foundAssetCount: result.located,
           missingAssetCount: result.missing,
+          unexpectedAssetCount: result.unexpected,
         },
       });
 

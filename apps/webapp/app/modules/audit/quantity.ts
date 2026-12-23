@@ -31,6 +31,7 @@ import {
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_RESULT_LABELS,
   auditAssetStatusLabel,
+  isAuditCompleted as hasCompleted,
 } from "@shelf/labels";
 import { MAX_AUDIT_COUNT } from "@shelf/quantity-control";
 import { isQuantityTracked } from "~/modules/asset/utils";
@@ -352,10 +353,11 @@ export type AuditResult = {
  * located otherwise (PENDING, or MISSING after a removed scan or once
  * complete), and a row the audit did not expect is unexpected.
  *
- * The rows are the audit's record. Deleting an asset deletes its row, so a
- * deleted asset leaves every count, its scan included: the overview, the
- * drawer, the receipt, the completion note and the lists the statistics open
- * all count the same rows.
+ * While the audit is open the rows are its record. Deleting an asset deletes
+ * its row, so a deleted asset leaves every count, its scan included: the
+ * overview, the drawer, the receipt and the lists the statistics open all
+ * count the same rows. A completed audit's lines come from its counters
+ * instead (see {@link auditResultLines}).
  *
  * @param rows - every row of the audit
  * @returns the line counts
@@ -379,6 +381,49 @@ export function auditLineCountsFromRows(
     else lines.missing += 1;
   }
   return lines;
+}
+
+/** An audit session's stored line counters. */
+export type AuditSessionCounters = {
+  expectedAssetCount: number;
+  foundAssetCount: number;
+  missingAssetCount: number;
+  unexpectedAssetCount: number;
+};
+
+/**
+ * The line counts an audit's result reports.
+ *
+ * A completed audit keeps the lines it was completed with: its counters,
+ * which completion writes from its result and which only a late scan moves
+ * after that. Deleting an asset later deletes its row, but not its line. The
+ * rows then only split the located lines (counted short, not counted) and
+ * give the units. A located pool whose asset was deleted after completion has
+ * no row left to say it was short, so it reads as found.
+ *
+ * An open audit counts its rows ({@link auditLineCountsFromRows}).
+ *
+ * @param args.session - the audit's completion state and counters, read in
+ *   the same snapshot as `rows`
+ * @param args.rows - every row of the audit
+ * @returns the line counts
+ */
+export function auditResultLines({
+  session,
+  rows,
+}: {
+  session: (AuditSessionCounters & { completedAt: Date | null }) | null;
+  rows: ReadonlyArray<Pick<AuditResultRow, "expected" | "status">>;
+}): AuditLineCounts {
+  if (session && hasCompleted(session)) {
+    return {
+      expected: session.expectedAssetCount,
+      found: session.foundAssetCount,
+      missing: session.missingAssetCount,
+      unexpected: session.unexpectedAssetCount,
+    };
+  }
+  return auditLineCountsFromRows(rows);
 }
 
 /** How an expected line the audit located reads in its result. */

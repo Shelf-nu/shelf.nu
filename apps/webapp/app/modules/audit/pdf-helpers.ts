@@ -20,7 +20,7 @@ import type { PdfCodeImage } from "~/modules/barcode/pdf-code-image";
 import { buildPdfCodeImageMap } from "~/modules/barcode/pdf-code-image.server";
 import { rethrowIfClientError, ShelfError } from "~/utils/error";
 import type { UserNameFields } from "~/utils/user";
-import { auditLineCountsFromRows } from "./quantity";
+import { auditResultLines } from "./quantity";
 import type { AuditLineCounts } from "./quantity";
 import { getPrimaryLocation } from "../asset/utils";
 
@@ -456,14 +456,17 @@ export async function fetchAllAuditPdfRelatedData(
     return {
       session,
       assets: assetsWithAuditStatus,
-      // From the printed rows, the same list the receipt splits, so an asset
-      // deleted after the audit rows were read leaves both.
-      lineCounts: auditLineCountsFromRows(
-        assetsWithAuditStatus.map(({ auditData }) => ({
+      // An open audit counts the printed rows, the same list the receipt
+      // splits, so an asset deleted after the rows were read leaves both. A
+      // completed audit keeps the lines it was completed with, its counters
+      // (`auditResultLines`).
+      lineCounts: auditResultLines({
+        session,
+        rows: assetsWithAuditStatus.map(({ auditData }) => ({
           expected: auditData.expected,
           status: auditData.auditStatus,
-        }))
-      ),
+        })),
+      }),
       organization,
       assetIdToCodeImageMap,
       assetIdToDisplayCodeMap,

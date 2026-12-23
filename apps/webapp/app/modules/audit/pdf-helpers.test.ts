@@ -443,12 +443,16 @@ describe("audit receipt, its line counts", () => {
     assetLocations: [],
   });
 
-  it("counts its lines from the rows it returns, not the session's counters", async () => {
+  /**
+   * Loads the receipt of an audit whose counters disagree with its rows (they
+   * still count a line whose row is gone).
+   */
+  async function receiptOf(completedAt: Date | null) {
     vi.clearAllMocks();
-    // why: the audit under test, with counters that disagree with its rows
-    // (they still count a line whose row is gone).
+    // why: the audit under test.
     mockOf(db.auditSession.findUnique).mockResolvedValue({
       ...SESSION,
+      completedAt,
       expectedAssetCount: 10,
       foundAssetCount: 7,
       missingAssetCount: 3,
@@ -498,29 +502,36 @@ describe("audit receipt, its line counts", () => {
       showQrCodesOnPdfs: false,
     });
 
-    const result = await fetchAllAuditPdfRelatedData(
+    return fetchAllAuditPdfRelatedData(
       "audit-1",
       "org-1",
       "user-1",
       false,
       new Request("http://localhost/x")
     );
+  }
 
-    const expectedRows = result.assets.filter((a) => a.auditData.expected);
+  it("counts an open audit's lines from the rows it prints", async () => {
+    const result = await receiptOf(null);
+
     expect(result.assets).toHaveLength(3);
-    expect(result.lineCounts).toEqual({
-      expected: expectedRows.length,
-      found: expectedRows.filter((a) => a.auditData.auditStatus === "FOUND")
-        .length,
-      missing: expectedRows.filter((a) => a.auditData.auditStatus !== "FOUND")
-        .length,
-      unexpected: result.assets.filter((a) => !a.auditData.expected).length,
-    });
     expect(result.lineCounts).toEqual({
       expected: 2,
       found: 1,
       missing: 1,
       unexpected: 1,
+    });
+  });
+
+  it("keeps a completed audit's lines from its counters when a row is gone", async () => {
+    const result = await receiptOf(new Date("2026-12-01T10:00:00.000Z"));
+
+    expect(result.assets).toHaveLength(3);
+    expect(result.lineCounts).toEqual({
+      expected: 10,
+      found: 7,
+      missing: 3,
+      unexpected: 4,
     });
   });
 });
