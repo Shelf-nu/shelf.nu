@@ -488,7 +488,7 @@ describe("booking scanner wiring", () => {
   it("decides when a code may start by the shared decision", () => {
     assertSame(
       constNamed(source, "canTakeHardwareScan"),
-      "useCallback(() => bookingScannerCanTakeScan({ processing: isProcessingRef.current, qtyLookups: qtyPromptLookupsRef.current, qtyPromptOpening: qtyPromptOpeningRef.current, ackPending: ackPendingRef.current, sending: sendingRef.current, refreshPending: bookingRefreshPendingRef.current }), [isProcessingRef])"
+      "useCallback(() => bookingScannerCanTakeScan({ processing: isProcessingRef.current, qtyLookups: qtyPromptLookupsRef.current, qtyPromptOpening: qtyPromptOpeningRef.current, ackPending: ackPendingRef.current, sending: sendingRef.current, refreshPending: bookingRefreshPendingRef.current, bookingLoading: bookingMissingRef.current && bookingLoad.onItsWay() }), [isProcessingRef, bookingLoad])"
     );
     assertCallArgs(source, "bookingScannerCanTakeScan", {
       processing: "isProcessingRef.current",
@@ -497,7 +497,35 @@ describe("booking scanner wiring", () => {
       ackPending: "ackPendingRef.current",
       sending: "sendingRef.current",
       refreshPending: "bookingRefreshPendingRef.current",
+      bookingLoading: "bookingMissingRef.current && bookingLoad.onItsWay()",
     });
+    // The booking a check-in or check-out judges scans against: every read is
+    // tracked, and the hold lifts in the commit that shows it.
+    assertStatements(
+      statementsOf(
+        effectWithDeps(
+          source,
+          "useLayoutEffect",
+          "[isBookingMode, isBookingAddMode, bookingCtx]"
+        )
+      ),
+      [
+        "bookingMissingRef.current = isBookingMode && !isBookingAddMode && bookingCtx === null;",
+      ]
+    );
+    assertSame(
+      constNamed(source, "[bookingLoad]"),
+      "useState(createBookingLoad)"
+    );
+    const reads = statementsOf(constNamed(source, "fetchBookingCtx"));
+    assert.ok(
+      ts.isVariableStatement(reads.at(-3)!) &&
+        callOf(reads.at(-3)!, "readBookingForScanner")
+    );
+    assertStatements(reads.slice(-2), [
+      "bookingLoad.track(read);",
+      "return read;",
+    ]);
     // The value the gate reads: set in the commit that starts a send, before
     // any timer, so a waiting code cannot start in between.
     assertStatements(
@@ -605,6 +633,11 @@ describe("booking scanner wiring", () => {
     const statements = statementsOf(refuse);
     // A code still settling after Enter counts as waiting.
     assertSame(statements[0], "hardwareScans.flushSources();");
+    // "Enter code" holds waiting codes: it closes, so they can run.
+    assertSame(
+      statements[1],
+      "if (hardwareScans.backlog() > 0) setDevScanVisible(false);"
+    );
     assertCallArgs(refuse, "bookingSubmitRefusal", {
       refreshPending: "bookingRefreshPendingRef.current",
       processing: "isProcessingRef.current",
@@ -613,8 +646,8 @@ describe("booking scanner wiring", () => {
       listChanged:
         "shown !== undefined && submitListChanged(shown, bookingItemsRef.current)",
     });
-    assertSame(statements[2], "if (refusal === null) return false;");
-    assertStatements(statements.slice(3), [
+    assertSame(statements[3], "if (refusal === null) return false;");
+    assertStatements(statements.slice(4), [
       "Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);",
       "const { title, message } = submitRefusalAlert(refusal);",
       "Alert.alert(title, message);",
@@ -675,6 +708,35 @@ describe("booking scanner wiring", () => {
           : "void submitBookingCheckout(batch, assetIds, sourceLocations);",
       ]);
     }
+  });
+
+  it("sends every check-out confirm through the guarded send", () => {
+    for (const handler of ["handleBookingFulfil", "handleBookingCheckout"]) {
+      const confirms = findAll(
+        constNamed(source, handler),
+        (n): n is ts.CallExpression =>
+          ts.isCallExpression(n) &&
+          ["Alert.alert", "unassignedConfirm"].includes(n.expression.getText())
+      );
+      const presses = confirms.flatMap((call) =>
+        findAll(
+          call,
+          (n): n is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(n) && n.name.getText() === "onPress"
+        )
+      );
+      assert.equal(presses.length, 2, `${handler} confirm buttons`);
+      for (const press of presses) {
+        assertSame(press.initializer, "send", handler);
+      }
+    }
+  });
+
+  it("keeps a typed code in its field while the booking refreshes", () => {
+    assertSame(
+      statementsOf(constNamed(source, "submitManualCode"))[0],
+      "if (bookingRefreshPendingRef.current) return;"
+    );
   });
 
   it("holds scanner codes from each booking result until its OK", () => {
@@ -882,6 +944,11 @@ describe("audit scanner wiring", () => {
       const count = statements.findIndex((s) => same(s, pending));
       assert.ok(flush !== -1 && flush < count, pending);
     }
+    // "Enter code" holds waiting codes: it closes, so they can run.
+    assertHas(
+      complete,
+      "if (hardwareScans.backlog() > 0) setDevScanVisible(false);"
+    );
     assertHas(run, "scanQueueRef.current.length > 0 || hardwarePending > 0");
     // The durability report counts the scanner's waiting codes too.
     const report = callOf(run, "reportAuditDurabilityEvent");

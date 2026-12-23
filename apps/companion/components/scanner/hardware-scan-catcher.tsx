@@ -163,12 +163,12 @@ export function useHardwareScanQueue({
     if (!screenFocused) queue.clear();
   }, [screenFocused, queue]);
 
-  useEffect(
-    () => () => {
-      queue.dispose();
-    },
-    [queue]
-  );
+  // React can run this cleanup and the effect again while the screen stays
+  // (Strict Mode, a development reload): the queue starts again with it.
+  useEffect(() => {
+    queue.start();
+    return () => queue.dispose();
+  }, [queue]);
 
   return queue;
 }

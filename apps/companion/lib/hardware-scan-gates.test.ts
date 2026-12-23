@@ -15,6 +15,7 @@ import {
   bookingScannerCatcherActive,
   bookingSubmitRefusal,
   clearSameCodeMemory,
+  createBookingLoad,
   editedRowListed,
   postSendNextStep,
   readBookingForScanner,
@@ -99,6 +100,7 @@ describe("bookingScannerCanTakeScan", () => {
     ackPending: false,
     sending: false,
     refreshPending: false,
+    bookingLoading: false,
   };
 
   it("holds the next code while anything is running", () => {
@@ -109,11 +111,66 @@ describe("bookingScannerCanTakeScan", () => {
       ackPending: true,
       sending: true,
       refreshPending: true,
+      bookingLoading: true,
     });
   });
 
   it("holds while any units-sheet lookup is still running", () => {
     assert.equal(bookingScannerCanTakeScan({ ...clear, qtyLookups: 2 }), false);
+  });
+});
+
+describe("createBookingLoad", () => {
+  /** A booking read that ends when told to. */
+  function read() {
+    let end!: (result: "applied" | "superseded" | "failed") => void;
+    const promise = new Promise<"applied" | "superseded" | "failed">(
+      (resolve) => {
+        end = resolve;
+      }
+    );
+    return {
+      promise,
+      end: async (result: "applied" | "superseded" | "failed") => {
+        end(result);
+        await promise;
+      },
+    };
+  }
+
+  it("holds codes only while the booking can still arrive", async () => {
+    const load = createBookingLoad();
+    assert.equal(load.onItsWay(), false, "nothing was asked for");
+    const first = read();
+    load.track(first.promise);
+    assert.equal(load.onItsWay(), true, "running");
+    await first.end("failed");
+    assert.equal(load.onItsWay(), false, "a failed read must not hold codes");
+    const again = read();
+    load.track(again.promise);
+    assert.equal(load.onItsWay(), true, "read again");
+    await again.end("applied");
+    assert.equal(load.onItsWay(), true, "set, but maybe not on screen yet");
+  });
+
+  it("does not hold codes for a read that was overtaken", async () => {
+    const load = createBookingLoad();
+    const only = read();
+    load.track(only.promise);
+    await only.end("superseded");
+    assert.equal(load.onItsWay(), false);
+  });
+
+  it("ignores an older read that ends late", async () => {
+    const load = createBookingLoad();
+    const old = read();
+    const newer = read();
+    load.track(old.promise);
+    load.track(newer.promise);
+    await old.end("failed");
+    assert.equal(load.onItsWay(), true, "the newer read still runs");
+    await newer.end("failed");
+    assert.equal(load.onItsWay(), false);
   });
 });
 

@@ -183,6 +183,7 @@ import {
   scanListTaps,
   submitListChanged,
   submitRefusalAlert,
+  createBookingLoad,
   readBookingForScanner,
   refreshFailedMessage,
   runPostSendRefresh,
@@ -727,6 +728,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     [bookingCtxWrites]
   );
 
+  /** Whether the newest booking read is still on its way or failed. */
+  const [bookingLoad] = useState(createBookingLoad);
+
   /**
    * Reads the booking and applies it.
    *
@@ -750,7 +754,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       }
       const originOrgId = currentOrg.id;
       const ticket = bookingCtxWrites.begin();
-      return readBookingForScanner({
+      const read = readBookingForScanner({
         read: () => api.booking(bookingId, originOrgId),
         workspaceChanged: () => activeOrgIdRef.current !== originOrgId,
         apply: (data) => {
@@ -759,8 +763,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           return true;
         },
       });
+      bookingLoad.track(read);
+      return read;
     },
-    [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingCtxWrites]
+    [
+      isBookingMode,
+      bookingId,
+      currentOrg,
+      applyBookingCtx,
+      bookingCtxWrites,
+      bookingLoad,
+    ]
   );
 
   useEffect(() => {
@@ -1107,7 +1120,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       source?: ScanSource;
     }) => {
       // During the post-send refresh the booking in hand is the one from
-      // before the send, so camera frames are dropped until it is applied.
+      // before the send, so camera frames are dropped until it is applied
+      // (scanner codes wait in the queue, a typed code stays in its field).
       if (bookingRefreshPendingRef.current) return;
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
 
@@ -2331,6 +2345,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     sendingRef.current = isSubmitting || isBookingSubmitting;
   }, [isSubmitting, isBookingSubmitting]);
 
+  /**
+   * True while a check-in or check-out has no booking on screen to judge a
+   * scan against. A layout effect: it turns false in the commit that hands
+   * the queue the scan handler with that booking.
+   */
+  const bookingMissingRef = useRef(false);
+  useLayoutEffect(() => {
+    bookingMissingRef.current =
+      isBookingMode && !isBookingAddMode && bookingCtx === null;
+  }, [isBookingMode, isBookingAddMode, bookingCtx]);
+
   /** Whether a hardware scan may start now (see useHardwareScanQueue). */
   const canTakeHardwareScan = useCallback(
     () =>
@@ -2341,8 +2366,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         ackPending: ackPendingRef.current,
         sending: sendingRef.current,
         refreshPending: bookingRefreshPendingRef.current,
+        bookingLoading: bookingMissingRef.current && bookingLoad.onItsWay(),
       }),
-    [isProcessingRef]
+    [isProcessingRef, bookingLoad]
   );
 
   /** A hardware scan goes through the same handler as the camera. */
@@ -2418,6 +2444,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const refuseWhileScanning = (shown?: readonly ScannedItem[]) => {
     // A code whose Enter already arrived counts now, not after its settle.
     hardwareScans.flushSources();
+    // Waiting codes stay held while "Enter code" is open: close it, or the
+    // submit would be refused until the operator did.
+    if (hardwareScans.backlog() > 0) setDevScanVisible(false);
     const refusal = bookingSubmitRefusal({
       refreshPending: bookingRefreshPendingRef.current,
       processing: isProcessingRef.current,
@@ -3753,6 +3782,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Submits the typed code through the camera's resolution pipeline. */
   const submitManualCode = () => {
+    // The scan handler takes nothing until the booking is refreshed: the
+    // typed code stays in the field for the next tap.
+    if (bookingRefreshPendingRef.current) return;
     if (devScanInput.trim()) {
       handleBarCodeScanned({ data: devScanInput.trim() });
       setDevScanInput("");

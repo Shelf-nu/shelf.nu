@@ -3,11 +3,12 @@
  * Datalogic, Urovo...) or a Bluetooth barcode scanner that types each code as
  * keyboard input and presses Enter.
  *
- * Three pieces, React-free so Node's test runner covers them:
+ * Four pieces, React-free so Node's test runner covers them:
  * - the keystroke collector, which turns typed text into whole codes;
  * - the scan queue, which hands codes to the screen's scan handler one at a
  *   time, in order;
- * - the focus keeper, which decides when the hidden field takes focus back.
+ * - the focus keeper, which decides when the hidden field takes focus back;
+ * - the touch signal, which tells a blur after a touch from keyboard navigation.
  *
  * The field itself is `components/scanner/hardware-scan-catcher.tsx`.
  *
@@ -273,9 +274,11 @@ export type HardwareScanQueue = {
   wake: () => void;
   /** Drops waiting codes and the double-send memory (workspace or action switch). */
   clear: () => void;
+  /** Takes codes again after `dispose` (a new queue already does). */
+  start: () => void;
   /**
-   * Drops waiting codes and stops for good (on unmount): a code handed over
-   * afterwards, e.g. one a catcher flushes as it unmounts, is ignored.
+   * Drops waiting codes and stops (on unmount) until `start`: a code handed
+   * over afterwards, e.g. one a catcher flushes as it unmounts, is ignored.
    */
   dispose: () => void;
   /** Codes waiting or being looked up right now. */
@@ -308,7 +311,7 @@ export const HARDWARE_RETRY_MS = 200;
  * @param settleMs - The pause after each scan.
  * @param retryMs - The interval between checks while the screen is busy.
  * @returns The queue: `push` codes in, `backlog` to count them, sources to
- *   flush, `wake`, `clear` and `dispose`.
+ *   flush, `wake`, `clear`, `start` and `dispose`.
  */
 export function createHardwareScanQueue({
   submit,
@@ -331,7 +334,7 @@ export function createHardwareScanQueue({
   let submitting = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let last: { code: string; at: number } | null = null;
-  /** Set by `dispose()`: the screen is gone and nothing may run any more. */
+  /** Set by `dispose()`: the screen is gone and nothing may run until `start()`. */
   let disposed = false;
 
   const pause = () =>
@@ -396,6 +399,9 @@ export function createHardwareScanQueue({
       // same code.
       last = null;
     },
+    start() {
+      disposed = false;
+    },
     dispose() {
       // `push` and `drain` check this first; a retry timer still pending
       // finds it set and stops.
@@ -414,8 +420,8 @@ export function createHardwareScanQueue({
 export type FocusKeeper = {
   /** The screen wants scans (focused, no sheet, manual entry closed). */
   setActive: (active: boolean) => void;
-  /** The app came to the foreground or the keyboard of another field
-   *  closed: take focus back if nothing else has it. */
+  /** The keyboard of another field closed, or the screen asked for the
+   *  field again: take focus back if nothing else has it. */
   reclaim: () => void;
   /**
    * The hidden input lost focus. After a touch (a tap elsewhere, a list that

@@ -1454,6 +1454,9 @@ function AuditScannerContent() {
     // A code still settling after its Enter is handed over first.
     hardwareScans.flushSources();
     const pendingCount = scanQueueRef.current.length + hardwareScans.backlog();
+    // Waiting codes stay held while "Enter code" is open: close it, or the
+    // audit could not be completed until the worker did.
+    if (hardwareScans.backlog() > 0) setDevScanVisible(false);
     if (pendingCount > 0) {
       processQueue();
       reportAuditDurabilityEvent("completion_blocked_unsynced", {

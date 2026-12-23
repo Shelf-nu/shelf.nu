@@ -24,6 +24,7 @@ import {
 import {
   act,
   createElement,
+  StrictMode,
   useImperativeHandle,
   useRef,
   useState,
@@ -215,6 +216,7 @@ function recordingQueue() {
     flushSources: () => sources.forEach((flush) => flush()),
     wake: () => {},
     clear: () => {},
+    start: () => {},
     dispose: () => {},
     backlog: () => 0,
   };
@@ -695,6 +697,26 @@ describe("useHardwareScanQueue", () => {
       sameCode: { lastScanRef: { current: "" }, cancel: () => {} },
     };
   }
+
+  it("still takes codes after React re-runs its effects", async () => {
+    // Strict Mode runs each effect's cleanup and then the effect again on a
+    // component that stays: the queue must not stay stopped.
+    const scanned: string[] = [];
+    let queue: HardwareScanQueue | undefined;
+    const props = baseProps(scanned);
+    function Harness() {
+      queue = catcherModule.useHardwareScanQueue(props);
+      return null;
+    }
+    act(() => {
+      mounted.push(
+        create(createElement(StrictMode, null, createElement(Harness)))
+      );
+    });
+    act(() => queue?.push("AFTER"));
+    await advance(100);
+    assert.deepEqual(scanned, ["AFTER"]);
+  });
 
   it("asks the newest canScan on every attempt", async () => {
     const scanned: string[] = [];

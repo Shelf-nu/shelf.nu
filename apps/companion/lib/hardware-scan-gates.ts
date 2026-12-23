@@ -1,17 +1,21 @@
 /**
  * Hardware scan gates: the decisions the two scan screens make about scanner
- * input, as pure functions so each condition has a behaviour test.
+ * input, and the small flows around them with their effects passed in, so
+ * each condition has a behaviour test.
  *
  * - When a screen's hidden field may hold focus (`*CatcherActive`).
  * - When the screen may take the next waiting code (`*CanTakeScan`).
  * - Why a booking submit must wait (`bookingSubmitRefusal`,
  *   `submitListChanged`).
  * - Whether a units sheet's row is still listed (`editedRowListed`).
- * - What follows a booking read after a send (`postSendNextStep`).
+ * - Whether a list's first tap acts or closes the keyboard (`scanListTaps`).
+ * - Whether the booking is still on its way (`createBookingLoad`).
+ * - What follows a booking read after a send (`postSendNextStep`,
+ *   `runPostSendRefresh`).
  * - How a booking read for the scanner ended (`readBookingForScanner`).
  * - The same-code reset a scanner press makes (`clearSameCodeMemory`).
  *
- * Every condition is a named, required field, so a screen that stops passing
+ * Every condition of a gate is a named, required field, so a screen that stops passing
  * one fails the typecheck. React-free, for Node's test runner.
  *
  * @see {@link file://./hardware-scan-gates.test.ts}
@@ -101,6 +105,8 @@ export type BookingScannerBusyState = {
   sending: boolean;
   /** The booking is being read again after a send. */
   refreshPending: boolean;
+  /** The booking a scan is judged against is not on screen yet. */
+  bookingLoading: boolean;
 };
 
 /**
@@ -117,7 +123,8 @@ export function bookingScannerCanTakeScan(s: BookingScannerBusyState): boolean {
     !s.qtyPromptOpening &&
     !s.ackPending &&
     !s.sending &&
-    !s.refreshPending
+    !s.refreshPending &&
+    !s.bookingLoading
   );
 }
 
@@ -274,6 +281,42 @@ export function scanListTaps(fieldActive: boolean): "always" | "never" {
 
 /** How a booking read ended. */
 export type BookingReadResult = "applied" | "superseded" | "failed";
+
+/** What createBookingLoad returns. */
+export type BookingLoad = {
+  /** Call with each booking read as it starts. */
+  track: (read: Promise<BookingReadResult>) => void;
+  /**
+   * True while the newest read runs, and after it was applied: the answer is
+   * then set but may not be on screen yet, so the caller also checks whether
+   * the booking is there. False before any read and once the newest one
+   * ended without a booking.
+   */
+  onItsWay: () => boolean;
+};
+
+/**
+ * Tells a booking that is still on its way from one that failed to load.
+ * Scanner codes wait for the first; for the second they go to the scan
+ * handler, which says so and reads the booking again.
+ *
+ * @returns The tracker, with no read yet.
+ */
+export function createBookingLoad(): BookingLoad {
+  let newest: Promise<BookingReadResult> | null = null;
+  let onItsWay = false;
+  return {
+    track(read) {
+      newest = read;
+      onItsWay = true;
+      void read.then((result) => {
+        // An older read says nothing about the one that replaced it.
+        if (newest === read) onItsWay = result === "applied";
+      });
+    },
+    onItsWay: () => onItsWay,
+  };
+}
 
 /** What the scanner does after a post-send booking read. */
 export type PostSendStep = "await-commit" | "read-again" | "ask";
