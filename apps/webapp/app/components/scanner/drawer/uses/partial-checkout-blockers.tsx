@@ -104,8 +104,9 @@ export type PartialCheckoutBlockerArgs = {
   alreadyReturned: ReadonlySet<string>;
   /**
    * Kits on this booking that another booking holds for an overlapping window,
-   * or that are still out on an overdue one. From `findKitsBookedElsewhere`,
-   * the same lookup `partialCheckoutBooking` refuses on.
+   * or that are still out on an overdue one. From
+   * `findKitsBookedElsewhereAtCheckout`, the same lookup `partialCheckoutBooking`
+   * refuses on.
    */
   kitsBookedElsewhere: Set<string>;
   /** The assets this booking took from those kits. */

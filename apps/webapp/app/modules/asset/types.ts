@@ -118,7 +118,14 @@ export interface CreateAssetFromContentImportPayload
 /** Item returned by getAssetsFromView */
 export type AssetsFromViewItem = Prisma.AssetGetPayload<{
   include: Return<typeof assetIndexFields>;
-}>;
+}> & {
+  /**
+   * On a person's Assets tab only: units of a quantity-tracked asset still out
+   * on that person's ONGOING / OVERDUE bookings. Absent elsewhere and when
+   * there are none.
+   */
+  unitsOutOnHolderBookings?: number;
+};
 
 /** Type for advanced asset booking */
 export type AdvancedAssetBooking = Pick<
