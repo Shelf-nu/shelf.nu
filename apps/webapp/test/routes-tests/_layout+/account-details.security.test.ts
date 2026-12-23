@@ -183,6 +183,9 @@ function redirectTarget(result: unknown): string | null {
   return null;
 }
 
+/** The token of an allowed reservation, as `reserveCodeAttempt` returns it. */
+const RESERVED = { attempt: 1, at: new Date("2026-12-18T12:00:00.000Z") };
+
 beforeEach(() => {
   vi.clearAllMocks();
   // why: a self-hosted instance with one proxy in front, so the proxy's
@@ -193,6 +196,7 @@ beforeEach(() => {
   vi.mocked(reserveCodeAttempt).mockResolvedValue({
     allowed: true,
     lockedUntil: null,
+    reserved: RESERVED,
   });
   vi.mocked(getCodeLock).mockResolvedValue({
     locked: false,
@@ -495,7 +499,7 @@ describe("account-details.security action: confirm-enrollment", () => {
 
     expect(read(result).status).toBe(429);
     expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
-    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
     expect(read(result).body.lockedUntil).toBeNull();
   });
 
@@ -680,6 +684,25 @@ describe("account-details.security action: remove-authenticator", () => {
     expect(removeFactor).not.toHaveBeenCalled();
   });
 
+  it("deletes the backup codes before it removes the last authenticator, and stops when that fails", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
+    vi.mocked(clearBackupCodes).mockRejectedValueOnce(
+      new Error("database down")
+    );
+
+    const { result } = await post({
+      intent: "remove-authenticator",
+      factorId: phone.id,
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(500);
+    // Codes that outlive the authenticator could open a later setup.
+    expect(removeFactor).not.toHaveBeenCalled();
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
+  });
+
   it("removes the last authenticator with the new session and clears the backup codes", async () => {
     // The list loaded before the removal decides whether it was the last one.
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
@@ -732,7 +755,7 @@ describe("account-details.security action: remove-authenticator", () => {
     expect(listVerifiedFactors).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the backup codes when removing the last authenticator fails", async () => {
+  it("reports the failure when removing the last authenticator fails after its backup codes were deleted", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
     vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
     vi.mocked(removeFactor).mockRejectedValue(
@@ -745,8 +768,11 @@ describe("account-details.security action: remove-authenticator", () => {
       code: "123456",
     });
 
+    // The codes go first by design; the user still holds the authenticator
+    // and can generate a new set with it.
     expect(read(result).status).toBe(500);
-    expect(clearBackupCodes).not.toHaveBeenCalled();
+    expect(clearBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
   });
 });
 

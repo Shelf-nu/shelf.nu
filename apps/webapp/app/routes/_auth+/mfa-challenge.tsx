@@ -73,9 +73,16 @@ import {
   payload,
   safeRedirect,
 } from "~/utils/http.server";
+import { Logger } from "~/utils/logger";
 
 /** Where a visitor goes when the pending sign-in is missing or stale. */
 const EXPIRED_REDIRECT = "/login?mfa_expired=true";
+
+/**
+ * Where a backup-code sign-in goes when two-factor authentication could not
+ * be turned off completely: the login page explains what to do next.
+ */
+const RESET_FAILED_REDIRECT = "/login?mfa_reset_failed=true";
 
 const IntentSchema = z.object({
   intent: z.enum(["verify-code", "use-backup-code", "cancel"]),
@@ -226,7 +233,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
             // Any other failure is an outage or a rate limit: no code was
             // answered, so the attempt is given back.
             await runBestEffort(
-              () => releaseCodeAttempt(userId),
+              () => releaseCodeAttempt(userId, reservation.reserved),
               "Could not give back a code attempt after a check that failed without an answer",
               userId
             );
@@ -283,7 +290,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           }
           // No backup code was answered, so the attempt is given back.
           await runBestEffort(
-            () => releaseCodeAttempt(userId),
+            () => releaseCodeAttempt(userId, reservation.reserved),
             "Could not give back a code attempt after a backup code check that failed without an answer",
             userId
           );
@@ -294,18 +301,21 @@ export async function action({ context, request }: ActionFunctionArgs) {
           throw rejectedCode("That backup code is not valid.");
         }
 
+        // The code was correct, so it does not count against the limit.
+        lockedUntil = null;
+        await runBestEffort(
+          () => clearFailedCodeAttempts(userId),
+          "Could not reset the wrong-code counter after a correct backup code",
+          userId
+        );
+
+        // The remaining backup codes go before the authenticators do, so a
+        // failure here stops with two-factor authentication untouched: the
+        // reverse order could leave codes behind that still open a later
+        // setup.
         try {
-          // Also ends every session of the user, the pending one included.
-          await removeAllFactors(userId);
+          await clearBackupCodes(userId);
         } catch (cause) {
-          // The code was correct, so it does not count against the limit.
-          // The pending slot stays so another backup code can be tried.
-          lockedUntil = null;
-          await runBestEffort(
-            () => clearFailedCodeAttempts(userId),
-            "Could not reset the wrong-code counter after a correct backup code",
-            userId
-          );
           throw new ShelfError({
             cause,
             message:
@@ -315,19 +325,28 @@ export async function action({ context, request }: ActionFunctionArgs) {
           });
         }
 
+        try {
+          // Also ends every session of the user, the pending one included,
+          // even when removing the authenticators fails.
+          await removeAllFactors(userId);
+        } catch (cause) {
+          Logger.error(
+            new ShelfError({
+              cause,
+              message:
+                "Could not finish turning two-factor authentication off after a correct backup code",
+              additionalData: { userId },
+              label: "Auth",
+            })
+          );
+          // The pending sign-in is over either way, and whether an
+          // authenticator is left is unknown: the next sign-in shows it.
+          context.clearPendingSession();
+          return redirect(RESET_FAILED_REDIRECT);
+        }
+
         // Two-factor authentication is off from here on, and every session of
-        // the user has ended. The clean-up below is best effort: a failure is
-        // logged and the visitor still goes back to log in.
-        await runBestEffort(
-          () => clearBackupCodes(userId),
-          "Could not delete the remaining backup codes after a backup code turned two-factor authentication off",
-          userId
-        );
-        await runBestEffort(
-          () => clearFailedCodeAttempts(userId),
-          "Could not reset the wrong-code counter after a backup code turned two-factor authentication off",
-          userId
-        );
+        // the user has ended.
         void sendMfaChangedEmail({ userId, change: "backup-code-used" });
         context.clearPendingSession();
         return redirect("/login?mfa_reset=true");

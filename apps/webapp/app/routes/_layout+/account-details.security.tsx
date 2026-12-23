@@ -244,6 +244,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if (!reservation.allowed) {
       throw lockedError();
     }
+    return reservation.reserved;
   }
 
   /**
@@ -261,12 +262,15 @@ export async function action({ context, request }: ActionFunctionArgs) {
    * so an outage cannot lock the user out. A rejected code is an answer and
    * stays counted.
    */
-  async function checkReserved<T>(check: () => Promise<T>): Promise<T> {
+  async function checkReserved<T>(
+    reserved: { attempt: number; at: Date },
+    check: () => Promise<T>
+  ): Promise<T> {
     try {
       return await check();
     } catch (cause) {
       await runBestEffort(
-        () => releaseCodeAttempt(userId),
+        () => releaseCodeAttempt(userId, reserved),
         "Could not give back a code attempt after a check that failed without an answer",
         userId
       );
@@ -284,8 +288,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
    * @throws {ShelfError} 429 while code entry is locked, 400 for a wrong code
    */
   async function verifyCurrentCode(code: string) {
-    await reserveAttempt();
-    const verified = await checkReserved(() =>
+    const reserved = await reserveAttempt();
+    const verified = await checkReserved(reserved, () =>
       verifyAnyFactorCode({
         authSession,
         code,
@@ -390,10 +394,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
           throw factorNotFound(factorId);
         }
 
-        await reserveAttempt();
+        const reserved = await reserveAttempt();
         // A factor id that is not the user's simply fails here: Supabase only
         // verifies factors of the session's user.
-        const verified = await checkReserved(() =>
+        const verified = await checkReserved(reserved, () =>
           verifyFactorCode({
             authSession,
             factorId,
@@ -454,6 +458,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
         const verified = await verifyCurrentCode(code);
 
+        // With the last authenticator two-factor authentication goes off, and
+        // its backup codes must not outlive it. They are deleted first, so a
+        // failure here stops before anything is removed: the reverse order
+        // could leave codes behind that still open a later setup.
+        if (factors.length === 1) {
+          await clearBackupCodes(userId);
+        }
+
         // Removing a verified factor needs the aal2 session the code produced.
         const afterRemoval = await removeFactor({
           authSession: verified,
@@ -462,12 +474,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
           onSessionRestored: keepRestoredSession,
         });
         context.setSession(afterRemoval);
-
-        // The list loaded before the removal decides whether this was the
-        // last authenticator; the codes go only once the removal succeeded.
-        if (factors.length === 1) {
-          await clearBackupCodes(userId);
-        }
 
         void sendMfaChangedEmail({ userId, change: "authenticator-removed" });
         return payload({ removed: true });

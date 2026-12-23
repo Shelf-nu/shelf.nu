@@ -40,7 +40,15 @@ vi.mock("~/database/db.server", () => ({ db: dbMocks }));
 
 // why: the session-carrying client restores a session over the network; the
 // tests control the (possibly rotated) Supabase session it hands back.
-const sessionClient = vi.hoisted(() => ({ session: null as unknown }));
+const sessionClient = vi.hoisted(() => ({
+  /** The session the client is restored with. */
+  session: null as unknown,
+  /**
+   * The session the client holds after its calls, when a call refreshed it
+   * on the way. `null` means it still holds the restored one.
+   */
+  afterCalls: null as unknown,
+}));
 
 vi.mock("~/integrations/supabase/client", () => ({
   getSupabaseAdmin: vi.fn(() => ({
@@ -48,7 +56,18 @@ vi.mock("~/integrations/supabase/client", () => ({
   })),
   getSupabaseForSession: vi.fn(() =>
     Promise.resolve({
-      client: { auth: { mfa: supabaseMocks.userMfa } },
+      client: {
+        auth: {
+          mfa: supabaseMocks.userMfa,
+          getSession: () =>
+            Promise.resolve({
+              data: {
+                session: sessionClient.afterCalls ?? sessionClient.session,
+              },
+              error: null,
+            }),
+        },
+      },
       session: sessionClient.session,
     })
   ),
@@ -120,6 +139,7 @@ const WRONG_CODE = new AuthApiError(
 beforeEach(() => {
   vi.clearAllMocks();
   sessionClient.session = heldSession("access-old", "refresh-old");
+  sessionClient.afterCalls = null;
   supabaseMocks.adminMfa.listFactors.mockResolvedValue({
     data: { factors: [factor({})] },
     error: null,
@@ -325,6 +345,63 @@ describe("verifyFactorCode", () => {
 });
 
 describe("verifyAnyFactorCode", () => {
+  it("counts as rejected when a factor fails after another one rejected the code", async () => {
+    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
+      data: { factors: [factor({ id: "a" }), factor({ id: "b" })] },
+      error: null,
+    });
+    supabaseMocks.userMfa.challengeAndVerify
+      .mockResolvedValueOnce({ data: null, error: WRONG_CODE })
+      .mockResolvedValueOnce({ data: null, error: new Error("rate limited") });
+
+    // Throwing here would let the caller give the attempt back, although the
+    // first factor has already said the code is wrong.
+    await expect(
+      verifyAnyFactorCode({ authSession: AUTH_SESSION, code: "000000" })
+    ).resolves.toBeNull();
+  });
+
+  it("throws when the first factor fails before any answered", async () => {
+    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
+      data: { factors: [factor({ id: "a" }), factor({ id: "b" })] },
+      error: null,
+    });
+    supabaseMocks.userMfa.challengeAndVerify.mockResolvedValueOnce({
+      data: null,
+      error: new Error("rate limited"),
+    });
+
+    await expect(
+      verifyAnyFactorCode({ authSession: AUTH_SESSION, code: "000000" })
+    ).rejects.toMatchObject({ name: "ShelfError" });
+  });
+
+  it("hands over the session a call refreshed on the way, when the code is rejected", async () => {
+    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
+      data: { factors: [factor({ id: "a" })] },
+      error: null,
+    });
+    supabaseMocks.userMfa.challengeAndVerify.mockResolvedValue({
+      data: null,
+      error: WRONG_CODE,
+    });
+    sessionClient.afterCalls = heldSession("access-later", "refresh-later");
+    const onSessionRestored = vi.fn();
+
+    await verifyAnyFactorCode({
+      authSession: AUTH_SESSION,
+      code: "000000",
+      onSessionRestored,
+    });
+
+    expect(onSessionRestored).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        accessToken: "access-later",
+        refreshToken: "refresh-later",
+      })
+    );
+  });
+
   it("tries each verified factor and returns the session of the one that matches", async () => {
     supabaseMocks.adminMfa.listFactors.mockResolvedValue({
       data: {
@@ -388,6 +465,31 @@ describe("verifyAnyFactorCode", () => {
 });
 
 describe("startEnrollment", () => {
+  it("returns the session a call refreshed on the way", async () => {
+    supabaseMocks.userMfa.listFactors.mockResolvedValue({
+      data: { all: [] },
+      error: null,
+    });
+    supabaseMocks.userMfa.enroll.mockResolvedValue({
+      data: {
+        id: "factor-new",
+        totp: { uri: "otpauth://totp/Shelf:test?secret=ABC", secret: "ABC" },
+      },
+      error: null,
+    });
+    sessionClient.afterCalls = heldSession("access-later", "refresh-later");
+
+    const result = await startEnrollment({
+      authSession: AUTH_SESSION,
+      friendlyName: "Phone",
+    });
+
+    expect(result.authSession).toMatchObject({
+      accessToken: "access-later",
+      refreshToken: "refresh-later",
+    });
+  });
+
   it("hands over the session it restored when the enrollment fails", async () => {
     sessionClient.session = heldSession("access-rotated", "refresh-new");
     supabaseMocks.userMfa.listFactors.mockResolvedValue({

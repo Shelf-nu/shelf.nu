@@ -177,11 +177,15 @@ function dataResult(result: unknown) {
   return { status: value.init?.status, body: value.data };
 }
 
+/** The token of an allowed reservation, as `reserveCodeAttempt` returns it. */
+const RESERVED = { attempt: 1, at: new Date("2026-12-18T12:00:00.000Z") };
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(reserveCodeAttempt).mockResolvedValue({
     allowed: true,
     lockedUntil: null,
+    reserved: RESERVED,
   });
   vi.mocked(getCodeLock).mockResolvedValue({
     locked: false,
@@ -332,7 +336,7 @@ describe("mfa-challenge action: verify-code", () => {
     expect(dataResult(result).status).toBe(500);
     expect(store.has(pendingAuthSessionKey)).toBe(true);
     // No code was answered, so the attempt does not count.
-    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
   });
 
   it("lands on / when the carried redirect points off-site", async () => {
@@ -404,6 +408,7 @@ describe("mfa-challenge action: verify-code", () => {
     vi.mocked(reserveCodeAttempt).mockResolvedValue({
       allowed: true,
       lockedUntil,
+      reserved: RESERVED,
     });
     vi.mocked(verifyAnyFactorCode).mockResolvedValue(null);
     const { context } = contextWith({ pending: pendingSignIn() });
@@ -538,7 +543,7 @@ describe("mfa-challenge action: use-backup-code", () => {
     expect(removeAllFactors).not.toHaveBeenCalled();
   });
 
-  it("says so clearly when two-factor could not be turned off", async () => {
+  it("sends the visitor to sign in again when the authenticators could not be removed", async () => {
     vi.mocked(consumeBackupCode).mockResolvedValue(true);
     vi.mocked(removeAllFactors).mockRejectedValue(
       new ShelfError({
@@ -546,6 +551,49 @@ describe("mfa-challenge action: use-backup-code", () => {
         message: "admin API down",
         label: "Auth",
       })
+    );
+    // why: the failure is reported through the logger; the test checks it
+    // is reported, without writing a log line.
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    const { context, store } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "use-backup-code",
+      backupCode: "abcd-efgh",
+    });
+
+    // The removal ends the user's sessions even when it fails, so the
+    // pending sign-in cannot be used for another try.
+    expect(redirectTarget(result)).toBe("/login?mfa_reset_failed=true");
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expect(store.has(authSessionKey)).toBe(false);
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it("deletes the remaining backup codes before it removes the authenticators", async () => {
+    vi.mocked(consumeBackupCode).mockResolvedValue(true);
+    const order: string[] = [];
+    vi.mocked(clearBackupCodes).mockImplementation(() => {
+      order.push("codes");
+      return Promise.resolve();
+    });
+    vi.mocked(removeAllFactors).mockImplementation(() => {
+      order.push("factors");
+      return Promise.resolve();
+    });
+    const { context } = contextWith({ pending: pendingSignIn() });
+
+    await post(context, { intent: "use-backup-code", backupCode: "abcd-efgh" });
+
+    expect(order).toEqual(["codes", "factors"]);
+  });
+
+  it("leaves two-factor on when the remaining backup codes cannot be deleted", async () => {
+    vi.mocked(consumeBackupCode).mockResolvedValue(true);
+    vi.mocked(clearBackupCodes).mockRejectedValueOnce(
+      new Error("database down")
     );
     const { context, store } = contextWith({ pending: pendingSignIn() });
 
@@ -559,9 +607,10 @@ describe("mfa-challenge action: use-backup-code", () => {
     expect(body.error?.message).toBe(
       "We could not turn off two-factor authentication. Try another backup code or contact support."
     );
+    // Codes that outlive the authenticators could open a later setup, so
+    // nothing is removed while they are still there.
+    expect(removeAllFactors).not.toHaveBeenCalled();
     expect(sendMfaChangedEmail).not.toHaveBeenCalled();
-    expect(store.has(authSessionKey)).toBe(false);
-    // The pending sign-in stays so another backup code can be tried.
     expect(store.has(pendingAuthSessionKey)).toBe(true);
   });
 
@@ -607,7 +656,7 @@ describe("mfa-challenge action: use-backup-code", () => {
 
     expect(dataResult(result).status).toBe(500);
     expect(consumeBackupCode).not.toHaveBeenCalled();
-    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
     expect(store.has(pendingAuthSessionKey)).toBe(true);
   });
 
@@ -635,33 +684,27 @@ describe("mfa-challenge action: use-backup-code", () => {
     expect(releaseCodeAttempt).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["clearing the remaining backup codes", () => clearBackupCodes],
-    ["resetting the wrong-code counter", () => clearFailedCodeAttempts],
-  ] as const)(
-    "still lands on login when %s fails after two-factor was turned off",
-    async (_step, failingStep) => {
-      vi.mocked(consumeBackupCode).mockResolvedValue(true);
-      vi.mocked(removeAllFactors).mockResolvedValue(undefined);
-      vi.mocked(failingStep()).mockRejectedValueOnce(
-        new Error("database down")
-      );
-      // why: the failure is reported through the logger; the test checks it
-      // is reported, without writing a log line.
-      const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
-      const { context, store } = contextWith({ pending: pendingSignIn() });
+  it("still lands on login when the wrong-code counter cannot be reset", async () => {
+    vi.mocked(consumeBackupCode).mockResolvedValue(true);
+    vi.mocked(removeAllFactors).mockResolvedValue(undefined);
+    vi.mocked(clearFailedCodeAttempts).mockRejectedValueOnce(
+      new Error("database down")
+    );
+    // why: the failure is reported through the logger; the test checks it
+    // is reported, without writing a log line.
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    const { context, store } = contextWith({ pending: pendingSignIn() });
 
-      const result = await post(context, {
-        intent: "use-backup-code",
-        backupCode: "abcd-efgh",
-      });
+    const result = await post(context, {
+      intent: "use-backup-code",
+      backupCode: "abcd-efgh",
+    });
 
-      expect(redirectTarget(result)).toBe("/login?mfa_reset=true");
-      expect(store.has(pendingAuthSessionKey)).toBe(false);
-      expect(logged).toHaveBeenCalled();
-      logged.mockRestore();
-    }
-  );
+    expect(redirectTarget(result)).toBe("/login?mfa_reset=true");
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
 });
 
 describe("mfa-challenge action: cancel", () => {

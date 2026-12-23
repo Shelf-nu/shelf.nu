@@ -49,6 +49,11 @@ export type CodeAttemptReservation =
       allowed: true;
       /** The lock end, set only by the allowed 5th reservation. */
       lockedUntil: Date | null;
+      /**
+       * Identifies this reservation: the count it produced and when. Only
+       * `releaseCodeAttempt` reads it.
+       */
+      reserved: { attempt: number; at: Date };
     }
   | {
       /** The caller must refuse without verifying. */
@@ -58,7 +63,11 @@ export type CodeAttemptReservation =
     };
 
 /** A row returned by the reservation statement. */
-type ReservedRow = { failedAttempts: number; lockedUntil: Date | null };
+type ReservedRow = {
+  failedAttempts: number;
+  lockedUntil: Date | null;
+  updatedAt: Date;
+};
 
 /** How often a refusal is re-evaluated when its lock vanishes in between. */
 const MAX_RESERVE_TRIES = 3;
@@ -147,11 +156,16 @@ export async function reserveCodeAttempt(
           "updatedAt" = timezone('UTC', now())
         WHERE "MfaCodeLock"."lockedUntil" IS NULL
           OR "MfaCodeLock"."lockedUntil" <= timezone('UTC', now())
-        RETURNING "failedAttempts", "lockedUntil"
+        RETURNING "failedAttempts", "lockedUntil", "updatedAt"
       `;
 
       if (rows.length > 0) {
-        return { allowed: true, lockedUntil: rows[0].lockedUntil };
+        const [row] = rows;
+        return {
+          allowed: true,
+          lockedUntil: row.lockedUntil,
+          reserved: { attempt: row.failedAttempts, at: row.updatedAt },
+        };
       }
 
       // Refused: read the lock end for display only.
@@ -184,14 +198,24 @@ export async function reserveCodeAttempt(
  * Call it only for a reservation that came back `allowed` and whose check
  * threw. It never applies to a rejected code. The lock is removed with it,
  * because only the last allowed reservation sets the lock and giving one back
- * puts the count under the limit again. A count already at zero (reset by a
- * correct code in the meantime) is left alone.
+ * puts the count under the limit again.
+ *
+ * Nothing is given back once the counter has moved on: the row must still
+ * hold the count and the time this reservation wrote. A later reservation, a
+ * reset by a correct code, or a lock built up since then all leave the row
+ * different, so a refund that arrives late can never undo them. The cost is
+ * that of two parallel checks failing without an answer only the later one is
+ * given back, which errs on the side of counting.
  *
  * @param userId - The user whose reservation is given back
+ * @param reserved - The `reserved` value of that reservation
  */
-export async function releaseCodeAttempt(userId: string): Promise<void> {
+export async function releaseCodeAttempt(
+  userId: string,
+  reserved: { attempt: number; at: Date }
+): Promise<void> {
   await db.mfaCodeLock.updateMany({
-    where: { userId, failedAttempts: { gt: 0 } },
+    where: { userId, failedAttempts: reserved.attempt, updatedAt: reserved.at },
     data: { failedAttempts: { decrement: 1 }, lockedUntil: null },
   });
 }

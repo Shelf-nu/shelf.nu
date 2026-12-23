@@ -151,6 +151,27 @@ async function openSession(authSession: AuthSession, clientIp?: string | null) {
 }
 
 /**
+ * Reads the session a client holds right now. A user-scoped call refreshes
+ * the session by itself when the access token comes close to expiring, so the
+ * session the client was restored with may no longer be the one to store.
+ *
+ * @param client - The client the calls were made on
+ * @param fallback - The session it was restored with, used when the read fails
+ * @returns The session the caller must store from now on
+ */
+async function currentSessionOf(
+  client: SessionClient,
+  fallback: AuthSession
+): Promise<AuthSession> {
+  try {
+    const { data } = await client.auth.getSession();
+    return data.session ? mapAuthSession(data.session) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
  * Confirms that Supabase still accepts a session, refreshing it when it is
  * about to expire.
  *
@@ -333,9 +354,12 @@ export async function startEnrollment({
       factorId: data.id,
       qrCodeImage: qrCodeImageFor(data.totp.uri),
       secret: data.totp.secret,
-      authSession: session.authSession,
+      authSession: await currentSessionOf(session.client, session.authSession),
     };
   } catch (cause) {
+    onSessionRestored?.(
+      await currentSessionOf(session.client, session.authSession)
+    );
     throw mfaError(
       cause,
       "Something went wrong while adding the authenticator. Please try again.",
@@ -420,7 +444,25 @@ export async function verifyFactorCode({
   SessionRestoredOption): Promise<AuthSession | null> {
   const restored = await openSession(authSession, clientIp);
   onSessionRestored?.(restored.authSession);
-  return verifyOnClient(restored.client, factorId, code, authSession.userId);
+  try {
+    const verified = await verifyOnClient(
+      restored.client,
+      factorId,
+      code,
+      authSession.userId
+    );
+    if (!verified) {
+      onSessionRestored?.(
+        await currentSessionOf(restored.client, restored.authSession)
+      );
+    }
+    return verified;
+  } catch (cause) {
+    onSessionRestored?.(
+      await currentSessionOf(restored.client, restored.authSession)
+    );
+    throw cause;
+  }
 }
 
 /**
@@ -436,8 +478,9 @@ export async function verifyFactorCode({
  * @param args.clientIp - The visitor's IP
  * @param args.onSessionRestored - See {@link SessionRestoredOption}
  * @returns The new session from the first factor that accepts the code, or
- *   `null` when none does (or the user has no verified factor)
- * @throws {ShelfError} For any failure other than a rejected code
+ *   `null` when none does (or the user has no verified factor). A failure
+ *   after another factor already rejected the code is also `null`.
+ * @throws {ShelfError} For a failure before any factor answered the code
  */
 export async function verifyAnyFactorCode({
   authSession,
@@ -458,10 +501,24 @@ export async function verifyAnyFactorCode({
     clientIp
   );
   onSessionRestored?.(restored);
-  for (const factor of factors) {
-    const verified = await verifyOnClient(client, factor.id, code, userId);
-    if (verified) return verified;
+  /** A factor has answered the code with a rejection. */
+  let rejected = false;
+  try {
+    for (const factor of factors) {
+      const verified = await verifyOnClient(client, factor.id, code, userId);
+      if (verified) return verified;
+      rejected = true;
+    }
+  } catch (cause) {
+    onSessionRestored?.(await currentSessionOf(client, restored));
+    // Once one factor has rejected the code, the caller has learned
+    // something about it, so the check counts as answered whatever happens
+    // to the factors after it. Throwing here would let the caller give the
+    // attempt back and guess again for free.
+    if (rejected) return null;
+    throw cause;
   }
+  onSessionRestored?.(await currentSessionOf(client, restored));
   return null;
 }
 
@@ -493,8 +550,11 @@ export async function removeFactor({
   try {
     const { error } = await session.client.auth.mfa.unenroll({ factorId });
     if (error) throw error;
-    return session.authSession;
+    return await currentSessionOf(session.client, session.authSession);
   } catch (cause) {
+    onSessionRestored?.(
+      await currentSessionOf(session.client, session.authSession)
+    );
     throw mfaError(
       cause,
       "Something went wrong while removing the authenticator. Please try again.",

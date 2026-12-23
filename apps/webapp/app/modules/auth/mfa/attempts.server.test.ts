@@ -19,7 +19,12 @@ import {
   reserveCodeAttempt,
 } from "./attempts.server";
 
-type Row = { userId: string; failedAttempts: number; lockedUntil: Date | null };
+type Row = {
+  userId: string;
+  failedAttempts: number;
+  lockedUntil: Date | null;
+  updatedAt: Date;
+};
 
 // why: the database is replaced by an in-memory table. `$queryRaw` applies the
 // reservation statement's rules in one synchronous step (atomic, like one SQL
@@ -39,8 +44,15 @@ const dbMocks = vi.hoisted(() => ({
       const mins = Number(values[values.length - 1]);
       const row = fake.rows.get(userId);
       if (!row) {
-        fake.rows.set(userId, { userId, failedAttempts: 1, lockedUntil: null });
-        return Promise.resolve([{ failedAttempts: 1, lockedUntil: null }]);
+        fake.rows.set(userId, {
+          userId,
+          failedAttempts: 1,
+          lockedUntil: null,
+          updatedAt: fake.clock,
+        });
+        return Promise.resolve([
+          { failedAttempts: 1, lockedUntil: null, updatedAt: fake.clock },
+        ]);
       }
       if (row.lockedUntil && row.lockedUntil > fake.clock) {
         return Promise.resolve([]);
@@ -54,8 +66,13 @@ const dbMocks = vi.hoisted(() => ({
         row.failedAttempts >= max
           ? new Date(fake.clock.getTime() + mins * 60_000)
           : null;
+      row.updatedAt = fake.clock;
       return Promise.resolve([
-        { failedAttempts: row.failedAttempts, lockedUntil: row.lockedUntil },
+        {
+          failedAttempts: row.failedAttempts,
+          lockedUntil: row.lockedUntil,
+          updatedAt: row.updatedAt,
+        },
       ]);
     }
   ),
@@ -66,17 +83,28 @@ const dbMocks = vi.hoisted(() => ({
     deleteMany: vi.fn(({ where }: { where: { userId: string } }) =>
       Promise.resolve({ count: fake.rows.delete(where.userId) ? 1 : 0 })
     ),
-    // Only the one shape `releaseCodeAttempt` sends: take one off a count
-    // above zero and drop the lock.
-    updateMany: vi.fn(({ where }: { where: { userId: string } }) => {
-      const row = fake.rows.get(where.userId);
-      if (!row || row.failedAttempts <= 0) {
-        return Promise.resolve({ count: 0 });
+    // Only the one shape `releaseCodeAttempt` sends: take one off the row
+    // when it still holds the count and time of the reservation, and drop
+    // the lock.
+    updateMany: vi.fn(
+      ({
+        where,
+      }: {
+        where: { userId: string; failedAttempts: number; updatedAt: Date };
+      }) => {
+        const row = fake.rows.get(where.userId);
+        if (
+          !row ||
+          row.failedAttempts !== where.failedAttempts ||
+          row.updatedAt.getTime() !== where.updatedAt.getTime()
+        ) {
+          return Promise.resolve({ count: 0 });
+        }
+        row.failedAttempts -= 1;
+        row.lockedUntil = null;
+        return Promise.resolve({ count: 1 });
       }
-      row.failedAttempts -= 1;
-      row.lockedUntil = null;
-      return Promise.resolve({ count: 1 });
-    }),
+    ),
   },
 }));
 vi.mock("~/database/db.server", () => ({ db: dbMocks }));
@@ -128,31 +156,66 @@ describe("getCodeLock", () => {
   });
 });
 
+/** Reserves a check that must come back allowed, and returns its token. */
+async function reserveAllowed(userId: string) {
+  const reservation = await reserveCodeAttempt(userId);
+  if (!reservation.allowed) throw new Error("reservation was refused");
+  return reservation;
+}
+
 describe("releaseCodeAttempt", () => {
   it("gives one check back, so an outage does not use up the limit", async () => {
     for (let i = 0; i < MAX_FAILED_CODE_ATTEMPTS - 1; i++) {
       await reserveCodeAttempt("u1");
     }
     // The 5th check never got an answer.
-    await reserveCodeAttempt("u1");
-    await releaseCodeAttempt("u1");
+    const fifth = await reserveAllowed("u1");
+    await releaseCodeAttempt("u1", fifth.reserved);
 
     expect((await getCodeLock("u1", fake.clock)).locked).toBe(false);
     // One check is left, and it is again the one that sets the lock.
-    const next = await reserveCodeAttempt("u1");
-    expect(next.allowed).toBe(true);
+    const next = await reserveAllowed("u1");
     expect(next.lockedUntil).not.toBeNull();
     expect((await reserveCodeAttempt("u1")).allowed).toBe(false);
   });
 
-  it("only changes a count above zero, and only that user's", async () => {
-    await releaseCodeAttempt("u1");
+  it("leaves a lock alone that was built up after the reservation", async () => {
+    // A check hangs without an answer.
+    const hanging = await reserveAllowed("u1");
+    // Meanwhile a correct code resets the counter, and five wrong codes
+    // lock code entry.
+    await clearFailedCodeAttempts("u1");
+    fake.clock = minutes(1);
+    for (let i = 0; i < MAX_FAILED_CODE_ATTEMPTS; i++) {
+      await reserveCodeAttempt("u1");
+    }
+    expect((await getCodeLock("u1", fake.clock)).locked).toBe(true);
+
+    // The late refund belongs to a counter that no longer exists.
+    await releaseCodeAttempt("u1", hanging.reserved);
+
+    expect((await getCodeLock("u1", fake.clock)).locked).toBe(true);
+    expect((await reserveCodeAttempt("u1")).allowed).toBe(false);
+  });
+
+  it("gives nothing back once another check was reserved after it", async () => {
+    const first = await reserveAllowed("u1");
+    fake.clock = minutes(1);
+    await reserveCodeAttempt("u1");
+
+    await releaseCodeAttempt("u1", first.reserved);
+
+    expect(fake.rows.get("u1")?.failedAttempts).toBe(2);
+  });
+
+  it("matches the reservation by user, count and time", async () => {
+    const at = minutes(3);
+    await releaseCodeAttempt("u1", { attempt: 2, at });
 
     expect(dbMocks.mfaCodeLock.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", failedAttempts: { gt: 0 } },
+      where: { userId: "u1", failedAttempts: 2, updatedAt: at },
       data: { failedAttempts: { decrement: 1 }, lockedUntil: null },
     });
-    expect(fake.rows.has("u1")).toBe(false);
   });
 });
 
@@ -179,7 +242,7 @@ describe("reserveCodeAttempt", () => {
       '"lockedUntil"',
       '"updatedAt"',
       'ON CONFLICT ("userId") DO UPDATE',
-      'RETURNING "failedAttempts", "lockedUntil"',
+      'RETURNING "failedAttempts", "lockedUntil", "updatedAt"',
     ]) {
       expect(sql).toContain(fragment);
     }
@@ -187,7 +250,7 @@ describe("reserveCodeAttempt", () => {
 
   it("allows reservations 1 to 4 without a lock", async () => {
     for (let i = 0; i < 4; i++) {
-      expect(await reserveCodeAttempt("u1")).toEqual({
+      expect(await reserveCodeAttempt("u1")).toMatchObject({
         allowed: true,
         lockedUntil: null,
       });
@@ -196,7 +259,7 @@ describe("reserveCodeAttempt", () => {
 
   it("allows the 5th and sets the lock 15 minutes ahead", async () => {
     for (let i = 0; i < 4; i++) await reserveCodeAttempt("u1");
-    expect(await reserveCodeAttempt("u1")).toEqual({
+    expect(await reserveCodeAttempt("u1")).toMatchObject({
       allowed: true,
       lockedUntil: minutes(15),
     });
@@ -218,7 +281,7 @@ describe("reserveCodeAttempt", () => {
   it("restarts the count after the lock expires", async () => {
     for (let i = 0; i < 5; i++) await reserveCodeAttempt("u1");
     fake.clock = minutes(16);
-    expect(await reserveCodeAttempt("u1")).toEqual({
+    expect(await reserveCodeAttempt("u1")).toMatchObject({
       allowed: true,
       lockedUntil: null,
     });
@@ -227,7 +290,7 @@ describe("reserveCodeAttempt", () => {
 
   it("repairs a row at the limit without a lock", async () => {
     fake.rows.set("u1", { userId: "u1", failedAttempts: 5, lockedUntil: null });
-    expect(await reserveCodeAttempt("u1")).toEqual({
+    expect(await reserveCodeAttempt("u1")).toMatchObject({
       allowed: true,
       lockedUntil: null,
     });
@@ -244,7 +307,7 @@ describe("reserveCodeAttempt", () => {
       fake.rows.delete("u1");
       return Promise.resolve(null);
     });
-    expect(await reserveCodeAttempt("u1")).toEqual({
+    expect(await reserveCodeAttempt("u1")).toMatchObject({
       allowed: true,
       lockedUntil: null,
     });
@@ -271,7 +334,7 @@ describe("clearFailedCodeAttempts", () => {
     for (let i = 0; i < 5; i++) await reserveCodeAttempt("u1");
     await clearFailedCodeAttempts("u1");
     expect((await getCodeLock("u1", START)).locked).toBe(false);
-    expect(await reserveCodeAttempt("u1")).toEqual({
+    expect(await reserveCodeAttempt("u1")).toMatchObject({
       allowed: true,
       lockedUntil: null,
     });
