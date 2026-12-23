@@ -254,7 +254,8 @@ export declare const KIT_IN_USE_REINSTATE_REASON: "This asset belongs to a kit t
 /**
  * Why an active asset cannot be archived yet, or `null` when it can: it is
  * quantity-tracked, checked out or in custody, or in a kit that is in use.
- * Both apps say it before the tap; the server refuses the same assets.
+ * Both apps say it before the tap. The server refuses the first two itself;
+ * the kit reason is checked only in the apps.
  *
  * @param state.isQuantityTracked - the asset tracks units, not one item
  * @param state.isInUse - checked out, or held in custody
@@ -265,6 +266,18 @@ export declare function archiveAssetBlockedReason(state: {
   isInUse: boolean;
   isInUnavailableKit: boolean;
 }): string | null;
+
+/**
+ * The `reason` the mobile API sends when archiving would leave a model
+ * reservation short; the archive may be resent as confirmed.
+ */
+export declare const MODEL_SHORTFALL_REASON: "model_shortfall";
+
+/** Words of the prompt both apps show for a model-reservation shortfall. */
+export declare const ARCHIVE_SHORTFALL_LABELS: {
+  readonly TITLE: "Model reservations affected";
+  readonly CONFIRM: "Archive anyway";
+};
 
 /**
  * The reason an action on an archived asset is disabled. A reader who cannot

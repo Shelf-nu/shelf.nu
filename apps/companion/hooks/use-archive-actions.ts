@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "react-native";
 import { useFocusEffect } from "expo-router";
 import * as Haptics from "expo-haptics";
-import { isOutOfService } from "@shelf/labels";
+import { ARCHIVE_SHORTFALL_LABELS, isOutOfService } from "@shelf/labels";
 import { api, type AssetDetail } from "@/lib/api";
 import {
   archiveBlockedReason,
@@ -63,11 +63,14 @@ type UseArchiveActionsReturn = {
 function confirmArchiveAnyway(message: string): Promise<boolean> {
   return new Promise((resolve) => {
     Alert.alert(
-      "Model reservations affected",
+      ARCHIVE_SHORTFALL_LABELS.TITLE,
       message,
       [
         { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-        { text: "Archive anyway", onPress: () => resolve(true) },
+        {
+          text: ARCHIVE_SHORTFALL_LABELS.CONFIRM,
+          onPress: () => resolve(true),
+        },
       ],
       { cancelable: true, onDismiss: () => resolve(false) }
     );
@@ -132,8 +135,10 @@ export function useArchiveActions({
     return () => mounted.current && sameScope();
   };
 
-  // Held while a request runs, so a second confirm in the same tick sends
-  // nothing. A ref, since state waits for a render.
+  // Held until the server answers, so a second confirm in the same tick sends
+  // nothing. Free again before the reload that follows: the screen already
+  // shows the new state, and its button must work. A ref, since state waits
+  // for a render.
   const inFlight = useRef(false);
 
   /** Lands how a request ended on the screen; see `landArchiveChange`. */
@@ -180,6 +185,8 @@ export function useArchiveActions({
         // The shortfall prompt does not name the asset, so it never opens
         // over another screen.
         isStillHere: () => focused.current && isStillHere(),
+      }).finally(() => {
+        inFlight.current = false;
       });
       await land(
         outcome.kind === "archived"
@@ -194,7 +201,7 @@ export function useArchiveActions({
             // still holding the asset is news the screen does not show.
             if (
               outcome.kind === "archived" &&
-              outcome.data.draftBookings.length > 0
+              outcome.data.draftBookingCount > 0
             ) {
               const note = withReloadNote(
                 { title: "Asset archived", message: outcome.data.message },
@@ -208,14 +215,14 @@ export function useArchiveActions({
         }
       );
     } finally {
-      inFlight.current = false;
       setIsActionLoading(false);
     }
   };
 
   // Same action as the web asset page's Archive. The web archives on one
   // click; the phone confirms first, because an action sheet is easy to
-  // mis-tap. A state the server would refuse is explained instead of sent.
+  // mis-tap. The confirm says what the web's bulk-archive dialog
+  // (`components/assets/bulk-archive-dialog.tsx`) says about archiving. A state the server would refuse is explained instead of sent.
   const handleArchive = () => {
     if (!asset || inFlight.current) return;
     const isStillHere = captureScreen();
@@ -243,6 +250,8 @@ export function useArchiveActions({
       const result = await runReinstate({
         send: () => api.reinstateAsset(currentOrg.id, asset.id),
         isStillHere,
+      }).finally(() => {
+        inFlight.current = false;
       });
       await land(result, {
         changed: asset,
@@ -253,7 +262,6 @@ export function useArchiveActions({
         },
       });
     } finally {
-      inFlight.current = false;
       setIsReinstating(false);
     }
   };

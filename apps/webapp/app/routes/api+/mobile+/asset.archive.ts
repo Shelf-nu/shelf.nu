@@ -1,3 +1,4 @@
+import { MODEL_SHORTFALL_REASON } from "@shelf/labels";
 import { data, type ActionFunctionArgs } from "react-router";
 import { z } from "zod";
 import {
@@ -7,10 +8,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { archivedAssetMessage } from "~/modules/asset/archive-messages";
-import {
-  isModelShortfallMessage,
-  MODEL_SHORTFALL_REASON,
-} from "~/modules/asset/archive-shortfall";
+import { isModelShortfallMessage } from "~/modules/asset/archive-shortfall";
 import { archiveAsset } from "~/modules/asset/service.server";
 import { makeShelfError } from "~/utils/error";
 import {
@@ -30,7 +28,7 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * `archiveAsset`; this route adds no rule of its own.
  *
  * Body: { assetId: string, confirmModelShortfall?: boolean }
- * Response: { asset: { id, archivedAt }, draftBookings: [{ id, name }], message }
+ * Response: { asset: { id, archivedAt }, draftBookingCount, message }
  *
  * `message` is the web's "Asset archived" toast text, including the note on
  * draft bookings that still hold the asset.
@@ -80,7 +78,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     return data({
       asset: { id, archivedAt },
-      draftBookings: draftBookings.map(({ id, name }) => ({ id, name })),
+      draftBookingCount: draftBookings.length,
       message: archivedAssetMessage(draftBookings),
     });
   } catch (cause) {

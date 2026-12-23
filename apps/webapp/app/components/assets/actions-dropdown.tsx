@@ -6,6 +6,7 @@ import {
   PopoverTrigger,
 } from "@radix-ui/react-popover";
 import {
+  ARCHIVE_SHORTFALL_LABELS,
   archiveAssetBlockedReason,
   archivedAssetBlockedReason,
   isOutOfService,
@@ -711,7 +712,9 @@ const ConditionalActionsDropdown = () => {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Model reservations affected</AlertDialogTitle>
+            <AlertDialogTitle>
+              {ARCHIVE_SHORTFALL_LABELS.TITLE}
+            </AlertDialogTitle>
             <AlertDialogDescription>{shortfallWarning}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -738,7 +741,7 @@ const ConditionalActionsDropdown = () => {
                   );
                 }}
               >
-                Archive anyway
+                {ARCHIVE_SHORTFALL_LABELS.CONFIRM}
               </Button>
             </div>
           </AlertDialogFooter>

@@ -12,6 +12,7 @@
  * @see {@link file://./bulk-mark-availability-dialog.tsx}
  */
 
+import { ARCHIVE_SHORTFALL_LABELS } from "@shelf/labels";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
 import {
@@ -110,7 +111,9 @@ export default function BulkArchiveDialog({
                 width="full"
                 disabled={disabled}
               >
-                {needsShortfallConfirm ? "Archive anyway" : "Confirm"}
+                {needsShortfallConfirm
+                  ? ARCHIVE_SHORTFALL_LABELS.CONFIRM
+                  : "Confirm"}
               </Button>
             </div>
           </div>

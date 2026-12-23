@@ -1,11 +1,12 @@
 /**
- * Contract tests for the out-of-service calls in the asset mutation API: the
+ * Contract tests for the out-of-service and archive calls in the asset mutation API: the
  * request each one sends (path, method, body, retry) and the response it hands
  * back, with fixtures in the shape the mobile routes answer.
  *
  * The producer side is pinned in
  * `apps/webapp/test/routes-tests/api+/mobile+/asset.out-of-service.test.ts`
- * and `asset.back-in-service.test.ts`.
+ * and `asset.back-in-service.test.ts`, and for archiving in
+ * `apps/webapp/test/routes-tests/api+/mobile.asset.archive.test.ts`.
  *
  * These run under Node's test runner via tsx, so this file must not import
  * React Native, Expo, or `@/`-aliased paths; the transport is replaced below.
@@ -186,4 +187,38 @@ describe("put back in service", () => {
       error: null,
     });
   });
+});
+
+describe("archive", () => {
+  for (const confirmModelShortfall of [false, true]) {
+    it(`posts the asset id with confirmModelShortfall ${confirmModelShortfall}, once`, async () => {
+      // The answer `asset.archive.ts` sends on success.
+      const answer = {
+        data: {
+          asset: { id: "asset-1", archivedAt: "2026-12-01T10:00:00.000Z" },
+          draftBookingCount: 1,
+          message: "The asset is hidden from your lists.",
+        },
+        error: null,
+      };
+      nextAnswer = answer;
+
+      const result = await assetMutationsApi.archiveAsset("org-1", "asset-1", {
+        confirmModelShortfall,
+      });
+
+      assert.equal(sent.length, 1);
+      assert.deepEqual(parse(sent[0].path), {
+        pathname: "/api/mobile/asset/archive",
+        query: { orgId: "org-1" },
+      });
+      assert.equal(sent[0].init.method, "POST");
+      assert.equal(sent[0].init.retry, false);
+      assert.deepEqual(JSON.parse(String(sent[0].init.body)), {
+        assetId: "asset-1",
+        confirmModelShortfall,
+      });
+      assert.deepEqual(result, answer);
+    });
+  }
 });

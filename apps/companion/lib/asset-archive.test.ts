@@ -132,6 +132,8 @@ test("a member of a kit in use is refused; one of an available kit is not", () =
     archiveBlockedReason({ ...available, kit: { status: "AVAILABLE" } }, false),
     null
   );
+  // A server that does not send the kit's status says nothing about its use.
+  assert.equal(archiveBlockedReason({ ...available, kit: {} }, false), null);
 });
 
 // ── Refusal messages ─────────────────────────────────────
@@ -402,6 +404,47 @@ test("a timed-out confirmed resend is uncertain too", async () => {
   assert.equal(outcome.kind === "failed" && outcome.uncertain, true);
 });
 
+/** What `apiFetch` answers when the session check fails before the request. */
+const neverSent: ArchiveAnswer<Archived> = {
+  data: null,
+  error: "Session expired. Please sign in again.",
+  notSent: true,
+};
+
+test("an archive that never left the phone shows its own reason", async () => {
+  const { send } = sender([neverSent]);
+
+  const outcome = await runArchive({
+    send,
+    isStillHere: () => true,
+    confirmShortfall: async () => true,
+  });
+
+  assert.deepEqual(outcome, {
+    kind: "failed",
+    message: "Session expired. Please sign in again.",
+    notSent: true,
+  });
+});
+
+test("a gateway error is uncertain, as a sentence of its own", async () => {
+  const { send } = sender([
+    { data: null, error: "Server error (502)", status: 502 },
+  ]);
+
+  const outcome = await runArchive({
+    send,
+    isStillHere: () => true,
+    confirmShortfall: async () => true,
+  });
+
+  assert.deepEqual(outcome, {
+    kind: "failed",
+    message: `Server error (502). ${UNCONFIRMED_NOTE}`,
+    uncertain: true,
+  });
+});
+
 test("a refusal the server answered is not uncertain", async () => {
   const { send } = sender([
     {
@@ -449,6 +492,11 @@ test("a reinstate ends changed, refused, or uncertain without an answer", async 
   assert.deepEqual(await run({ data: null, error: "Refused", status: 400 }), {
     kind: "failed",
     message: "Refused",
+  });
+  assert.deepEqual(await run(neverSent), {
+    kind: "failed",
+    message: "Session expired. Please sign in again.",
+    notSent: true,
   });
   assert.deepEqual(await run(timedOut), {
     kind: "failed",
@@ -512,6 +560,7 @@ async function land(
       refetched += 1;
       // The screen's quiet reload keeps the asset it has when the GET fails.
       if (!reloadFails && result.kind === "changed") shown = result.archivedAt;
+      return !reloadFails;
     },
     onChanged: () => {
       changed += 1;
@@ -586,7 +635,7 @@ test("a request without an answer claims neither failure nor a finished reload",
   // Shown before the reload runs, and the reload can fail too.
   assert.deepEqual(result.titles, [UNCONFIRMED_TITLE]);
   assert.doesNotMatch(UNCONFIRMED_NOTE, /\b(was|has been) reloaded\b/);
-  assert.doesNotMatch(UNCONFIRMED_TITLE, /couldn't/i);
+  assert.doesNotMatch(UNCONFIRMED_TITLE, /couldn't (archive|reinstate)/i);
   assert.equal(result.refetched, 1);
 });
 
@@ -596,6 +645,20 @@ test("a cancelled attempt marks nothing", async () => {
   await land({ kind: "cancelled" }, { assetId: "asset-cancelled" });
 
   assert.equal(assetChangeVersion("asset-cancelled"), before);
+});
+
+test("a request that never left the phone shows why, marks and reloads nothing", async () => {
+  const before = assetChangeVersion("asset-not-sent");
+
+  const result = await land(
+    { kind: "failed", message: "Session expired.", notSent: true },
+    { assetId: "asset-not-sent" }
+  );
+
+  assert.deepEqual(result.refusals, ["Session expired."]);
+  assert.deepEqual(result.titles, ["Couldn't archive"]);
+  assert.equal(result.refetched, 0);
+  assert.equal(assetChangeVersion("asset-not-sent"), before);
 });
 
 test("an uncertain failure marks the asset changed, here or not", async () => {
@@ -680,6 +743,7 @@ test("a screen that moves during the reload gets no success note", async () => {
       refetch: async () => {
         reloads += 1;
         here = false; // a deep link opened another asset meanwhile
+        return true;
       },
       onChanged: () => {
         changed += 1;

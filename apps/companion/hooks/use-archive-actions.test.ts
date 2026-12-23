@@ -16,6 +16,7 @@ import { act, createElement, useEffect } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import type { AssetDetail } from "../lib/api";
 import { assetChangeVersion } from "../lib/asset-refresh";
+import { UNCONFIRMED_NOTE, UNCONFIRMED_TITLE } from "../lib/asset-archive";
 import { kitChangeVersion } from "../lib/kit-refresh";
 
 type AlertButton = { text: string; onPress?: () => void };
@@ -123,10 +124,10 @@ beforeEach(() => {
 /** Lets pending promise callbacks run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const archived = (draftBookings: { id: string; name: string }[] = []) => ({
+const archived = (draftBookingCount = 0) => ({
   data: {
     asset: { id: "asset_1", archivedAt: ARCHIVED_AT },
-    draftBookings,
+    draftBookingCount,
     message: "The server's archived message.",
   },
   error: null,
@@ -139,6 +140,9 @@ const refused = (message: string, reason?: string): Answer => ({
   errorDetails: { message, reason },
   status: reason ? 409 : 400,
 });
+
+/** What `apiFetch` answers for a timed-out request: no HTTP status. */
+const timedOut: Answer = { data: null, error: "Request timed out." };
 
 /** The fields the hook reads; the rest of the payload is not under test. */
 const zzAsset = (overrides: Partial<AssetDetail> = {}) =>
@@ -163,23 +167,33 @@ function renderScreen(
   const screen = {
     asset: asset as AssetDetail | null,
     reloads: 0,
+    /** Every value the screen's busy flag took. */
+    busy: [] as boolean[],
     actions: null as ReturnType<typeof useArchiveActions> | null,
     /** Moves the screen to another route asset, as a deep link does. */
     moveTo: (_assetId: string) => {},
+    /** Switches the workspace behind the same asset route. */
+    switchWorkspace: () => {},
   };
-  function Probe({ assetId }: { assetId: string }) {
+  function Probe({
+    assetId,
+    orgId = "org_1",
+  }: {
+    assetId: string;
+    orgId?: string;
+  }) {
     screen.actions = useArchiveActions({
       assetId,
       asset: screen.asset,
       setAsset: (next) => {
         screen.asset = typeof next === "function" ? next(screen.asset) : next;
       },
-      currentOrg: { id: "org_1" },
+      currentOrg: { id: orgId },
       reloadAsset: () => {
         screen.reloads += 1;
         return reload();
       },
-      setIsActionLoading: () => {},
+      setIsActionLoading: (busy) => screen.busy.push(busy),
     });
     return null;
   }
@@ -189,6 +203,10 @@ function renderScreen(
   const tree = rendered[rendered.length - 1];
   screen.moveTo = (assetId) =>
     act(() => tree.update(createElement(Probe, { assetId })));
+  screen.switchWorkspace = () =>
+    act(() =>
+      tree.update(createElement(Probe, { assetId: "asset_1", orgId: "org_2" }))
+    );
   return screen;
 }
 
@@ -231,6 +249,7 @@ describe("archiving an asset", () => {
     assert.deepEqual(requests, ["archive asset_1 confirmed=false"]);
     assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
     assert.equal(screen.reloads, 1);
+    assert.deepEqual(screen.busy, [true, false]);
     assert.ok(assetChangeVersion("asset_1") > assetBefore);
     assert.ok(kitChangeVersion("kit_1") > kitBefore);
     assert.equal(alerts.length, 1, "only the confirm was shown");
@@ -249,6 +268,7 @@ describe("archiving an asset", () => {
     );
     assert.equal(screen.asset?.archivedAt, null);
     assert.equal(screen.reloads, 1);
+    assert.deepEqual(screen.busy, [true, false]);
     assert.ok(assetChangeVersion("asset_1") > assetBefore);
   });
 
@@ -275,13 +295,14 @@ describe("archiving an asset", () => {
     await press("Archive");
     await press("Cancel");
     assert.equal(requests.length, 1);
+    assert.deepEqual(screen.busy, [true, false]);
     assert.equal(screen.asset?.archivedAt, null);
     act(() => screen.actions!.handleArchive());
     assert.equal(alerts.at(-1)!.title, "Archive asset?");
   });
 
   it("names the drafts still holding it, and says when the reload failed", async () => {
-    answers.push(archived([{ id: "booking_1", name: "ZZ Draft" }]));
+    answers.push(archived(1));
     const screen = renderScreen(zzAsset(), async () => false);
     act(() => screen.actions!.handleArchive());
     await press("Archive");
@@ -321,6 +342,66 @@ describe("archiving an asset", () => {
     screen.moveTo("asset_2");
     await press("Archive");
     assert.deepEqual(requests, []);
+  });
+
+  it("a request without an answer does not claim the archive failed", async () => {
+    answers.push(timedOut);
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    assert.equal(alerts.at(-1)!.title, UNCONFIRMED_TITLE);
+    assert.equal(
+      alerts.at(-1)!.message,
+      `Request timed out. ${UNCONFIRMED_NOTE}`
+    );
+    assert.equal(screen.reloads, 1);
+  });
+
+  it("Reinstate works while the reload behind an archive still runs", async () => {
+    answers.push(archived(), {
+      data: { asset: { id: "asset_1", archivedAt: null } },
+      error: null,
+      status: 200,
+    });
+    let finishReload: (loaded: boolean) => void = () => {};
+    const slowReload = new Promise<boolean>((resolve) => {
+      finishReload = resolve;
+    });
+    const screen = renderScreen(zzAsset(), () => slowReload);
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    screen.moveTo("asset_1"); // the screen renders the archived state
+    act(() => screen.actions!.handleReinstate());
+    await press("Reinstate");
+    assert.deepEqual(requests, [
+      "archive asset_1 confirmed=false",
+      "reinstate asset_1",
+    ]);
+    await act(async () => {
+      finishReload(true);
+      await settle();
+    });
+  });
+
+  it("a refusal that arrives after a workspace switch shows nothing", async () => {
+    answers.push(refused("Refused."));
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    const confirm = alerts[0].buttons!.find((b) => b.text === "Archive")!;
+    act(() => confirm.onPress!());
+    screen.switchWorkspace();
+    await act(settle);
+    assert.equal(requests.length, 1);
+    assert.equal(alerts.length, 1, "only the confirm was shown");
+    assert.equal(screen.reloads, 0);
+  });
+
+  it("a pick from an action sheet left open over another workspace does nothing", () => {
+    const screen = renderScreen(zzAsset());
+    const staleArchive = screen.actions!.handleArchive;
+    screen.switchWorkspace();
+    act(() => staleArchive());
+    assert.deepEqual(alerts, []);
   });
 
   it("a pick from an action sheet left open over another asset does nothing", () => {
@@ -394,6 +475,48 @@ describe("reinstating an asset", () => {
       await settle();
     });
     assert.deepEqual(requests, ["reinstate asset_1"]);
+  });
+
+  it("a confirm tapped after the screen shows another asset sends nothing", async () => {
+    const screen = renderScreen(zzAsset({ archivedAt: ARCHIVED_AT }));
+    act(() => screen.actions!.handleReinstate());
+    screen.moveTo("asset_2");
+    await press("Reinstate");
+    assert.deepEqual(requests, []);
+  });
+
+  it("a request without an answer does not claim the reinstate failed", async () => {
+    answers.push(timedOut);
+    const screen = renderScreen(zzAsset({ archivedAt: ARCHIVED_AT }));
+    act(() => screen.actions!.handleReinstate());
+    await press("Reinstate");
+    assert.equal(alerts.at(-1)!.title, UNCONFIRMED_TITLE);
+    assert.equal(screen.reloads, 1);
+  });
+
+  it("Archive opens while the reload behind a reinstate still runs", async () => {
+    answers.push({
+      data: { asset: { id: "asset_1", archivedAt: null } },
+      error: null,
+      status: 200,
+    });
+    let finishReload: (loaded: boolean) => void = () => {};
+    const slowReload = new Promise<boolean>((resolve) => {
+      finishReload = resolve;
+    });
+    const screen = renderScreen(
+      zzAsset({ archivedAt: ARCHIVED_AT }),
+      () => slowReload
+    );
+    act(() => screen.actions!.handleReinstate());
+    await press("Reinstate");
+    screen.moveTo("asset_1"); // the screen renders the active state
+    act(() => screen.actions!.handleArchive());
+    assert.equal(alerts.at(-1)!.title, "Archive asset?");
+    await act(async () => {
+      finishReload(true);
+      await settle();
+    });
   });
 
   it("the confirm says an out-of-service asset stays out of service", () => {

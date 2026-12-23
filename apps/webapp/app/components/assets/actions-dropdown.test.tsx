@@ -535,3 +535,43 @@ describe("ActionsDropdown: out of service", () => {
     ).toBeNull();
   });
 });
+
+describe("ActionsDropdown: archiving", () => {
+  const archiveItem = () => screen.getByRole("button", { name: /^archive$/i });
+
+  beforeEach(() => {
+    caller.roles = [OrganizationRoles.ADMIN];
+  });
+
+  it("offers Archive for an available asset, in an available kit too", () => {
+    renderMenu({ assetKits: IN_CAMERA_KIT });
+    expect(archiveItem()).toBeEnabled();
+    expect(archiveItem()).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it.each([
+    [
+      "a quantity-tracked asset",
+      { type: "QUANTITY_TRACKED", quantity: 5 },
+      /quantity-tracked assets can't be archived yet/i,
+    ],
+    [
+      "a checked-out asset",
+      { status: "CHECKED_OUT" },
+      /check the asset in and release any custody/i,
+    ],
+    [
+      "a member of a kit in use",
+      {
+        assetKits: [
+          { kit: { id: "kit-1", name: "Camera Kit", status: "IN_CUSTODY" } },
+        ],
+      },
+      /part of a kit that's currently in use/i,
+    ],
+  ])("disables Archive for %s, with its reason", (_, asset, reason) => {
+    renderMenu(asset);
+    expect(archiveItem()).toHaveAttribute("aria-disabled", "true");
+    expect(archiveItem()).toHaveAccessibleDescription(reason);
+  });
+});

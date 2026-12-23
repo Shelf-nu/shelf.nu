@@ -1,4 +1,3 @@
-// @vitest-environment node
 /**
  * POST /api/mobile/asset/archive against a real database: the model-reservation
  * warning leaves the asset active.
@@ -9,23 +8,17 @@
  * active when the user cancels "Archive anyway", tells the truth. A mocked
  * client cannot show it. The confirmed resend then archives.
  *
- * Needs a database with every migration applied, so it is skipped unless
- * `ARCHIVE_ROUTE_TEST_DATABASE_URL` is set. It creates its own user and
- * workspace and deletes both at the end. Never point it at production:
+ * Runs only under `vitest.db.config.ts` (CI "Database tests" job). It creates
+ * its own user and workspace and deletes both at the end.
  *
- *   ARCHIVE_ROUTE_TEST_DATABASE_URL="$DATABASE_URL" \
- *     pnpm webapp:test -- --run test/routes-tests/api+/mobile.asset.archive.db.test.ts
- *
- * @see {@link file://./../../../app/routes/api+/mobile+/asset.archive.ts}
- * @see {@link file://./mobile.asset.archive.test.ts} every refusal, mocked
+ * @see {@link file://./../../app/routes/api+/mobile+/asset.archive.ts}
+ * @see {@link file://./../routes-tests/api+/mobile.asset.archive.test.ts} every refusal, mocked
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type * as DbModule from "~/database/db.server";
-import type * as Route from "~/routes/api+/mobile+/asset.archive";
+import { db } from "~/database/db.server";
+import * as route from "~/routes/api+/mobile+/asset.archive";
 import { createActionArgs } from "@mocks/remix";
-
-const DATABASE_URL = process.env.ARCHIVE_ROUTE_TEST_DATABASE_URL;
 
 const auth = vi.hoisted(() => ({ userId: "", organizationId: "" }));
 
@@ -44,23 +37,11 @@ vi.mock("~/utils/rate-limit.server", () => ({
   enforceUserRateLimit: vi.fn(async () => undefined),
 }));
 
-describe.skipIf(!DATABASE_URL)("mobile archive (real database)", () => {
-  let db: typeof DbModule.db;
-  let route: typeof Route;
-
+describe("mobile archive (real database)", () => {
   const stamp = Date.now().toString(36);
   let assetId = "";
 
   beforeAll(async () => {
-    // The test environment points Prisma at a placeholder; the client is
-    // built on first import, so switch the URL before importing anything.
-    process.env.DATABASE_URL = DATABASE_URL ?? "";
-    process.env.DIRECT_URL = DATABASE_URL ?? "";
-    delete (globalThis as { __db__?: unknown }).__db__;
-
-    ({ db } = await import("~/database/db.server"));
-    route = await import("~/routes/api+/mobile+/asset.archive");
-
     auth.userId = (
       await db.user.create({
         data: {
@@ -104,7 +85,6 @@ describe.skipIf(!DATABASE_URL)("mobile archive (real database)", () => {
   }, 60_000);
 
   afterAll(async () => {
-    if (!db) return;
     if (auth.organizationId) {
       await db.organization.delete({ where: { id: auth.organizationId } });
       await db.$executeRawUnsafe(

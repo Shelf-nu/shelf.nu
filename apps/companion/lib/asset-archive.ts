@@ -10,11 +10,12 @@
  * active; blocked, with the web's own tooltip words from `@shelf/labels`, when
  * the asset is quantity-tracked, checked out or in custody, or in a kit that is
  * in use. The server (`POST /api/mobile/asset/archive`, `archiveAsset`)
- * enforces every rule; this module only says so before the tap.
+ * enforces the first two itself. The kit reason is checked only in the apps,
+ * on the web as here.
  *
  * MIRROR of the conditions around the web's Archive item (the reasons' words
- * are shared, not copied). Cosmetic only: a wrong answer here offers a tap the
- * server refuses, never an archive it would not do. Extraction target: a pure
+ * are shared, not copied). Cosmetic only: the server decides what is
+ * archived. Extraction target: a pure
  * `packages/*` asset module (none yet).
  *
  * Must stay free of React Native, Expo and `@/` imports: its test runs under
@@ -24,20 +25,15 @@
  * @see {@link file://./../hooks/use-archive-actions.ts} the asset screen's hook
  */
 
-import { archiveAssetBlockedReason } from "@shelf/labels";
+import {
+  archiveAssetBlockedReason,
+  MODEL_SHORTFALL_REASON,
+} from "@shelf/labels";
 import type { ApiErrorDetails } from "./api/error-details";
 import { markAssetChanged } from "./asset-refresh";
 import { markKitChanged } from "./kit-refresh";
 import type { ReloadResult } from "./refresh-on-refusal";
-
-/**
- * The error `reason` the server sends with the model-reservation warning: the
- * archive was refused and rolled back, and may be resent as confirmed.
- * MIRROR of `MODEL_SHORTFALL_REASON` in
- * `apps/webapp/app/modules/asset/archive-shortfall.ts`; the route test and
- * this module's test pin the same string on each side.
- */
-export const MODEL_SHORTFALL_REASON = "model_shortfall";
+import { isUnconfirmedRequest, serverLacksRoute } from "./request-outcome";
 
 /**
  * Shown when the server has no archive route. True for Shelf Cloud and
@@ -72,7 +68,8 @@ type ArchiveCheckAsset = {
   status: string;
   /** Present while someone holds the asset in custody. */
   custody: unknown;
-  kit: { status: string } | null;
+  /** `status` is absent on servers that do not send it: read as not in use. */
+  kit: { status?: string } | null;
 };
 
 /**
@@ -92,9 +89,9 @@ export function archiveBlockedReason(
   asset: ArchiveCheckAsset,
   isQtyTracked: boolean
 ): string | null {
-  const isInUnavailableKit = Boolean(
-    asset.kit && asset.kit.status !== "AVAILABLE"
-  );
+  const kitStatus = asset.kit?.status;
+  const isInUnavailableKit =
+    kitStatus !== undefined && kitStatus !== "AVAILABLE";
   return archiveAssetBlockedReason({
     isQuantityTracked: isQtyTracked,
     isInUse:
@@ -111,17 +108,21 @@ export type ArchiveAnswer<T> = {
   error: string | null;
   errorDetails?: ApiErrorDetails | null;
   status?: number;
+  /** No request was made: the session failed its checks first. */
+  notSent?: true;
 };
 
 /**
- * A request that ended without the server's answer. `uncertain` marks one
- * that never got an HTTP answer (a timeout, a dropped connection, an
- * unreadable body): the server may have applied it anyway.
+ * A request that did not change the asset as far as the app knows: a refusal
+ * the server answered, or, with `uncertain`, one that ended without a clear
+ * answer (`isUnconfirmedRequest`) and may have been applied anyway. `notSent`
+ * marks one that never left the phone, so nothing changed anywhere.
  */
 export type FailedRequest = {
   kind: "failed";
   message: string;
   uncertain?: true;
+  notSent?: true;
 };
 
 /** How an archive attempt ended. */
@@ -135,14 +136,7 @@ export type ArchiveOutcome<T> =
   | FailedRequest;
 
 /**
- * HTTP statuses a server without the archive route answers with. The web's
- * catch-all route (`routes/$.tsx`) has a loader and no action, so a POST to a
- * path it does not know gets 405; a plain 404 covers a server without it.
- */
-const MISSING_ROUTE_STATUSES = [404, 405];
-
-/**
- * Added to the message of a request that got no answer. It is shown while the
+ * Added to the message of a request without a clear answer. It is shown while the
  * reload starts, so it claims neither the change nor the reload: either may
  * still fail, and the asset detail refetches on its next focus until a reload
  * succeeds.
@@ -150,12 +144,12 @@ const MISSING_ROUTE_STATUSES = [404, 405];
 export const UNCONFIRMED_NOTE =
   "It may still have gone through, so the asset is being reloaded.";
 
-/** The alert title for a request that got no answer. */
-export const UNCONFIRMED_TITLE = "No answer from the server";
+/** The alert title for a request that ended without a clear answer. */
+export const UNCONFIRMED_TITLE = "Couldn't confirm the change";
 
 /**
- * The alert title for a failed request: a refusal says so, a request that got
- * no answer does not claim the change failed.
+ * The alert title for a failed request: a refusal says so, a request without a
+ * clear answer does not claim the change failed.
  *
  * @param failure - the failed request
  * @param refusedTitle - the title for a refusal the server answered
@@ -168,20 +162,8 @@ export function failureTitle(
 }
 
 /**
- * Whether a request ended with no HTTP answer, so the server may have applied
- * it. `apiFetch` sets `status` on every answer the server gave, refusals
- * included, and leaves it unset for a timeout, a network failure or an
- * unreadable body.
- *
- * @param answer - the request's answer, without data
- */
-export function isUnconfirmed(answer: ArchiveAnswer<unknown>): boolean {
-  return answer.status === undefined;
-}
-
-/**
  * Turns an answer without data into a failed request, flagging it uncertain
- * when no HTTP answer came back.
+ * when the server may have applied it all the same.
  *
  * @param answer - the request's answer
  * @param message - what to show for it
@@ -190,13 +172,15 @@ export function failedRequest(
   answer: ArchiveAnswer<unknown>,
   message: string
 ): FailedRequest {
-  return isUnconfirmed(answer)
-    ? {
-        kind: "failed",
-        message: `${message} ${UNCONFIRMED_NOTE}`,
-        uncertain: true,
-      }
-    : { kind: "failed", message };
+  if (answer.notSent) return { kind: "failed", message, notSent: true };
+  if (!isUnconfirmedRequest(answer)) return { kind: "failed", message };
+  // "Server error (502)" comes without a full stop.
+  const sentence = /[.!?]$/.test(message) ? message : `${message}.`;
+  return {
+    kind: "failed",
+    message: `${sentence} ${UNCONFIRMED_NOTE}`,
+    uncertain: true,
+  };
 }
 
 /**
@@ -207,13 +191,7 @@ export function failedRequest(
  * @param answer - the failed request's answer
  */
 export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
-  if (
-    answer.status !== undefined &&
-    MISSING_ROUTE_STATUSES.includes(answer.status) &&
-    !answer.errorDetails
-  ) {
-    return ARCHIVE_UNAVAILABLE_MESSAGE;
-  }
+  if (serverLacksRoute(answer)) return ARCHIVE_UNAVAILABLE_MESSAGE;
   return answer.error ?? "Couldn't archive the asset.";
 }
 
@@ -342,7 +320,8 @@ export type ArchiveChangeResult =
  * Once a request was sent, the asset and the kit it belongs to are marked
  * changed whatever the screen shows, so the list and the kit read them again
  * on their next focus: after a change, after a refusal (the asset usually
- * changed elsewhere), and after no answer (the change may have landed).
+ * changed elsewhere), and after no answer (the change may have landed). One
+ * that never left the phone only shows why.
  *
  * @param result - how the request ended
  * @param options.assetId - the asset the request was sent for
@@ -375,6 +354,10 @@ export async function landArchiveChange(
   }
 ): Promise<void> {
   if (result.kind === "cancelled") return;
+  if (result.kind === "failed" && result.notSent) {
+    if (isStillHere()) showRefusal(result);
+    return;
+  }
 
   markAssetChanged(assetId);
   if (kitId) markKitChanged(kitId);

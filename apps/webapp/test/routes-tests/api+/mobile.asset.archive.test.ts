@@ -132,7 +132,7 @@ describe("POST /api/mobile/asset/archive", () => {
     expect(status).toBe(200);
     expect(json).toEqual({
       asset: { id: "asset-1", archivedAt: archivedAt.toISOString() },
-      draftBookings: [],
+      draftBookingCount: 0,
       message:
         "The asset is hidden from your lists and can't be booked. You can reinstate it any time.",
     });
@@ -155,7 +155,8 @@ describe("POST /api/mobile/asset/archive", () => {
 
     const { json } = await post({ assetId: "asset-1" });
 
-    expect(json.draftBookings).toEqual([{ id: "b1", name: "ZZ Shoot" }]);
+    expect(json.draftBookingCount).toBe(1);
+    expect(json).not.toHaveProperty("draftBookings");
     expect(json.message).toBe(
       "The asset is hidden from your lists and can't be booked. You can reinstate it any time. It is still in the draft booking \"ZZ Shoot\", which can't be reserved until it is removed."
     );
