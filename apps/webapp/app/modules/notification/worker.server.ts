@@ -10,9 +10,11 @@
  *   invite email that is waiting there for a retry.
  *
  * A failing job is rethrown so pg-boss retries it within the `retryLimit` set
- * when it was queued. On its last attempt it is first logged to Sentry with
- * its ids, so a role mention that reaches nobody, or an email that never
- * goes, is seen and can be fixed by hand. Nothing sweeps for it.
+ * when it was queued. When its last attempt fails it is first logged to
+ * Sentry with its ids, so a role mention that reaches nobody, or an email
+ * that never goes, is seen and can be fixed by hand. An attempt that expires
+ * instead of failing is retried or dropped by pg-boss without that log.
+ * Nothing sweeps for it.
  *
  * @see {@link file://./fan-out.server.ts} the fan-out job
  * @see {@link file://./mention-email.server.ts} the email job

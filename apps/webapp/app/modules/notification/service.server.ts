@@ -62,7 +62,6 @@ import {
 import type { OrganizationRole } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
-import type { NewestNotification } from "./live-update";
 import {
   publishNotificationsChanged,
   publishNotificationsChangedToMany,
@@ -778,42 +777,46 @@ export async function getUnreadNotificationCount({
 }
 
 /**
- * The caller's newest notification in one workspace, read or not, so a tab
- * that was disconnected can tell whether its inbox list misses anything:
- * one read on another device meanwhile still belongs in the list. A
- * workspace the person is no longer a member of has none.
+ * The caller's unread count in one workspace and when their newest
+ * notification there was created, read or not, with the membership read
+ * once. The newest time lets a tab that was disconnected tell whether its
+ * inbox list is older than what has arrived; one read on another device
+ * meanwhile still counts. A workspace the person is no longer a member of
+ * has neither.
  *
  * @param args.userId - The signed-in person
  * @param args.organizationId - The workspace to look in
- * @returns Its id and creation time in ms, or `null`
+ * @returns The unread count, and the newest creation time in ms or `null`
  * @throws {ShelfError} If the database read fails
  */
-export async function getNewestNotification({
+export async function getUnreadNotificationSummary({
   userId,
   organizationId,
 }: {
   userId: string;
   organizationId: string;
-}): Promise<NewestNotification | null> {
+}): Promise<{ count: number; newestAt: number | null }> {
   try {
-    const [membership, newest] = await Promise.all([
+    const [membership, unread, newest] = await Promise.all([
       db.userOrganization.findFirst({
         where: { userId, organizationId },
         select: { id: true },
       }),
+      db.notification.count({
+        where: { recipientUserId: userId, organizationId, readAt: null },
+      }),
       db.notification.findFirst({
         where: { recipientUserId: userId, organizationId },
-        // The inbox's own order, so a tie names the row its first page shows.
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        select: { id: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
       }),
     ]);
-    if (!membership || !newest) return null;
-    return { id: newest.id, createdAt: newest.createdAt.getTime() };
+    if (!membership) return { count: 0, newestAt: null };
+    return { count: unread, newestAt: newest?.createdAt.getTime() ?? null };
   } catch (cause) {
     throw new ShelfError({
       cause,
-      message: "Something went wrong while reading notifications.",
+      message: "Something went wrong while counting unread notifications.",
       additionalData: { userId, organizationId },
       label,
     });

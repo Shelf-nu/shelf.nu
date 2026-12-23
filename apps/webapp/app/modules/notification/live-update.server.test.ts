@@ -75,7 +75,7 @@ describe("publishNotificationsChanged", () => {
     expect(isNotificationsChangedPayload(published()[0])).toBe(true);
   });
 
-  it("names the tab that made a read change, so that tab can ignore it", () => {
+  it("names no tab: every tab of the person fetches, the one that read too", () => {
     runWithTabId("tab-7", () =>
       publishNotificationsChanged({
         userId: "user-1",
@@ -84,21 +84,7 @@ describe("publishNotificationsChanged", () => {
       })
     );
 
-    expect(published()[0]).toMatchObject({
-      reason: "read",
-      originTabId: "tab-7",
-    });
-  });
-
-  it("names no tab for a change another person caused, even inside their request", () => {
-    runWithTabId("authors-tab", () =>
-      publishNotificationsChanged({
-        userId: "user-1",
-        organizationId: "org-1",
-        reason: "created",
-      })
-    );
-
+    expect(published()[0]).toMatchObject({ reason: "read" });
     expect(published()[0]).not.toHaveProperty("originTabId");
   });
 

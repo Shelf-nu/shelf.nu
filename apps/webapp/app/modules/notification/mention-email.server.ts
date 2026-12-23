@@ -4,14 +4,11 @@
  * The `email` job on the mention email queue. One job per comment (and one per
  * role mention, queued by its fan-out job) runs
  * {@link MENTION_EMAIL_DELAY_SECONDS} after the comment. For each person the
- * comment mentions, it sends ONE email listing every mention of theirs on
- * that booking they have not read and have not been emailed about, whichever
- * comment it is on, and nothing when there is none. So a burst of comments on
- * one booking is one email, and the jobs of the later comments find those
- * rows already emailed and send nothing. It starts from everyone the comment
- * mentions, read or not: another comment's email may have claimed this
- * comment's row and released it again after a failed send, and only the
- * person's own unread rows decide whether anything is left to send.
+ * comment mentions who has not read it yet, it sends ONE email listing every
+ * mention of theirs on that booking they have not read and have not been
+ * emailed about, whichever comment it is on. So a burst of comments on one
+ * booking is one email, and the jobs of the later comments find those rows
+ * already emailed and send nothing.
  *
  * Each recipient with something to send is checked again first: still a member, may still read the
  * booking's activity (`canBeMentioned`), and has the mention email switch on.
@@ -108,14 +105,16 @@ export async function deliverMentionEmail(
   if (!note) return 0;
   const { bookingId } = note;
 
-  // Everyone this comment mentions, read or not: an email for another
-  // comment can have claimed this comment's row, failed and released it, and
-  // the person may since have read only that other comment. Each person's
-  // unread, unclaimed rows on the booking are what decide below.
+  // The people this comment mentions who have neither read it nor been
+  // emailed about it. Someone who read it gets no email from this job, even
+  // when a newer mention of theirs on the booking waits: that one has its
+  // own ten minutes and its own job.
   const waiting = await db.notification.findMany({
     where: {
       organizationId,
       kind: "MENTION",
+      readAt: null,
+      emailQueuedAt: null,
       mention: { bookingNoteId },
       ...(afterRecipientUserId && {
         recipientUserId: { gt: afterRecipientUserId },

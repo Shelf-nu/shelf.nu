@@ -91,6 +91,15 @@ describe("BookingNotes", () => {
     });
   });
 
+  it("keeps its comment form's fetcher to this booking", () => {
+    // A comment still sending on another booking must not show here.
+    render(<BookingNotes />);
+
+    expect(useFetcherMock).toHaveBeenCalledWith({
+      key: "add-note-booking-42",
+    });
+  });
+
   it("renders a CSV export button for the active booking", () => {
     render(<BookingNotes />);
 

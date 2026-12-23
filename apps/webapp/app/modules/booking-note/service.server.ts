@@ -22,6 +22,7 @@ import {
   isMentionUserId,
   mentionRoleFromPick,
   mentionRoleLabel,
+  staleMentionMessage,
   TOO_MANY_MENTIONS_MESSAGE,
 } from "~/utils/mention-markdoc";
 import type { MentionRole } from "~/utils/mention-markdoc";
@@ -33,17 +34,6 @@ import {
 import { mentionableRoleGroups } from "~/utils/permissions/role-access";
 
 const label = "Booking";
-
-/**
- * Names in a sentence: "Sam", "Sam and Zoe", "Sam, Zoe and Kim".
- *
- * @param names - The names, in order
- * @returns The names joined for a sentence
- */
-function joinNames(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
 
 /**
  * Minimal Prisma surface the booking-note CREATE helpers need when run inside a
@@ -326,9 +316,7 @@ export async function createBookingComment({
   );
   if (refusedRoles.length > 0) {
     throw mentionFieldError(
-      `${joinNames(
-        refusedRoles.map(mentionRoleLabel)
-      )} can no longer be mentioned here. Remove the mention and send again.`,
+      staleMentionMessage(refusedRoles.map(mentionRoleLabel)),
       { userId, bookingId, organizationId, refusedRoles }
     );
   }
@@ -474,6 +462,12 @@ const ROLE_MENTION_NOT_ALLOWED_MESSAGE =
   "Only owners, administrators and managers can mention a role.";
 
 /**
+ * The toast title for a comment refused because of its mentions; the form
+ * shows the reason itself, in place.
+ */
+export const COMMENT_NOT_SAVED_TITLE = "Comment not saved";
+
+/**
  * A refused comment, as a field error on its `content`, so the form shows the
  * words under the editor and keeps the author's text.
  *
@@ -487,6 +481,7 @@ function mentionFieldError(
 ): ShelfError {
   return new ShelfError({
     cause: null,
+    title: COMMENT_NOT_SAVED_TITLE,
     message,
     additionalData: {
       ...additionalData,
@@ -597,11 +592,12 @@ async function staleChipError({
     : null;
   return new ShelfError({
     cause: null,
-    message: names
-      ? `${joinNames(
-          refusedUserIds.map((id) => names[id])
-        )} can no longer be mentioned here. Remove the mention and send again.`
-      : "Someone in this comment can no longer be mentioned here. Remove the mention and send again.",
+    title: COMMENT_NOT_SAVED_TITLE,
+    // The comment form names each person as their chip does, from
+    // `refusedUserIds`; this message is for any other reader of the answer.
+    message: staleMentionMessage(
+      names ? refusedUserIds.map((id) => names[id]) : null
+    ),
     additionalData: { userId, bookingId, organizationId, refusedUserIds },
     label,
     status: 400,
@@ -840,16 +836,11 @@ export async function deleteBookingNote({
         WHERE n.id = ${id} AND n."userId" = ${userId}
           AND n."bookingId" = ${bookingId} AND b."organizationId" = ${organizationId}
         FOR UPDATE OF n`;
-      // A failed read aborts the transaction in Postgres. Rolling back to
-      // this savepoint afterwards clears that, so the delete still runs
-      // (the read writes nothing, so the rollback undoes nothing else).
-      await tx.$executeRaw`SAVEPOINT announce_read`;
       const announce = await prepareNotificationsRemovedAnnouncement({
         organizationId,
         records: { bookingNoteId: id },
         client: tx,
       });
-      await tx.$executeRaw`ROLLBACK TO SAVEPOINT announce_read`;
       const deleted = await tx.bookingNote.deleteMany({
         where: {
           id,

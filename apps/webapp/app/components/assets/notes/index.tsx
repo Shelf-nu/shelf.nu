@@ -18,6 +18,7 @@ import { Filters } from "~/components/list/filters";
 import { Pagination } from "~/components/list/pagination";
 import { Button } from "~/components/shared/button";
 import { useSearchParams } from "~/hooks/search-params";
+import { NOTE_FETCHER_KEY_PREFIX } from "~/hooks/use-nprogress";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { useUserData } from "~/hooks/use-user-data";
 import { NOTE_TYPE_FILTER_ITEMS } from "~/modules/note/note-filters";
@@ -74,7 +75,8 @@ export const Notes = () => {
     !!search || (!!noteTypeFilter && noteTypeFilter !== "ALL");
 
   /* Importing fetcher here in the parent file such that we can use fetcher's states to know the status of form processing and form data render the frontend component on the fly (Optimistic UI) and in the new note form this fetcher is passed as a prop */
-  const fetcher = useFetcher({ key: "add-note" });
+  // One per asset: a note still sending on one asset must not show on another.
+  const fetcher = useFetcher({ key: `${NOTE_FETCHER_KEY_PREFIX}${asset.id}` });
   let onSubmissionContent = "";
   /* Getting the form data using fetcher and storing the content of form in onSubmissionContent Variable */
   if (fetcher.formData) {

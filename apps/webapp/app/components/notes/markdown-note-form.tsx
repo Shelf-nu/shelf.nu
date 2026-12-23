@@ -1,10 +1,11 @@
 import type { ChangeEvent, FocusEvent } from "react";
 import { useCallback, useEffect, useState } from "react";
-import { useAtom, type PrimitiveAtom } from "jotai";
+import { useAtom, useAtomValue, type PrimitiveAtom } from "jotai";
 import type { FetcherWithComponents } from "react-router";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
 
+import { pickedMentionNamesAtom } from "~/atoms/mention-names";
 import { forgetMentionCandidates } from "~/components/editor-v2/hooks/use-mention-menu";
 import Input from "~/components/forms/input";
 import { MarkdownEditor } from "~/components/markdown/markdown-editor";
@@ -15,6 +16,7 @@ import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open
 import { NOTE_MAX_CONTENT_LENGTH } from "~/utils/constants";
 import { isFormProcessing } from "~/utils/form";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
+import { staleMentionMessage } from "~/utils/mention-markdoc";
 import { tw } from "~/utils/tw";
 
 /**
@@ -92,6 +94,33 @@ interface MarkdownNoteFormProps {
 }
 
 /**
+ * The refusal for chips naming people who can no longer be mentioned, with
+ * each person named as the author's chip names them, when the answer lists
+ * them (`refusedUserIds`) and every one of them was picked here.
+ *
+ * @param data - The answer to the save, or `null`
+ * @param pickedNames - Names of people picked in the editor, by user id
+ * @returns The message, or `null` to show the server's own
+ */
+export function refusedMentionMessage(
+  data: unknown,
+  pickedNames: Record<string, string>
+): string | null {
+  const ids = (
+    data as { error?: { additionalData?: { refusedUserIds?: unknown } } } | null
+  )?.error?.additionalData?.refusedUserIds;
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  const names = ids.map((id) =>
+    typeof id === "string" && Object.hasOwn(pickedNames, id)
+      ? pickedNames[id]
+      : null
+  );
+  return names.every((name): name is string => name !== null)
+    ? staleMentionMessage(names)
+    : null;
+}
+
+/**
  * Shared markdown note form component used for creating notes on assets and bookings.
  *
  * Features:
@@ -129,6 +158,15 @@ export function MarkdownNoteForm({
   const [formElement, setFormElement] = useState<HTMLFormElement | null>(null);
   /** The answer to this opening's save: a refusal carries the server's words. */
   const outcome = useFetcherOutcomeSinceOpen(fetcher, isEditing);
+  // A refused mention names each person as their chip does: the server only
+  // names people the author may look up, and a member who left is no longer
+  // one, but the author picked them by that name.
+  const pickedNames = useAtomValue(pickedMentionNamesAtom);
+  const refusalMessage =
+    refusedMentionMessage(
+      outcome.status === "rejected" ? fetcher.data : null,
+      pickedNames
+    ) ?? outcome.message;
 
   // Follows the request, never the click: a submit the client-side check
   // refuses sends no request, so nothing would ever re-enable the controls.
@@ -309,9 +347,9 @@ export function MarkdownNoteForm({
         {hasError ? (
           <div className="text-sm text-error-500">{hasError}</div>
         ) : null}
-        {isEditing && outcome.message && !sending ? (
+        {isEditing && refusalMessage && !sending ? (
           <div role="alert" className="mt-2 text-sm text-error-500">
-            {outcome.message}
+            {refusalMessage}
           </div>
         ) : null}
       </fetcher.Form>

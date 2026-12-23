@@ -11,10 +11,7 @@
  */
 import { data, type LoaderFunctionArgs } from "react-router";
 import type { UnreadNotificationCount } from "~/modules/notification/live-update";
-import {
-  getNewestNotification,
-  getUnreadNotificationCount,
-} from "~/modules/notification/service.server";
+import { getUnreadNotificationSummary } from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { makeShelfError } from "~/utils/error";
 import { error, payload } from "~/utils/http.server";
@@ -25,7 +22,7 @@ import { error, payload } from "~/utils/http.server";
  *
  * @param args.context - Carries the auth session
  * @param args.request - Carries the selected workspace cookie
- * @returns `{ count, organizationId, countedAt }`: an
+ * @returns `{ count, organizationId, countedAt, newestAt }`: an
  *   {@link UnreadNotificationCount}
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -39,15 +36,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // Server time just before the count is read. Of this count and the
     // layout loader's, the tab shows the one read last.
     const countedAt = Date.now();
-    const [count, newest] = await Promise.all([
-      getUnreadNotificationCount({ userId, organizationId }),
-      getNewestNotification({ userId, organizationId }),
-    ]);
+    const { count, newestAt } = await getUnreadNotificationSummary({
+      userId,
+      organizationId,
+    });
     const answer: UnreadNotificationCount = {
       count,
       organizationId,
       countedAt,
-      newest,
+      newestAt,
     };
     return data(payload(answer));
   } catch (cause) {

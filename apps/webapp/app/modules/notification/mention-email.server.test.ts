@@ -322,24 +322,44 @@ describe("deliverMentionEmail", () => {
     expect(triggerEmail).not.toHaveBeenCalled();
   });
 
-  it("does nothing, and checks nobody, when the people it mentions have nothing unread left", async () => {
-    arrange({ rows: [] });
+  it("does nothing when everyone read the comment already", async () => {
+    arrange({ waiting: [] });
 
     expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
     expect(checkNotificationDelivery).not.toHaveBeenCalled();
-    expect(triggerEmail).not.toHaveBeenCalled();
   });
 
-  it("starts from everyone the comment mentions, read or not, so a released row of another comment still goes out", async () => {
-    // The person read this comment; another comment's email claimed their
-    // row on that comment, failed and released it. That row is what waits.
+  it("emails nobody who read this comment, even when a newer mention of theirs waits", async () => {
+    // Mentioned at 10:00, read at 10:01, mentioned again at 10:09. At 10:10
+    // this comment's job must not email the one-minute-old mention: it has
+    // its own ten minutes and its own job.
     arrange({ rows: [pending("n-2", "note-2")] });
+    const thisComment = [
+      {
+        recipientUserId: "user-recipient",
+        mention: { authorUserId: "user-author" },
+        readAt: new Date("2026-12-23T10:01:00Z"),
+        emailQueuedAt: null,
+      },
+    ];
+    // The job's own filter, applied to the rows of this comment; then the
+    // person's rows on the booking, as arranged.
+    vi.mocked(db.notification.findMany)
+      .mockReset()
+      .mockResolvedValue([pending("n-2", "note-2")] as never)
+      .mockImplementationOnce(((args: {
+        where: { readAt?: null; emailQueuedAt?: null };
+      }) =>
+        Promise.resolve(
+          thisComment.filter(
+            (row) =>
+              (!("readAt" in args.where) || row.readAt === null) &&
+              (!("emailQueuedAt" in args.where) || row.emailQueuedAt === null)
+          )
+        )) as never);
 
-    expect(await deliverMentionEmail(JOB, RUNS)).toBe(1);
-    const [recipientsRead] = vi.mocked(db.notification.findMany).mock.calls[0];
-    expect(recipientsRead?.where).not.toHaveProperty("readAt");
-    expect(recipientsRead?.where).not.toHaveProperty("emailQueuedAt");
-    expect(triggerEmail).toHaveBeenCalledTimes(1);
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
+    expect(triggerEmail).not.toHaveBeenCalled();
   });
 
   it("does nothing for a deleted comment", async () => {

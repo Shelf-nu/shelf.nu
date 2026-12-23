@@ -185,6 +185,8 @@ describe("createBookingComment", () => {
       })
     ).rejects.toMatchObject({
       status: 400,
+      // The toast says what happened; the form shows why.
+      title: "Comment not saved",
       message:
         "Alice Example can no longer be mentioned here. Remove the mention and send again.",
     });
@@ -511,6 +513,7 @@ describe("createBookingComment with a role", () => {
       })
     ).rejects.toMatchObject({
       status: 400,
+      title: "Comment not saved",
       message:
         "Managers can no longer be mentioned here. Remove the mention and send again.",
       additionalData: { [VALIDATION_ERROR]: { content: expect.anything() } },

@@ -26,6 +26,7 @@
  * @see {@link file://./../../components/layout/sidebar/notifications-nav-item.tsx}
  */
 import type { MouseEvent } from "react";
+import { useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -38,6 +39,7 @@ import {
   redirect,
   useActionData,
   useFetcher,
+  useFetchers,
   useLoaderData,
   useRouteLoaderData,
   useSubmit,
@@ -53,7 +55,6 @@ import { useSearchParams } from "~/hooks/search-params";
 import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
-  latestNotificationCreatedAtAtom,
   liveUnreadNotificationCountAtom,
   NOTIFICATIONS_PAGE_PATH,
   useUnreadNotificationCount,
@@ -63,7 +64,6 @@ import {
   markAllNotificationsRead,
   openNotification,
 } from "~/modules/notification/inbox.server";
-import { listMissesNotification } from "~/modules/notification/live-update";
 import { markNotificationsRead } from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import type { loader as layoutLoader } from "~/routes/_layout+/_layout";
@@ -263,8 +263,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
 export default function NotificationsPage() {
   const { items, isFirstPage } = useLoaderData<typeof loader>();
   // Opening an unread row posts to this page; a refusal comes back here.
+  // It is shown until the reader marks something read: a later open
+  // replaces it anyway.
   const actionData = useActionData<InboxActionResult>();
-  const openError = actionData?.error?.message;
+  const [dismissedFor, setDismissedFor] = useState<unknown>(null);
+  const marking = useFetchers().some(
+    (fetcher) => fetcher.key.startsWith("mark-") && fetcher.state !== "idle"
+  );
+  useEffect(() => {
+    if (marking) setDismissedFor(actionData);
+  }, [marking, actionData]);
+  const openError =
+    actionData !== dismissedFor ? actionData?.error?.message : undefined;
 
   return (
     <>
@@ -319,30 +329,22 @@ export default function NotificationsPage() {
  * the newest page, which reads the list again.
  */
 export function NewNotificationsButton() {
-  const { listedAt, items, isFirstPage } = useLoaderData<typeof loader>();
+  const { listedAt } = useLoaderData<typeof loader>();
   const currentOrganizationId = useRouteLoaderData<typeof layoutLoader>(
     "routes/_layout+/_layout"
   )?.currentOrganizationId;
-  const latestCreatedAt = useAtomValue(latestNotificationCreatedAtAtom);
   const live = useAtomValue(liveUnreadNotificationCountAtom);
-  // All are server times. A live arrival is new when created after the list
-  // was read; the newest row the last count answer named (for this
-  // workspace, read after the list) is new when the list misses it, which
-  // covers what arrived while the stream was down.
-  const newest =
-    live &&
-    live.organizationId === currentOrganizationId &&
-    live.countedAt > listedAt
-      ? live.newest
+  // Server times. Something arrived after the list was read when the last
+  // count answer for this workspace names a newer notification, read or not:
+  // every change event and every reconnect fetches one. A deleted comment's
+  // notification drops out of the next answer. A row whose transaction began
+  // just before the list was read but committed after it is not offered; it
+  // shows on the next load.
+  const newestAt =
+    live && live.organizationId === currentOrganizationId
+      ? live.newestAt
       : null;
-  const isNew =
-    latestCreatedAt > listedAt ||
-    listMissesNotification({
-      newest,
-      listedAt,
-      listedIds: items.map(({ id }) => id),
-      isFirstPage,
-    });
+  const isNew = newestAt !== null && newestAt > listedAt;
   if (!isNew) return null;
   return (
     <div className="mb-2 flex justify-center">
@@ -603,7 +605,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
           ) : null}
         </div>
       )}
-      {fetcher.state === "idle" && fetcher.data?.error ? (
+      {unread && fetcher.state === "idle" && fetcher.data?.error ? (
         <div className="px-4 pb-3">
           <InboxError message={fetcher.data.error.message} />
         </div>

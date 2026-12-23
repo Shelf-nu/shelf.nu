@@ -15,7 +15,6 @@ import {
 } from "~/utils/emitter/notification-bus.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
-import { getTabId } from "~/utils/tab-id.server";
 import { NOTIFICATIONS_CHANGED_TYPE } from "./live-update";
 import type {
   NotificationsChangedPayload,
@@ -44,14 +43,12 @@ export function publishNotificationsChanged({
   reason: NotificationsChangeReason;
 }): void {
   try {
-    const originTabId = reason === "read" ? getTabId() : undefined;
     const payload: NotificationsChangedPayload = {
       type: NOTIFICATIONS_CHANGED_TYPE,
       recipientUserIds: [userId],
       organizationId,
       time: Date.now(),
       reason,
-      ...(originTabId && { originTabId }),
     };
     publishNotification(JSON.stringify(payload));
   } catch (cause) {
@@ -138,7 +135,8 @@ export type NotificationRecordsToDelete =
  * readers' open tabs would keep a count that is too high.
  *
  * Never throws: a failed read returns a function that tells nobody, so a
- * delete is never blocked by it.
+ * delete is never blocked by it, except inside a transaction (`client`),
+ * where a failed read aborts the transaction and the delete fails with it.
  *
  * @param args.organizationId - The workspace the records are in
  * @param args.records - The bookings, or the one comment, being deleted

@@ -1,8 +1,9 @@
 /**
  * Tests for `NewBookingNote`: the comment form belongs to one booking.
  *
- * Moving to another booking keeps the activity page mounted (the header's
- * next and previous arrows), so the form must start fresh there: no draft and
+ * Going straight from one booking's activity page to another's (browser back
+ * and forward, or a link in a comment) keeps the page mounted, so the form
+ * must start fresh there: no draft and
  * no open editor carried over to the other booking.
  *
  * @see {@link file://../../../../app/components/booking/notes/new.tsx}

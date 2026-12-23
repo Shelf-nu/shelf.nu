@@ -22,7 +22,6 @@ vi.mock("~/database/db.server", () => {
       findMany: vi.fn(),
     },
     $queryRaw: vi.fn(),
-    $executeRaw: vi.fn(),
     // The transaction runs its callback on the same mock, so the calls
     // inside it are asserted like any other.
     $transaction: vi.fn((run: (tx: unknown) => unknown) => run(db)),
@@ -344,8 +343,6 @@ describe("BookingNote Service", () => {
       };
       //@ts-expect-error missing vitest type
       mockDb.db.$queryRaw.mockImplementation(sql);
-      //@ts-expect-error missing vitest type
-      mockDb.db.$executeRaw.mockImplementation(sql);
       vi.mocked(prepareNotificationsRemovedAnnouncement).mockImplementationOnce(
         () => {
           order.push("read");
@@ -367,9 +364,7 @@ describe("BookingNote Service", () => {
 
       expect(order).toEqual([
         'SELECT n.id FROM "BookingNote" n JOIN "Booking" b ON b.id = n."bookingId" WHERE n.id = ? AND n."userId" = ? AND n."bookingId" = ? AND b."organizationId" = ? FOR UPDATE OF n',
-        "SAVEPOINT announce_read",
         "read",
-        "ROLLBACK TO SAVEPOINT announce_read",
         "delete",
       ]);
       expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);

@@ -57,7 +57,6 @@ vi.mock("remix-utils/sse/react", () => ({
     ),
 }));
 
-// why: the real hook patches `window.fetch`, which the test DOM keeps
 // why: a tab waits 1 to 2 seconds before it fetches the count; these tests
 // fetch at once
 vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
@@ -65,6 +64,7 @@ vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
   countFetchDelayMs: () => 0,
 }));
 
+// why: the real hook patches `window.fetch`, which the test DOM keeps
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
@@ -199,6 +199,21 @@ afterEach(() => {
 
 describe("new notifications while the inbox is open", () => {
   it("offers a button instead of reloading, and loads the newest page when it is used", async () => {
+    // The count fetched after the event names a notification created at
+    // 2000: after the list on screen (1000), before the reloaded one (3000).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({
+            count: 2,
+            organizationId: ORG,
+            countedAt: 2_500,
+            newestAt: 2_000,
+          })
+        )
+      )
+    );
     const { inboxLoads } = renderInbox();
     await screen.findByText("Comment n-1");
     expect(inboxLoads).toHaveBeenCalledTimes(1);
@@ -243,32 +258,27 @@ describe("new notifications while the inbox is open", () => {
 });
 
 describe("the count fetched when the stream connects", () => {
-  /** Makes the count request answer 3 unread, read after the list (1000). */
   /**
-   * The count route's answer: `count` unread, and the newest notification,
-   * read or not (server time). The list on screen, read at 1000, holds n-1.
+   * The count route's answer: `count` unread, and when the newest
+   * notification was created, read or not (server time). The list on screen
+   * was read at 1000.
    */
   const answer = (
     count: number,
-    newest: { id: string; createdAt: number } | null,
+    newestAt: number | null,
     organizationId = ORG
   ) =>
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
         Promise.resolve(
-          Response.json({
-            count,
-            organizationId,
-            countedAt: 5_000,
-            newest,
-          })
+          Response.json({ count, organizationId, countedAt: 5_000, newestAt })
         )
       )
     );
 
   it("offers the button when a notification newer than the list arrived while the stream was down", async () => {
-    answer(3, { id: "n-9", createdAt: 4_000 });
+    answer(3, 4_000);
     renderInbox();
     await screen.findByText("Comment n-1");
 
@@ -281,7 +291,7 @@ describe("the count fetched when the stream connects", () => {
 
   it("offers the button for an arrival read on another device meanwhile", async () => {
     // It arrived and was read elsewhere: the unread count is where it was.
-    answer(1, { id: "n-9", createdAt: 4_000 });
+    answer(1, 4_000);
     renderInbox({ layoutCount: { count: 1, countedAt: 1 } });
     await screen.findByText("Comment n-1");
 
@@ -292,21 +302,8 @@ describe("the count fetched when the stream connects", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers the button for a row stamped just before the list but missing from it", async () => {
-    // Its transaction began before the list was read and committed after.
-    answer(2, { id: "n-8", createdAt: 990 });
-    renderInbox();
-    await screen.findByText("Comment n-1");
-
-    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
-
-    expect(
-      await screen.findByRole("link", { name: "New notifications" })
-    ).toBeInTheDocument();
-  });
-
   it("offers no button for another workspace's newest notification", async () => {
-    answer(3, { id: "n-9", createdAt: 4_000 }, "org-other");
+    answer(3, 4_000, "org-other");
     renderInbox();
     await screen.findByText("Comment n-1");
 
@@ -318,8 +315,8 @@ describe("the count fetched when the stream connects", () => {
     ).toBeNull();
   });
 
-  it("offers no button when the newest notification is in the list, and still shows the count", async () => {
-    answer(3, { id: "n-1", createdAt: 990 });
+  it("offers no button when nothing is newer than the list, and still shows the count", async () => {
+    answer(3, 900);
     const store = createStore();
     renderInbox({ layoutCount: { count: 0, countedAt: 0 }, store });
     await screen.findByText("Comment n-1");

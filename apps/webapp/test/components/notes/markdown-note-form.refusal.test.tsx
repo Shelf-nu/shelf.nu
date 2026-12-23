@@ -23,6 +23,7 @@ import type { EditorView } from "prosemirror-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
 import { clearMentionCandidateCache } from "~/components/editor-v2/hooks/use-mention-menu";
+import { pickedMentionNamesAtom } from "~/atoms/mention-names";
 import { MarkdownNoteForm } from "~/components/notes/markdown-note-form";
 
 // why: the form reads the page navigation through `useDisabled`, and no data
@@ -128,6 +129,7 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     const utils = render(view(fetcherIn("idle")));
     return {
       ...utils,
+      store,
       answer: (fetcher: never) => utils.rerender(view(fetcher)),
       isOpen: () => screen.queryByTestId("editor-v2-content") !== null,
     };
@@ -180,6 +182,32 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     await expectDraftKept(view, "Ask Sam about the lens");
     // Focus is back in the editor, ready for the fix.
     await waitFor(() => expect(view.hasFocus()).toBe(true));
+  });
+
+  it("names a refused person as their chip does, not as the server could", async () => {
+    const { answer, store } = renderOpenForm();
+    // The author picked them by this name; they have since left the
+    // workspace, so the server can only call them a former member.
+    act(() => {
+      store.set(pickedMentionNamesAtom, { "user-gone": "ZZ Max Example" });
+    });
+
+    answer(fetcherIn("submitting"));
+    await act(async () => {
+      answer(
+        fetcherIn("idle", {
+          error: {
+            message:
+              "Former member can no longer be mentioned here. Remove the mention and send again.",
+            additionalData: { refusedUserIds: ["user-gone"] },
+          },
+        })
+      );
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "ZZ Max Example can no longer be mentioned here. Remove the mention and send again."
+    );
   });
 
   it("enables the controls again once the refusal arrives", async () => {

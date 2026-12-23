@@ -9,6 +9,7 @@ import { MentionNamesProvider } from "~/components/markdown/mention-names-contex
 import { NOTE_MENTIONS_FIELD } from "~/components/notes/markdown-note-form";
 import { Button } from "~/components/shared/button";
 import { useLinkedComment } from "~/hooks/use-linked-comment";
+import { NOTE_FETCHER_KEY_PREFIX } from "~/hooks/use-nprogress";
 import { useUserData } from "~/hooks/use-user-data";
 import { bookingCommentAnchorId } from "~/modules/booking-note/comment-link";
 import type { loader } from "~/routes/_layout+/bookings.$bookingId.activity";
@@ -132,7 +133,11 @@ export const BookingNotes = () => {
   const linkedCommentId = useLinkedComment(commentIds);
 
   /* Importing fetcher here in the parent file such that we can use fetcher's states to know the status of form processing and form data render the frontend component on the fly (Optimistic UI) and in the new note form this fetcher is passed as a prop */
-  const fetcher = useFetcher({ key: "add-note" });
+  // One per booking: a comment still sending on one booking must not show on
+  // another.
+  const fetcher = useFetcher({
+    key: `${NOTE_FETCHER_KEY_PREFIX}${booking.id}`,
+  });
   const onSubmissionContent = fetcher.formData
     ? optimisticNoteContent(fetcher.formData)
     : "";

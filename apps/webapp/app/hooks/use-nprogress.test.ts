@@ -37,8 +37,19 @@ describe("isFetcherExcludedFromProgress", () => {
     );
   });
 
+  it("keeps every record's note form off the bar", () => {
+    for (const key of [
+      "add-note-booking-1",
+      "add-location-note-location-1",
+      "add-audit-note-audit-1",
+      "add-user-note-/me/note",
+    ]) {
+      expect(isFetcherExcludedFromProgress(key)).toBe(true);
+    }
+  });
+
   it("keeps a listed fetcher off the bar", () => {
-    expect(isFetcherExcludedFromProgress("add-note")).toBe(true);
+    expect(isFetcherExcludedFromProgress("updates-change")).toBe(true);
   });
 
   it("lets any other fetcher move the bar", () => {

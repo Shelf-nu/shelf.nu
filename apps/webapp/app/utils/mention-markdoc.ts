@@ -54,6 +54,33 @@ export const MAX_MENTION_TAGS_PER_NOTE = 50;
 /** The words an author sees when a comment holds too many mention chips. */
 export const TOO_MANY_MENTION_TAGS_MESSAGE = `A comment can hold up to ${MAX_MENTION_TAGS_PER_NOTE} mentions.`;
 
+/**
+ * Names in a sentence: "A", "A and B", "A, B and C".
+ *
+ * @param names - The names, in order
+ * @returns The joined names
+ */
+export function joinMentionNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The refusal for mentions that can no longer be made here: named when the
+ * names are known, "Someone" otherwise. The server and the comment form
+ * (which names people as their chips do) build it the same way.
+ *
+ * @param names - The people or groups refused, or `null` when unnamed
+ * @returns The message
+ */
+export function staleMentionMessage(names: readonly string[] | null): string {
+  const who =
+    names && names.length > 0
+      ? joinMentionNames(names)
+      : "Someone in this comment";
+  return `${who} can no longer be mentioned here. Remove the mention and send again.`;
+}
+
 /** The words an author sees when a comment names the same role twice. */
 export const ROLE_MENTIONED_TWICE_MESSAGE =
   "Mention each role only once in a comment.";

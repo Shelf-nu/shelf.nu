@@ -57,7 +57,6 @@ vi.mock("remix-utils/sse/react", () => ({
     ),
 }));
 
-// why: the real hook patches `window.fetch`, which the test DOM keeps
 // why: a tab waits 1 to 2 seconds before it fetches the count; these tests
 // fetch at once
 vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
@@ -65,6 +64,7 @@ vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
   countFetchDelayMs: () => 0,
 }));
 
+// why: the real hook patches `window.fetch`, which the test DOM keeps
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
@@ -86,10 +86,13 @@ function changedEvent(overrides: Record<string, unknown> = {}) {
 
 /** A count route answer. */
 const countAnswer = (count: number, countedAt = LOADER_AT + 1) =>
-  new Response(JSON.stringify({ count, organizationId: ORG, countedAt }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  new Response(
+    JSON.stringify({ count, organizationId: ORG, countedAt, newestAt: null }),
+    {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }
+  );
 
 // why: the count is fetched from the server; each test answers the request
 const fetchCount = vi.fn<typeof fetch>();
@@ -231,25 +234,15 @@ describe("Notifications sidebar item", () => {
     expect(shownCount()).toBe("2");
   });
 
-  it("ignores a read this tab made itself, but not one made in another tab", async () => {
+  it("fetches after a read this tab made too, so a duplicated tab never keeps a stale count", async () => {
     fetchCount.mockResolvedValue(countAnswer(1));
     await renderItem(2);
 
+    // The read may come from this tab, or a duplicate sharing its id.
     act(() =>
-      stream.send(
-        NOTIFICATIONS_CHANGED_EVENT,
-        changedEvent({ reason: "read", originTabId: "tab-1" })
-      )
+      stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent({ reason: "read" }))
     );
-    await settle();
-    expect(fetchCount).not.toHaveBeenCalled();
 
-    act(() =>
-      stream.send(
-        NOTIFICATIONS_CHANGED_EVENT,
-        changedEvent({ reason: "read", originTabId: "tab-2" })
-      )
-    );
     await waitFor(() => expect(shownCount()).toBe("1"));
   });
 
@@ -352,7 +345,7 @@ describe("pickUnreadNotificationCount", () => {
           count: 5,
           organizationId: ORG,
           countedAt: LOADER_AT + 1,
-          newest: null,
+          newestAt: null,
         },
         organizationId: ORG,
       })
@@ -367,7 +360,7 @@ describe("pickUnreadNotificationCount", () => {
           count: 5,
           organizationId: ORG,
           countedAt: LOADER_AT - 1,
-          newest: null,
+          newestAt: null,
         },
         organizationId: ORG,
       })
@@ -382,7 +375,7 @@ describe("pickUnreadNotificationCount", () => {
           count: 5,
           organizationId: "org-other",
           countedAt: 9_999,
-          newest: null,
+          newestAt: null,
         },
         organizationId: ORG,
       })
