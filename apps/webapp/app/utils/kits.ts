@@ -15,11 +15,6 @@
 
 import type { AssetStatus, AssetType } from "@prisma/client";
 import { isQuantityTracked } from "~/modules/asset/utils";
-import {
-  outOfServiceKitMembers,
-  type KitMemberOutOfServiceRow,
-} from "~/modules/kit/out-of-service-members";
-import { ALL_SELECTED_KEY } from "./list";
 
 /** Statuses that make a kit member ineligible for a custody assignment. */
 const CUSTODY_BLOCKING_ASSET_STATUSES: AssetStatus[] = [
@@ -72,41 +67,4 @@ export function someKitMemberBlocksCustodyAssignment(
           CUSTODY_BLOCKING_ASSET_STATUSES.includes(asset.status)
       )
   );
-}
-
-/**
- * A kit list row, narrowed to what the custody dialog's wording reads.
- * `assetKits` is optional for the same reason as on
- * {@link KitRowWithMemberStatuses}.
- */
-export type KitRowWithAvailability = {
-  id: string;
-  status?: string;
-  assetKits?: { asset: KitMemberOutOfServiceRow & { status: AssetStatus } }[];
-};
-
-/**
- * Whether the custody dialog may call the selected kits available: every
- * selected kit and every one of its members has the status Available, and no
- * member is out of service. A member with units in use counts as not
- * available, because those can be the kit's own units, out on a booking, and
- * the server then refuses the kit. A kit row that carries no `assetKits` is
- * unknown, never available. The select-all marker is not a kit and is skipped;
- * the server judges the rest of the full selection.
- *
- * @param kits - The selected kit rows, the select-all marker included
- * @returns True when every selected kit is known to be available
- */
-export function selectedKitsKnownAvailable(
-  kits: KitRowWithAvailability[]
-): boolean {
-  return kits.every((kit) => {
-    if (kit.id === ALL_SELECTED_KEY) return true;
-    if (kit.status !== "AVAILABLE" || !kit.assetKits) return false;
-    const members = kit.assetKits.map((assetKit) => assetKit.asset);
-    return (
-      members.every((member) => member.status === "AVAILABLE") &&
-      outOfServiceKitMembers(members).length === 0
-    );
-  });
 }

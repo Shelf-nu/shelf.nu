@@ -1,4 +1,3 @@
-import type { Asset } from "@prisma/client";
 import { useAtomValue } from "jotai";
 import { useLoaderData } from "react-router";
 import { useZorm } from "react-zorm";
@@ -11,7 +10,6 @@ import {
   AssetQuantitiesSchema,
   AssetSourceLocationsSchema,
 } from "~/utils/asset-quantities-schema";
-import { ALL_SELECTED_KEY } from "~/utils/list";
 import { tw } from "~/utils/tw";
 import { resolveTeamMemberName } from "~/utils/user";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
@@ -38,34 +36,6 @@ export const BulkAssignCustodySchema = z.object({
   sourceLocations: AssetSourceLocationsSchema,
 });
 
-/** A selected assets index row, narrowed to the columns this dialog reads. */
-type SelectedAssetAvailabilityRow = {
-  id: string;
-  status?: string;
-  outOfServiceAt?: Asset["outOfServiceAt"] | string;
-};
-
-/**
- * Whether the dialog may call the selection available: every selected asset
- * has the status Available and is known to be in service. The menu lets a
- * quantity-tracked asset with units in use through, to be skipped, and that
- * one is not available. A row that carries no `status` or `outOfServiceAt` is
- * unknown, never available. The select-all marker is not an asset and is
- * skipped; the server judges the rest of the full selection.
- *
- * @param rows - The selected index rows, the select-all marker included
- * @returns True when every selected asset is known to be available
- */
-export function selectionKnownAvailable(
-  rows: SelectedAssetAvailabilityRow[]
-): boolean {
-  return rows.every(
-    (row) =>
-      row.id === ALL_SELECTED_KEY ||
-      (row.status === "AVAILABLE" && row.outOfServiceAt === null)
-  );
-}
-
 export default function BulkAssignCustodyDialog() {
   const zo = useZorm("BulkAssignCustody", BulkAssignCustodySchema);
 
@@ -73,16 +43,13 @@ export default function BulkAssignCustodyDialog() {
   const { currentUserTeamMember } = useLoaderData<typeof loader>();
 
   const selectedItems = useAtomValue(selectedBulkItemsAtom);
-  const knownAvailable = selectionKnownAvailable(selectedItems);
 
   return (
     <BulkUpdateDialogContent
       ref={zo.ref}
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of assets`}
-      description={`${
-        knownAvailable ? "These assets are currently available. " : ""
-      }You're about to assign custody to ${
+      description={`You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}
       actionUrl="/api/assets/bulk-assign-custody"

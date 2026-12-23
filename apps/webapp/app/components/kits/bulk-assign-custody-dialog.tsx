@@ -1,12 +1,9 @@
-import { useAtomValue } from "jotai";
 import { useLoaderData } from "react-router";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
-import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { createCustodianSchema } from "~/modules/custody/schema";
 import type { KitIndexLoaderData } from "~/routes/_layout+/kits._index";
-import { selectedKitsKnownAvailable } from "~/utils/kits";
 import { tw } from "~/utils/tw";
 import { resolveTeamMemberName } from "~/utils/user";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
@@ -24,19 +21,13 @@ export default function BulkAssignCustodyDialog() {
 
   const assignsSelfOnly = useRoleAccess().custody.assign === "self";
   const { currentUserTeamMember } = useLoaderData<KitIndexLoaderData>();
-  const selectedKits = useAtomValue(selectedBulkItemsAtom);
-  // The menu lets some kits through that the server may still refuse, so the
-  // dialog calls only kits available that are known to be.
-  const knownAvailable = selectedKitsKnownAvailable(selectedKits);
 
   return (
     <BulkUpdateDialogContent
       ref={zo.ref}
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of kit`}
-      description={`${
-        knownAvailable ? "These kits are currently available. " : ""
-      }You're about to assign custody to ${
+      description={`You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}
       arrayFieldId="kitIds"

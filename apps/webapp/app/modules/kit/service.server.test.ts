@@ -10761,6 +10761,22 @@ describe("getPaginatedAndFilterableKits: status filter", () => {
       every: expect.any(Object),
     });
   });
+
+  it("counts the empty kits it hides under the same filters as the list", async () => {
+    const where = await whereFor(
+      new URLSearchParams({
+        status: "OUT_OF_SERVICE",
+        hideUnavailable: "true",
+        bookingFrom: "2026-10-08T09:00:00.000Z",
+        bookingTo: "2026-10-08T17:00:00.000Z",
+      }).toString(),
+      "booking-current"
+    );
+
+    expect(db.kit.count).toHaveBeenCalledWith({
+      where: { AND: [where, { assetKits: { none: {} } }] },
+    });
+  });
 });
 
 describe("getPaginatedAndFilterableKits: booking kit picker availability", () => {

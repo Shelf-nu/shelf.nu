@@ -3197,10 +3197,9 @@ export async function getPaginatedAndFilterableKits<
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       }),
       db.kit.count({ where }),
-      // rows.
-      db.kit.count({
-        where: { organizationId, assetKits: { none: {} } },
-      }),
+      // Empty kits among the matches: "Hide unavailable" drops them from the
+      // page below, so the total must leave out exactly these.
+      db.kit.count({ where: { AND: [where, { assetKits: { none: {} } }] } }),
     ]);
 
     if (hideUnavailable && hasAssetsIncluded(extraInclude)) {
