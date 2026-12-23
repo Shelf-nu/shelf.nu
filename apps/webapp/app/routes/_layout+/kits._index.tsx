@@ -160,6 +160,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
                   ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                   availableToBook: true,
                   status: true,
+                  // Bulk "Assign custody" leaves quantity-tracked members out
+                  // of its held-member check.
+                  type: true,
                   // Post-Phase-3a: bookings reach assets through the
                   // BookingAsset pivot (Asset.bookings was removed).
                   // useKitAvailabilityData reads
@@ -574,6 +577,7 @@ function ListContent({
                 outOfServiceAt: true;
                 availableToBook: true;
                 status: true;
+                type: true;
               };
             };
           };
@@ -606,11 +610,15 @@ function ListContent({
   return (
     <>
       <Td className="w-full whitespace-normal p-0 md:p-0">
-        <Link
-          to={LIST_DETAIL_PATH.kit(item.id)}
-          state={extraProps.linkState}
+        {/*
+          The name is the link, stretched over the whole cell (`after:inset-0`),
+          so the image and the free space open the kit too. The badges stay out
+          of the link and above it (`relative`): they carry tooltips, and one
+          that takes focus may not sit inside a link.
+        */}
+        <div
           className={tw(
-            "flex justify-between gap-3 py-4  md:justify-normal",
+            "relative flex justify-between gap-3 py-4  md:justify-normal",
             bulkActions ? "md:pl-0 md:pr-6" : "md:px-6"
           )}
         >
@@ -627,34 +635,45 @@ function ListContent({
               />
             </div>
             <div className="min-w-[130px]">
-              <span className="word-break mb-1 block font-medium">
+              <Link
+                to={LIST_DETAIL_PATH.kit(item.id)}
+                state={extraProps.linkState}
+                className="word-break mb-1 block font-medium after:absolute after:inset-0"
+              >
                 {item.name}
-              </span>
+              </Link>
               {/*
                 Same metadata-line composition as the asset surfaces: status
                 first (glanceable color), code chip second. flex-wrap handles
                 narrow viewports.
               */}
               <div className="flex flex-wrap items-center gap-2">
-                <KitStatusBadge
-                  status={item.status}
-                  // why: undefined assetKits ≠ empty kit — we don't know what's in it,
-                  // so default to not-available (matches the calendar view's semantic
-                  // in use-kit-availability-data.ts).
-                  availableToBook={
-                    item.assetKits == null
-                      ? false
-                      : !item.assetKits.some((ak) => !ak.asset.availableToBook)
-                  }
-                  outOfServiceMembers={outOfServiceKitMembers(
-                    (item.assetKits ?? []).map((ak) => ak.asset)
-                  )}
-                />
-                {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
+                <div className="relative">
+                  <KitStatusBadge
+                    status={item.status}
+                    // why: undefined assetKits is not an empty kit: we don't
+                    // know what's in it, so default to not-available (matches
+                    // the calendar view's semantic in
+                    // use-kit-availability-data.ts).
+                    availableToBook={
+                      item.assetKits == null
+                        ? false
+                        : !item.assetKits.some(
+                            (ak) => !ak.asset.availableToBook
+                          )
+                    }
+                    outOfServiceMembers={outOfServiceKitMembers(
+                      (item.assetKits ?? []).map((ak) => ak.asset)
+                    )}
+                  />
+                </div>
+                {displayCode ? (
+                  <AssetCodeBadge {...displayCode} className="relative" />
+                ) : null}
               </div>
             </div>
           </div>
-        </Link>
+        </div>
       </Td>
 
       <Td>

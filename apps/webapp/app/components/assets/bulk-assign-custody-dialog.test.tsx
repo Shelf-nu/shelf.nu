@@ -108,6 +108,20 @@ describe("BulkAssignCustodyDialog", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/currently available/)).not.toBeInTheDocument();
   });
+
+  it("says a quantity-tracked asset in custody is skipped, and does not call it available", async () => {
+    await openDialog([
+      row("a-1"),
+      { ...row("a-2"), type: "QUANTITY_TRACKED", status: "IN_CUSTODY" },
+    ]);
+
+    expect(
+      screen.getByText(
+        "1 quantity-tracked asset(s) in your selection will be skipped. Quantity-tracked assets must be assigned custody individually with a specific quantity."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/currently available/)).not.toBeInTheDocument();
+  });
 });
 
 describe("selectionKnownInService", () => {

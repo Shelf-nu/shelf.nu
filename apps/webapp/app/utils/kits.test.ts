@@ -9,7 +9,7 @@
  * @see {@link file://./kits.ts}
  */
 
-import type { AssetStatus } from "@prisma/client";
+import type { AssetStatus, AssetType } from "@prisma/client";
 import {
   selectedKitsKnownInService,
   someKitMemberBlocksCustodyAssignment,
@@ -19,15 +19,17 @@ import { ALL_SELECTED_KEY } from "./list";
 let nextKitId = 0;
 
 /**
- * Builds a kit list row carrying the given member statuses, shaped exactly as
- * the kits index loader supplies it — membership as `AssetKit` pivot rows
- * (`assetKits[].asset`), never a flat asset array.
+ * Builds a kit list row carrying individually tracked members of the given
+ * statuses, shaped exactly as the kits index loader supplies it: membership as
+ * `AssetKit` pivot rows (`assetKits[].asset`), never a flat asset array.
  *
  * @see {@link file://./../routes/_layout+/kits._index.tsx}
  */
 const kitRow = (...statuses: AssetStatus[]) => ({
   id: `kit-${(nextKitId += 1)}`,
-  assetKits: statuses.map((status) => ({ asset: { status } })),
+  assetKits: statuses.map((status) => ({
+    asset: { status, type: "INDIVIDUAL" as AssetType },
+  })),
 });
 
 describe("someKitMemberBlocksCustodyAssignment", () => {
@@ -57,6 +59,21 @@ describe("someKitMemberBlocksCustodyAssignment", () => {
       someKitMemberBlocksCustodyAssignment([
         kitRow("AVAILABLE", "AVAILABLE"),
         kitRow("AVAILABLE"),
+      ])
+    ).toBe(false);
+  });
+
+  it("allows a quantity-tracked member some of whose units are held", () => {
+    const pool = (status: AssetStatus) => ({
+      asset: { status, type: "QUANTITY_TRACKED" as AssetType },
+    });
+
+    expect(
+      someKitMemberBlocksCustodyAssignment([
+        {
+          id: "kit-pool",
+          assetKits: [pool("IN_CUSTODY"), pool("CHECKED_OUT")],
+        },
       ])
     ).toBe(false);
   });

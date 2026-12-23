@@ -5,6 +5,7 @@ import { useZorm } from "react-zorm";
 import { z } from "zod";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useRoleAccess } from "~/hooks/use-role-access";
+import { isQuantityTracked } from "~/modules/asset/utils";
 import { createCustodianSchema } from "~/modules/custody/schema";
 import { type loader } from "~/routes/_layout+/assets._index";
 import {
@@ -70,8 +71,13 @@ export default function BulkAssignCustodyDialog() {
 
   const selectedItems = useAtomValue(selectedBulkItemsAtom);
   // A selection holding an out-of-service asset is not available: the server
-  // refuses it and names the asset.
-  const knownInService = selectionKnownInService(selectedItems);
+  // refuses it and names the asset. Nor is a quantity-tracked asset with units
+  // in custody or checked out, which the menu lets through to be skipped.
+  const knownAvailable =
+    selectionKnownInService(selectedItems) &&
+    !selectedItems.some(
+      (item) => isQuantityTracked(item) && item.status !== "AVAILABLE"
+    );
 
   return (
     <BulkUpdateDialogContent
@@ -79,7 +85,7 @@ export default function BulkAssignCustodyDialog() {
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of assets`}
       description={`${
-        knownInService ? "These assets are currently available. " : ""
+        knownAvailable ? "These assets are currently available. " : ""
       }You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}

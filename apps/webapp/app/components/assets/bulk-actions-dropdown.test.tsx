@@ -196,8 +196,9 @@ describe("assets index bulk menu: custody of kit members", () => {
     });
   });
 
-  it("leaves Assign custody enabled for a quantity-tracked asset in a kit", () => {
+  it("leaves Assign custody enabled for a quantity-tracked asset in a kit, beside an individual one", () => {
     renderWithSelection([
+      row({ id: "drill" }),
       row({
         id: "batteries",
         title: "Batteries",

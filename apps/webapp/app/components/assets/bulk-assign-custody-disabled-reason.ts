@@ -7,6 +7,12 @@
  * also out of service, or a kit's asset next to a checked-out one) says both
  * at once instead of revealing the second only after the first is fixed.
  *
+ * Quantity-tracked rows are judged as the server judges them
+ * (`bulkCheckOutAssets`): out of service counts for every row, then the
+ * quantity-tracked ones are skipped, so their status and their kits block
+ * nothing. A selection of nothing else is refused, because every asset in it
+ * would be skipped.
+ *
  * The checks are advisory: the server refuses the same requests. Under
  * "select all" the selection holds this page's rows beside the marker, so the
  * rows here are judged and the server judges the rest of the list.
@@ -19,7 +25,11 @@ import {
   KIT_MEMBERS_CUSTODY_BLOCKED_REASON,
   outOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { getRowKitStatus, isIndividualKitMember } from "~/modules/asset/utils";
+import {
+  getRowKitStatus,
+  isIndividualKitMember,
+  isQuantityTracked,
+} from "~/modules/asset/utils";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import {
   outOfServiceFixFor,
@@ -33,6 +43,13 @@ export const CUSTODY_VIA_KIT_REASON =
 /** Shown when a selected asset is in custody or checked out. */
 export const NOT_AVAILABLE_FOR_CUSTODY_REASON =
   "Some of the selected assets are not available.";
+
+/**
+ * Shown when every selected asset is quantity-tracked. The sentence the server
+ * refuses the same selection with.
+ */
+export const ONLY_QUANTITY_TRACKED_REASON =
+  "All selected assets are quantity-tracked. Quantity-tracked assets must be assigned custody individually with a specific quantity.";
 
 /** The fields of a selected index row the checks read, in either index mode. */
 export type AssignCustodyRow = {
@@ -59,11 +76,12 @@ export function resolveAssignCustodyDisabledReason({
 }): { reason: string } | false {
   const rows = selectedRows.filter((row) => row.id !== ALL_SELECTED_KEY);
   const allSelected = rows.length < selectedRows.length;
+  const individualRows = rows.filter((row) => !isQuantityTracked(row));
 
   let someCustodyViaKit = false;
   let someKitMember = false;
   let someNotAvailable = false;
-  for (const row of rows) {
+  for (const row of individualRows) {
     const kitStatus = getRowKitStatus(row);
     if (kitStatus !== null && kitStatus !== "AVAILABLE") {
       // The kit holds this asset, which is also why the asset itself is not
@@ -94,6 +112,11 @@ export function resolveAssignCustodyDisabledReason({
   }
 
   if (someNotAvailable) reasons.push(NOT_AVAILABLE_FOR_CUSTODY_REASON);
+
+  // Under "select all" the rest of the list may hold individual assets.
+  if (!allSelected && rows.length > 0 && individualRows.length === 0) {
+    reasons.push(ONLY_QUANTITY_TRACKED_REASON);
+  }
 
   return reasons.length > 0 ? { reason: reasons.join(" ") } : false;
 }

@@ -1,8 +1,8 @@
 /**
  * Kit Status Badge
  *
- * The chip that names a kit's state, plus the pure label/colour mappings behind
- * it. Rendered on the kits index, the kit detail header, the location kit
+ * The chip that names a kit's state, plus the pure colour mapping behind it.
+ * Rendered on the kits index, the kit detail header, the location kit
  * lists, and beside a booking's kit rows, where it sits directly above the
  * member assets' own status badges.
  *
@@ -14,17 +14,13 @@
  * the members, and the "Not bookable" chip, which says less, is left out.
  *
  * @see {@link file://./../assets/asset-status-badge/status-labels.ts} the
- *   asset-side pair of the same two mappings
+ *   asset-side colour mapping
  * @see {@link file://./../../modules/kit/out-of-service-members.ts}
  */
 
 import type { ReactNode } from "react";
 import { KitStatus } from "@prisma/client";
-import {
-  ASSET_CHIP_LABELS,
-  KIT_STATUS_LABELS,
-  kitDisplayState,
-} from "@shelf/labels";
+import { ASSET_CHIP_LABELS, kitDisplayState } from "@shelf/labels";
 import type { KitOutOfServiceMember } from "~/modules/kit/out-of-service-members";
 import { BADGE_COLORS, type BadgeColorScheme } from "~/utils/badge-colors";
 import type { ExtendedKitStatus } from "~/utils/booking-assets";
@@ -43,31 +39,8 @@ const NAMED_MEMBERS = 5;
 
 /**
  * Maps a kit status, including the booking-derived `PARTIALLY_CHECKED_IN`
- * pseudo-status, to its user-facing label. Says nothing about members out of
- * service: the badge reads its label from `kitDisplayState`.
- *
- * Every string comes from the shared `@shelf/labels` package, so the companion
- * app's kit badges cannot word a state differently from the website's.
- *
- * @param status The persisted `KitStatus`, or a booking-context pseudo-status
- * @returns Short human-readable label suitable for a badge
- */
-export function userFriendlyKitStatus(status: ExtendedKitStatus) {
-  switch (status) {
-    case KitStatus.IN_CUSTODY:
-      return KIT_STATUS_LABELS.IN_CUSTODY;
-    case KitStatus.CHECKED_OUT:
-      return KIT_STATUS_LABELS.CHECKED_OUT;
-    case "PARTIALLY_CHECKED_IN":
-      return KIT_STATUS_LABELS.PARTIALLY_CHECKED_IN;
-    default:
-      return KIT_STATUS_LABELS.AVAILABLE;
-  }
-}
-
-/**
- * Maps a kit status to its badge colour scheme. Pairs with
- * {@link userFriendlyKitStatus}.
+ * pseudo-status, to its badge colour scheme. Says nothing about members out of
+ * service: the badge reads that state and every label from `kitDisplayState`.
  */
 export const kitStatusColorMap = (
   status: ExtendedKitStatus

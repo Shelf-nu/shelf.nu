@@ -13,7 +13,8 @@
  * @see {@link file://./../components/kits/bulk-actions-dropdown.tsx} — consumer
  */
 
-import type { AssetStatus } from "@prisma/client";
+import type { AssetStatus, AssetType } from "@prisma/client";
+import { isQuantityTracked } from "~/modules/asset/utils";
 import {
   outOfServiceKitMembers,
   type KitMemberOutOfServiceRow,
@@ -34,16 +35,22 @@ const CUSTODY_BLOCKING_ASSET_STATUSES: AssetStatus[] = [
  */
 export type KitRowWithMemberStatuses = {
   id: string;
-  assetKits?: { asset: { status: AssetStatus } }[];
+  assetKits?: { asset: { status: AssetStatus; type: AssetType } }[];
 };
 
 /**
- * Whether any member asset of the given kits is checked out or in custody.
+ * Whether any individually tracked member of the given kits is checked out or
+ * in custody.
  *
  * Assigning custody of a kit assigns custody of its members, so a member that
  * is already checked out or held by someone else has to be resolved first. The
  * UI uses this to disable "Assign custody" with an explanation instead of
  * letting the request fail server-side.
+ *
+ * A quantity-tracked member never blocks: its status can read in custody or
+ * checked out because some of its units are, and the kit takes the units still
+ * free. The kit page's menu and the server (`bulkAssignKitCustody`) leave it
+ * out the same way.
  *
  * A row with no `assetKits` contributes `false`. That is correct only because
  * the server re-validates: under "select all", the client holds rows it never
@@ -57,8 +64,10 @@ export function someKitMemberBlocksCustodyAssignment(
 ): boolean {
   return kits.some(
     (kit) =>
-      kit.assetKits?.some((assetKit) =>
-        CUSTODY_BLOCKING_ASSET_STATUSES.includes(assetKit.asset.status)
+      kit.assetKits?.some(
+        ({ asset }) =>
+          !isQuantityTracked(asset) &&
+          CUSTODY_BLOCKING_ASSET_STATUSES.includes(asset.status)
       )
   );
 }

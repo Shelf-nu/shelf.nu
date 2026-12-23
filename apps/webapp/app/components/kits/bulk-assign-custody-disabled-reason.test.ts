@@ -5,13 +5,14 @@
  *
  * @see {@link file://./bulk-assign-custody-disabled-reason.ts}
  */
-import type { AssetStatus } from "@prisma/client";
+import type { AssetStatus, AssetType } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { AssignCustodyKitRow } from "./bulk-assign-custody-disabled-reason";
 import {
   KIT_MEMBER_HELD_REASON,
   KIT_NOT_AVAILABLE_REASON,
+  KIT_WITHOUT_ACTIVE_ASSETS_REASON,
   resolveKitAssignCustodyDisabledReason,
 } from "./bulk-assign-custody-disabled-reason";
 
@@ -20,6 +21,7 @@ function member(
   title: string,
   overrides: {
     status?: AssetStatus;
+    type?: AssetType;
     outOfServiceAt?: string;
     archivedAt?: string;
   } = {}
@@ -29,6 +31,7 @@ function member(
       id: title,
       title,
       status: "AVAILABLE" as AssetStatus,
+      type: "INDIVIDUAL" as AssetType,
       archivedAt: null,
       outOfServiceAt: null,
       ...overrides,
@@ -114,6 +117,39 @@ describe("resolveKitAssignCustodyDisabledReason", () => {
         },
       ])
     ).toBe(KIT_MEMBER_HELD_REASON);
+  });
+
+  it("is enabled for a kit whose held member is quantity-tracked", () => {
+    expect(
+      reasonFor([
+        {
+          ...READY_KIT,
+          assetKits: [
+            member("ZZ Batteries", {
+              type: "QUANTITY_TRACKED",
+              status: "IN_CUSTODY",
+            }),
+          ],
+        },
+      ])
+    ).toBe(false);
+  });
+
+  it("says a kit without an active asset has nothing to put into custody", () => {
+    const emptyKit = { ...READY_KIT, id: "kit-empty", assetKits: [] };
+
+    expect(reasonFor([READY_KIT, emptyKit])).toBe(
+      KIT_WITHOUT_ACTIVE_ASSETS_REASON
+    );
+    expect(reasonFor([emptyKit, CAMERA_KIT])).toBe(
+      `${KIT_WITHOUT_ACTIVE_ASSETS_REASON} ${CAMERA_KIT_REFUSAL}`
+    );
+  });
+
+  it("does not call a kit empty when its row carries no members", () => {
+    expect(
+      reasonFor([{ id: "kit-unloaded", name: "ZZ Kit", status: "AVAILABLE" }])
+    ).toBe(false);
   });
 
   it("judges this page's kits under select all, leaving their status to the server", () => {

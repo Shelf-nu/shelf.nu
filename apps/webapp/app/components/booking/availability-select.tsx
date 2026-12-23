@@ -30,7 +30,7 @@ import {
  *
  * @param label - What the picker lists: "assets" or "kits"
  */
-export function hideUnavailableNote(label: string) {
+function hideUnavailableNote(label: string) {
   return label === "kits"
     ? "Kits with an out-of-service asset stay listed if they are otherwise free, so you can see why they can't be added."
     : "Out-of-service assets stay listed if they are otherwise free, so you can see why they can't be added.";

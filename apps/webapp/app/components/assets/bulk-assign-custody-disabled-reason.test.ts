@@ -11,6 +11,7 @@ import type { AssignCustodyRow } from "./bulk-assign-custody-disabled-reason";
 import {
   CUSTODY_VIA_KIT_REASON,
   NOT_AVAILABLE_FOR_CUSTODY_REASON,
+  ONLY_QUANTITY_TRACKED_REASON,
   resolveAssignCustodyDisabledReason,
 } from "./bulk-assign-custody-disabled-reason";
 
@@ -57,6 +58,16 @@ const CAMERA_IN_HELD_KIT: AssignCustodyRow = {
   ...DRILL,
   id: "camera",
   title: "ZZ Camera",
+  status: "IN_CUSTODY",
+  assetKits: [{ kit: { status: "IN_CUSTODY" } }],
+};
+
+/** A pool with units in custody, some of them through a kit that is held. */
+const BATTERIES: AssignCustodyRow = {
+  ...DRILL,
+  id: "batteries",
+  title: "ZZ Batteries",
+  type: "QUANTITY_TRACKED",
   status: "IN_CUSTODY",
   assetKits: [{ kit: { status: "IN_CUSTODY" } }],
 };
@@ -128,6 +139,35 @@ describe("resolveAssignCustodyDisabledReason", () => {
     expect(reasonFor([CHECKED_OUT_SAW, LENS])).toBe(
       `${LENS_IN_LIST_REFUSAL} ${NOT_AVAILABLE_FOR_CUSTODY_REASON}`
     );
+  });
+
+  it("lets a quantity-tracked asset through beside others, whatever its status and kits", () => {
+    const inAvailableKit = {
+      ...BATTERIES,
+      id: "tape",
+      assetKits: [{ kit: { status: "AVAILABLE" } }],
+    };
+
+    expect(reasonFor([DRILL, BATTERIES, inAvailableKit])).toBe(false);
+    expect(reasonFor([CHECKED_OUT_SAW, BATTERIES])).toBe(
+      NOT_AVAILABLE_FOR_CUSTODY_REASON
+    );
+  });
+
+  it("names a quantity-tracked asset that is out of service", () => {
+    expect(
+      reasonFor([DRILL, { ...BATTERIES, outOfServiceAt: OUT_OF_SERVICE_AT }])
+    ).toBe(
+      '"ZZ Batteries" is out of service and cannot be put into custody. Remove it from the list and try again.'
+    );
+  });
+
+  it("refuses a selection of quantity-tracked assets alone, except under select all", () => {
+    expect(reasonFor([BATTERIES])).toBe(ONLY_QUANTITY_TRACKED_REASON);
+    expect(reasonFor([BATTERIES, { ...BATTERIES, id: "tape" }])).toBe(
+      ONLY_QUANTITY_TRACKED_REASON
+    );
+    expect(reasonFor([BATTERIES, { id: ALL_SELECTED_KEY }])).toBe(false);
   });
 
   it("judges this page's rows under select all, leaving their status to the server", () => {

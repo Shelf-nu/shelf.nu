@@ -3,8 +3,9 @@
  * disabled for the current selection, if it is.
  *
  * A kit takes custody as one unit, so an out-of-service member refuses the
- * whole kit. Every reason that applies is named, in one string, so the reader
- * does not fix one only to meet the next.
+ * whole kit, and a kit with no active member has nothing to hand over. Every
+ * reason that applies is named, in one string, so the reader does not fix one
+ * only to meet the next.
  *
  * The checks are advisory: the server refuses the same requests. Under
  * "select all" the selection holds this page's kits beside the marker, so the
@@ -16,7 +17,7 @@
  * @see {@link file://./../assets/bulk-assign-custody-disabled-reason.ts} the
  *   assets counterpart
  */
-import type { AssetStatus } from "@prisma/client";
+import type { AssetStatus, AssetType } from "@prisma/client";
 import { kitsWithOutOfServiceAssetsRefusal } from "@shelf/labels";
 import {
   outOfServiceKitMembers,
@@ -34,6 +35,14 @@ export const KIT_NOT_AVAILABLE_REASON =
   "Some of the selected kits are not available.";
 
 /**
+ * Shown when a selected kit has no active member. A row carries its active
+ * members only, so it cannot tell an empty kit from one whose members are all
+ * archived; the sentence is true of both.
+ */
+export const KIT_WITHOUT_ACTIVE_ASSETS_REASON =
+  "Some of the selected kits have no active assets, so there is nothing to put into custody. Add active assets to them first.";
+
+/**
  * A selected kits index row, narrowed to the fields the checks read. Only the
  * "select all" marker carries no more than its `id`.
  */
@@ -41,7 +50,9 @@ export type AssignCustodyKitRow = {
   id: string;
   name?: string;
   status?: string;
-  assetKits?: { asset: KitMemberOutOfServiceRow & { status: AssetStatus } }[];
+  assetKits?: {
+    asset: KitMemberOutOfServiceRow & { status: AssetStatus; type: AssetType };
+  }[];
 };
 
 /**
@@ -69,6 +80,15 @@ export function resolveKitAssignCustodyDisabledReason({
   } else if (!allSelected && kits.some((kit) => kit.status !== "AVAILABLE")) {
     // Under "select all" the kits' statuses are the server's to judge.
     reasons.push(KIT_NOT_AVAILABLE_REASON);
+  }
+
+  // A row that carries no `assetKits` is unknown, not empty.
+  if (
+    kits.some(
+      (kit) => kit.assetKits?.every((assetKit) => assetKit.asset.archivedAt)
+    )
+  ) {
+    reasons.push(KIT_WITHOUT_ACTIVE_ASSETS_REASON);
   }
 
   const kitsOutOfService = kits

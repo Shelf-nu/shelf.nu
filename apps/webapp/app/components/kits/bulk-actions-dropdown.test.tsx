@@ -26,7 +26,18 @@ const READY_KIT = {
   id: "kit-1",
   name: "ZZ Ready Kit",
   status: "AVAILABLE",
-  assetKits: [],
+  assetKits: [
+    {
+      asset: {
+        id: "asset-tripod",
+        title: "ZZ Tripod",
+        status: "AVAILABLE",
+        type: "INDIVIDUAL",
+        archivedAt: null,
+        outOfServiceAt: null,
+      },
+    },
+  ],
 };
 
 /** The selection the mocked `useAtomValue` returns. */
@@ -168,6 +179,7 @@ describe("kits index bulk menu: custody of kits with an out-of-service member", 
           id: "asset-lens",
           title: "ZZ Lens",
           status: "AVAILABLE",
+          type: "INDIVIDUAL",
           archivedAt: null,
           outOfServiceAt: "2026-12-01T09:30:00.000Z",
         },
