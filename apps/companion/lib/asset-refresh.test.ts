@@ -9,7 +9,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { assetChangeVersion, markAssetChanged } from "./asset-refresh";
+import {
+  assetChangeVersion,
+  markAssetChanged,
+  subscribeAssetChanged,
+} from "./asset-refresh";
 
 test("an asset that was never marked has version 0", () => {
   assert.equal(assetChangeVersion("never-marked"), 0);
@@ -34,4 +38,37 @@ test("marking one asset leaves another asset's version alone", () => {
   const other = assetChangeVersion("a3");
   markAssetChanged("a4");
   assert.equal(assetChangeVersion("a3"), other);
+});
+
+test("a subscriber is told about each change to its asset and no other", () => {
+  let calls = 0;
+  const unsubscribe = subscribeAssetChanged("s1", () => {
+    calls += 1;
+  });
+  markAssetChanged("s1");
+  markAssetChanged("s2");
+  markAssetChanged("s1");
+  unsubscribe();
+  assert.equal(calls, 2);
+});
+
+test("a subscriber sees the new version when it is told", () => {
+  const before = assetChangeVersion("s3");
+  let seen = before;
+  const unsubscribe = subscribeAssetChanged("s3", () => {
+    seen = assetChangeVersion("s3");
+  });
+  markAssetChanged("s3");
+  unsubscribe();
+  assert.notEqual(seen, before);
+});
+
+test("an unsubscribed listener is not told", () => {
+  let calls = 0;
+  const unsubscribe = subscribeAssetChanged("s4", () => {
+    calls += 1;
+  });
+  unsubscribe();
+  markAssetChanged("s4");
+  assert.equal(calls, 0);
 });

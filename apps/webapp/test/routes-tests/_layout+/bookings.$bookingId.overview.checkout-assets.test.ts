@@ -55,7 +55,7 @@ vi.mock("~/modules/booking/service.server", () => ({
   computeBookingAssetSliceRemainingToCheckOut: vi.fn(),
   getDetailedPartialCheckoutData: vi.fn(),
   getPartiallyCheckedInAssetIds: vi.fn(),
-  findKitsBookedElsewhere: findKitsBookedElsewhereMock,
+  findKitsBookedElsewhereAtCheckout: findKitsBookedElsewhereMock,
   // why: the pending-request refusal has its own suite; not pending here.
   assertRequestMayBeCheckedOut: vi.fn().mockResolvedValue(undefined),
 }));
@@ -67,6 +67,15 @@ vi.mock("~/modules/booking/checkout-source-location.server", () => ({
 
 // why: loader-only database access on import
 vi.mock("~/database/db.server", () => ({ db: {} }));
+
+// why: the source summaries read the booking's source rows and competing
+// holds from the database; each case chooses which slices are short
+const { getSliceSourceSummariesMock } = vi.hoisted(() => ({
+  getSliceSourceSummariesMock: vi.fn(),
+}));
+vi.mock("~/modules/booking/sources/booking-sources.server", () => ({
+  getSliceSourceSummaries: getSliceSourceSummariesMock,
+}));
 
 import {
   action,
@@ -191,7 +200,7 @@ describe("checkout-assets loader: kits another booking holds", () => {
   const TO = new Date("2099-01-02T09:00:00Z");
 
   /** Loads the page for a booking in `status` holding one kit slice. */
-  async function load(status: string) {
+  async function load(status: string, from = FROM) {
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.ADMIN] })
     );
@@ -201,7 +210,7 @@ describe("checkout-assets loader: kits another booking holds", () => {
       status,
       creatorId: CALLER,
       custodianUserId: CALLER,
-      from: FROM,
+      from,
       to: TO,
       bookingAssets: [],
     });
@@ -229,16 +238,17 @@ describe("checkout-assets loader: kits another booking holds", () => {
   it("hands the drawer the held kits and their assets, judged over the booking's window", async () => {
     const result = await load("RESERVED");
 
-    expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bookingId: "booking-1",
-        from: FROM,
-        to: TO,
-        organizationId: expect.any(String),
-        // A reserved booking has taken nothing yet, so a reservation conflicts.
-        ignoreReservedConflicts: false,
-      })
-    );
+    expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith({
+      slices: [],
+      bookingId: "booking-1",
+      // The start has passed, so the check-out leaves at it.
+      departure: FROM,
+      plannedFrom: FROM,
+      to: TO,
+      // A reserved booking has taken nothing yet, so a reservation conflicts.
+      inFlight: false,
+      organizationId: expect.any(String),
+    });
     expect(result.kitsBookedElsewhere).toEqual([
       { id: "kit-1", assetIds: ["asset-1"] },
     ]);
@@ -248,7 +258,154 @@ describe("checkout-assets loader: kits another booking holds", () => {
     await load("ONGOING");
 
     expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
-      expect.objectContaining({ ignoreReservedConflicts: true })
+      expect.objectContaining({ inFlight: true })
     );
+  });
+
+  describe("before a start that is still ahead", () => {
+    const NOW = new Date("2098-12-30T09:00:00Z");
+    const START = new Date("2099-01-01T09:00:00Z");
+
+    beforeEach(() => {
+      // why: the check-out leaves at the current instant, so the clock is fixed
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("judges a reserved booking's kits from now", async () => {
+      await load("RESERVED", START);
+
+      expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departure: NOW,
+          plannedFrom: START,
+          inFlight: false,
+        })
+      );
+    });
+
+    it("judges a booking already out from now, with its planned start, so the stretch before it is read too", async () => {
+      await load("ONGOING", START);
+
+      expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departure: NOW,
+          plannedFrom: START,
+          inFlight: true,
+        })
+      );
+    });
+  });
+});
+
+describe("checkout-assets loader: pools short at their sources", () => {
+  /** A standalone slice of a quantity-tracked pool in `mode`. */
+  function poolSlice(id: string, assetId: string, mode: string) {
+    return {
+      id,
+      assetId,
+      assetKitId: null,
+      sourceKitId: null,
+      quantity: 5,
+      sourceAllocation: mode,
+      asset: {
+        id: assetId,
+        title: assetId,
+        type: "QUANTITY_TRACKED",
+        consumptionType: "TWO_WAY",
+        unitOfMeasure: null,
+        assetKits: [],
+        mainImage: null,
+        thumbnailImage: null,
+        assetModel: null,
+      },
+    };
+  }
+
+  /** Loads the page for a RESERVED booking holding `slices`. */
+  async function load(slices: ReturnType<typeof poolSlice>[]) {
+    requirePermissionMock.mockResolvedValue(
+      permissionContext({ roles: [OrganizationRoles.ADMIN] })
+    );
+    getBookingMock.mockResolvedValue({
+      id: "booking-1",
+      name: "Shoot",
+      status: "RESERVED",
+      creatorId: CALLER,
+      custodianUserId: CALLER,
+      from: new Date("2026-01-01T09:00:00Z"),
+      to: new Date("2099-01-02T09:00:00Z"),
+      bookingAssets: slices,
+    });
+    vi.mocked(getDetailedPartialCheckoutData).mockResolvedValue({
+      checkedOutAssetIds: [],
+    } as never);
+    vi.mocked(getPartiallyCheckedInAssetIds).mockResolvedValue([]);
+    findKitsBookedElsewhereMock.mockResolvedValue([]);
+
+    return (await loader({
+      request: new Request(
+        "https://app.shelf.nu/bookings/booking-1/overview/checkout-assets"
+      ),
+      params: { bookingId: "booking-1" },
+      context: { getSession: () => ({ userId: CALLER }) },
+    } as never)) as { shortSourceAssetIds: string[] };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("hands the drawer every pool whose slice is short", async () => {
+    getSliceSourceSummariesMock.mockResolvedValue(
+      new Map([
+        ["ba-1", { parts: [], short: true, mode: "AUTO" }],
+        ["ba-2", { parts: [], short: false, mode: "MANUAL" }],
+      ])
+    );
+
+    const result = await load([
+      poolSlice("ba-1", "cables", "AUTO"),
+      poolSlice("ba-2", "tape", "MANUAL"),
+    ]);
+
+    expect(getSliceSourceSummariesMock).toHaveBeenCalledWith({
+      organizationId: expect.any(String),
+      bookingId: "booking-1",
+    });
+    expect(result.shortSourceAssetIds).toEqual(["cables"]);
+  });
+
+  it("does not block a short pool that still has pending units at a healthy source", async () => {
+    getSliceSourceSummariesMock.mockResolvedValue(
+      new Map([
+        [
+          "ba-1",
+          {
+            parts: [
+              { kind: "LOCATION", planned: 7, out: 0, short: false },
+              { kind: "UNASSIGNED", planned: 3, out: 0, short: true },
+            ],
+            short: true,
+            mode: "AUTO",
+          },
+        ],
+      ])
+    );
+
+    const result = await load([poolSlice("ba-1", "cables", "AUTO")]);
+
+    expect(result.shortSourceAssetIds).toEqual([]);
+  });
+
+  it("reads no summaries for a booking of LEGACY slices", async () => {
+    const result = await load([poolSlice("ba-1", "cables", "LEGACY")]);
+
+    expect(getSliceSourceSummariesMock).not.toHaveBeenCalled();
+    expect(result.shortSourceAssetIds).toEqual([]);
   });
 });

@@ -187,6 +187,11 @@ function buildStatusBadge(c: Colors) {
     // instead of its status (see lib/archived-assets.ts). Same pair as the
     // archived booking badge below.
     ARCHIVED: { bg: c.borderLight, text: c.muted },
+    // Not an `Asset.status` value either: an out-of-service asset nobody holds
+    // shows it in place of "Available", and a held one gets a chip in it beside
+    // its status (see `assetBadgeState` in lib/out-of-service.ts). Red, from
+    // the text-safe error pair, because nothing new can start on the asset.
+    OUT_OF_SERVICE: { bg: c.errorBg, text: c.errorText },
   } as Record<string, { bg: string; text: string }>;
 }
 

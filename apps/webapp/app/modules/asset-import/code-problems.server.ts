@@ -17,7 +17,9 @@
 import type { BarcodeType, Organization } from "@prisma/client";
 import { db } from "~/database/db.server";
 import type { CreateAssetFromContentImportPayload } from "~/modules/asset/types";
+import { MAX_BARCODES_PER_ITEM } from "~/modules/barcode/constants";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
+import { findShelfQrValues } from "~/modules/barcode/shelf-qr-guard.server";
 import {
   normalizeBarcodeValue,
   validateBarcodeValue,
@@ -68,8 +70,9 @@ function filledCell(value: unknown): string | null {
  * reported), a code that does not exist, a code already linked to an asset or
  * kit, and a code that belongs to another workspace. Barcodes, only when the
  * workspace has the add-on: a value its type does not accept, a value used
- * more than once in the file (every row involved), and a value already linked
- * to an asset or kit in this workspace.
+ * more than once in the file (every row involved), an ExternalQR value that
+ * is a Shelf QR code, and a value already linked to an asset or kit in this
+ * workspace.
  *
  * @param args.data - Parsed import rows
  * @param args.organizationId - Workspace the import targets
@@ -202,11 +205,13 @@ async function collectBarcodeProblems({
 
   for (const [index, asset] of data.entries()) {
     const row = spreadsheetRowNumber(index);
+    let rowBarcodeCount = 0;
     for (const { column, type } of BARCODE_IMPORT_COLUMNS) {
       const cellValue = filledCell(asset[column]);
       if (!cellValue) {
         continue;
       }
+      rowBarcodeCount += decodeCsvListCell(cellValue).length;
       // One cell may carry several barcodes of this type, read back
       // quote-aware exactly as the importer reads them.
       for (const rawValue of decodeCsvListCell(cellValue)) {
@@ -224,6 +229,14 @@ async function collectBarcodeProblems({
         occurrences.push({ row, type, value });
         occurrencesByValue.set(value, occurrences);
       }
+    }
+    // The same ceiling the asset form applies.
+    if (rowBarcodeCount > MAX_BARCODES_PER_ITEM) {
+      errors.push({
+        row,
+        title: "Too many barcodes",
+        message: `This row has ${rowBarcodeCount} barcodes. An asset can have up to ${MAX_BARCODES_PER_ITEM}.`,
+      });
     }
   }
 
@@ -249,6 +262,27 @@ async function collectBarcodeProblems({
 
   if (occurrencesByValue.size === 0) {
     return errors;
+  }
+
+  // A Shelf QR code is never matched as an ExternalQR barcode.
+  const externalQrValues = [...occurrencesByValue.values()]
+    .flat()
+    .filter(({ type }) => type === "ExternalQR")
+    .map(({ value }) => value);
+  const shelfQrValues = await findShelfQrValues(externalQrValues);
+  for (const value of shelfQrValues) {
+    const rows = new Set(
+      (occurrencesByValue.get(value) ?? [])
+        .filter(({ type }) => type === "ExternalQR")
+        .map(({ row }) => row)
+    );
+    for (const row of rows) {
+      errors.push({
+        row,
+        title: "Shelf QR code used as a barcode",
+        message: `ExternalQR barcode "${value}" is a Shelf QR code. It cannot be added as an extra code. To link it to this asset, use the qrId column.`,
+      });
+    }
   }
 
   const linkedBarcodes = await db.barcode.findMany({

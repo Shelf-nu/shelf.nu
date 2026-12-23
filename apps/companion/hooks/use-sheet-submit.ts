@@ -11,6 +11,7 @@
 import { useRef } from "react";
 import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
+import { alertSavedButNotRefreshed } from "@/lib/saved-notice";
 import { submitFromSheet, type SheetSubmit } from "@/lib/sheet-submit";
 
 type UseSheetSubmitParams = {
@@ -56,11 +57,7 @@ export function useSheetSubmit({
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       },
       refresh,
-      onRefreshFailed: () =>
-        Alert.alert(
-          "Saved",
-          "Your change was saved, but the latest details could not be loaded. Pull down to refresh."
-        ),
+      onRefreshFailed: alertSavedButNotRefreshed,
       setSubmitting,
       showError: (message) => Alert.alert("Error", message),
     });

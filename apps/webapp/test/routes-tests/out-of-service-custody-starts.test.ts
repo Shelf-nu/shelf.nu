@@ -110,11 +110,6 @@ const fake = vi.hoisted(() => ({
   write: (model: string, method: string): unknown => writeFor(model, method),
   world: {} as World,
   /**
-   * An archived member that is reinstated just before the kit custody write
-   * reads the kit's members back, or null.
-   */
-  reinstatedAtKitWrite: null as string | null,
-  /**
    * An archived member that is reinstated right after the first read of the
    * kit's members, or null.
    */
@@ -134,6 +129,16 @@ const fake = vi.hoisted(() => ({
    * as if the kit was put into custody just after them.
    */
   staleKitCustodyReads: 0,
+  /**
+   * An asset that joins Camera Kit right after the first read of the kits
+   * with their members, or null.
+   */
+  joinsAfterKitRead: null as string | null,
+  /**
+   * Whether a booking took Camera Kit after the kit page read it: only the
+   * read of the kit's slices sees it.
+   */
+  kitBookedSinceRead: false,
   canPutBack: true,
 }));
 
@@ -265,9 +270,13 @@ function assetsMatching(where: AssetWhere = {}): AssetRow[] {
 
 /** Camera Kit's members that are not archived. */
 function activeMembers(): AssetRow[] {
-  return fake.world.assets.filter(
-    (asset) =>
-      fake.world.memberIds.includes(asset.id) && asset.archivedAt === null
+  return allMembers().filter((asset) => asset.archivedAt === null);
+}
+
+/** Camera Kit's members, archived ones included. */
+function allMembers(): AssetRow[] {
+  return fake.world.assets.filter((asset) =>
+    fake.world.memberIds.includes(asset.id)
   );
 }
 
@@ -306,8 +315,38 @@ function readFor(model: string, method: string, args: unknown): unknown {
       const asset = fake.world.assets[0];
       return { ...withRelations(asset), custody: [], bookingAssets: [] };
     }
-    case "kit.findMany":
-      return kitsFor(where ?? {});
+    case "kit.findMany": {
+      const kits = kitsFor(where ?? {});
+      if (fake.joinsAfterKitRead) {
+        fake.world.memberIds.push(fake.joinsAfterKitRead);
+        fake.joinsAfterKitRead = null;
+      }
+      return kits;
+    }
+    case "bookingAsset.findMany": {
+      // The kit's slices on an unfinished booking: the booking the world
+      // puts the kit on, and one that took the kit since the kit page read
+      // it. Only the reads naming the kit get any.
+      if (where?.sourceKitId !== KIT.id) return [];
+      const bookings = [
+        ...(fake.world.kitBookingStatus
+          ? [{ id: "booking-1", status: fake.world.kitBookingStatus }]
+          : []),
+        ...(fake.kitBookedSinceRead
+          ? [{ id: "booking-new", status: "RESERVED" }]
+          : []),
+      ];
+      const bookingIds = idsOf(where.bookingId);
+      return bookings
+        .filter((booking) => !bookingIds || bookingIds.includes(booking.id))
+        .flatMap((booking) =>
+          activeMembers().map((member) => ({
+            assetId: member.id,
+            bookingId: booking.id,
+            booking,
+          }))
+        );
+    }
     case "kit.findUniqueOrThrow": {
       if (fake.staleKitCustodyReads > 0) {
         fake.staleKitCustodyReads -= 1;
@@ -321,7 +360,12 @@ function readFor(model: string, method: string, args: unknown): unknown {
       const kitIds = idsOf(where?.kitId);
       if (kitIds && !kitIds.includes(KIT.id)) return [];
       const assetIds = idsOf(where?.assetId);
-      const members = activeMembers()
+      // Every membership, archived members included, unless the read asks
+      // for active members only.
+      const activeOnly =
+        (where?.asset as { archivedAt?: unknown } | undefined)?.archivedAt ===
+        null;
+      const members = (activeOnly ? activeMembers() : allMembers())
         .filter((asset) => !assetIds || assetIds.includes(asset.id))
         .map((asset) => ({
           id: `ak-${asset.id}`,
@@ -352,7 +396,6 @@ function readFor(model: string, method: string, args: unknown): unknown {
  */
 function writeFor(model: string, method: string): unknown {
   if (model === "kit" && method === "update") {
-    setArchived(fake.reinstatedAtKitWrite, null);
     setArchived(fake.archivedAtKitWrite, new Date("2026-12-01T09:00:00Z"));
     return {
       ...KIT,
@@ -1047,9 +1090,10 @@ beforeEach(() => {
   fake.log = [];
   fake.staleOutOfServiceReads = 0;
   fake.staleKitCustodyReads = 0;
-  fake.reinstatedAtKitWrite = null;
   fake.reinstatedAfterMemberRead = null;
   fake.archivedAtKitWrite = null;
+  fake.joinsAfterKitRead = null;
+  fake.kitBookedSinceRead = false;
 });
 
 describe.each(ROWS)("$name", (row) => {
@@ -1104,10 +1148,11 @@ describe.each(ROWS.filter((row) => row.guard === "kit"))(
   }
 );
 
-describe("a kit member reinstated while the kit page puts the kit into custody", () => {
-  it("is locked and checked before it can inherit the custody, and the kit is refused", async () => {
-    // The drill is archived when the members are locked and checked, and is
-    // reinstated, still out of service, before the custody write reads them.
+describe("an archived kit member while the kit page puts the kit into custody", () => {
+  it("is locked with every other member, before the kit is checked, so a reinstatement waits for the custody", async () => {
+    // The drill is archived and out of service. Reinstating it updates its
+    // row, so with the row locked before the checks it cannot come back
+    // between the checks and the custody built from the members.
     arrange({
       world: {
         assets: [
@@ -1117,7 +1162,6 @@ describe("a kit member reinstated while the kit page puts the kit into custody",
         memberIds: [BROKEN.id, TRIPOD.id],
       },
     });
-    fake.reinstatedAtKitWrite = BROKEN.id;
 
     const response = (await kitAssignCustody(
       args(
@@ -1128,30 +1172,42 @@ describe("a kit member reinstated while the kit page puts the kit into custody",
       )
     )) as Response;
 
-    expect(response.status).toBe(400);
-    expect(await webOutcome(response)).toEqual({
-      status: 400,
-      message: KIT_SENTENCE,
-    });
-    // No custody row for any member, and the kit's own write rolled back.
-    expect(
-      fake.log.filter(
+    // The archived member does not hold the kit back, and takes no custody.
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe(`/kits/${KIT.id}/assets`);
+    const custodyRows = fake.log
+      .filter(
         (call) => call.model === "custody" && call.method === "createMany"
       )
-    ).toEqual([]);
-    const kitWrite = fake.log.findIndex(
-      (call) => call.model === "kit" && call.method === "update"
+      .flatMap(
+        (call) => (call.args as { data: Array<{ assetId: string }> }).data ?? []
+      )
+      .map((row) => row.assetId);
+    expect(custodyRows).toEqual([TRIPOD.id]);
+    // One asset row lock, in the kit's transaction after the kit row and
+    // before the kit guard reads: both members, the archived one included.
+    // None after it: a lock taken there would come after other asset locks.
+    const kitLock = fake.log.findIndex(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
     );
-    expect(kitWrite).toBeGreaterThanOrEqual(0);
-    expect(transactionCommitAfter(fake.log, kitWrite)).toBe(-1);
-    expect(recordEvents).not.toHaveBeenCalled();
-    // The drill's row is locked once the kit write reads it back, and the
-    // check that refuses it reads under that lock.
-    const drillLock = fake.log.findIndex(
-      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    const assetLocks = fake.log.flatMap((call, index) =>
+      isAssetRowLock(call) ? [index] : []
     );
-    expect(drillLock).toBeGreaterThan(kitWrite);
-    expect(lastOutOfServiceRead()).toBeGreaterThan(drillLock);
+    expect(assetLocks).toHaveLength(1);
+    const [memberLock] = assetLocks;
+    expect(
+      rawValues(fake.log[memberLock])
+        .filter((value) => value !== ORG)
+        .sort()
+    ).toEqual([BROKEN.id, TRIPOD.id].sort());
+    expect(memberLock).toBeGreaterThan(kitLock);
+    expect(transactionOpenAt(fake.log, memberLock)).toBe(
+      transactionOpenAt(fake.log, kitLock)
+    );
+    expect(lastOutOfServiceRead()).toBeGreaterThan(memberLock);
   });
 });
 
@@ -1310,10 +1366,165 @@ describe("adding an out-of-service asset to a kit put into custody after the fir
     );
     expect(kitLock).toBeGreaterThanOrEqual(0);
     expect(firstAssetRowLock()).toBeGreaterThan(kitLock);
-    // The custodian that refuses the asset is read under the kit row lock.
+    // The custodian that refuses the asset is read under the kit row lock,
+    // in the transaction that holds it.
     const custodyRead = fake.log.findIndex(
       (call) => call.model === "kitCustody" && call.method === "findUnique"
     );
     expect(custodyRead).toBeGreaterThan(kitLock);
+    expect(transactionOpenAt(fake.log, kitLock)).toBeGreaterThanOrEqual(0);
+    expect(transactionOpenAt(fake.log, custodyRead)).toBe(
+      transactionOpenAt(fake.log, kitLock)
+    );
+  });
+});
+
+describe("a member taken out of service after it joined a kit in custody", () => {
+  it("keeps its membership but inherits no custody, judged under the kit and asset locks", async () => {
+    // Both reads before the membership commits find the drill in service;
+    // the take-out lands before the custody inheritance runs.
+    arrange({ world: KIT_IN_CUSTODY_WORLD });
+    fake.staleOutOfServiceReads = 2;
+
+    const response = (await kitManageAssets(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/manage-assets", {
+          "assetIds[0]": TRIPOD.id,
+          "assetIds[1]": BROKEN.id,
+        }),
+        { kitId: KIT.id }
+      )
+    )) as Response;
+
+    // The membership action succeeded: a refusal would also write no
+    // custody, and prove nothing about the inheritance.
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/kits/kit-camera/assets");
+    // The membership committed; no custody started on the drill.
+    expect(
+      writes().filter((call) => call.model === "assetKit").length
+    ).toBeGreaterThan(0);
+    expect(writes().filter((call) => call.model === "custody")).toEqual([]);
+    // The inheritance read its members under the kit row lock, then the
+    // members' row locks, in its own transaction.
+    const inheritRead = fake.log.findIndex((call) => {
+      const where = (call.args as { where?: AssetWhere } | undefined)?.where;
+      return (
+        call.model === "asset" &&
+        call.method === "findMany" &&
+        where?.archivedAt === null &&
+        where?.outOfServiceAt === null
+      );
+    });
+    expect(inheritRead).toBeGreaterThan(-1);
+    const transaction = transactionOpenAt(fake.log, inheritRead);
+    expect(transaction).toBeGreaterThanOrEqual(0);
+    const inTransaction = (predicate: (call: DbCall) => boolean) =>
+      fake.log.findIndex(
+        (call, index) =>
+          index < inheritRead &&
+          predicate(call) &&
+          transactionOpenAt(fake.log, index) === transaction
+      );
+    const kitLock = inTransaction(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    const drillLock = inTransaction(
+      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    );
+    expect(kitLock).toBeGreaterThan(-1);
+    expect(drillLock).toBeGreaterThan(kitLock);
+  });
+});
+
+describe("a member that joins a kit after the kits page read it, while the kit goes into custody", () => {
+  it("is locked and read by the kit guard, and the kit is refused", async () => {
+    // The kits are read with the tripod alone; the broken drill joins before
+    // the custody transaction locks the kit.
+    arrange({ world: { assets: [BROKEN, TRIPOD], memberIds: [TRIPOD.id] } });
+    fake.joinsAfterKitRead = BROKEN.id;
+
+    const outcome = webOutcome(
+      await webKitsBulk(
+        args(
+          formPost("http://localhost/api/kits/bulk-actions", {
+            intent: "bulk-assign-custody",
+            "kitIds[0]": KIT.id,
+            custodian: CUSTODIAN_FIELD,
+          })
+        )
+      )
+    );
+
+    expect(await outcome).toEqual({ status: 400, message: KIT_SENTENCE });
+    expect(writes()).toEqual([]);
+    // The member the first read never saw is locked before the kit guard
+    // reads it, and after the kit row.
+    const reads = outOfServiceReadLocks();
+    expect(reads.map(({ read }) => read)).toContain(lastOutOfServiceRead());
+    expect(reads.filter(({ unlocked }) => unlocked.length > 0)).toEqual([]);
+    const kitLock = fake.log.findIndex(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    const drillLock = fake.log.findIndex(
+      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    );
+    expect(kitLock).toBeGreaterThanOrEqual(0);
+    expect(drillLock).toBeGreaterThan(kitLock);
+  });
+});
+
+describe("adding an out-of-service asset to a kit booked after the kit page read it", () => {
+  it("is refused from the kit's bookings read under the kit row lock, before any write", async () => {
+    // The kit page read the kit on no booking; a booking takes it before the
+    // membership transaction locks the kit.
+    arrange({ world: { assets: [BROKEN, TRIPOD], memberIds: [TRIPOD.id] } });
+    fake.kitBookedSinceRead = true;
+
+    const response = (await kitManageAssets(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/manage-assets", {
+          "assetIds[0]": TRIPOD.id,
+          "assetIds[1]": BROKEN.id,
+        }),
+        { kitId: KIT.id }
+      )
+    )) as Response;
+
+    expect(response.status).toBe(400);
+    expect(await webOutcome(response)).toEqual({
+      status: 400,
+      message:
+        '"Broken Drill" is out of service and cannot be added to a booking. Put it back in service first.',
+    });
+    expect(writes()).toEqual([]);
+    // The kit's slices are read under the kit row lock.
+    const kitLock = fake.log.findIndex(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    const bookingsRead = fake.log.findIndex(
+      (call) =>
+        call.model === "bookingAsset" &&
+        call.method === "findMany" &&
+        (call.args as { where?: { sourceKitId?: string } }).where
+          ?.sourceKitId === KIT.id
+    );
+    expect(kitLock).toBeGreaterThanOrEqual(0);
+    expect(bookingsRead).toBeGreaterThan(kitLock);
+    // In the transaction that holds the kit lock: a read after it committed
+    // would see the same row without the lock behind it.
+    expect(transactionOpenAt(fake.log, kitLock)).toBeGreaterThanOrEqual(0);
+    expect(transactionOpenAt(fake.log, bookingsRead)).toBe(
+      transactionOpenAt(fake.log, kitLock)
+    );
   });
 });

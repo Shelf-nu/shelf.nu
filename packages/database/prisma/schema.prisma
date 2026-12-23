@@ -109,7 +109,8 @@ model User {
   auditsCreated      AuditSession[]
   assetImports       AssetImport[]
   auditAssignments   AuditAssignment[]
-  problemReports     ProblemReport[]
+  problemReports     ProblemReport[] @relation("ProblemReportReporter")
+  resolvedProblemReports ProblemReport[] @relation("ProblemReportResolver")
   auditAssetsScanned AuditAsset[]
   auditScans         AuditScan[]
   auditImagesUploaded AuditImage[] @relation("AuditImageUploader")
@@ -858,7 +859,7 @@ model ReportFound {
   @@index([kitId])
 }
 
-// A problem a workspace member reported on an asset ("Report a problem").
+// A problem a workspace member reported on an asset ("Report an issue").
 // The record of the report; the asset's history line is the linked note.
 // The report lives and dies with that line: deleting the note deletes the
 // report, so the text is never kept where its history line is gone.
@@ -881,8 +882,16 @@ model ProblemReport {
 
   // The member who reported it. Null only if their user row is removed; a
   // deleted account keeps its anonymised row, as it does for notes.
-  reporter   User?   @relation(fields: [reporterId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  reporter   User?   @relation("ProblemReportReporter", fields: [reporterId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   reporterId String?
+
+  // A report is open until someone who runs the workspace marks it resolved.
+  // `resolvedAt` null means open; reopening clears both columns. Read
+  // `resolvedAt` to decide the status, never `resolvedBy`: that one is also
+  // null when the resolver's user row is removed.
+  resolvedAt   DateTime?
+  resolvedBy   User?     @relation("ProblemReportResolver", fields: [resolvedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  resolvedById String?
 
   // The asset history line written with the report. Required: a report
   // never exists without its line, and deleting the line deletes the report.
@@ -893,6 +902,11 @@ model ProblemReport {
   @@index([assetId])
   @@index([organizationId])
   @@index([reporterId])
+  @@index([resolvedById])
+  // The workspace list reads newest first with id as the tiebreaker, in
+  // every status view. `resolvedAt` is left out on purpose: Postgres does not
+  // read an index in order past an IS NULL column, so it would sort anyway.
+  @@index([organizationId, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 enum ErrorCorrection {
@@ -1821,13 +1835,25 @@ model ConsumptionLog {
   // `ON DELETE SET NULL` so removing a BookingAsset row doesn't lose
   // history — the log stays but loses its per-row attribution.
   //
-  // `NULL` when the writer did not name a row: rows from before per-row
-  // attribution, and check-ins that send only asset ids. Readers place
-  // those with `attributeDispositionsByBookingAsset`
+  // `NULL` when no row is named: rows from before per-row attribution,
+  // check-in units that fit on no slice, and the logs of a slice removed
+  // from its booking (see `removedFromBookingAt`). Readers place untagged
+  // logs with `attributeDispositionsByBookingAsset`
   // (`apps/webapp/app/modules/booking/checkout-attribution.ts`):
   // standalone slice first, then kit-driven ones. Every reader uses that
   // one order, so the stock reads and the booking surfaces agree.
   bookingAssetId String?
+
+  // When the slice this log was tagged with was removed from its booking.
+  // Removing a slice takes its units off the booking, so its logs leave the
+  // booking's reconciliation with it: every read that counts what a booking
+  // still has out, still owes or still holds skips a log with this set, and
+  // so does the check-in receipt. History reads (activity, the stock ledger,
+  // reports) keep it. Set in the same transaction that deletes the slice,
+  // before the delete clears `bookingAssetId`; an untagged log is first named
+  // (and split if it spans slices), so a removal takes exactly the removed
+  // slice's share. NULL on every other log.
+  removedFromBookingAt DateTime?
 
   // The location the units left or arrived at, when the movement had one:
   // the custody source for CHECKOUT / RETURN / CONSUME, and the chosen
@@ -2009,11 +2035,12 @@ model BookingAsset {
   // when the slice is first checked out (`checkedOutQuantity` goes from 0).
   // A slice sent out again keeps it.
   //
-  // Check-in reads it: units reported consumed, lost or damaged come off this
-  // location's manual placement, so a pool placed at several locations loses
-  // them where they actually came from. NULL = the pool's unplaced units, a
-  // pool with no placements, or a slice checked out before this column
-  // existed; check-in then lets the unplaced units absorb the drop, as before.
+  // On a LEGACY slice (`sourceAllocation = LEGACY`) check-in reads it:
+  // units reported consumed, lost or damaged come off this location's manual
+  // placement. NULL = the pool's unplaced units or a pool with no placements;
+  // check-in then lets the unplaced units absorb the drop. A converted slice
+  // can dispatch from several locations: check-in settles its units against
+  // its `BookingAssetSource` rows, and this column is display only.
   //
   // A kit-driven slice records its kit's location (`Kit.locationId`, may be
   // NULL). That is for display only: kit units never come off a manual
@@ -2028,6 +2055,18 @@ model BookingAsset {
   // read the id and look the location up themselves.
   sourceLocationId String?
 
+  // How this slice's units are attributed to source locations. Every slice of
+  // one (booking, asset) group is either all LEGACY or none: LEGACY slices
+  // have no `BookingAssetSource` rows and no `BookingDispositionShare` rows,
+  // KIT is a live kit slice with exactly one KIT source row, and AUTO /
+  // MANUAL are standalone slices whose units sit on loose source rows. A
+  // slice never returns to LEGACY once converted.
+  sourceAllocation BookingSourceAllocation @default(LEGACY)
+
+  // When this slice left LEGACY. Informational only: no check or reader
+  // depends on it beyond being set on every non-LEGACY slice.
+  sourcesConvertedAt DateTime? @db.Timestamptz(3)
+
   // The old `@@unique([bookingId, assetId])` is replaced by two partial
   // unique indexes in the migration SQL (Postgres-only feature Prisma
   // can't express in the schema):
@@ -2040,6 +2079,134 @@ model BookingAsset {
   @@index([assetKitId])
   @@index([sourceKitId])
   @@index([sourceLocationId])
+}
+
+/// How a booking slice's units are attributed to source locations.
+enum BookingSourceAllocation {
+  /// Unconverted group: no source rows, no disposition shares.
+  LEGACY
+  /// Live kit slice of a converted group: exactly one KIT source row.
+  KIT
+  /// Standalone slice whose sources the server picked.
+  AUTO
+  /// Standalone slice whose sources a user picked.
+  MANUAL
+}
+
+/// Where a `BookingAssetSource` row's units come from.
+enum BookingSourceKind {
+  /// A manual placement (`locationId` set).
+  LOCATION
+  /// The pool's unplaced units.
+  UNPLACED
+  /// Units out whose origin is not a loose source, or history whose source is gone.
+  UNKNOWN
+  /// Planned units with no source yet. Never out, never history.
+  UNASSIGNED
+  /// The plan state of a live kit slice, tied to no loose source.
+  KIT
+}
+
+/// How a `BookingDispositionShare` row was made. Audit only.
+enum DispositionShareOrigin {
+  /// Written when a group converted from LEGACY.
+  SEEDED
+  /// Written by a check-in or other disposition writer.
+  RECORDED
+  /// Conversion quantity that fitted no slice (orphaned at birth).
+  OVERFLOW
+}
+
+/**
+ * One source of a converted booking slice: how many of the slice's units are
+ * planned from, out from and released from one source (a location, the
+ * unplaced units, an unknown origin, no source yet, or the slice's kit).
+ * Kind rules: `locationId` is set if and only if `kind` is LOCATION. Counters
+ * are never negative and `outQuantity + releasedQuantity <= quantity`.
+ * Derived values: pending = `quantity - releasedQuantity - outQuantity`,
+ * history = `dispatchedTotal - outQuantity` = the shares on this row.
+ * Every column is a plain scalar with no Prisma `@relation`, because one more
+ * relation on `BookingAsset` (its grandparent `Booking` is a hub) or a
+ * back-relation on `Location` / `Organization` pushes the extended client's
+ * generics past TypeScript's recursion limit (TS2321). The migration SQL
+ * creates the foreign keys (`bookingAssetId` CASCADE, `locationId` NO ACTION,
+ * `organizationId` CASCADE), the CHECK constraints and the unique key
+ * `BookingAssetSource_slice_kind_location_key` on
+ * `(bookingAssetId, kind, locationId) NULLS NOT DISTINCT`, which Prisma
+ * cannot express. The foreign keys and the unique key are registered in
+ * `src/protected-indexes.ts`. Prisma does not model CHECK constraints and
+ * its schema diffs leave them alone, so they are not registered.
+ *
+ * Deferred constraint triggers, in raw SQL only (migration
+ * `20261112100100_booking_source_contract`), check the source contract at
+ * commit for every writer of `BookingAsset`, `BookingAssetSource`,
+ * `BookingDispositionShare` and `ConsumptionLog` (checks 1 to 10, listed at
+ * the top of that migration): for example a converted slice's rows sum to
+ * its quantity and its dispatches, and every disposition log of a converted
+ * group is fully shared. A write that breaks one fails the whole
+ * transaction. Read that migration before changing how any of those four
+ * tables is written.
+ */
+model BookingAssetSource {
+  id               String            @id @default(cuid())
+  organizationId   String
+  bookingAssetId   String
+  kind             BookingSourceKind
+  // Set if and only if `kind` is LOCATION. NO ACTION: deleting a location
+  // that a source row still names fails, so the rows are moved off it first.
+  locationId       String?
+  // Planned units on this row (its share of the slice's booked quantity).
+  quantity         Int
+  // Units from this row physically out right now.
+  outQuantity      Int               @default(0)
+  // Planned units that came back or were used up and are no longer protected.
+  releasedQuantity Int               @default(0)
+  // Lifetime units sent out from this row, for reconciliation only.
+  dispatchedTotal  Int               @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([locationId])
+  @@index([organizationId, locationId])
+}
+
+/**
+ * Quantity-level attribution of a disposition log in a converted
+ * (booking, asset) group: `quantity` units of `consumptionLogId` count against
+ * slice `bookingAssetId` and its source row `bookingAssetSourceId`.
+ * Every disposition log of a converted group is fully shared (the shares sum
+ * to the log's quantity). `bookingAssetId` NULL is an orphaned share: its
+ * slice was removed, or at conversion the quantity fitted no slice. It counts
+ * against nobody and is never redistributed. Several rows may carry the same
+ * (log, slice, source) tuple, so there is deliberately no uniqueness on it.
+ * Plain scalar columns with no Prisma `@relation`, for the same TS2321 reason
+ * as `BookingAssetSource`. The migration SQL creates the foreign keys
+ * (`consumptionLogId`, `bookingId`, `assetId`, `organizationId` CASCADE;
+ * `bookingAssetId`, `bookingAssetSourceId` SET NULL) and the `quantity > 0`
+ * CHECK; the foreign keys are registered in `src/protected-indexes.ts`.
+ */
+model BookingDispositionShare {
+  id                   String                 @id @default(cuid())
+  organizationId       String
+  consumptionLogId     String
+  // The share's group: always equal to its log's booking and asset.
+  bookingId            String
+  assetId              String
+  // NULL = orphaned (the slice was removed or nothing fitted at conversion).
+  bookingAssetId       String?
+  bookingAssetSourceId String?
+  quantity             Int
+  origin               DispositionShareOrigin
+
+  createdAt DateTime @default(now())
+
+  @@index([consumptionLogId])
+  @@index([bookingAssetSourceId])
+  @@index([bookingAssetId])
+  @@index([bookingId, assetId])
+  @@index([assetId])
+  @@index([organizationId])
 }
 
 model Booking {
@@ -2513,9 +2680,14 @@ model AssetLocation {
   updatedAt      DateTime     @updatedAt
 
   // The "INDIVIDUAL asset at one location" cap is enforced by the
-  // `enforce_individual_asset_single_location` trigger; the
-  // `sum(quantity) <= Asset.quantity` invariant by the deferred
-  // `enforce_asset_location_sum_within_total` constraint trigger.
+  // `enforce_individual_asset_single_location` trigger. The deferred
+  // `enforce_asset_location_sum_within_total` constraint trigger keeps the
+  // manual rows (`assetKitId IS NULL`) within `Asset.quantity`, checked on
+  // every write that adds manual units. A stock decrease can leave the
+  // manual total above stock. Lowering or deleting a manual row,
+  // relocating one with the same quantity, and any kit-driven row write
+  // still commit then; moving units between manual rows is refused until
+  // the operator brings the total back within stock.
   //
   // Uniqueness — split across two partial unique indexes created in
   // the migration SQL (Prisma can't express partial uniques in
@@ -3203,6 +3375,10 @@ enum ActivityAction {
   // the `ProblemReport` row. The report text is never copied into the event.
   // The hourly report limit counts these events per actor and workspace.
   ASSET_PROBLEM_REPORTED
+  // A problem report was marked resolved, or put back to open. Same shape:
+  // `meta.problemReportId` names the row, the text is never copied.
+  ASSET_PROBLEM_RESOLVED
+  ASSET_PROBLEM_REOPENED
 
   // Custody
   CUSTODY_ASSIGNED
@@ -3220,6 +3396,9 @@ enum ActivityAction {
   BOOKING_PARTIAL_CHECKOUT
   BOOKING_CANCELLED
   BOOKING_ARCHIVED
+  // Where one standalone slice's planned units come from (its source
+  // locations) changed: a field change with field "sources".
+  BOOKING_ASSET_SOURCES_CHANGED
   // A reservation request approved for check-out; the booking stays RESERVED,
   // so this is the only structured trace of the decision.
   BOOKING_APPROVED

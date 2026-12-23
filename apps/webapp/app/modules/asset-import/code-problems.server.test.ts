@@ -64,6 +64,19 @@ describe("collectImportCodeProblems", () => {
     barcodeFindMany.mockResolvedValue([]);
   });
 
+  it("reports a row with more barcodes than an asset may hold", async () => {
+    const values = Array.from({ length: 101 }, (_, i) => `CODE-${1000 + i}`);
+
+    const errors = await collect([
+      row({ barcode_Code128: values.join(",") }),
+      row({ barcode_Code128: "SINGLE-1" }),
+    ]);
+
+    expect(errors).toEqual([
+      expect.objectContaining({ row: 2, title: "Too many barcodes" }),
+    ]);
+  });
+
   it("returns nothing and skips the lookups for a file without codes", async () => {
     expect(await collect([row(), row()])).toEqual([]);
     expect(qrFindMany).not.toHaveBeenCalled();
@@ -176,6 +189,23 @@ describe("collectImportCodeProblems", () => {
         row: 2,
         title: "Invalid barcode",
         message: expect.stringContaining('Code128 barcode "AB"'),
+      },
+    ]);
+  });
+
+  it("reports an ExternalQR barcode that is a Shelf QR code", async () => {
+    qrFindMany.mockResolvedValue([qr("cm4abc1234")] as never);
+
+    const errors = await collect([
+      row({ barcode_ExternalQR: "https://example.com/item/42" }),
+      row({ barcode_ExternalQR: "http://localhost:3000/qr/cm4abc1234/" }),
+    ]);
+
+    expect(errors).toEqual([
+      {
+        row: 3,
+        title: "Shelf QR code used as a barcode",
+        message: expect.stringContaining("use the qrId column"),
       },
     ]);
   });

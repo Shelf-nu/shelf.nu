@@ -150,6 +150,19 @@ export function outOfServiceAssetIdsOf(assets: AssetFromQr[]): string[] {
 /** A scanned kit's member asset, as the kit payload carries it. */
 type ScannedKitMember = KitFromQr["assetKits"][number]["asset"];
 
+/** A scanned kit's membership of one member: its `AssetKit` row and kit. */
+type ScannedKitMembership = { assetKitId: string; kitId: string };
+
+/**
+ * Whether a member still counts for a drawer's action. Receives the member
+ * and its membership of the scanned kit, for a drawer that judges a member
+ * by what the booking did with it as part of that kit.
+ */
+type MemberCounts = (
+  member: ScannedKitMember,
+  membership: ScannedKitMembership
+) => boolean;
+
 /**
  * Titles of a scanned kit's members that are out of service and not archived,
  * for the row label that names them.
@@ -162,11 +175,13 @@ type ScannedKitMember = KitFromQr["assetKits"][number]["asset"];
  */
 export function outOfServiceMemberTitlesOf(
   kit: KitFromQr,
-  memberCounts: (member: ScannedKitMember) => boolean = () => true
+  memberCounts: MemberCounts = () => true
 ): string[] {
   return kit.assetKits
     .filter(
-      (ak) => isOutOfServiceNotArchived(ak.asset) && memberCounts(ak.asset)
+      (ak) =>
+        isOutOfServiceNotArchived(ak.asset) &&
+        memberCounts(ak.asset, { assetKitId: ak.id, kitId: kit.id })
     )
     .map((ak) => ak.asset.title);
 }
@@ -182,7 +197,7 @@ export function outOfServiceMemberTitlesOf(
  */
 export function kitIdsWithOutOfServiceAssetsOf(
   kits: KitFromQr[],
-  memberCounts?: (member: ScannedKitMember) => boolean
+  memberCounts?: MemberCounts
 ): string[] {
   return kits
     .filter((kit) => outOfServiceMemberTitlesOf(kit, memberCounts).length > 0)
@@ -341,4 +356,54 @@ export function kitsOnlyArchivedBlocker(
     description,
     onResolve: () => removeItemsFromList(qrIds),
   };
+}
+
+/**
+ * Builds the slice-to-kit lookup {@link findAssetScansCoveredByKits} reads,
+ * from a booking drawer's expected-asset list (one entry per slice, with the
+ * kit that slice came through, or `null` for a standalone slice).
+ *
+ * @param expectedAssets - The drawer's expected slices
+ * @returns Map keyed by asset id to the kit of each of its slices
+ */
+export function sliceKitIdsByAssetId(
+  expectedAssets: ReadonlyArray<{ id: string; kitId?: string | null }>
+): Map<string, Array<string | null>> {
+  const byAsset = new Map<string, Array<string | null>>();
+  for (const slice of expectedAssets) {
+    const kits = byAsset.get(slice.id) ?? [];
+    kits.push(slice.kitId ?? null);
+    byAsset.set(slice.id, kits);
+  }
+  return byAsset;
+}
+
+/**
+ * The assets whose own scan adds nothing because kits scanned alongside it
+ * already cover every slice the asset has on the booking. A slice of its own
+ * (a standalone pool slice, or one through a kit not scanned) is something
+ * only the asset scan reaches, so that scan is kept.
+ *
+ * @param args.assetIds - The scanned assets
+ * @param args.scannedKitIds - The scanned kits
+ * @param args.sliceKitIdsByAssetId - Each booked asset's slices, by the kit
+ *   each came through (`null` = standalone), from {@link sliceKitIdsByAssetId}
+ * @returns The ids of the redundant asset scans
+ */
+export function findAssetScansCoveredByKits({
+  assetIds,
+  scannedKitIds,
+  sliceKitIdsByAssetId: slicesByAsset,
+}: {
+  assetIds: readonly string[];
+  scannedKitIds: ReadonlySet<string>;
+  sliceKitIdsByAssetId: ReadonlyMap<string, ReadonlyArray<string | null>>;
+}): string[] {
+  return assetIds.filter((assetId) => {
+    const sliceKits = slicesByAsset.get(assetId) ?? [];
+    return (
+      sliceKits.length > 0 &&
+      sliceKits.every((kitId) => kitId !== null && scannedKitIds.has(kitId))
+    );
+  });
 }

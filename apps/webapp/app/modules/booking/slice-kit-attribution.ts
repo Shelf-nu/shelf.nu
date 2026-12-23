@@ -12,6 +12,7 @@
  * @see {@link file://./../kit/service.server.ts} the custodian lookups
  */
 import { AssetType } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 
 /** The provenance of one booked slice, as needed to name its kits. */
 export type SliceKitProvenance = {
@@ -61,4 +62,52 @@ export function resolveSliceKitIds(
   }
 
   return kitIds;
+}
+
+/**
+ * The `BookingAsset` filter for "this slice holds one of these kits", in the
+ * three shapes {@link resolveSliceKitIds} reads: the kit it was booked under
+ * (`sourceKitId`), one of the kits' memberships (`assetKitId`), or a standalone
+ * INDIVIDUAL slice whose asset is a live member of one of the kits.
+ *
+ * Use it wherever a query asks which slices hold a set of kits, so the queries
+ * and the in-memory rule cannot drift apart. Spread it next to the caller's
+ * own conditions (booking, status, checkout markers).
+ *
+ * @param args.kitIds - The kits asked about
+ * @param args.kitMembershipIds - Every `AssetKit.id` of those kits
+ * @param args.memberOrganizationId - Scopes the loose member's live
+ *   membership, when the caller wants that leg filtered by workspace too
+ * @returns A where fragment carrying a single `OR`
+ */
+export function sliceHoldsKitsWhere({
+  kitIds,
+  kitMembershipIds,
+  memberOrganizationId,
+}: {
+  kitIds: string[];
+  kitMembershipIds: string[];
+  memberOrganizationId?: Prisma.AssetKitWhereInput["organizationId"];
+}): Prisma.BookingAssetWhereInput {
+  return {
+    OR: [
+      { sourceKitId: { in: kitIds } },
+      { assetKitId: { in: kitMembershipIds } },
+      {
+        sourceKitId: null,
+        assetKitId: null,
+        asset: {
+          type: AssetType.INDIVIDUAL,
+          assetKits: {
+            some: {
+              kitId: { in: kitIds },
+              ...(memberOrganizationId === undefined
+                ? {}
+                : { organizationId: memberOrganizationId }),
+            },
+          },
+        },
+      },
+    ],
+  };
 }

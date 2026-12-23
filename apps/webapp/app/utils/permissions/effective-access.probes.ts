@@ -14,6 +14,7 @@
  *
  * @see {@link file://./effective-access.characterization.test.ts}
  */
+import type { BookingStatus } from "@prisma/client";
 import { OrganizationRoles } from "@prisma/client";
 import { getDefaultModeForRole } from "~/modules/asset-index-settings/service.server";
 import { getBookingOwnershipScope } from "~/modules/booking/utils.server";
@@ -102,11 +103,30 @@ export const TOGGLE_COMBOS = Array.from({ length: 16 }, (_, i) => ({
   managersCanEditAssets: false,
 }));
 
-/** Caller vs booking relationships, each isolated from the other. */
+/**
+ * Caller vs booking relationships, each isolated from the other. Every one is
+ * a RESERVED booking, so the draft rule (someone else's draft is refused for
+ * every role) stays out of these probes; it has its own tests.
+ */
 export const RELATIONSHIPS = {
-  custodianNotCreator: { creatorId: "someone-else", custodianUserId: "caller" },
-  creatorNotCustodian: { creatorId: "caller", custodianUserId: "someone-else" },
-  neither: { creatorId: "someone-else", custodianUserId: "someone-else" },
+  custodianNotCreator: {
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "caller",
+    custodianTeamMember: null,
+  },
+  creatorNotCustodian: {
+    status: "RESERVED",
+    creatorId: "caller",
+    custodianUserId: "someone-else",
+    custodianTeamMember: null,
+  },
+  neither: {
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "someone-else",
+    custodianTeamMember: null,
+  },
 } as const;
 
 export const BOOKING_STATUSES = [
@@ -298,7 +318,12 @@ function bookingWriteGate({
   blockBaseEntirely,
 }: {
   roles: string[];
-  booking: { creatorId: string | null; custodianUserId: string | null };
+  booking: {
+    status: BookingStatus;
+    creatorId: string;
+    custodianUserId: string | null;
+    custodianTeamMember: { userId: string | null } | null;
+  };
   checkCustodianOnly: boolean;
   blockBaseEntirely: boolean;
 }): void {
@@ -601,7 +626,8 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
             outcome(() =>
               assertCanDeleteBooking({
                 access: accessFor([role]),
-                booking,
+                // The loop's status, so `|DRAFT` keys exercise the draft rule.
+                booking: { ...booking, status },
                 userId: "caller",
               })
             ),
@@ -777,7 +803,8 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
               () =>
                 throws(() =>
                   validateBookingOwnership({
-                    booking: RELATIONSHIPS[rel],
+                    // The loop's status, so `|DRAFT` keys exercise the draft rule.
+                    booking: { ...RELATIONSHIPS[rel], status },
                     userId: "caller",
                     access,
                     action: "delete",
@@ -1296,6 +1323,17 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
     }),
   }));
 
+  // Issues (problem reports): the list and the asset overview card need
+  // `problemReport:read` (routes/_layout+/issues._index.tsx loader,
+  // assets.$assetId.overview.tsx loader); "Mark resolved" and "Reopen" need
+  // `problemReport:update` (the list route's action).
+  snapshot["problem-reports:read"] = perRoleSet((roles) =>
+    can(roles, E.problemReport, A.read)
+  );
+  snapshot["problem-reports:resolve"] = perRoleSet((roles) =>
+    can(roles, E.problemReport, A.update)
+  );
+
   // ===================== Audits =====================
 
   // B9:D-42: mobile audit scope from `access.audits.seeAll`: audits.ts gates
@@ -1352,6 +1390,7 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
       locations: area("locations"),
       audits: area("audits"),
       reminders: area("reminders"),
+      problemReports: area("problemReports"),
       reports: area("reports"),
       organization: team || workspaceSettings,
       team,

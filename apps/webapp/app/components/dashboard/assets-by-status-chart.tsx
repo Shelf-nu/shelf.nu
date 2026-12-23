@@ -2,6 +2,7 @@ import { DonutChart } from "@tremor/react";
 import { useLoaderData } from "react-router";
 import { ClientOnly } from "remix-utils/client-only";
 import {
+  OUT_OF_SERVICE_DRILL_DOWN_TITLE,
   OUT_OF_SERVICE_STATUS_FILTER,
   type AssetStatusFilterValue,
 } from "~/modules/asset/status-filter";
@@ -20,7 +21,7 @@ import { Button } from "../shared/button";
  */
 function legendLinkTitle(id: AssetStatusFilterValue, label: string): string {
   return id === OUT_OF_SERVICE_STATUS_FILTER
-    ? "View every out-of-service asset, including those in custody or checked out"
+    ? OUT_OF_SERVICE_DRILL_DOWN_TITLE
     : `View ${label.toLowerCase()} assets`;
 }
 

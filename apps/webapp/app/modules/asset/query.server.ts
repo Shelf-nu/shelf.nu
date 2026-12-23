@@ -14,6 +14,11 @@ import {
   getUnknownEnumFilterValues,
 } from "./enum-filter-values";
 import type { EnumFilterName } from "./enum-filter-values";
+import {
+  countFilterValues,
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import { LAST_AUDIT_DATE_COLUMN } from "./last-audit-date-access";
 import { bookableListScopeSql } from "./list-scope.server";
@@ -893,15 +898,11 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
             return Prisma.sql`${whereClause} AND NOT EXISTS (SELECT 1 FROM public."AssetLocation" al WHERE al."assetId" = a.id)`;
           }
 
-          const locationIdsArray = Prisma.join(
-            locationIds.map((id) => Prisma.sql`${id}`),
-            ", "
-          );
           return Prisma.sql`${whereClause} AND (
             NOT EXISTS (SELECT 1 FROM public."AssetLocation" al WHERE al."assetId" = a.id)
             OR EXISTS (
               SELECT 1 FROM public."AssetLocation" al
-              WHERE al."assetId" = a.id AND al."locationId" = ANY(ARRAY[${locationIdsArray}]::text[])
+              WHERE al."assetId" = a.id AND al."locationId" = ANY(${locationIds}::text[])
             )
           )`;
         }
@@ -915,13 +916,12 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
           return Prisma.sql`${whereClause} AND 1=0`;
         }
 
-        const locationIdsArray = Prisma.join(
-          values.map((id) => Prisma.sql`${id}`),
-          ", "
-        );
+        // One bound array, not one parameter per id: a `withinHierarchy`
+        // filter expands to every descendant of a location, and that list is
+        // as long as the workspace's location tree is deep and wide.
         return Prisma.sql`${whereClause} AND EXISTS (
           SELECT 1 FROM public."AssetLocation" al
-          WHERE al."assetId" = a.id AND al."locationId" = ANY(ARRAY[${locationIdsArray}]::text[])
+          WHERE al."assetId" = a.id AND al."locationId" = ANY(${values}::text[])
         )`;
       }
 
@@ -2680,10 +2680,14 @@ export const assetQueryFragment = (options: AssetQueryOptions = {}) => {
  *   again keeps its second trip.
  * - **What is still out is what left minus what came back**, per slice, as
  *   `computeUnitsStillOutBySlice` (`modules/booking/checkout-attribution.ts`)
- *   computes it. What left: the larger of one trip's reading (the slice's
- *   session claims capped at the booked quantity; with no claim, the whole
- *   slice when its own `checkedOutAt` is set, which the all-at-once checkout
- *   stamps; otherwise nothing) and its stored, cumulative `checkedOutQuantity`.
+ *   computes it. What left, on a LEGACY slice: the larger of one trip's
+ *   reading (the slice's session claims capped at the booked quantity; with no
+ *   claim, the whole slice when its own `checkedOutAt` is set, which the
+ *   all-at-once checkout stamps; otherwise nothing) and its stored, cumulative
+ *   `checkedOutQuantity`. On a converted slice (KIT / AUTO / MANUAL): its
+ *   `checkedOutQuantity` alone. That counter is exact, units the slice gained
+ *   while out are pending, not departed, and its claims cannot be trusted: the
+ *   untagged pool is spread by current booked quantities.
  *   Never `Asset.status`: it is global, so an asset out on one booking would
  *   read as out on every booking holding a slice of it.
  *   Untagged claims and untagged returns both fill
@@ -2713,7 +2717,8 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         (ba."assetKitId" IS NULL) AS standalone,
         ba.quantity,
         ba."checkedOutAt" AS checked_out_at,
-        ba."checkedOutQuantity" AS counter
+        ba."checkedOutQuantity" AS counter,
+        ba."sourceAllocation"::text AS mode
       FROM public."BookingAsset" ba
       -- One primary-key lookup per slice of THIS asset. OFFSET 0 keeps the
       -- planner from flattening the lookup into a join that scans every
@@ -2735,6 +2740,8 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
       WHERE cl."assetId" = a.id
         AND cl."bookingId" IN (SELECT "bookingId" FROM active)
         AND cl.category IN ('RETURN', 'CONSUME', 'LOSS', 'DAMAGE')
+        -- Skips logs of slices removed from their booking.
+        AND cl."removedFromBookingAt" IS NULL
       GROUP BY cl."bookingId", cl."bookingAssetId"
     ),
     -- Check-out session claims for this asset, per booking and slice tag. The
@@ -2762,6 +2769,7 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         act.quantity,
         act.checked_out_at,
         act.counter,
+        act.mode,
         COALESCE((SELECT c.q FROM claims c WHERE c."bookingId" = act."bookingId" AND c.tag = act.slice_id), 0) AS claim_tagged,
         COALESCE((SELECT c.q FROM claims c WHERE c."bookingId" = act."bookingId" AND c.tag IS NULL), 0) AS claim_pool,
         COALESCE((SELECT l.q FROM logs l WHERE l."bookingId" = act."bookingId" AND l.tag = act.slice_id), 0) AS disp_tagged,
@@ -2785,17 +2793,24 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
       )
     ),
+    -- A converted slice's counter is exact, and its claims are not: the
+    -- untagged pool is spread by each slice's current booked quantity, which
+    -- stops matching where the units went once a slice grows while out. A
+    -- LEGACY slice takes the larger of one trip's reading and its counter.
     out_departed AS (
       SELECT
         oc.*,
-        GREATEST(
-          CASE
-            WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)
-            WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity
-            ELSE 0
-          END,
-          oc.counter
-        ) AS departed
+        CASE
+          WHEN oc.mode IN ('KIT', 'AUTO', 'MANUAL') THEN COALESCE(oc.counter, 0)
+          ELSE GREATEST(
+            CASE
+              WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)
+              WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity
+              ELSE 0
+            END,
+            oc.counter
+          )
+        END AS departed
       FROM out_claimed oc
     ),
     -- Untagged returns fill in the same order, each slice up to what it has out.
@@ -2816,14 +2831,16 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
       )
     ),
     -- Logged units per slice, for what each slice still owes. sent is what
-    -- the slice sent out: its cumulative counter, or its whole booked quantity
-    -- when it is marked out with no counter, else nothing.
+    -- the slice sent out: its cumulative counter, or for a LEGACY slice its
+    -- whole booked quantity when it is marked out with no counter, else
+    -- nothing. A converted slice's counter is exact, so it is read alone.
     logged_base AS (
       SELECT
         act.slice_id,
         act."bookingId",
         act.standalone,
         CASE
+          WHEN act.mode IN ('KIT', 'AUTO', 'MANUAL') THEN COALESCE(act.counter, 0)
           WHEN COALESCE(act.counter, 0) > 0 THEN act.counter
           WHEN act.checked_out_at IS NOT NULL THEN act.quantity
           ELSE 0
@@ -3733,12 +3750,92 @@ export function buildAdvancedAssetsQuery({
     `;
 }
 
+/**
+ * Refuses filters that name too many values: one list filter over
+ * {@link MAX_FILTER_LIST_VALUES}, or all the filters of the request together
+ * over {@link MAX_FILTER_VALUES_PER_REQUEST}. Each value becomes its own
+ * predicate or bound parameter, and a URL may repeat a parameter, so both
+ * bounds are needed to bound the statement.
+ *
+ * @param filters - The parsed filters of one request
+ * @throws {ShelfError} 400 when either cap is exceeded
+ */
+function assertFilterListSizes(filters: Filter[]): void {
+  let total = 0;
+
+  for (const filter of filters) {
+    const count = countFilterValues(filter.operator, filter.value, {
+      // Both, never the field type alone: only a custom field is routed to
+      // the builder that reads JSON. A fixed column carrying a stray OPTION
+      // type is still split on commas, and must be counted that way.
+      optionList:
+        filter.type === "customField" && filter.fieldType === "OPTION",
+    });
+    total += count;
+
+    if (count > MAX_FILTER_LIST_VALUES) {
+      throw tooManyFilterValues(
+        `A filter lists ${count} values. It can list at most ${MAX_FILTER_LIST_VALUES}. Shorten the list and try again.`,
+        { filter: filter.name, ceiling: MAX_FILTER_LIST_VALUES }
+      );
+    }
+  }
+
+  if (total > MAX_FILTER_VALUES_PER_REQUEST) {
+    throw tooManyFilterValues(
+      `These filters list ${total} values together. A view can list at most ${MAX_FILTER_VALUES_PER_REQUEST}. Remove some filters and try again.`,
+      { ceiling: MAX_FILTER_VALUES_PER_REQUEST }
+    );
+  }
+}
+
+/**
+ * The 400 for a filter set over one of the value caps. A user-input error, so
+ * it is not captured.
+ *
+ * @param message - What the reader is told
+ * @param additionalData - The cap that was exceeded, and the filter if one
+ * @returns The error to throw
+ */
+function tooManyFilterValues(
+  message: string,
+  additionalData: { filter?: string; ceiling: number }
+): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: "Too many filter values",
+    message,
+    additionalData,
+    label: "Assets",
+    status: 400,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Parses the advanced index's filter parameters into `Filter` objects and
+ * expands location filters to cover their descendants.
+ *
+ * Every server reading of advanced filters goes through here (the index, its
+ * select-all bulk operations, the selected-values lookup), which makes it the
+ * one place the list filter cap is enforced.
+ *
+ * @param filtersString - URL query string with the filter parameters
+ * @param columns - The column definitions filters are matched against
+ * @param organizationId - Workspace whose location tree expands hierarchy
+ *   filters; omit to skip the expansion
+ * @returns The parsed filters
+ * @throws {ShelfError} 400 when a list filter names more values than
+ *   {@link MAX_FILTER_LIST_VALUES}, or the filters together name more than
+ *   {@link MAX_FILTER_VALUES_PER_REQUEST}
+ */
 export async function parseFiltersWithHierarchy(
   filtersString: string,
   columns: Column[],
   organizationId?: string
 ): Promise<Filter[]> {
   const parsed = parseFilters(filtersString, columns);
+  assertFilterListSizes(parsed);
   if (!organizationId) return parsed;
   return expandLocationHierarchyFilters({ filters: parsed, organizationId });
 }

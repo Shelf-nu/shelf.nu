@@ -10,14 +10,19 @@
  *
  * Three things the plain recording client does not model, added here:
  * - the booking row lock (`SELECT status FROM "Booking" ... FOR UPDATE`)
- *   answers the world's status, so the services get past it;
+ *   answers the world's status and window, so the services get past it;
  * - slices created through the booking (`bookingAssets: { create }`) join
  *   the world, so a later transaction of the same flow reads them;
- * - a transaction that throws rolls back: the writes it logged are moved to
- *   `rolledBack`, as the database would discard them, and the world is put
- *   back as it was. "Nothing written" then means nothing committed, and
- *   `rolledBack` says whether a refusal came before the transaction's first
- *   write or after it.
+ * - a transaction that throws rolls back: the writes its client logged are
+ *   moved to `rolledBack`, as the database would discard them, and the world
+ *   is put back as it was. "Nothing written" then means nothing committed,
+ *   and `rolledBack` says whether a refusal came before the transaction's
+ *   first write or after it.
+ *
+ * Each transaction's callback gets a client of its own, and every call it
+ * makes carries the transaction's id, so {@link transactionOf} says which
+ * transaction a call ran in. A call through the root client carries none,
+ * even while a transaction is open.
  *
  * @see {@link file://./recording-db.ts}
  * @see {@link file://./../routes-tests/out-of-service-booking-starts.test.ts}
@@ -65,6 +70,10 @@ export type World = {
    * reservation that is still a request.
    */
   pendingApproval?: boolean;
+  /** Who created the booking; the member every row acts as unless set. */
+  creatorId?: string;
+  /** Who holds the booking (the user custody link); the acting member unless set. */
+  custodianUserId?: string;
 };
 
 /** The fake's state: the log, the world, and the writes a rollback dropped. */
@@ -90,6 +99,39 @@ export function bookingWindow(status: BookingStatus = BookingStatus.RESERVED) {
   const now = Date.now();
   const start = status === BookingStatus.DRAFT ? now + day : now - day;
   return { from: new Date(start), to: new Date(now + 7 * day) };
+}
+
+/**
+ * One window per fake and status: every read of the booking row and the
+ * booking row lock answer the same instants, as one stored row would. A
+ * window computed per read would differ by milliseconds between the read
+ * before a transaction and the lock inside it. Keyed by the fake's state,
+ * not its world, because a flow that creates slices replaces the world.
+ */
+const windowsByFake = new WeakMap<
+  object,
+  Map<BookingStatus, { from: Date; to: Date }>
+>();
+
+/**
+ * The booking's window as the fake stores it, fixed the first time the
+ * booking is read in a status.
+ *
+ * @param fakeState - The fake's state
+ * @param status - The booking's status
+ */
+function storedBookingWindow(fakeState: object, status: BookingStatus) {
+  let windows = windowsByFake.get(fakeState);
+  if (!windows) {
+    windows = new Map();
+    windowsByFake.set(fakeState, windows);
+  }
+  let window = windows.get(status);
+  if (!window) {
+    window = bookingWindow(status);
+    windows.set(status, window);
+  }
+  return window;
 }
 
 /** The `AssetKit` id of a kit member. */
@@ -193,12 +235,12 @@ function worldReaders(state: BookingWorldState) {
     description: null,
     status: world().status,
     organizationId: ORG,
-    creatorId: USER,
-    custodianUserId: USER,
+    creatorId: world().creatorId ?? USER,
+    custodianUserId: world().custodianUserId ?? USER,
     custodianTeamMemberId: "tm-1",
-    ...bookingWindow(world().status),
-    originalFrom: bookingWindow(world().status).from,
-    originalTo: bookingWindow(world().status).to,
+    ...storedBookingWindow(state, world().status),
+    originalFrom: storedBookingWindow(state, world().status).from,
+    originalTo: storedBookingWindow(state, world().status).to,
     approvedAt: world().pendingApproval ? null : TAKEN_OUT_AT,
     approvedById: world().pendingApproval ? null : USER,
     activeSchedulerReference: null,
@@ -247,10 +289,24 @@ function worldReaders(state: BookingWorldState) {
       return false;
     }
     if (where.assetKits?.some && !asset.inKit) return false;
+    // A relation filter on slices is answered for the booking it names: every
+    // slice in this world is on BOOKING_ID, so a filter naming another booking
+    // matches none of them.
     const slice = sliceOf(asset.id);
-    if (where.bookingAssets?.some && !slice) return false;
+    const onNamedBooking = (filter: { bookingId?: string }) =>
+      filter.bookingId === undefined || filter.bookingId === BOOKING_ID;
+    const some = where.bookingAssets?.some;
+    if (some && !(slice && onNamedBooking(some))) return false;
     // "No slice of this booking has sent it out": the kit guard's exception.
-    if (where.bookingAssets?.none && slice?.checkedOut) return false;
+    const none = where.bookingAssets?.none;
+    if (
+      none &&
+      slice &&
+      onNamedBooking(none) &&
+      matchesNullable(slice.checkedOut ? 1 : null, none.checkedOutAt)
+    ) {
+      return false;
+    }
     return true;
   };
 
@@ -280,6 +336,9 @@ function worldReaders(state: BookingWorldState) {
     if (ids && !ids.includes(sliceId(slice.assetId))) return false;
     const assetIds = idsOf(where.assetId);
     if (assetIds && !assetIds.includes(slice.assetId)) return false;
+    // "A slice the caller did not read".
+    const notIn = (where.id as { notIn?: string[] } | undefined)?.notIn;
+    if (notIn?.includes(sliceId(slice.assetId))) return false;
     if (
       !matchesNullable(slice.checkedOut ? 1 : null, where.checkedOutAt) ||
       !matchesNullable(slice.checkedIn ? 1 : null, where.checkedInAt)
@@ -460,6 +519,34 @@ function worldReaders(state: BookingWorldState) {
     }
   };
 
+  /**
+   * The world after a booking write: the slices it created through the
+   * booking are on it, or the same world when it created none.
+   *
+   * @param before - The world the write runs against
+   * @param args - The booking write's arguments
+   */
+  const withSlicesCreatedBy = (before: World, args: unknown): World => {
+    const { where, data } = (args ?? {}) as {
+      where?: { id?: unknown };
+      data?: { bookingAssets?: { create?: unknown } };
+    };
+    const created = data?.bookingAssets?.create;
+    if (!Array.isArray(created) || where?.id !== BOOKING_ID) return before;
+    return {
+      ...before,
+      slices: [
+        ...before.slices,
+        ...(created as { assetId: string; assetKitId: string | null }[]).map(
+          (row) => ({
+            assetId: row.assetId,
+            viaKit: row.assetKitId !== null,
+          })
+        ),
+      ],
+    };
+  };
+
   const write = (model: string, method: string, args: unknown): unknown => {
     const { where, data } = (args ?? {}) as {
       where?: { id?: unknown };
@@ -473,24 +560,8 @@ function worldReaders(state: BookingWorldState) {
     }
     if (model === "booking") {
       // Slices created through the booking (the scan-to-add path) are on it
-      // for every later read, until a rollback restores the world.
-      const created = (
-        data as { bookingAssets?: { create?: unknown } } | undefined
-      )?.bookingAssets?.create;
-      if (Array.isArray(created) && where?.id === BOOKING_ID) {
-        state.world = {
-          ...world(),
-          slices: [
-            ...world().slices,
-            ...(
-              created as { assetId: string; assetKitId: string | null }[]
-            ).map((row) => ({
-              assetId: row.assetId,
-              viaKit: row.assetKitId !== null,
-            })),
-          ],
-        };
-      }
+      // for every later read, unless their transaction rolls back.
+      state.world = withSlicesCreatedBy(world(), args);
       return {
         ...bookingRow(),
         ...(method === "create" ? { id: "booking-new" } : {}),
@@ -502,64 +573,142 @@ function worldReaders(state: BookingWorldState) {
     return { id: `${model}-new` };
   };
 
-  return { read, write };
+  return { read, write, withSlicesCreatedBy };
 }
 
 /**
  * Builds the fake client for one hoisted state. The state's `read` and
  * `write` are replaced with the world's.
  *
+ * Each interactive transaction hands its callback a client of its own, as
+ * Prisma does, and every call through it carries the transaction's id
+ * (`DbCall.txId`, see {@link transactionOf}). A call through the root client
+ * while a transaction is open carries none: in the database it runs on
+ * another connection, outside the transaction's locks, and a rollback does
+ * not undo it.
+ *
  * @param state - Hoisted state the test mutates: set `state.world` per test
  * @returns An object to hand out as `db`
  */
 export function createBookingWorldDb(state: BookingWorldState): object {
-  const { read, write } = worldReaders(state);
+  const { read, write, withSlicesCreatedBy } = worldReaders(state);
   state.read = read;
   state.write = write;
-  const recording = createRecordingDb(state) as Record<
-    string | symbol,
-    unknown
-  >;
+  let transactionsOpened = 0;
 
-  const client: object = new Proxy(
-    {},
-    {
-      get: (_target, prop) => {
-        if (prop === "$transaction") {
-          return async (work: unknown) => {
-            if (typeof work !== "function") {
-              return Promise.all(work as unknown[]);
-            }
-            const mark = state.log.length;
-            const worldBefore = state.world;
-            try {
-              return await (work as (tx: unknown) => unknown)(client);
-            } catch (cause) {
-              // Roll back: what the transaction wrote never committed.
-              const dropped = writesIn(state.log.slice(mark));
-              state.rolledBack.push(...dropped);
-              state.log = state.log.filter((call) => !dropped.includes(call));
-              state.world = worldBefore;
-              throw cause;
-            }
-          };
-        }
-        if (prop === "$queryRaw") {
-          return (query: unknown) => {
-            state.log.push({ model: "$raw", method: "$queryRaw", args: query });
-            // The booking row lock reads the status it locked.
-            return Promise.resolve(
-              rawText(query).includes('FROM "Booking"')
-                ? [{ status: state.world.status }]
-                : []
-            );
-          };
-        }
-        return recording[prop];
-      },
+  /** The root client (no `txId`) or one transaction's client. */
+  const clientFor = (txId?: number): object => {
+    const recording = createRecordingDb(state, txId) as Record<
+      string | symbol,
+      unknown
+    >;
+    const tag = txId === undefined ? {} : { txId };
+    const client: object = new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          if (prop === "$transaction") {
+            // A transaction's client has no `$transaction`, as in Prisma.
+            return txId === undefined ? transaction : undefined;
+          }
+          if (prop === "$queryRaw") {
+            return (query: unknown, ...values: unknown[]) => {
+              // The values are logged too, so a test can say which rows a
+              // lock covered (`rawValues`).
+              state.log.push({
+                model: "$raw",
+                method: "$queryRaw",
+                args: query,
+                values,
+                ...tag,
+              });
+              // The booking row locks read the status and the window they
+              // locked, and the write-rule re-check the creator and
+              // custodian, of the row they locked.
+              return Promise.resolve(
+                rawText(query).includes('FROM "Booking"')
+                  ? [
+                      {
+                        status: state.world.status,
+                        ...storedBookingWindow(state, state.world.status),
+                        creatorId: state.world.creatorId ?? USER,
+                        custodianUserId: state.world.custodianUserId ?? USER,
+                      },
+                    ]
+                  : []
+              );
+            };
+          }
+          return recording[prop];
+        },
+      }
+    );
+    return client;
+  };
+
+  const transaction = async (work: unknown) => {
+    if (typeof work !== "function") {
+      return Promise.all(work as unknown[]);
     }
-  );
-  return client;
+    transactionsOpened += 1;
+    const txId = transactionsOpened;
+    // The recording client's `begin` / `commit` / `rollback` markers, tagged
+    // with the transaction they open and close.
+    const begin: DbCall = {
+      model: "$transaction",
+      method: "begin",
+      args: null,
+      txId,
+    };
+    state.log.push(begin);
+    const worldBefore = state.world;
+    try {
+      const result = await (work as (tx: unknown) => unknown)(clientFor(txId));
+      state.log.push({
+        model: "$transaction",
+        method: "commit",
+        args: null,
+        txId,
+      });
+      return result;
+    } catch (cause) {
+      // Roll back what this transaction's client wrote. A write through the
+      // root client in the meantime committed on its own connection.
+      const dropped = writesIn(state.log.filter((call) => call.txId === txId));
+      state.rolledBack.push(...dropped);
+      state.log = state.log.filter((call) => !dropped.includes(call));
+      state.log.push({
+        model: "$transaction",
+        method: "rollback",
+        args: null,
+        txId,
+      });
+      // The world goes back to where the transaction began, and keeps the
+      // slices the root client created on the booking in the meantime.
+      state.world = state.log
+        .slice(state.log.indexOf(begin) + 1)
+        .filter((call) => call.txId === undefined && call.model === "booking")
+        .reduce(
+          (world, call) => withSlicesCreatedBy(world, call.args),
+          worldBefore
+        );
+      throw cause;
+    }
+  };
+
+  return clientFor();
+}
+
+/**
+ * The transaction whose client made the call at `index`: its id, or -1 for a
+ * call through the root client, inside an open transaction or not. Two calls
+ * ran in the same transaction when both give the same id.
+ *
+ * @param log - The fake's call log
+ * @param index - A call's position in `log`
+ */
+export function transactionOf(log: DbCall[], index: number): number {
+  return log[index]?.txId ?? -1;
 }
 
 /**

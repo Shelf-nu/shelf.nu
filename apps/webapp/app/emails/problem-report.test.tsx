@@ -47,9 +47,7 @@ const ASSET_URL = "https://app.shelf.nu/assets/asset-1";
 
 describe("problem report email", () => {
   it("names the asset in the subject", () => {
-    expect(problemReportSubject("ZZ Camera")).toBe(
-      "Problem reported: ZZ Camera"
-    );
+    expect(problemReportSubject("ZZ Camera")).toBe("Issue reported: ZZ Camera");
   });
 
   it("carries the report, the reporter, the asset and its link in the text body", () => {
@@ -57,7 +55,7 @@ describe("problem report email", () => {
 
     expect(text).toContain("Hey Sam,");
     expect(text).toContain(
-      "Bea Base reported a problem with ZZ Camera in ZZ Workspace."
+      "Bea Base reported an issue with ZZ Camera in ZZ Workspace."
     );
     expect(text).toContain(props.content);
     expect(text).toContain(`View asset: ${ASSET_URL}`);
@@ -70,7 +68,7 @@ describe("problem report email", () => {
 
     expect(html).toContain("Hey Sam,");
     expect(html).toContain(
-      "<strong>Bea Base</strong> reported a problem with <strong>ZZ Camera</strong> in <strong>ZZ Workspace</strong>"
+      "<strong>Bea Base</strong> reported an issue with <strong>ZZ Camera</strong> in <strong>ZZ Workspace</strong>"
     );
     expect(html).toContain(`href="${ASSET_URL}"`);
     expect(html).toContain(

@@ -28,7 +28,6 @@ import {
 } from "~/modules/asset/service.server";
 import {
   ASSET_STATUS_FILTER_VALUES,
-  partitionAssetStatusCounts,
   type AssetStatusFilterValue,
 } from "~/modules/asset/status-filter";
 import {
@@ -36,6 +35,7 @@ import {
   resolveCustodianScope,
 } from "~/modules/booking/service.server";
 import { resolveBookingCustodianName } from "~/utils/booking-authorization.server";
+import { countActiveAssetsByDisplayStatus } from "~/utils/dashboard.server";
 import { makeShelfError } from "~/utils/error";
 import type { UserNameFields } from "~/utils/user";
 
@@ -141,41 +141,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       }),
 
       // Assets by status, over the same assets as the KPI, under the display
-      // rule. groupBy cannot split on a nullable timestamp, so one runs per
-      // side of `outOfServiceAt` and partitionAssetStatusCounts combines them.
-      Promise.all([
-        db.asset.groupBy({
-          by: ["status"],
-          where: {
-            organizationId,
-            archivedAt: null,
-            outOfServiceAt: null,
-            ...listScopeWhere,
-          },
-          _count: { id: true },
-        }),
-        db.asset.groupBy({
-          by: ["status"],
-          where: {
-            organizationId,
-            archivedAt: null,
-            outOfServiceAt: { not: null },
-            ...listScopeWhere,
-          },
-          _count: { id: true },
-        }),
-      ]).then(([inService, outOfService]) =>
-        partitionAssetStatusCounts({
-          inService: inService.map((g) => ({
-            status: g.status,
-            count: g._count.id,
-          })),
-          outOfService: outOfService.map((g) => ({
-            status: g.status,
-            count: g._count.id,
-          })),
-        })
-      ),
+      // rule, in one query.
+      countActiveAssetsByDisplayStatus({ organizationId, bookableScope }),
 
       // My custody count: assets currently in this user's custody, bookable
       // or not, like the custody tab. `Asset.custody` is one-to-many (a

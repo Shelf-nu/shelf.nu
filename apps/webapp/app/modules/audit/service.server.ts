@@ -10,6 +10,7 @@ import type {
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { deleteConfirmationMatches } from "@shelf/labels";
+import chunk from "lodash/chunk";
 import { z } from "zod";
 
 import type { SortingDirection } from "~/components/list/filters/sort-by";
@@ -17,6 +18,9 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { resolveAssetSearchIds } from "~/modules/asset/search-ids.server";
+import type { CustodySearchScope } from "~/modules/asset/search-union.server";
+import { splitAssetSearchTerms } from "~/modules/asset/search.server";
 import {
   ASSET_IMAGE_RESIGN_LIMITS,
   refreshExpiredAssetImages,
@@ -35,7 +39,12 @@ import type { ClientHint } from "~/utils/client-hints";
 import type { RawFormatPrefs } from "~/utils/date-format";
 import { assertBulkDeleteConfirmed } from "~/utils/delete-confirmation.server";
 import type { ErrorLabel } from "~/utils/error";
-import { isLikeShelfError, ShelfError } from "~/utils/error";
+import {
+  isHandledClientError,
+  isLikeShelfError,
+  rethrowIfClientError,
+  ShelfError,
+} from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
 import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
@@ -82,6 +91,7 @@ import {
 import type { AuditSchedulerData } from "./types";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
 import { resolveAssetImage } from "../asset/image-resolution";
+import { unitsPlacedOnce } from "../asset/placed-units";
 import { getPrimaryLocation, isQuantityTracked } from "../asset/utils";
 import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 const label: ErrorLabel = "Audit";
@@ -455,10 +465,11 @@ type SnapshotForRow = (
  *
  * A scoped audit expects the units in its scope: placed at its locations
  * (`AssetLocation.quantity`), held in its kits (`AssetKit.quantity`) or held
- * by its person (`Custody.quantity`). Never more than the pool: manual and
+ * by its person (`Custody.quantity`). Never more than the pool. Manual and
  * kit-driven placements are separate views of the same units, each bounded by
- * `Asset.quantity` on its own, so their sum can exceed it. A pool with no units
- * in scope, and every pool of an unscoped audit, expects the whole pool (see
+ * `Asset.quantity` on its own, so a location audit counts the units both
+ * claim once (see `unitsPlacedOnce`). A pool with no units in scope, and
+ * every pool of an unscoped audit, expects the whole pool (see
  * `scopedExpectedUnits`). Individual assets get null.
  *
  * @param assets - the assets getting rows, with their type and stock
@@ -481,14 +492,43 @@ async function snapshotExpectedQuantities(
   if (!scope || pools.length === 0) return snapshots;
 
   const poolIds = { in: pools.map((asset) => asset.id) };
+  if (scope.kind === "locations") {
+    // Every placement of the pools, not only those in scope: how many units
+    // the two axes both claim depends on the totals.
+    const placements = await client.assetLocation.findMany({
+      where: { assetId: poolIds },
+      select: {
+        assetId: true,
+        locationId: true,
+        assetKitId: true,
+        quantity: true,
+      },
+    });
+    const placementsByPool = new Map<string, typeof placements>();
+    for (const placement of placements) {
+      const rows = placementsByPool.get(placement.assetId) ?? [];
+      rows.push(placement);
+      placementsByPool.set(placement.assetId, rows);
+    }
+    const locationIds = new Set(scope.locationIds);
+    for (const pool of pools) {
+      const poolUnits = pool.quantity ?? 0;
+      snapshots.set(
+        pool.id,
+        scopedExpectedUnits(
+          unitsPlacedOnce({
+            placements: placementsByPool.get(pool.id) ?? [],
+            pool: poolUnits,
+            locationIds,
+          }),
+          poolUnits
+        )
+      );
+    }
+    return snapshots;
+  }
   const sums =
-    scope.kind === "locations"
-      ? await client.assetLocation.groupBy({
-          by: ["assetId"],
-          where: { assetId: poolIds, locationId: { in: scope.locationIds } },
-          _sum: { quantity: true },
-        })
-      : scope.kind === "kits"
+    scope.kind === "kits"
       ? await client.assetKit.groupBy({
           by: ["assetId"],
           where: { assetId: poolIds, kitId: { in: scope.kitIds } },
@@ -1336,20 +1376,31 @@ async function cancelAuditReminders(auditId: string, organizationId: string) {
 }
 
 /**
- * Get paginated and filterable assets for an audit session.
- * Similar to getAssetsForKits but for audit expected assets.
+ * The assets of an audit session, filtered by the request's audit status
+ * (`?auditStatus=`) and search (`?s=`). Returned as one page: the audit
+ * overview lists every match.
  *
- * @param input - Contains audit session ID, organization ID, and request for search/pagination
- * @returns Paginated list of expected assets with full details
+ * The search is the shared asset search, so it reads the same input as the
+ * asset index (see `.claude/rules/asset-lists-use-the-shared-search.md`).
+ *
+ * @param input.request - Carries the status filter and the search
+ * @param input.organizationId - Tenant scope
+ * @param input.auditSessionId - The audit whose assets are listed
+ * @param input.custodySearchScope - Whose custody the search may match by
+ *   custodian name (see `custodySearchScopeFor`)
+ * @returns The matching assets with their audit data
+ * @throws {ShelfError} If the assets cannot be loaded
  */
 export async function getAssetsForAuditSession({
   request,
   organizationId,
   auditSessionId,
+  custodySearchScope,
 }: {
   request: Request;
   organizationId: string;
   auditSessionId: string;
+  custodySearchScope: CustodySearchScope;
 }) {
   const searchParams = new URL(request.url).searchParams;
   const search = searchParams.get("s") || null;
@@ -1471,39 +1522,25 @@ export async function getAssetsForAuditSession({
       id: { in: assetIds },
     };
 
-    // Apply search filter if provided
+    // Search through the shared asset search (comma means "any of these",
+    // across every source the asset index searches), limited to this audit's
+    // assets so a broad term is only weighed against the audit.
     if (search) {
-      const searchTerm = search.toLowerCase().trim();
-      where.OR = [
-        { title: { contains: searchTerm, mode: "insensitive" } },
-        {
-          category: {
-            name: { contains: searchTerm, mode: "insensitive" },
-          },
-        },
-        {
-          assetLocations: {
-            some: {
-              location: {
-                name: { contains: searchTerm, mode: "insensitive" },
-              },
-            },
-          },
-        },
-        // Search by QR id and barcode values — audits are where field
-        // workers scan/read physical labels, so this is the most useful
-        // place to support searching by what's printed on the asset.
-        {
-          qrCodes: {
-            some: { id: { contains: searchTerm, mode: "insensitive" } },
-          },
-        },
-        {
-          barcodes: {
-            some: { value: { contains: searchTerm, mode: "insensitive" } },
-          },
-        },
-      ];
+      const terms = splitAssetSearchTerms(search);
+      const matchingIds =
+        terms.length > 0
+          ? new Set(
+              await resolveAssetSearchIds({
+                organizationId,
+                terms,
+                custodySearchScope,
+                withinAssetIds: assetIds,
+              })
+            )
+          : // Typed input with no searchable term (whitespace, bare commas)
+            // matches nothing, as on the asset index.
+            new Set<string>();
+      where.id = { in: assetIds.filter((id) => matchingIds.has(id)) };
     }
 
     // Fetch assets with full details
@@ -1598,6 +1635,9 @@ export async function getAssetsForAuditSession({
       search,
     };
   } catch (cause) {
+    // A search that matched too many assets is the reader's to fix: they get
+    // the message that tells them to narrow it, not a generic failure.
+    rethrowIfClientError(cause);
     throw new ShelfError({
       cause,
       message: "Failed to load assets for audit session",
@@ -3900,9 +3940,184 @@ export async function getPendingAuditsForOrganization({
 }
 
 /**
- * Adds assets to an existing pending audit.
- * Skips assets that are already in the audit.
- * Creates automatic activity note with counts.
+ * Audit asset rows written per transaction when assets are added to an
+ * existing audit. A selection may cover a whole workspace, so its rows (and
+ * the event and note per asset) are written in transactions of this size:
+ * each one holds a pooled connection and the audit row's lock for a bounded
+ * time, however many assets are added.
+ */
+export const AUDIT_ASSET_WRITE_CHUNK_SIZE = 1_000;
+
+/**
+ * Writes expected rows for `assetIds` into a pending audit, inside `tx`.
+ *
+ * Skips assets already in the audit, proves the rest belong to the workspace,
+ * inserts their rows with an expected-quantity snapshot, raises the audit's
+ * counts by the rows it inserted (refusing unless the audit is still
+ * pending), and records one event and one timeline note per asset. A row another
+ * writer inserted between the duplicate read and the insert is skipped and
+ * left to that writer's count.
+ *
+ * @param tx - The transaction the rows commit or roll back with
+ * @param args.auditSessionId - The audit receiving the assets
+ * @param args.assetIds - Assets to add, without repeats
+ * @param args.organizationId - The caller's workspace
+ * @param args.userId - Who adds them (event actor and note author)
+ * @param args.audit - The audit's id, name and stored scope (for notes and
+ *   the expected-quantity snapshot)
+ * @returns The ids of the assets this call inserted
+ * @throws {ShelfError} When an asset is outside the workspace or the audit is
+ *   no longer pending
+ */
+async function writeExpectedAuditAssets(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    auditSessionId,
+    assetIds,
+    organizationId,
+    userId,
+    audit,
+  }: {
+    auditSessionId: string;
+    assetIds: string[];
+    organizationId: string;
+    userId: string;
+    audit: { id: string; name: string; scopeMeta: unknown };
+  }
+): Promise<string[]> {
+  const existing = await tx.auditAsset.findMany({
+    where: { auditSessionId, assetId: { in: assetIds } },
+    select: { assetId: true },
+  });
+  const existingIds = new Set(existing.map((row) => row.assetId));
+  const newIds = assetIds.filter((id) => !existingIds.has(id));
+  if (newIds.length === 0) return newIds;
+
+  // why: assetIds come from request input. Prove every one belongs to the
+  // caller's org before connecting them to the audit, so no request can
+  // attach another workspace's assets to its audit.
+  await assertAssetsBelongToOrg({ assetIds: newIds, organizationId }, tx);
+
+  const newAssets = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
+    where: { id: { in: newIds }, organizationId },
+    select: { id: true, type: true, quantity: true },
+  });
+  const expectedQuantityById = await snapshotExpectedQuantities(
+    newAssets,
+    auditUnitScope(audit.scopeMeta),
+    tx
+  );
+
+  // A concurrent add can insert some of these rows between the read above and
+  // this write. Skip those conflicts and keep only the rows inserted here, so
+  // counts, events and notes cover each asset once.
+  const inserted = await tx.auditAsset.createManyAndReturn({
+    data: newIds.map((assetId) => ({
+      auditSessionId,
+      assetId,
+      expected: true,
+      status: AuditAssetStatus.PENDING,
+      expectedQuantity: expectedQuantityById.get(assetId) ?? null,
+    })),
+    skipDuplicates: true,
+    select: { assetId: true },
+  });
+  const insertedIds = inserted.map((row) => row.assetId);
+  if (insertedIds.length === 0) return insertedIds;
+
+  // Raise the counts only while the audit is still pending; a refusal rolls
+  // back these rows with it.
+  await updateAuditSessionWhileInStatus(tx, {
+    auditSessionId,
+    organizationId,
+    allowedStatuses: [AuditStatus.PENDING],
+    data: {
+      expectedAssetCount: { increment: insertedIds.length },
+      missingAssetCount: { increment: insertedIds.length },
+    },
+  });
+
+  await recordEvents(
+    insertedIds.map((assetId) => ({
+      organizationId,
+      actorUserId: userId,
+      action: "AUDIT_ASSETS_ADDED" as const,
+      entityType: "AUDIT" as const,
+      entityId: auditSessionId,
+      auditSessionId,
+      assetId,
+    })),
+    tx
+  );
+
+  await createAssetNotesForAuditAddition(
+    {
+      assetIds: insertedIds,
+      userId,
+      organizationId,
+      audit: { id: audit.id, name: audit.name },
+    },
+    tx
+  );
+
+  return insertedIds;
+}
+
+/**
+ * Adds assets to a pending audit in transactions of
+ * {@link AUDIT_ASSET_WRITE_CHUNK_SIZE} assets, each written by
+ * {@link writeExpectedAuditAssets}. A failure rolls back only its own chunk:
+ * earlier chunks stay, counts included, and running the add again skips them.
+ *
+ * @param args.assetIds - Assets to add; repeats and assets already in the
+ *   audit are skipped
+ * @param args.onChunkWritten - Called after each chunk commits, with the ids
+ *   it added and how many input ids it covered (added plus already present)
+ * @returns The ids of the assets added, in input order
+ * @throws {ShelfError} When a chunk fails; earlier chunks stay committed
+ */
+async function addExpectedAuditAssetsInChunks({
+  onChunkWritten,
+  assetIds,
+  ...args
+}: Parameters<typeof writeExpectedAuditAssets>[1] & {
+  onChunkWritten: (addedIds: string[], processedCount: number) => void;
+}): Promise<string[]> {
+  const added: string[] = [];
+  // One row per asset: a repeated id must not count, note or event twice.
+  const uniqueAssetIds = Array.from(new Set(assetIds));
+
+  for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
+    const chunkAdded = await db.$transaction(
+      (tx) => writeExpectedAuditAssets(tx, { ...args, assetIds: chunkIds }),
+      // A chunk writes up to its size in rows, events and notes; the 5s
+      // default is too short when the pool is busy.
+      LONG_TRANSACTION_OPTIONS
+    );
+
+    added.push(...chunkAdded);
+    onChunkWritten(chunkAdded, chunkIds.length);
+  }
+
+  return added;
+}
+
+/**
+ * Adds assets to an existing pending audit, skipping assets already in it.
+ *
+ * The rows are written in bounded transactions (see
+ * {@link addExpectedAuditAssetsInChunks}), so adding a whole workspace never
+ * holds one connection for long. One activity note on the audit sums up what
+ * was added. If a chunk fails, the assets added before it stay, the note
+ * records them, and the error says how many were added. A server failure
+ * suggests adding again, which skips them and adds the rest; a refusal (an
+ * asset outside the workspace, the audit no longer pending) keeps its own
+ * status and message, since a retry would be refused the same way.
+ *
+ * @returns How many assets were added and how many were already in the audit
+ * @throws {ShelfError} 404 when the audit is not in the workspace, 400 when it
+ *   is not pending, or when a chunk fails (with the count added before it)
  */
 export async function addAssetsToAudit({
   auditId,
@@ -3918,135 +4133,140 @@ export async function addAssetsToAudit({
   addedCount: number;
   skippedCount: number;
 }> {
-  return db.$transaction(
-    async (tx) => {
-      // Verify audit exists and is PENDING
-      const audit = await tx.auditSession.findUnique({
-        where: { id: auditId, organizationId },
-        select: { id: true, name: true, status: true, scopeMeta: true },
+  const audit = await db.auditSession.findUnique({
+    where: { id: auditId, organizationId },
+    select: { id: true, name: true, status: true, scopeMeta: true },
+  });
+
+  if (!audit) {
+    throw new ShelfError({
+      cause: null,
+      message: "Audit not found",
+      additionalData: { auditId, organizationId },
+      label,
+      status: 404,
+    });
+  }
+
+  if (audit.status !== AuditStatus.PENDING) {
+    throw new ShelfError({
+      cause: null,
+      message: "Can only add assets to pending audits",
+      additionalData: { auditId, status: audit.status },
+      label,
+      status: 400,
+    });
+  }
+
+  const addedIds: string[] = [];
+  /** Distinct input ids covered by committed chunks, added or already in. */
+  let processedCount = 0;
+  /** A repeated id is one asset: it is neither added twice nor "skipped". */
+  const requestedCount = new Set(assetIds).size;
+
+  /**
+   * One note on the audit for every asset added, however many chunks. Its
+   * skipped count is only the assets found already in the audit: after a
+   * failure, the ids no chunk reached are neither added nor skipped.
+   *
+   * The rows, their events and their asset notes are already committed, so a
+   * failure here is logged rather than thrown: the caller still learns what
+   * was added.
+   */
+  const writeSummaryNote = async () => {
+    if (addedIds.length === 0) return;
+    try {
+      await createAssetsAddedToAuditNote({
+        auditSessionId: auditId,
+        userId,
+        addedAssetIds: addedIds,
+        organizationId,
+        skippedCount: processedCount - addedIds.length,
+        tx: db,
       });
-
-      if (!audit) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit not found",
-          additionalData: { auditId, organizationId },
-          label,
-          status: 404,
-        });
-      }
-
-      if (audit.status !== AuditStatus.PENDING) {
-        throw new ShelfError({
-          cause: null,
-          message: "Can only add assets to pending audits",
-          additionalData: { auditId, status: audit.status },
-          label,
-          status: 400,
-        });
-      }
-
-      // Fetch existing audit assets to filter out duplicates
-      const existingAuditAssets = await tx.auditAsset.findMany({
-        where: {
-          auditSessionId: auditId,
-          assetId: { in: assetIds },
-        },
-        select: { assetId: true },
-      });
-
-      const existingAssetIds = new Set(
-        existingAuditAssets.map((aa) => aa.assetId)
-      );
-
-      // Filter out assets already in audit
-      const newAssetIds = assetIds.filter((id) => !existingAssetIds.has(id));
-
-      // Create new audit asset entries
-      if (newAssetIds.length > 0) {
-        // why: assetIds come from request input. Prove every one belongs to the
-        // caller's org before connecting them to the audit; otherwise an
-        // attacker could attach another tenant's assets to their own audit
-        // (cross-org IDOR on the create path; the singular createAuditSession
-        // already org-validates its assets, this is bulk parity).
-        await assertAssetsBelongToOrg(
-          { assetIds: newAssetIds, organizationId },
-          tx
-        );
-
-        const newAssets = await tx.asset.findMany({
-          // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
-          where: { id: { in: newAssetIds }, organizationId },
-          select: { id: true, type: true, quantity: true },
-        });
-        const expectedQuantityById = await snapshotExpectedQuantities(
-          newAssets,
-          auditUnitScope(audit.scopeMeta),
-          tx
-        );
-
-        await tx.auditAsset.createMany({
-          data: newAssetIds.map((assetId) => ({
-            auditSessionId: auditId,
-            assetId,
-            expected: true,
-            status: AuditAssetStatus.PENDING,
-            expectedQuantity: expectedQuantityById.get(assetId) ?? null,
-          })),
-        });
-
-        // Update audit session counts, only while it is still pending.
-        await updateAuditSessionWhileInStatus(tx, {
-          auditSessionId: auditId,
-          organizationId,
-          allowedStatuses: [AuditStatus.PENDING],
-          data: {
-            expectedAssetCount: { increment: newAssetIds.length },
-            missingAssetCount: { increment: newAssetIds.length },
-          },
-        });
-      }
-
-      const addedCount = newAssetIds.length;
-      const skippedCount = assetIds.length - addedCount;
-
-      // Create activity note with asset details
-      if (addedCount > 0) {
-        await createAssetsAddedToAuditNote({
-          auditSessionId: auditId,
-          userId,
-          addedAssetIds: newAssetIds,
-          organizationId,
-          skippedCount,
-          tx,
-        });
-
-        // Activity events: one AUDIT_ASSETS_ADDED per asset, inside the tx.
-        await recordEvents(
-          newAssetIds.map((assetId) => ({
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to write the audit note for added assets",
+          additionalData: {
+            auditId,
             organizationId,
-            actorUserId: userId,
-            action: "AUDIT_ASSETS_ADDED",
-            entityType: "AUDIT",
-            entityId: auditId,
-            auditSessionId: auditId,
-            assetId,
-          })),
-          tx
-        );
+            addedCount: addedIds.length,
+          },
+          label,
+        })
+      );
+    }
+  };
 
-        await createAssetNotesForAuditAddition(
-          { assetIds: newAssetIds, userId, organizationId, audit },
-          tx
-        );
-      }
+  try {
+    await addExpectedAuditAssetsInChunks({
+      auditSessionId: auditId,
+      assetIds,
+      organizationId,
+      userId,
+      audit,
+      onChunkWritten: (ids, processed) => {
+        addedIds.push(...ids);
+        processedCount += processed;
+      },
+    });
+  } catch (cause) {
+    if (addedIds.length === 0) throw cause;
+    await writeSummaryNote();
 
-      return { addedCount, skippedCount };
-    },
-    // The body grows with the asset list: audit rows, one event and one note
-    // per asset. Large selections outgrow the 5s default.
-    LONG_TRANSACTION_OPTIONS
-  );
+    const added = `${addedIds.length} of ${requestedCount} assets were added`;
+    const additionalData = {
+      auditId,
+      organizationId,
+      addedCount: addedIds.length,
+    };
+    // A 409 means the audit left PENDING (started or cancelled), and any
+    // other client error refuses the same assets on every retry: report it
+    // with its own status and no retry advice.
+    if (isHandledClientError(cause) && isLikeShelfError(cause)) {
+      throw new ShelfError({
+        cause: null,
+        title: "Some assets were not added",
+        message:
+          cause.status === 409
+            ? `${added}. The audit is no longer pending, so the rest could not be added.`
+            : `${added}. The rest were refused: ${cause.message}`,
+        additionalData,
+        label,
+        status: cause.status,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // The chunk's own failure is logged here and kept off the thrown error:
+    // `makeShelfError` replaces any error with a database cause by a generic
+    // connectivity message, and the user needs the count of what committed.
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "An audit asset chunk failed after earlier chunks committed",
+        additionalData,
+        label,
+      })
+    );
+    throw new ShelfError({
+      cause: null,
+      title: "Some assets were not added",
+      message: `${added} before an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
+      additionalData,
+      label,
+      shouldBeCaptured: false,
+    });
+  }
+
+  await writeSummaryNote();
+
+  return {
+    addedCount: addedIds.length,
+    skippedCount: requestedCount - addedIds.length,
+  };
 }
 
 /**

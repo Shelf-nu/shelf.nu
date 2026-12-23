@@ -4,6 +4,17 @@ import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 import { USER_NAME_SELECT } from "../user/fields";
 
 /**
+ * Interactive-transaction options for the bulk booking writes that act on a
+ * whole selection (bulk delete, bulk cancel).
+ *
+ * The locks, the booking write, the asset and kit releases and the notes all
+ * grow with the selection, so a select-all over a large workspace outlasts
+ * Prisma's 5s interactive-transaction default on a remote database and rolls
+ * back with `P2028`, changing nothing.
+ */
+export const BULK_BOOKING_TX_OPTIONS = { timeout: 15_000 };
+
+/**
  * The bookings list's "Expired" status option: RESERVED bookings whose end
  * date has passed with no check-out. A view over RESERVED, not a stored
  * status, so it lives beside the enum rather than in it. `getParamsValues`
@@ -288,6 +299,13 @@ export const BOOKINGS_LIST_ASSETS_INCLUDE = {
       id: true,
       quantity: true,
       assetKitId: true,
+      // The slice's own record of going out: the drawer counts a slice sent
+      // out with the Check out button from these, as it writes no session.
+      checkedOutAt: true,
+      checkedOutQuantity: true,
+      // A converted slice's departures are its counter alone (see
+      // `computeDepartedUnitsBySlice`).
+      sourceAllocation: true,
       asset: {
         select: {
           title: true,
@@ -522,6 +540,8 @@ export enum BOOKING_SCHEDULER_EVENTS_ENUM {
   checkoutReminder = `booking-checkout-reminder`,
   checkinReminder = `booking-checkin-reminder`,
   overdueHandler = `booking-overdue-handler`,
+  /** The daily reminder while a booking stays OVERDUE; each one queues the next. */
+  overdueReminder = `booking-overdue-reminder`,
   autoArchiveHandler = `booking-auto-archive-handler`,
   autoArchiveExpiredHandler = `booking-auto-archive-expired-handler`,
 }

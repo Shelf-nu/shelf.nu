@@ -1,5 +1,5 @@
 /**
- * "Report a problem": the web action and the mobile route side by side.
+ * "Report an issue": the web action and the mobile route side by side.
  *
  * The phone must never accept what the web refuses. Each case below runs the
  * same request through both routes and asserts the same answer: the grant
@@ -34,7 +34,7 @@ vi.mock("~/utils/roles.server", () => ({ requirePermission: vi.fn() }));
 vi.mock("~/modules/problem-report/service.server", () => ({
   reportAssetProblem: vi.fn(),
   PERSONAL_WORKSPACE_REFUSAL:
-    "Report a problem is for team workspaces. A Personal workspace has no one else to report to.",
+    "Report an issue is for team workspaces. A Personal workspace has no one else to report to.",
 }));
 
 // why: the per-member write limit keeps its counters in process memory; each
@@ -70,6 +70,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 import { requirePermission } from "~/utils/roles.server";
+import { mobileProblemReportContract } from "@helpers/mobile-problem-report-contract";
 
 /** Shape of the `data()` result both actions return. */
 type DataResult = {
@@ -140,7 +141,7 @@ const denied = new ShelfError({
   status: 403,
 });
 
-describe("Report a problem: web and mobile refuse the same requests", () => {
+describe("Report an issue: web and mobile refuse the same requests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(requireMobileAuth).mockResolvedValue({
@@ -257,9 +258,9 @@ describe("Report a problem: web and mobile refuse the same requests", () => {
       "a member over the hourly limit",
       new ShelfError({
         cause: null,
-        title: "Too many reports",
+        title: "Too many issues",
         message:
-          "You have sent 10 problem reports in the last hour. Try again later.",
+          "You have reported 10 issues in the last hour. Try again later.",
         label: "Assets",
         status: 429,
       }),
@@ -268,9 +269,9 @@ describe("Report a problem: web and mobile refuse the same requests", () => {
       "a report while another from the member is still being saved",
       new ShelfError({
         cause: null,
-        title: "Too many reports",
+        title: "Too many issues",
         message:
-          "Another report from you is still being sent. Try again in a moment.",
+          "Another issue from you is still being sent. Try again in a moment.",
         label: "Assets",
         status: 429,
       }),
@@ -364,7 +365,76 @@ describe("Report a problem: web and mobile refuse the same requests", () => {
   );
 });
 
-describe("Report a problem: the web route has no page of its own", () => {
+describe("Report an issue: the mobile route keeps the phone's contract", () => {
+  // The samples the companion's tests build and read
+  // (apps/companion/lib/api/contracts/problem-report.json).
+  const contract = mobileProblemReportContract();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(requireMobileAuth).mockResolvedValue({
+      user: { id: "user-1" },
+    } as never);
+    vi.mocked(requireOrganizationAccess).mockResolvedValue("org-1");
+    vi.mocked(enforceUserRateLimit).mockResolvedValue(undefined);
+    vi.mocked(requireMobilePermission).mockResolvedValue(undefined as never);
+  });
+
+  it("hands the service the asset and text of the phone's request", async () => {
+    vi.mocked(reportAssetProblem).mockResolvedValue({
+      note: { id: "note-1" },
+      emailed: true,
+    } as never);
+
+    await callMobile(contract.request);
+
+    expect(vi.mocked(reportAssetProblem).mock.calls).toEqual([
+      [
+        {
+          assetId: "asset-1",
+          organizationId: "org-1",
+          userId: "user-1",
+          content: "The battery does not charge.",
+        },
+      ],
+    ]);
+  });
+
+  it.each([
+    ["accepted", true],
+    ["acceptedWithoutEmail", false],
+  ] as const)(
+    "answers a saved report with exactly the %s sample",
+    async (sample, emailed) => {
+      vi.mocked(reportAssetProblem).mockResolvedValue({
+        note: { id: "note-1" },
+        emailed,
+      } as never);
+
+      const answer = await callMobile(contract.request);
+
+      expect(answer).toEqual({ status: 200, body: contract[sample] });
+    }
+  );
+
+  it("answers the hourly cap with exactly the refused sample and its status", async () => {
+    vi.mocked(reportAssetProblem).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        title: "Too many issues",
+        message: contract.refused.error.message,
+        label: "Assets",
+        status: 429,
+      })
+    );
+
+    const answer = await callMobile(contract.request);
+
+    expect(answer).toEqual({ status: 429, body: contract.refused });
+  });
+});
+
+describe("Report an issue: the web route has no page of its own", () => {
   it("sends a direct visit back to the asset page", () => {
     const response = webLoader({
       params: { assetId: "asset-1" },

@@ -1,7 +1,7 @@
 /**
- * Report a problem with an asset (web).
+ * Report an issue with an asset (web).
  *
- * The action behind the "Report a problem" dialog in the asset page's Actions
+ * The action behind the "Report an issue" dialog in the asset page's Actions
  * menu. Every role holds `problemReport: create`; the asset rules (the member
  * can open it, it is not archived) and the email live in the shared service,
  * which the mobile route calls too.

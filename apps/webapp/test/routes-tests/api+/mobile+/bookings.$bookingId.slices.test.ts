@@ -171,7 +171,7 @@ describe("GET /api/mobile/bookings/:bookingId — per-slice breakdown + merged k
       to: null,
       createdAt: new Date("2026-01-01T00:00:00.000Z"),
       updatedAt: new Date("2026-01-01T00:00:00.000Z"),
-      creator: null,
+      creator: { id: "user-1" },
       custodianUser: null,
       custodianTeamMember: null,
       tags: [],
@@ -321,6 +321,7 @@ describe("GET /api/mobile/bookings/:bookingId — per-slice breakdown + merged k
         assetKitId: null,
         kit: null,
         sourceLocation: null,
+        sources: [],
       },
       {
         bookingAssetId: "ba1",
@@ -328,6 +329,7 @@ describe("GET /api/mobile/bookings/:bookingId — per-slice breakdown + merged k
         assetKitId: "ak1",
         kit: K1,
         sourceLocation: null,
+        sources: [],
       },
       {
         bookingAssetId: "ba2",
@@ -335,6 +337,7 @@ describe("GET /api/mobile/bookings/:bookingId — per-slice breakdown + merged k
         assetKitId: "ak2",
         kit: K2,
         sourceLocation: null,
+        sources: [],
       },
     ]);
 
@@ -351,6 +354,7 @@ describe("GET /api/mobile/bookings/:bookingId — per-slice breakdown + merged k
         assetKitId: null,
         kit: null,
         sourceLocation: null,
+        sources: [],
       },
     ]);
 
@@ -370,6 +374,7 @@ describe("GET /api/mobile/bookings/:bookingId — per-slice breakdown + merged k
         assetKitId: "ak3",
         kit: K3,
         sourceLocation: null,
+        sources: [],
       },
     ]);
   });

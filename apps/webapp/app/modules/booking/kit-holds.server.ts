@@ -26,7 +26,10 @@ import {
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
 import { userCanPutAssetsBackInService } from "~/utils/org-validation.server";
-import { resolveSliceKitIds } from "./slice-kit-attribution";
+import {
+  resolveSliceKitIds,
+  sliceHoldsKitsWhere,
+} from "./slice-kit-attribution";
 
 const label = "Booking";
 
@@ -88,21 +91,14 @@ export async function getKitIdsHeldByOtherLiveBookings(
       checkedOutAt: { not: null },
       checkedInAt: null,
       // The three shapes a slice can hold a kit through: the same three
-      // `getKitIdsToAcquire` stamps one from. Drop the last leg and a kit whose
-      // INDIVIDUAL member is out on a standalone slice reads as unheld, because
-      // that slice carries no provenance by design.
-      OR: [
-        { sourceKitId: { in: kitIds } },
-        { assetKitId: { in: [...kitIdByAssetKitId.keys()] } },
-        {
-          sourceKitId: null,
-          assetKitId: null,
-          asset: {
-            type: AssetType.INDIVIDUAL,
-            assetKits: { some: { kitId: { in: kitIds }, organizationId } },
-          },
-        },
-      ],
+      // `getKitIdsToAcquire` stamps one from. A kit whose INDIVIDUAL member is
+      // out on a standalone slice is held through the last one, because that
+      // slice carries no provenance by design.
+      ...sliceHoldsKitsWhere({
+        kitIds,
+        kitMembershipIds: [...kitIdByAssetKitId.keys()],
+        memberOrganizationId: organizationId,
+      }),
     },
     select: {
       id: true,
@@ -177,6 +173,32 @@ export async function lockKitsForHolderCheck(
     ORDER BY id
     FOR UPDATE
   `;
+}
+
+/**
+ * The asset ids of every current member of the kits, archived members
+ * included.
+ *
+ * Read after {@link lockKitsForHolderCheck} on the same kits, the answer holds
+ * until the transaction ends: a membership change takes that lock, and a new
+ * `AssetKit` row's foreign-key check waits on it. Lock these asset rows next
+ * and every member a kit guard reads is locked, a member the booking or the
+ * caller's own read never named included.
+ *
+ * @param client Pass the active `tx`, holding the kit rows.
+ * @returns Unique asset ids, in no particular order.
+ */
+export async function findKitMemberAssetIds(
+  client: Pick<ExtendedPrismaClient, "assetKit">,
+  { kitIds, organizationId }: { kitIds: string[]; organizationId: string }
+): Promise<string[]> {
+  const ids = [...new Set(kitIds)];
+  if (ids.length === 0) return [];
+  const members = await client.assetKit.findMany({
+    where: { kitId: { in: ids }, organizationId },
+    select: { assetId: true },
+  });
+  return [...new Set(members.map((member) => member.assetId))];
 }
 
 /**
@@ -409,7 +431,10 @@ export async function assertKitsHaveActiveAssets(
  *
  * @param sentOutOnBookingId A booking that holds the kits. A member that
  *   booking has already sent out (its slice there carries `checkedOutAt`)
- *   started before it went out of service, so it is left out too.
+ *   started before it went out of service, so it is left out too. Asked of
+ *   the asset, not of one kit's slice, and that is exact: only individual
+ *   assets go out of service, an individual asset belongs to one kit at a
+ *   time, and a booking holds one slice of it.
  * @returns An `AssetKit` filter, for a kit's `assetKits` relation or for
  *   `assetKit` reads
  */

@@ -123,9 +123,9 @@ describe("ReportProblemDialog", () => {
     render(dialog());
 
     expect(
-      screen.getByRole("heading", { name: "Report a problem" })
+      screen.getByRole("heading", { name: "Report an issue" })
     ).toBeInTheDocument();
-    expect(screen.queryByText("Report sent")).not.toBeInTheDocument();
+    expect(screen.queryByText("Issue reported")).not.toBeInTheDocument();
   });
 
   it("says where the report went once this opening's report is accepted", () => {
@@ -143,10 +143,10 @@ describe("ReportProblemDialog", () => {
     rerender(dialog());
 
     expect(
-      screen.getByRole("heading", { name: "Report sent" })
+      screen.getByRole("heading", { name: "Issue reported" })
     ).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Your report is saved in the asset's history and is being emailed to the owners, administrators and managers of this workspace."
+      "The issue is saved in the asset's history and is being emailed to the owners, administrators and managers of this workspace."
     );
   });
 
@@ -163,7 +163,7 @@ describe("ReportProblemDialog", () => {
     rerender(dialog());
 
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Your report is saved in the asset's history. No email was sent."
+      "The issue is saved in the asset's history. No email was sent."
     );
   });
 
@@ -174,7 +174,7 @@ describe("ReportProblemDialog", () => {
 
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(
-      screen.getByText("Describe the problem in at least 3 characters.")
+      screen.getByText("Describe the issue in at least 3 characters.")
     ).toBeInTheDocument();
   });
 

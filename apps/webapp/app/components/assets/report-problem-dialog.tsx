@@ -1,7 +1,7 @@
 /**
  * Report Problem Dialog
  *
- * "Report a problem" on the asset page: one text area, Cancel and Send. Opened
+ * "Report an issue" on the asset page: one text area, Cancel and Send. Opened
  * from the header's Actions menu, rendered beside the menu and controlled by
  * it. On success the dialog stays open and says where the report went, because
  * a member without the Activity tab has no other sign that it arrived.
@@ -11,6 +11,12 @@
  */
 import type { FormEvent } from "react";
 import { useReducer } from "react";
+import {
+  PROBLEM_REPORT_LABELS,
+  PROBLEM_REPORT_MESSAGES,
+  problemReportPrompt,
+  problemReportSentMessage,
+} from "@shelf/labels";
 import { useFetcher } from "react-router";
 import Input from "~/components/forms/input";
 import { Button } from "~/components/shared/button";
@@ -50,19 +56,6 @@ type ReportProblemResponse = {
   emailed?: boolean;
   error?: { message?: string } | null;
 };
-
-/**
- * The confirmation shown once the report is saved.
- *
- * @param emailed - Whether anyone is being emailed; the emails go out after
- *   the answer, so the sentence never says they arrived
- * @returns The sentence for the dialog
- */
-export function reportSentMessage(emailed: boolean) {
-  return emailed
-    ? `Your report is saved in the asset's history and is being emailed to the ${PROBLEM_REPORT_AUDIENCE} of this workspace.`
-    : "Your report is saved in the asset's history. No email was sent.";
-}
 
 /** What the text field shows besides the text: errors for this opening only. */
 type FieldState = {
@@ -137,7 +130,7 @@ export function ReportProblemDialog({
   // A refusal always says something, even when the response carried no text.
   const refusal =
     outcome.status === "rejected"
-      ? outcome.message || "The report could not be sent. Try again."
+      ? outcome.message || PROBLEM_REPORT_MESSAGES.FAILED
       : null;
   const serverError =
     refusal && refusal !== field.dismissedRefusal ? refusal : null;
@@ -152,7 +145,7 @@ export function ReportProblemDialog({
       type: "submitted",
       clientError: parsed.success
         ? null
-        : parsed.error.issues[0]?.message ?? "Describe the problem.",
+        : parsed.error.issues[0]?.message ?? PROBLEM_REPORT_MESSAGES.REQUIRED,
     });
   }
 
@@ -177,15 +170,22 @@ export function ReportProblemDialog({
       >
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {sent ? "Report sent" : "Report a problem"}
+            {sent
+              ? PROBLEM_REPORT_LABELS.SENT_TITLE
+              : PROBLEM_REPORT_LABELS.ACTION}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {sent ? (
-              <span role="status">{reportSentMessage(emailed)}</span>
+              <span role="status">
+                {problemReportSentMessage({
+                  emailed,
+                  audience: PROBLEM_REPORT_AUDIENCE,
+                })}
+              </span>
             ) : (
               <>
-                Tell the {PROBLEM_REPORT_AUDIENCE} of this workspace what is
-                wrong with <strong>{assetTitle}</strong>.
+                {problemReportPrompt(PROBLEM_REPORT_AUDIENCE)}{" "}
+                <strong>{assetTitle}</strong>.
               </>
             )}
           </AlertDialogDescription>
@@ -212,8 +212,8 @@ export function ReportProblemDialog({
               ref={textareaRef}
               name="content"
               inputType="textarea"
-              label="What is wrong?"
-              placeholder="For example: the battery does not charge."
+              label={PROBLEM_REPORT_LABELS.FIELD}
+              placeholder={PROBLEM_REPORT_LABELS.PLACEHOLDER}
               rows={4}
               required
               characterLimit={PROBLEM_REPORT_MAX_LENGTH}
@@ -231,7 +231,9 @@ export function ReportProblemDialog({
                 Cancel
               </Button>
               <Button type="submit" variant="primary" disabled={disabled}>
-                {disabled ? "Sending..." : "Send"}
+                {disabled
+                  ? PROBLEM_REPORT_LABELS.SENDING
+                  : PROBLEM_REPORT_LABELS.SEND}
               </Button>
             </AlertDialogFooter>
           </fetcher.Form>

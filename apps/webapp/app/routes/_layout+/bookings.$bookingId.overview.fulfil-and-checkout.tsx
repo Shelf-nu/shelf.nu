@@ -164,7 +164,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // Seeing a booking does not grant checking it out: a caller who does not
     // write every booking must own it. The action refuses the same callers, so
     // this keeps another member's booking, model requests and asset data off
-    // this screen. No-op when `access.bookings.writeAll`.
+    // this screen. `writeAll` skips only the creator-or-custodian check;
+    // someone else's draft is refused to every role.
     validateBookingOwnership({
       booking,
       userId,
@@ -245,6 +246,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const checkoutSourceQuestions = await getCheckoutSourceQuestions({
       organizationId,
       bookingId: booking.id,
+      withPlannedSummary: true,
     });
 
     return payload({
@@ -311,18 +313,21 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      */
     const basicBookingInfo = await db.booking.findUniqueOrThrow({
       where: { id: bookingId, organizationId },
-      // creatorId/custodianUserId feed the ownership guard below.
+      // creatorId and both custody links feed the ownership guard below.
       select: {
         from: true,
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
+        status: true,
       },
     });
 
     // A direct POST skips the loader, so the action repeats the ownership
     // check. SELF_SERVICE holds `booking:checkout`, and `fulfilAndCheckOut`
-    // does not check ownership itself. No-op when `access.bookings.writeAll`.
+    // does not check ownership itself. `writeAll` skips only the
+    // creator-or-custodian check; someone else's draft is refused to every role.
     // Mirrors api+/mobile+/bookings.fulfil-and-checkout.ts.
     validateBookingOwnership({
       booking: basicBookingInfo,
@@ -346,6 +351,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       assetIds,
       kitIds,
       checkoutIntentChoice,

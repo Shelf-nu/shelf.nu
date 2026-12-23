@@ -3,7 +3,7 @@
  *
  * Sent to each member of the workspace's problem-report audience
  * (`notifications.problemReports` in the role policy table) when a member uses
- * "Report a problem" on an asset. It names the workspace, the asset and the
+ * "Report an issue" on an asset. It names the workspace, the asset and the
  * reporter, quotes what they wrote and links to the asset.
  *
  * Every value in it is plain text: React escapes it in the HTML version, and
@@ -46,10 +46,10 @@ export type ProblemReportEmailProps = {
  * The subject line, shared by the sender and the tests.
  *
  * @param assetTitle - The asset the report is about
- * @returns e.g. `Problem reported: Camera 4`
+ * @returns e.g. `Issue reported: Camera 4`
  */
 export function problemReportSubject(assetTitle: string) {
-  return `Problem reported: ${assetTitle}`;
+  return `Issue reported: ${assetTitle}`;
 }
 
 /** The asset page the button and the plain-text link open. */
@@ -75,7 +75,7 @@ function ProblemReportEmailTemplate(props: ProblemReportEmailProps) {
           </Text>
 
           <Text style={{ ...styles.p }}>
-            <strong>{props.reporterName}</strong> reported a problem with{" "}
+            <strong>{props.reporterName}</strong> reported an issue with{" "}
             <strong>{props.assetTitle}</strong> in{" "}
             <strong>{props.workspaceName}</strong>.
           </Text>
@@ -94,7 +94,7 @@ function ProblemReportEmailTemplate(props: ProblemReportEmailProps) {
           </Text>
 
           <Text style={{ ...styles.p }}>
-            The report is saved in the asset's activity. Reply to this email to
+            The issue is saved in the asset's activity. Reply to this email to
             answer {props.reporterName} directly.
           </Text>
 
@@ -123,7 +123,7 @@ function ProblemReportEmailTemplate(props: ProblemReportEmailProps) {
               {props.recipientEmail}
             </span>{" "}
             because {PROBLEM_REPORT_AUDIENCE} of the workspace "
-            {props.workspaceName}" receive problem reports.
+            {props.workspaceName}" receive reported issues.
           </Text>
         </div>
       </Container>
@@ -150,13 +150,13 @@ export const problemReportEmailText = (props: ProblemReportEmailProps) => `Hey${
   props.greetingName ? ` ${props.greetingName}` : ""
 },
 
-${props.reporterName} reported a problem with ${props.assetTitle} in ${
+${props.reporterName} reported an issue with ${props.assetTitle} in ${
   props.workspaceName
 }.
 
 ${props.content}
 
-The report is saved in the asset's activity. Reply to this email to answer ${
+The issue is saved in the asset's activity. Reply to this email to answer ${
   props.reporterName
 } directly.
 
@@ -169,5 +169,5 @@ This email was sent to ${
   props.recipientEmail
 } because ${PROBLEM_REPORT_AUDIENCE} of the workspace "${
   props.workspaceName
-}" receive problem reports.
+}" receive reported issues.
 `;

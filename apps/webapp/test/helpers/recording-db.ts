@@ -35,6 +35,13 @@ export type DbCall = {
   args: unknown;
   /** A raw query's interpolated values, in order (see {@link rawValues}). */
   values?: unknown[];
+  /**
+   * The transaction whose client made the call, for a fake that hands each
+   * transaction callback a client of its own (`createRecordingDb`'s `txId`).
+   * Absent on a call through the root client, even while a transaction is
+   * open: that call runs on another connection.
+   */
+  txId?: number;
 };
 
 /** What the fake reads from and records into. Mutate it between tests. */
@@ -85,9 +92,16 @@ const RAW_METHODS = new Set([
  * Builds the fake client.
  *
  * @param state - The log and the answers, shared with the test
+ * @param txId - Tags every call this client logs with a transaction's id
+ *   (`DbCall.txId`), for a fake that builds one client per transaction;
+ *   leave out for the root client
  * @returns An object to hand out as `db`
  */
-export function createRecordingDb(state: RecordingDbState): object {
+export function createRecordingDb(
+  state: RecordingDbState,
+  txId?: number
+): object {
+  const tag = txId === undefined ? {} : { txId };
   const delegate = (model: string) =>
     new Proxy(
       {},
@@ -95,7 +109,7 @@ export function createRecordingDb(state: RecordingDbState): object {
         get: (_target, method) => {
           if (typeof method !== "string") return undefined;
           return (args?: unknown) => {
-            state.log.push({ model, method, args });
+            state.log.push({ model, method, args, ...tag });
             if (WRITE_METHODS.has(method)) {
               return Promise.resolve(
                 state.write
@@ -151,6 +165,7 @@ export function createRecordingDb(state: RecordingDbState): object {
               method: prop,
               args: query,
               values,
+              ...tag,
             });
             return Promise.resolve(state.raw ? state.raw(prop, query) : []);
           };

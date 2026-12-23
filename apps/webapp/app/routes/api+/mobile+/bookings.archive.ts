@@ -32,11 +32,11 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  *
  * PARITY: gate on `PermissionAction.archive` (the web ActionsDropdown shows the
  * archive action via `userHasPermission(archive)`). `booking:update` is not the
- * gate: roles without archive hold it too. We also add the
- * shared `validateBookingOwnership` guard (no-op when the caller's access
- * writes every booking; creator-or-custodian otherwise) since the web relies on
- * the page loader's read-filter that a direct POST bypasses. Mobile must never
- * be more permissive.
+ * gate: roles without archive hold it too. It also runs the shared
+ * `validateBookingOwnership` guard that the web booking page's action runs:
+ * someone else's draft is refused to every role, and a caller whose access does
+ * not write every booking must hold it, or have created it and still see it.
+ * Mobile must never be more permissive.
  *
  * Body: { bookingId: string, discardDraft?: boolean }
  * Query: ?orgId=...
@@ -78,7 +78,13 @@ export async function action({ request }: ActionFunctionArgs) {
 
     const booking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { id: true, creatorId: true, custodianUserId: true },
+      select: {
+        id: true,
+        status: true,
+        creatorId: true,
+        custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
+      },
     });
 
     if (!booking) {

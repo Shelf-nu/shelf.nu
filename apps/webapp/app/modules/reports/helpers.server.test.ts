@@ -481,8 +481,8 @@ describe("overdueItemsReport — booked-unit value math", () => {
   });
 
   it("leaves out the units of a pool already returned", async () => {
-    // 5 units of a $100 pool booked, 3 returned and listed in a partial
-    // check-in: the 2 still out are $200 at risk, not $500 and not $0.
+    // 5 units of a $100 pool booked, 3 returned: the 2 still out are $200 at
+    // risk, not $500 and not $0, and the pool is still outstanding.
     const overdueBooking = {
       id: "booking-partly-back",
       name: "Partly back",
@@ -501,7 +501,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
-      partialCheckins: [{ assetIds: ["asset-1"] }],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -523,6 +523,121 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(result.rows[0].valueAtRisk).toBe(200);
     const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
     expect(vaRKpi?.rawValue).toBe(200);
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 1,
+      uncheckedCount: 1,
+      checkedInCount: 0,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(1);
+  });
+
+  it("counts a pool back once its last unit is returned", async () => {
+    const overdueBooking = {
+      id: "booking-all-back",
+      name: "All back",
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [
+        {
+          id: "ba-1",
+          quantity: 5,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+        },
+        {
+          id: "ba-drill",
+          quantity: 1,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 1,
+          asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
+        },
+      ],
+      partialCheckins: [],
+      partialCheckouts: [],
+      _count: { bookingAssets: 2 },
+    };
+    vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([
+      {
+        bookingId: "booking-all-back",
+        assetId: "asset-1",
+        bookingAssetId: "ba-1",
+        _sum: { quantity: 5 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    // The pool is back; the drill is still out.
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 2,
+      uncheckedCount: 1,
+      checkedInCount: 1,
+      valueAtRisk: 150,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(1);
+  });
+
+  it("counts an asset that never left as outstanding, at no value", async () => {
+    // Two drills booked; one went out, the other was never scanned out.
+    const drill = (id: string, checkedOutAt: Date | null) => ({
+      id,
+      quantity: 1,
+      assetKitId: null,
+      checkedOutAt,
+      checkedInAt: null,
+      checkedOutQuantity: checkedOutAt ? 1 : 0,
+      asset: { id: `asset-${id}`, type: "INDIVIDUAL", valuation: 150 },
+    });
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      {
+        id: "booking-half-out",
+        name: "Half out",
+        to: new Date("2026-04-10T12:00:00Z"),
+        custodianUserId: null,
+        custodianUser: null,
+        custodianTeamMember: null,
+        bookingAssets: [
+          drill("ba-out", new Date("2026-04-01T09:00:00Z")),
+          drill("ba-never", null),
+        ],
+        partialCheckins: [],
+        partialCheckouts: [],
+        _count: { bookingAssets: 2 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 2,
+      uncheckedCount: 2,
+      checkedInCount: 0,
+      valueAtRisk: 150,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(2);
   });
 
   it("lowers only the value of the booking a return was logged on", async () => {
@@ -573,7 +688,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(valueOf("booking-b")).toBe(500);
     const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
     expect(vaRKpi?.rawValue).toBe(700);
-    // The asset counts still read the partial check-ins, none here.
+    // Both pools still have units out.
     expect(result.rows.map((row) => row.uncheckedCount)).toEqual([1, 1]);
     const outstanding = result.kpis.find(
       (k) => k.id === "total_assets_at_risk"
@@ -761,10 +876,12 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         categoryId: null,
         status: "AVAILABLE",
         valuation: 5,
+        type: "QUANTITY_TRACKED",
         quantity: 10,
         assetLocations: [
           {
             quantity: 6,
+            assetKitId: null,
             location: { id: "loc-1", name: "Warehouse" },
           },
         ],
@@ -803,10 +920,19 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         status: "AVAILABLE",
         outOfServiceAt: null,
         valuation: 1.5,
+        type: "QUANTITY_TRACKED",
         quantity: 100,
         assetLocations: [
-          { quantity: 100, location: { id: "loc-1", name: "Warehouse" } },
-          { quantity: 50, location: { id: "loc-1", name: "Warehouse" } },
+          {
+            quantity: 100,
+            assetKitId: null,
+            location: { id: "loc-1", name: "Warehouse" },
+          },
+          {
+            quantity: 50,
+            assetKitId: "ak-1",
+            location: { id: "loc-1", name: "Warehouse" },
+          },
         ],
       },
     ];
@@ -826,6 +952,90 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     );
     expect(warehouse?.totalValue).toBe(150);
     expect(warehouse?.assetCount).toBe(1);
+  });
+
+  it("counts a kit's units once at its location when hand placements elsewhere claim the rest", async () => {
+    // 10 filters at $3: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van.
+    // All 10 are placed by hand, so the kit's 2 are the 2 at Van: Van is
+    // worth 2 units, not 4, and the two locations add up to the stock.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-filters",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 3,
+        type: "QUANTITY_TRACKED",
+        quantity: 10,
+        assetLocations: [
+          {
+            quantity: 8,
+            assetKitId: null,
+            location: { id: "loc-wh", name: "Warehouse" },
+          },
+          {
+            quantity: 2,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+          {
+            quantity: 2,
+            assetKitId: "ak-1",
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const byLocation = result.distributionBreakdown!.byLocation;
+    expect(byLocation.find((b) => b.id === "loc-van")?.totalValue).toBe(6);
+    expect(byLocation.find((b) => b.id === "loc-wh")?.totalValue).toBe(24);
+  });
+
+  it("values a pool with no quantity recorded at the units placed, as the location page does", async () => {
+    // 20 units at $5 placed at Van on a pool whose quantity is empty: there
+    // is no stock to cap against, and it is not a single item either.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-no-quantity",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 5,
+        type: "QUANTITY_TRACKED",
+        quantity: null,
+        assetLocations: [
+          {
+            quantity: 20,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(
+      result.distributionBreakdown!.byLocation.find((b) => b.id === "loc-van")
+        ?.totalValue
+    ).toBe(100);
   });
 
   it("reads the asset table once for all four breakdowns", async () => {
@@ -1004,6 +1214,17 @@ describe("assetDistributionReport: status buckets under the display rule", () =>
     ]);
     // A partition: the buckets add up to every asset in the report.
     expect(byStatus.reduce((sum, b) => sum + b.assetCount, 0)).toBe(4);
+    // The "Out of service" link opens every out-of-service asset, the held
+    // one too, so only that bucket's link says the list can be longer.
+    expect(byStatus.map(({ id, linkTitle }) => ({ id, linkTitle }))).toEqual([
+      { id: "IN_CUSTODY", linkTitle: undefined },
+      { id: "AVAILABLE", linkTitle: undefined },
+      {
+        id: "OUT_OF_SERVICE",
+        linkTitle:
+          "View every out-of-service asset, including those in custody or checked out",
+      },
+    ]);
   });
 });
 

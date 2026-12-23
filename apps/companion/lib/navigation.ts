@@ -134,8 +134,10 @@ const IN_APP_BROWSER_OPTIONS: WebBrowser.WebBrowserOpenOptions = {
  * `/assets`, `/bookings`, `/audits`) is re-intercepted by the system and
  * re-launches this app, so a deep link that falls back to its own web URL
  * would loop straight back into the failing handler. An in-app browser
- * renders the page directly without re-triggering link interception, making
- * web fallbacks loop-safe on both platforms.
+ * renders the page directly without re-triggering link interception on most
+ * phones. Some Android phones still pass a claimed page back to the app, so a
+ * caller opening a claimed path also guards against the bounce: a `/qr/`
+ * page opens through `openQrWebPage` in `./deep-links.ts`.
  *
  * A session iOS never released (see `./browser-lock.ts`) is released and
  * the page opened once more, so a link never silently opens nothing. A

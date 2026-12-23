@@ -203,6 +203,8 @@ vi.mock("~/modules/asset/service.server", () => ({
   relinkAssetQrCode: vi.fn(async () => undefined),
   updateAsset: vi.fn(async () => ({ id: "asset-1" })),
   updateAssetMainImage: vi.fn(async () => false),
+  uploadAssetMainImage: vi.fn(async () => null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 
 // why: the form routes resolve category-driven custom fields from the
@@ -259,6 +261,8 @@ vi.mock("~/modules/kit/service.server", () => ({
   updateKit: vi.fn(async () => ({ id: "kit-1" })),
   updateKitAssets: vi.fn(async () => ({ name: "Camera kit" })),
   updateKitImage: vi.fn(async () => undefined),
+  uploadKitImage: vi.fn(async () => null),
+  commitKitImage: vi.fn(({ save }: { save: () => Promise<unknown> }) => save()),
   updateKitLocation: vi.fn(async () => undefined),
 }));
 

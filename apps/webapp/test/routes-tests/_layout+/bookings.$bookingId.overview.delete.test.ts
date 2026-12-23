@@ -140,7 +140,13 @@ function postDelete({
   confirmation?: string;
 }) {
   actAs(roles);
-  findBookingMock.mockResolvedValue({ name: "B" });
+  // One row serves both lookups: the ownership gate and the typed name.
+  findBookingMock.mockResolvedValue({
+    name: "B",
+    status,
+    creatorId,
+    custodianUserId,
+  });
   getBookingMock.mockResolvedValue({
     id: "booking-1",
     status,
@@ -191,6 +197,19 @@ describe("booking page delete intent", () => {
     });
     expect(deleteBookingMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
+    "refuses %s deleting a draft someone else created",
+    async (role) => {
+      const response = await postDelete({
+        roles: [role],
+        status: "DRAFT",
+        creatorId: "someone-else",
+      });
+      expect(response.status).toBe(403);
+      expect(deleteBookingMock).not.toHaveBeenCalled();
+    }
+  );
 
   it("lets ADMIN delete someone else's ONGOING booking", async () => {
     const response = await postDelete({

@@ -18,7 +18,8 @@ import {
   outOfServiceFieldsOf,
 } from "~/components/assets/asset-status-badge";
 import BookingActionsDropdown from "~/components/assets/booking-actions-dropdown";
-import { OutOfServiceCard } from "~/components/assets/out-of-service-card";
+import type { OutOfServiceOutletContext } from "~/components/assets/out-of-service-card";
+import { OutOfServiceSince } from "~/components/assets/out-of-service-since";
 
 import Header from "~/components/layout/header";
 import { RecordNavigation } from "~/components/layout/header/record-navigation";
@@ -62,12 +63,9 @@ import {
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { createAssetReminder } from "~/modules/asset-reminder/service.server";
 import { resolveReminderPayloadDates } from "~/modules/asset-reminder/utils.server";
-import { createBarcode } from "~/modules/barcode/service.server";
-import {
-  validateBarcodeValue,
-  normalizeBarcodeValue,
-} from "~/modules/barcode/validation";
+import { addBarcodeToItem } from "~/modules/barcode/add-barcode.server";
 import { computeCheckedOutByBookingForAsset } from "~/modules/booking/checked-out.server";
+import { withReservedSourceSummaries } from "~/modules/booking/sources/reserved-source-summaries.server";
 import { getTeamMembersForQuantityCustody } from "~/modules/team-member/service.server";
 import { getOrganizationTierLimit } from "~/modules/tier/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
@@ -289,13 +287,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           null,
         ];
 
+    // Reserved bookings with planned sources list them in the header
+    // tooltip, the same lines the lazy-fetch endpoint adds.
     const assetWithEffectiveBookingAssets = stillOutByBooking
       ? {
           ...asset,
-          bookingAssets: toStillOutBookingRows(
-            asset.bookingAssets ?? [],
-            stillOutByBooking
-          ),
+          bookingAssets: await withReservedSourceSummaries(db, {
+            organizationId,
+            assetId: asset.id,
+            rows: toStillOutBookingRows(
+              asset.bookingAssets ?? [],
+              stillOutByBooking
+            ),
+          }),
           freeNow,
         }
       : asset;
@@ -620,27 +624,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           })
         );
 
-        // Validate barcode value
-        const normalizedValue = normalizeBarcodeValue(
-          barcodeType,
-          barcodeValue
-        );
-        const validationError = validateBarcodeValue(
-          barcodeType,
-          normalizedValue
-        );
-
-        if (validationError) {
-          return data(payload({ error: validationError }), { status: 400 });
-        }
-
         try {
-          await createBarcode({
+          await addBarcodeToItem({
             type: barcodeType,
-            value: normalizedValue,
+            value: barcodeValue,
             organizationId,
             userId,
-            assetId: id,
+            target: { assetId: id },
           });
 
           sendNotification({
@@ -652,21 +642,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
           return payload({ success: true });
         } catch (cause) {
-          // Handle constraint violations and other barcode creation errors
+          // The form shows `error`; a refusal's message is already readable.
           const reason = makeShelfError(cause);
-
-          // Extract specific validation errors if they exist
-          const validationErrors = reason.additionalData
-            ?.validationErrors as any;
-          if (validationErrors && validationErrors["barcodes[0].value"]) {
-            return data(
-              payload({ error: validationErrors["barcodes[0].value"].message }),
-              {
-                status: reason.status,
-              }
-            );
-          }
-
           return data(payload({ error: reason.message }), {
             status: reason.status,
           });
@@ -701,7 +678,10 @@ export const links: LinksFunction = () => [
 
 export default function AssetDetailsPage() {
   const { asset } = useLoaderData<typeof loader>();
-  /** Where focus goes once a put-back from the out-of-service card removes it. */
+  /**
+   * Where focus goes once a put-back from the Overview tab's out-of-service
+   * card removes it: the page title, which every tab keeps.
+   */
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   const roles = useOrganizationRoles();
@@ -727,6 +707,12 @@ export default function AssetDetailsPage() {
       ? [{ to: "reminders", content: "Reminders" }]
       : []),
   ];
+
+  /** The Overview tab draws the out-of-service card from this asset. */
+  const outletContext: OutOfServiceOutletContext = {
+    asset,
+    focusAfterPutBack: () => titleRef.current,
+  };
 
   const recordNavigation = useRecordNavigation({
     entity: "asset",
@@ -772,6 +758,7 @@ export default function AssetDetailsPage() {
                 Archived on <DateS date={asset.archivedAt} />
               </span>
             ) : null}
+            <OutOfServiceSince asset={asset} />
           </div>
         }
       >
@@ -781,13 +768,9 @@ export default function AssetDetailsPage() {
         <BookingActionsDropdown />
         <RecordNavigation navigation={recordNavigation} />
       </Header>
-      <OutOfServiceCard
-        asset={asset}
-        focusAfterPutBack={() => titleRef.current}
-      />
       <HorizontalTabs items={items} />
       <div>
-        <Outlet />
+        <Outlet context={outletContext} />
       </div>
     </div>
   );

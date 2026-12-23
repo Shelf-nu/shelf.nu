@@ -91,6 +91,8 @@ export type BookingWithAssets = Prisma.BookingGetPayload<{
         // rows accurately rather than using `asset.assetKits[0]` as
         // a fallback.
         assetKitId: true;
+        checkedOutAt: true;
+        checkedOutQuantity: true;
         asset: {
           select: {
             id: true;
