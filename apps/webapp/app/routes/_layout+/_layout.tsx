@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { Prisma } from "@prisma/client";
 import { Roles } from "@prisma/client";
 import { useAtom } from "jotai";
@@ -19,6 +20,7 @@ import { useHydrated } from "remix-utils/use-hydrated";
 import { AtomsResetHandler } from "~/atoms/atoms-reset-handler";
 import { feedbackModalOpenAtom } from "~/atoms/feedback";
 import { AssetImportNotice } from "~/components/assets/assets-index/asset-import-notice";
+import { keepMentionCandidatesFor } from "~/components/editor-v2/mention-candidate-cache";
 import { ErrorContent } from "~/components/errors";
 
 import FeedbackModal from "~/components/feedback/feedback-modal";
@@ -30,6 +32,7 @@ import {
 import { FlashNoticeToast } from "~/components/layout/flash-notice";
 import { NewVersionPrompt } from "~/components/layout/new-version-prompt";
 import AppSidebar from "~/components/layout/sidebar/app-sidebar";
+import { NotificationsMenuDot } from "~/components/layout/sidebar/notifications-nav-item";
 import {
   SidebarInset,
   SidebarProvider,
@@ -45,6 +48,7 @@ import { MissingPaymentMethodBanner } from "~/components/subscription/missing-pa
 import { NoSubscription } from "~/components/subscription/no-subscription";
 import { UnpaidInvoiceBanner } from "~/components/subscription/unpaid-invoice-banner";
 import { config } from "~/config/shelf.config";
+import { NotificationCountListener } from "~/hooks/use-live-notification-count";
 import { useRememberListFilters } from "~/hooks/use-remembered-list-href";
 import { getActiveAssetImport } from "~/modules/asset-import/service.server";
 import type {
@@ -59,6 +63,7 @@ import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { getPendingApprovalCount } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { getUnreadNotificationCount } from "~/modules/notification/service.server";
 import {
   getSelectedOrganization,
   setSelectedOrganizationIdCookie,
@@ -316,12 +321,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const bookingSettingsPromise = getBookingSettingsForOrganization(
       currentOrganization.id
     );
+    // Server time just before the unread count below is read. Of this count
+    // and one a tab fetches later, the tab shows the one read last.
+    const unreadNotificationCountAt = Date.now();
     const [
       bookingSettings,
       workingHours,
       unreadUpdatesCount,
       activeAssetImport,
       pendingApprovalCount,
+      unreadNotificationCount,
     ] = await Promise.all([
       bookingSettingsPromise,
       getWorkingHoursForOrganization(currentOrganization.id),
@@ -346,6 +355,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           settings,
         })
       ),
+      // The Notifications item's count, for this workspace only. A failed read
+      // is `null`, not a zero: it must not look like a fresh answer.
+      getUnreadNotificationCount({
+        userId: authSession.userId,
+        organizationId,
+      }).catch((cause: unknown) => {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Could not count unread notifications.",
+            label: "Notification",
+          })
+        );
+        return null;
+      }),
     ]);
 
     return data(
@@ -368,6 +392,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         canUseBookings: canUseBookings(currentOrganization),
         canUseAudits: canUseAudits(currentOrganization),
         unreadUpdatesCount,
+        // A failed read sends 0 with time 0: a live count the tab already
+        // holds is newer and wins, so the last good count is kept.
+        unreadNotificationCount: unreadNotificationCount ?? 0,
+        unreadNotificationCountAt:
+          unreadNotificationCount === null ? 0 : unreadNotificationCountAt,
         // Explicit annotation keeps the loader's inferred type small.
         activeAssetImport: activeAssetImport as
           | AssetImportStatusPayload
@@ -437,6 +466,7 @@ export default function App() {
     user,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
+  useEffect(() => keepMentionCandidatesFor(user.id), [user.id]);
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
   // call `userHasPermission` from `permission.validator.client` during their
   // component render. That module is `.client.ts`, so RR7's vite plugin
@@ -494,7 +524,10 @@ export default function App() {
                   >
                     <ScanBarcodeIcon />
                   </NavLink>
-                  <SidebarTrigger />
+                  <span className="relative flex">
+                    <SidebarTrigger />
+                    <NotificationsMenuDot />
+                  </span>
                 </div>
               </header>
               <AssetImportNotice activeAssetImport={activeAssetImport} />
@@ -502,6 +535,7 @@ export default function App() {
             </>
           )}
           <Toaster />
+          <NotificationCountListener />
           <FlashNoticeToast
             userId={user.id}
             organizationId={currentOrganizationId}

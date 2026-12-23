@@ -664,8 +664,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             /{%\s*audit_images[^%]*%}/g,
             ""
           );
-          // stripMarkdocDelimiters trims and removes `{%`/`%}` from user text only;
-          // the trusted tag is appended after, so it is never touched.
+          // stripMarkdocDelimiters trims and removes `{%`/`%}` from user text
+          // only, mention tags included: audit comments cannot hold mentions,
+          // so any tag here was typed and must not come back to life. The
+          // trusted images tag is appended after, so it is never touched.
           const sanitizedBody = stripMarkdocDelimiters(strippedTags);
           const updatedContent = `${sanitizedBody}\n\n{% audit_images count=${
             allImageIds.length

@@ -154,6 +154,7 @@ import {
   type DestroyedKitUnitsResult,
   type EmptiedKitMembership,
 } from "~/modules/kit/service.server";
+import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
 import { bookingEmailSubject } from "~/modules/push/messages";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import {
@@ -20298,6 +20299,13 @@ export async function deleteBooking(
     const activeAssetIds =
       activeBooking?.bookingAssets.map((ba) => ba.asset.id) ?? [];
 
+    // Deleting the booking deletes its notifications too: read who had
+    // unread ones now, and tell them once the delete has committed.
+    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
+      organizationId,
+      records: { bookingIds: [id] },
+    });
+
     /**
      * Single transaction wraps the booking delete and (when applicable) the
      * per-asset reconciliation. See the function-level JSDoc for the full
@@ -20342,6 +20350,7 @@ export async function deleteBooking(
 
       return deleted;
     });
+    announceRemoved();
 
     // Resolve notification recipients and send personalized emails
     const recipients = await getBookingNotificationRecipients({
@@ -22165,6 +22174,13 @@ export async function bulkDeleteBookings({
           })
         : [];
 
+    // Deleting the bookings deletes their notifications too: read who had
+    // unread ones now, and tell them once the delete has committed.
+    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
+      organizationId,
+      records: { bookingIds: bookings.map((booking) => booking.id) },
+    });
+
     await db.$transaction(async (tx) => {
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: the bookings, then the kits and assets they hand back.
@@ -22253,6 +22269,7 @@ export async function bulkDeleteBookings({
 
       await tx.note.createMany({ data: notesData });
     }, BULK_BOOKING_TX_OPTIONS);
+    announceRemoved();
 
     /** Cancelling scheduler */
     await Promise.all(

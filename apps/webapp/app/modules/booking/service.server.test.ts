@@ -74,6 +74,7 @@ import {
   removeDestroyedUnitsFromKits,
 } from "~/modules/kit/service.server";
 import * as noteService from "~/modules/note/service.server";
+import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
 import { sendPush } from "~/modules/push/service.server";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { ShelfError } from "~/utils/error";
@@ -182,6 +183,17 @@ afterAll(() => {
 // why: lockAssetsForArchiveGuard runs a raw SELECT ... FOR UPDATE that a
 // mocked tx cannot execute. Stub the lock itself, NOT the archived guard —
 // the guard's own behaviour is what these suites assert on.
+// why: a delete tells the readers of the notifications it removes through
+// the cross-machine bus; the read and the moment of the announcement are
+// asserted here
+const announceRemovedNotifications = vitest.fn();
+vitest.mock("~/modules/notification/live-update.server", () => ({
+  prepareNotificationsRemovedAnnouncement: vitest.fn(() =>
+    Promise.resolve(announceRemovedNotifications)
+  ),
+  publishNotificationsChanged: vitest.fn(),
+}));
+
 vitest.mock("~/modules/asset/archive-lock.server", () => ({
   lockAssetsForArchiveGuard: vitest.fn(),
 }));
@@ -13121,9 +13133,76 @@ describe("cancelBooking", () => {
   });
 });
 
+/**
+ * Records when the next `db.$transaction` commits and when the removal
+ * announcement runs, so a test can assert the announcement follows the
+ * commit rather than the delete call inside the transaction.
+ */
+function recordCommitAndAnnouncement() {
+  const order: string[] = [];
+  (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+    async (work: (tx: typeof db) => Promise<unknown>) => {
+      const result = await work(db);
+      order.push("transaction committed");
+      return result;
+    }
+  );
+  announceRemovedNotifications.mockImplementationOnce(() => {
+    order.push("announced");
+  });
+  return order;
+}
+
 describe("deleteBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("tells the readers of the booking's notifications after the delete committed", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUnique.mockResolvedValue(mockBookingData);
+    //@ts-expect-error missing vitest type
+    db.booking.delete.mockResolvedValue(mockBookingData);
+    const order = recordCommitAndAnnouncement();
+
+    await deleteBooking(
+      { id: "booking-1", organizationId: "org-1" },
+      mockClientHints,
+      "user-1",
+      ADMIN_ACCESS
+    );
+
+    expect(prepareNotificationsRemovedAnnouncement).toHaveBeenCalledWith({
+      organizationId: "org-1",
+      records: { bookingIds: ["booking-1"] },
+    });
+    expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["transaction committed", "announced"]);
+  });
+
+  it("tells nobody when the transaction does not commit", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUnique.mockResolvedValue(mockBookingData);
+    //@ts-expect-error missing vitest type
+    db.booking.delete.mockResolvedValue(mockBookingData);
+    // The delete inside succeeds; the commit is what fails.
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      async (work: (tx: typeof db) => Promise<unknown>) => {
+        await work(db);
+        throw new Error("commit failed");
+      }
+    );
+
+    await expect(
+      deleteBooking(
+        { id: "booking-1", organizationId: "org-1" },
+        mockClientHints,
+        "user-1",
+        ADMIN_ACCESS
+      )
+    ).rejects.toThrow();
+
+    expect(announceRemovedNotifications).not.toHaveBeenCalled();
   });
 
   it("should delete booking successfully", async () => {
@@ -25628,6 +25707,44 @@ describe("bulkDeleteBookings", () => {
       ),
       "the remaining commitment should keep it checked out"
     ).toBe(true);
+  });
+
+  it("tells the readers of the deleted bookings' notifications after the delete committed", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-del-1",
+        name: "ZZ Booking",
+        status: BookingStatus.RESERVED,
+        custodianUserId: null,
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    const order = recordCommitAndAnnouncement();
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-del-1"],
+      confirmation: "1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(prepareNotificationsRemovedAnnouncement).toHaveBeenCalledWith({
+      organizationId: "org-1",
+      records: { bookingIds: ["bk-del-1"] },
+    });
+    expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["transaction committed", "announced"]);
   });
 
   it("keeps a URL-shaped booking name inside a name tag in the asset notes", async () => {

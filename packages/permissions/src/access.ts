@@ -137,6 +137,35 @@ export function rolesWhere(
 }
 
 /**
+ * Whether a member belongs to a role group, as a role mention reaches it: their
+ * effective role (the highest-ranked one they hold) is that role. A member who
+ * holds two roles is in the group of the higher one only.
+ *
+ * @param args.roles - The member's roles, as stored on their membership
+ * @param args.role - The role group
+ * @returns `true` when the member is in the group
+ */
+export function isInRoleGroup({
+  roles,
+  role,
+}: {
+  roles: readonly string[] | undefined;
+  role: OrganizationRole;
+}): boolean {
+  return resolveRole(roles) === role;
+}
+
+/**
+ * The roles the mention picker offers as role groups, in rank order (highest
+ * first): every role whose policy has `notifications.offeredAsRoleGroup`.
+ *
+ * @returns The roles
+ */
+export function mentionableRoleGroups(): OrganizationRole[] {
+  return rolesWhere((policy) => policy.notifications.offeredAsRoleGroup);
+}
+
+/**
  * Names, in lower-case plural and most privileged first, the roles whose
  * policy satisfies `predicate`: the group a sentence about who is notified or
  * who can be picked names. Both apps build that wording here, so it follows

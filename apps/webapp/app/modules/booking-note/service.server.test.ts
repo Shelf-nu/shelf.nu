@@ -6,10 +6,11 @@ import {
   deleteBookingNote,
   getBookingNotes,
 } from "./service.server";
+import { prepareNotificationsRemovedAnnouncement } from "../notification/live-update.server";
 
 // why: testing booking note service logic without executing actual database operations
-vi.mock("~/database/db.server", () => ({
-  db: {
+vi.mock("~/database/db.server", () => {
+  const db = {
     bookingNote: {
       create: vi.fn(),
       createMany: vi.fn(),
@@ -20,7 +21,23 @@ vi.mock("~/database/db.server", () => ({
       findFirst: vi.fn(),
       findMany: vi.fn(),
     },
-  },
+    $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(),
+    // The transaction runs its callback on the same mock, so the calls
+    // inside it are asserted like any other.
+    $transaction: vi.fn((run: (tx: unknown) => unknown) => run(db)),
+  };
+  return { db };
+});
+
+// why: a delete tells the readers of the notifications it removes through
+// the cross-machine bus; the read and the moment of the announcement are
+// asserted here
+const announceRemovedNotifications = vi.fn();
+vi.mock("~/modules/notification/live-update.server", () => ({
+  prepareNotificationsRemovedAnnouncement: vi.fn(() =>
+    Promise.resolve(announceRemovedNotifications)
+  ),
 }));
 
 // why: testing error handling behavior without actual ShelfError implementation
@@ -300,6 +317,80 @@ describe("BookingNote Service", () => {
      * cannot tell the three refusals apart from the count. Matches
      * `deleteTeamMemberNote`, `deleteNote` and `deleteLocationNote`.
      */
+    it("tells the readers of the comment's notifications once it is deleted", async () => {
+      //@ts-expect-error missing vitest type
+      mockDb.db.bookingNote.deleteMany.mockResolvedValue({ count: 1 });
+
+      await deleteBookingNote({
+        id: "note-1",
+        bookingId: "booking-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      });
+
+      expect(prepareNotificationsRemovedAnnouncement).toHaveBeenCalledWith({
+        organizationId: "org-1",
+        records: { bookingNoteId: "note-1" },
+        client: mockDb.db,
+      });
+      expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
+    });
+
+    it("locks the comment's row before it reads who to tell and deletes it", async () => {
+      const order: string[] = [];
+      const sql = (strings: TemplateStringsArray) => {
+        order.push(strings.join("?").replace(/\s+/g, " ").trim());
+        return Promise.resolve([]);
+      };
+      //@ts-expect-error missing vitest type
+      mockDb.db.$queryRaw.mockImplementation(sql);
+      //@ts-expect-error missing vitest type
+      mockDb.db.$executeRaw.mockImplementation(sql);
+      vi.mocked(prepareNotificationsRemovedAnnouncement).mockImplementationOnce(
+        () => {
+          order.push("read");
+          return Promise.resolve(announceRemovedNotifications);
+        }
+      );
+      //@ts-expect-error missing vitest type
+      mockDb.db.bookingNote.deleteMany.mockImplementation(() => {
+        order.push("delete");
+        return Promise.resolve({ count: 1 });
+      });
+
+      await deleteBookingNote({
+        id: "note-1",
+        bookingId: "booking-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      });
+
+      expect(order).toEqual([
+        'SELECT n.id FROM "BookingNote" n JOIN "Booking" b ON b.id = n."bookingId" WHERE n.id = ? AND n."userId" = ? AND n."bookingId" = ? AND b."organizationId" = ? FOR UPDATE OF n',
+        "SAVEPOINT announce_read",
+        "read",
+        "ROLLBACK TO SAVEPOINT announce_read",
+        "delete",
+      ]);
+      expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells nobody when the delete is refused", async () => {
+      //@ts-expect-error missing vitest type
+      mockDb.db.bookingNote.deleteMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        deleteBookingNote({
+          id: "note-1",
+          bookingId: "booking-1",
+          userId: "someone-else",
+          organizationId: "org-1",
+        })
+      ).rejects.toThrow();
+
+      expect(announceRemovedNotifications).not.toHaveBeenCalled();
+    });
+
     it("refuses when the note's booking is not in the organization", async () => {
       //@ts-expect-error missing vitest type
       mockDb.db.bookingNote.deleteMany.mockResolvedValue({ count: 0 });

@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  matchMentionTerms,
   AUDIT_PHOTO_FLAG_LABELS,
   AUDIT_PHOTO_KEY,
   AUDIT_PHOTO_SOURCE_LABELS,
@@ -1297,6 +1298,26 @@ test("out-of-service wording carries no dashes", () => {
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }
+});
+
+test("the mention picker finds a person by any of their names", () => {
+  const terms = [
+    "Sam Example",
+    "Sam",
+    "Example",
+    "Sam Example",
+    "clx9z3k2p0001abcd1234efgh",
+    "Samuel E.",
+  ];
+  assert.equal(matchMentionTerms(terms, "sam"), "wordStart");
+  assert.equal(matchMentionTerms(terms, "EXAMPLE"), "wordStart");
+  assert.equal(matchMentionTerms(terms, "samuel"), "wordStart");
+  assert.equal(matchMentionTerms(terms, "clx9z"), "wordStart");
+  assert.equal(matchMentionTerms(terms, "ampl"), "anywhere");
+  assert.equal(matchMentionTerms(terms, "sam ex"), "wordStart");
+  assert.equal(matchMentionTerms(terms, "zoe"), null);
+  assert.equal(matchMentionTerms(["Sam"], "sam "), null);
+  assert.equal(matchMentionTerms(terms, ""), "wordStart");
 });
 
 // ---------------------------------------------------------------------------
