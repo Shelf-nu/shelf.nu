@@ -138,6 +138,52 @@ export async function countBackupCodes(userId: string): Promise<number> {
   return db.mfaBackupCode.count({ where: { userId } });
 }
 
+/** Backup codes taken out of use by {@link withdrawBackupCodes}, as stored. */
+export type WithdrawnBackupCodes = Array<{
+  id: string;
+  codeHash: string;
+  createdAt: Date;
+}>;
+
+/**
+ * Deletes every backup code of a user and returns what was deleted, so the
+ * caller can put the codes back with {@link restoreBackupCodes} when the step
+ * that made them obsolete fails. Only hashes are held; the codes themselves
+ * cannot be read from the result.
+ *
+ * @param userId - The user whose codes are taken out of use
+ * @returns The deleted rows
+ */
+export async function withdrawBackupCodes(
+  userId: string
+): Promise<WithdrawnBackupCodes> {
+  return db.$transaction(async (tx) => {
+    const rows = await tx.mfaBackupCode.findMany({
+      where: { userId },
+      select: { id: true, codeHash: true, createdAt: true },
+    });
+    await tx.mfaBackupCode.deleteMany({ where: { userId } });
+    return rows;
+  });
+}
+
+/**
+ * Puts back codes that {@link withdrawBackupCodes} took out of use.
+ *
+ * @param userId - The user the codes belong to
+ * @param withdrawn - The rows `withdrawBackupCodes` returned
+ */
+export async function restoreBackupCodes(
+  userId: string,
+  withdrawn: WithdrawnBackupCodes
+): Promise<void> {
+  if (withdrawn.length === 0) return;
+  await db.mfaBackupCode.createMany({
+    data: withdrawn.map((row) => ({ ...row, userId })),
+    skipDuplicates: true,
+  });
+}
+
 /**
  * Deletes every backup code of a user.
  *

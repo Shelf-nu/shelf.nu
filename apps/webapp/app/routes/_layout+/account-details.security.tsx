@@ -8,9 +8,13 @@
  * refuses them.
  *
  * Action intents (all Zod-validated, all acting on the session's user only):
+ * - `send-setup-code`: emails a 6-digit code to a user who has no
+ *   authenticator yet, at most once a minute.
  * - `start-enrollment`: names a new authenticator and returns its QR code and
- *   secret. The name must not be used by another of the user's authenticators,
- *   and a user who already has one must enter a current code from it.
+ *   secret. The name must not be used by another of the user's authenticators.
+ *   The user proves it is them first: with a current code from an
+ *   authenticator they already have, or with the emailed code when this is
+ *   their first.
  * - `confirm-enrollment`: checks the first code from the new authenticator.
  *   A user with no backup codes left also gets a new set.
  * - `remove-authenticator`: removes one of the user's own authenticators after
@@ -45,6 +49,7 @@ import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
 import {
   ConfirmEnrollmentSchema,
   CURRENT_CODE_REQUIRED_MESSAGE,
+  EMAIL_CODE_REQUIRED_MESSAGE,
   RegenerateBackupCodesSchema,
   RemoveAuthenticatorSchema,
   StartEnrollmentSchema,
@@ -70,7 +75,16 @@ import {
   verifyAnyFactorCode,
   verifyFactorCode,
 } from "~/modules/auth/mfa/factors.server";
-import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
+import {
+  sendMfaChangedEmail,
+  sendMfaSetupCodeEmail,
+} from "~/modules/auth/mfa/notify.server";
+import {
+  createSetupCode,
+  isSetupCodePending,
+  matchesSetupCode,
+  secondsUntilResend,
+} from "~/modules/auth/mfa/setup-code.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
@@ -90,6 +104,7 @@ import { requirePermission } from "~/utils/roles.server";
 
 const IntentSchema = z.object({
   intent: z.enum([
+    "send-setup-code",
     "start-enrollment",
     "confirm-enrollment",
     "remove-authenticator",
@@ -169,12 +184,25 @@ function lockedError() {
   });
 }
 
+/** A 400 answer for an emailed code that is wrong, expired or was never sent. */
+function rejectedSetupCode() {
+  return new ShelfError({
+    cause: null,
+    message:
+      "That code is not valid or has expired. Check the email, or send a new code.",
+    label: "Auth",
+    shouldBeCaptured: false,
+    status: 400,
+  });
+}
+
 /**
  * Adds the per-user rules to the name step: the name must not be used by
- * another of the user's authenticators, and a user who already has an
- * authenticator must enter a current code from it. Without that code, a
- * stolen session could add the attacker's own app and then use its codes to
- * remove the user's authenticators.
+ * another of the user's authenticators, and the user must prove it is them.
+ * A user who already has an authenticator enters a current code from it; a
+ * user who has none enters the code emailed to them. Without that proof, a
+ * stolen session could add the attacker's own app, and then lock the owner
+ * out or use its codes to remove the user's authenticators.
  *
  * @param factors - The user's verified authenticators
  * @returns The name-step schema for this user
@@ -185,7 +213,7 @@ function startEnrollmentSchemaFor(factors: MfaFactor[]) {
   );
   const needsCurrentCode = factors.length > 0;
   return StartEnrollmentSchema.superRefine(
-    ({ friendlyName, currentCode }, ctx) => {
+    ({ friendlyName, currentCode, emailCode }, ctx) => {
       if (taken.has(friendlyName.toLowerCase())) {
         ctx.addIssue({
           code: "custom",
@@ -198,6 +226,13 @@ function startEnrollmentSchemaFor(factors: MfaFactor[]) {
           code: "custom",
           message: CURRENT_CODE_REQUIRED_MESSAGE,
           path: ["currentCode"],
+        });
+      }
+      if (!needsCurrentCode && !/^\d{6}$/.test(emailCode ?? "")) {
+        ctx.addIssue({
+          code: "custom",
+          message: EMAIL_CODE_REQUIRED_MESSAGE,
+          path: ["emailCode"],
         });
       }
     }
@@ -217,7 +252,7 @@ function factorNotFound(factorId: string) {
 }
 
 /**
- * Handles the four intents of the Security tab (see the file JSDoc).
+ * Handles the intents of the Security tab (see the file JSDoc).
  *
  * @param args.context - The load context holding the signed-in session
  * @param args.request - The form POST
@@ -269,12 +304,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
     try {
       return await check();
     } catch (cause) {
-      await runBestEffort(
+      const lock = await runBestEffort(
         () => releaseCodeAttempt(userId, reserved),
         "Could not give back a code attempt after a check that failed without an answer",
         userId
       );
-      lockedUntil = null;
+      // The refund changes nothing when the counter has moved on, so the
+      // lock in force is the one read after it. `undefined` means the refund
+      // failed, and the lock this attempt may have set still stands.
+      if (lock !== undefined) {
+        lockedUntil = lock?.toISOString() ?? null;
+      }
       throw cause;
     }
   }
@@ -349,21 +389,68 @@ export async function action({ context, request }: ActionFunctionArgs) {
     const clientIp = getClientIpFromHeaders(request.headers);
 
     switch (intent) {
+      case "send-setup-code": {
+        const factors = await listVerifiedFactors(userId);
+        if (factors.length > 0) {
+          throw new ShelfError({
+            cause: null,
+            message:
+              "You already have an authenticator. Enter a code from it instead.",
+            label: "Auth",
+            shouldBeCaptured: false,
+            status: 400,
+          });
+        }
+
+        const waitSeconds = secondsUntilResend(context.getMfaSetupCode());
+        if (waitSeconds > 0) {
+          throw new ShelfError({
+            cause: null,
+            message: `We just emailed you a code. You can ask for another in ${waitSeconds} seconds.`,
+            label: "Auth",
+            shouldBeCaptured: false,
+            status: 429,
+          });
+        }
+
+        const { code, slot } = createSetupCode(userId);
+        // The slot is stored only once the email is on its way, so a failed
+        // send does not start the wait for the next one.
+        await sendMfaSetupCodeEmail({ userId, code });
+        context.setMfaSetupCode(slot);
+
+        return payload({ setupCodeSent: true });
+      }
+
       case "start-enrollment": {
         const factors = await listVerifiedFactors(userId);
-        const { friendlyName, currentCode } = parseData(
+        const { friendlyName, currentCode, emailCode } = parseData(
           formData,
           startEnrollmentSchemaFor(factors),
           { shouldBeCaptured: false }
         );
 
         // Checked before any unverified factor exists, so only one of the
-        // user's existing authenticators can satisfy it. The schema already
-        // requires the code for this user.
-        const sessionForEnrollment =
-          factors.length > 0
-            ? await verifyCurrentCode(currentCode ?? "")
-            : authSession;
+        // user's existing authenticators, or the emailed code for a first
+        // one, can satisfy it. The schema already requires the right code
+        // for this user.
+        let sessionForEnrollment = authSession;
+        if (factors.length > 0) {
+          sessionForEnrollment = await verifyCurrentCode(currentCode ?? "");
+        } else {
+          // Counted like any other code, so the emailed code cannot be
+          // guessed by trying.
+          await reserveAttempt();
+          const slot = context.getMfaSetupCode();
+          if (
+            !isSetupCodePending(slot) ||
+            !matchesSetupCode({ slot, userId, code: emailCode ?? "" })
+          ) {
+            throw rejectedSetupCode();
+          }
+          lockedUntil = null;
+          await clearFailedCodeAttempts(userId);
+        }
 
         const enrollment = await startEnrollment({
           authSession: sessionForEnrollment,
@@ -373,6 +460,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
         });
         // Restoring the session may have refreshed it.
         context.setSession(enrollment.authSession);
+        // The emailed code is spent once the enrollment exists. It is kept
+        // until then, so a failed start can be tried again with the same code.
+        context.clearMfaSetupCode();
 
         return payload({
           factorId: enrollment.factorId,

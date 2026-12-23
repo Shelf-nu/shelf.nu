@@ -50,9 +50,11 @@ import {
   getCodeLock,
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
+import type { WithdrawnBackupCodes } from "~/modules/auth/mfa/backup-codes.server";
 import {
-  clearBackupCodes,
   consumeBackupCode,
+  restoreBackupCodes,
+  withdrawBackupCodes,
 } from "~/modules/auth/mfa/backup-codes.server";
 import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import {
@@ -144,6 +146,35 @@ function rejectedCode(message: string) {
 }
 
 /**
+ * Gives back a reserved code attempt whose check failed without an answer,
+ * and says which lock is in force afterwards. The refund changes nothing when
+ * the counter has moved on, so the lock is read, never assumed gone.
+ *
+ * @param userId - The user whose attempt is given back
+ * @param reservation - The allowed reservation of that attempt
+ * @param failureMessage - What to log when the refund itself fails
+ * @returns The lock end (ISO 8601) to report, or `null`
+ */
+async function lockAfterRefund(
+  userId: string,
+  reservation: {
+    lockedUntil: Date | null;
+    reserved: { attempt: number; at: Date };
+  },
+  failureMessage: string
+): Promise<string | null> {
+  const lock = await runBestEffort(
+    () => releaseCodeAttempt(userId, reservation.reserved),
+    failureMessage,
+    userId
+  );
+  // `undefined` means the refund failed: the attempt is still counted, and
+  // so is the lock it may have set.
+  const lockEnd = lock === undefined ? reservation.lockedUntil : lock;
+  return lockEnd?.toISOString() ?? null;
+}
+
+/**
  * Handles the three intents of the code page: `verify-code`,
  * `use-backup-code` and `cancel` (see the file JSDoc).
  *
@@ -232,12 +263,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
             }
             // Any other failure is an outage or a rate limit: no code was
             // answered, so the attempt is given back.
-            await runBestEffort(
-              () => releaseCodeAttempt(userId, reservation.reserved),
-              "Could not give back a code attempt after a check that failed without an answer",
-              userId
+            lockedUntil = await lockAfterRefund(
+              userId,
+              reservation,
+              "Could not give back a code attempt after a check that failed without an answer"
             );
-            lockedUntil = null;
             throw cause;
           }
           if (!aal2Session) {
@@ -289,12 +319,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
             return redirect(EXPIRED_REDIRECT);
           }
           // No backup code was answered, so the attempt is given back.
-          await runBestEffort(
-            () => releaseCodeAttempt(userId, reservation.reserved),
-            "Could not give back a code attempt after a backup code check that failed without an answer",
-            userId
+          lockedUntil = await lockAfterRefund(
+            userId,
+            reservation,
+            "Could not give back a code attempt after a backup code check that failed without an answer"
           );
-          lockedUntil = null;
           throw cause;
         }
         if (!consumed) {
@@ -312,9 +341,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
         // The remaining backup codes go before the authenticators do, so a
         // failure here stops with two-factor authentication untouched: the
         // reverse order could leave codes behind that still open a later
-        // setup.
+        // setup. They are kept in hand to be put back if the authenticators
+        // cannot be removed.
+        let withdrawn: WithdrawnBackupCodes;
         try {
-          await clearBackupCodes(userId);
+          withdrawn = await withdrawBackupCodes(userId);
         } catch (cause) {
           throw new ShelfError({
             cause,
@@ -338,6 +369,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
               additionalData: { userId },
               label: "Auth",
             })
+          );
+          // An authenticator may be left, and the user reached for a backup
+          // code because they cannot use it: without their other codes they
+          // would be locked out.
+          await runBestEffort(
+            () => restoreBackupCodes(userId, withdrawn),
+            "Could not put the backup codes back after the authenticators could not be removed",
+            userId
           );
           // The pending sign-in is over either way, and whether an
           // authenticator is left is unknown: the next sign-in shows it.

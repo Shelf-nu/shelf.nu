@@ -15,12 +15,23 @@ sign-in step, so a stolen or guessed password is not enough to get in.
 ### Turning it on
 
 1. Open **Account settings** and go to the **Security** tab.
-2. Choose **Set up authenticator app**, give it a name, and scan the QR code (or type
-   the manual key) into an authenticator app. The app lists the entry as "Shelf".
-3. Enter the 6-digit code the app shows to confirm.
-4. Shelf shows ten backup codes once. Save them somewhere safe.
+2. Choose **Set up authenticator app** and select **Email me a code**. Shelf
+   emails a 6-digit code to the account address. Enter it, and give the
+   authenticator a name.
+3. Scan the QR code (or type the manual key) into an authenticator app. The app
+   lists the entry as "Shelf".
+4. Enter the 6-digit code the app shows to confirm.
+5. Shelf shows ten backup codes once. Save them somewhere safe.
 
 Shelf also offers this setup once, right after onboarding, with a clear skip.
+
+The emailed code is asked for only when the user has no authenticator yet. It
+proves that the person adding the first authenticator can read the account's
+mailbox, so an unattended or copied browser session is not enough to take over
+sign-in. The code works for 10 minutes, only in the browser that asked for it,
+and a new one can be sent once a minute. Wrong entries count towards the
+[wrong-code limit](#wrong-code-limit). It needs working outgoing email, as
+sign-up does.
 
 ### Adding and removing authenticators
 
@@ -76,8 +87,8 @@ live in `factors.server.ts` in the same folder.
 
 Five wrong codes on Shelf's web code screens (the sign-in code page and the
 Security tab) lock code entry on those screens for that user for 15 minutes.
-The count is shared by authenticator codes and backup codes, is reset by a
-correct code, and is taken before the code is checked. A check that fails
+The count is shared by authenticator codes, backup codes and the emailed
+setup code, is reset by a correct code, and is taken before the code is checked. A check that fails
 without an answer (Supabase down or rate limited) gives its attempt back, so an
 outage does not lock anyone out. The count is stored in the
 database, so it holds across browsers and server instances: the `MfaCodeLock`
@@ -160,6 +171,11 @@ No extra paid Supabase feature is required. TOTP is available on every plan.
 
 Self-hosted Supabase projects can add their own per-user limit on code attempts
 with the MFA Verification Attempt hook.
+
+**The session cookie is encrypted.** Its value holds the user's Supabase
+tokens, so it is encrypted with a key derived from `SESSION_SECRET`. A cookie
+written by a release that only signed it is no longer accepted, so every user
+signs in once after the upgrade.
 
 A database migration (`MfaBackupCode` and `MfaCodeLock`) ships with the release.
 The normal startup migration step applies it, so there is nothing to run by

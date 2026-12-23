@@ -27,10 +27,20 @@ export const authenticatorCodeField = z
 export const CURRENT_CODE_REQUIRED_MESSAGE =
   "Enter a code from one of your authenticator apps.";
 
+/** The message for a missing or malformed emailed code. */
+export const EMAIL_CODE_REQUIRED_MESSAGE =
+  "Enter the 6-digit code we emailed you.";
+
+/** Asks for the emailed code a first authenticator needs. */
+export const SendSetupCodeSchema = z.object({
+  intent: z.literal("send-setup-code"),
+});
+
 /**
  * The name step of adding an authenticator. The server also checks that the
  * name is not used by another of the user's authenticators, and requires
- * `currentCode` from a user who already has one.
+ * proof that it is the account owner: `currentCode` from a user who already
+ * has an authenticator, `emailCode` from one who has none.
  */
 export const StartEnrollmentSchema = z.object({
   intent: z.literal("start-enrollment"),
@@ -48,6 +58,11 @@ export const StartEnrollmentSchema = z.object({
    * otherwise.
    */
   currentCode: z.string().trim().optional(),
+  /**
+   * The code emailed by `send-setup-code`. The server requires it (6 digits)
+   * for a first authenticator, and ignores it otherwise.
+   */
+  emailCode: z.string().trim().optional(),
 });
 
 /** The code step that finishes adding an authenticator. */
@@ -84,6 +99,8 @@ export type SecurityActionError = {
  * created them.
  */
 export type SecurityActionData = SecurityActionError & {
+  /** send-setup-code: the code was emailed */
+  setupCodeSent?: boolean;
   /** start-enrollment: the new, unverified factor */
   factorId?: string;
   /** start-enrollment: the QR code as an image `data:` URL */

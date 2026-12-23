@@ -15,8 +15,8 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sessionContext } from "@helpers/session-context";
-import type { AuthSession } from "@server/session";
-import { authSessionKey } from "@server/session";
+import type { AuthSession, MfaSetupCodeSlot } from "@server/session";
+import { authSessionKey, mfaSetupCodeSessionKey } from "@server/session";
 import {
   clearFailedCodeAttempts,
   getCodeLock,
@@ -36,7 +36,14 @@ import {
   verifyAnyFactorCode,
   verifyFactorCode,
 } from "~/modules/auth/mfa/factors.server";
-import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
+import {
+  sendMfaChangedEmail,
+  sendMfaSetupCodeEmail,
+} from "~/modules/auth/mfa/notify.server";
+import {
+  SETUP_CODE_MAX_AGE_MS,
+  createSetupCode,
+} from "~/modules/auth/mfa/setup-code.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { action, loader } from "~/routes/_layout+/account-details.security";
 import { ShelfError } from "~/utils/error";
@@ -70,6 +77,7 @@ vi.mock("~/modules/auth/mfa/backup-codes.server", () => ({
 // why: the security email sends mail; the tests only check it is asked for.
 vi.mock("~/modules/auth/mfa/notify.server", () => ({
   sendMfaChangedEmail: vi.fn(),
+  sendMfaSetupCodeEmail: vi.fn(),
 }));
 
 // why: whether the user signs in with SSO is read from the database.
@@ -138,8 +146,12 @@ function load() {
 }
 
 /** POSTs the given fields to the action as the signed-in user. */
-async function post(fields: Record<string, string>) {
+async function post(
+  fields: Record<string, string>,
+  seed: Record<string, unknown> = {}
+) {
   const { context, store } = sessionContext({ signedIn });
+  for (const [key, value] of Object.entries(seed)) store.set(key, value);
   const result = await action({
     request: new Request("https://app.shelf.nu/account-details/security", {
       method: "POST",
@@ -202,6 +214,8 @@ beforeEach(() => {
     locked: false,
     lockedUntil: null,
   });
+  // A refund applies and leaves no lock unless a test says otherwise.
+  vi.mocked(releaseCodeAttempt).mockResolvedValue(null);
   vi.mocked(countBackupCodes).mockResolvedValue(0);
   vi.mocked(listVerifiedFactors).mockResolvedValue([]);
   vi.mocked(generateBackupCodes).mockResolvedValue(TEN_CODES);
@@ -253,6 +267,75 @@ describe("account-details.security action: who may use it", () => {
   });
 });
 
+describe("account-details.security action: send-setup-code", () => {
+  it("emails a code and keeps only its hash in the session", async () => {
+    const { result, store } = await post({ intent: "send-setup-code" });
+
+    expect(read(result).body).toMatchObject({ setupCodeSent: true });
+    expect(sendMfaSetupCodeEmail).toHaveBeenCalledTimes(1);
+    const { userId, code } = vi.mocked(sendMfaSetupCodeEmail).mock.calls[0][0];
+    expect(userId).toBe(USER_ID);
+    expect(code).toMatch(/^\d{6}$/);
+    const slot = store.get(mfaSetupCodeSessionKey) as MfaSetupCodeSlot;
+    expect(JSON.stringify(slot)).not.toContain(code);
+    expect(slot.expiresAt - slot.sentAt).toBe(SETUP_CODE_MAX_AGE_MS);
+    // The answer never carries the code.
+    expect(JSON.stringify(read(result).body)).not.toContain(code);
+  });
+
+  it("sends nothing to a user who already has an authenticator", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+
+    const { result, store } = await post({ intent: "send-setup-code" });
+
+    expect(read(result).status).toBe(400);
+    expect(sendMfaSetupCodeEmail).not.toHaveBeenCalled();
+    expect(store.has(mfaSetupCodeSessionKey)).toBe(false);
+  });
+
+  it("makes a second email wait, and keeps the first code", async () => {
+    const { slot } = createSetupCode(USER_ID);
+
+    const { result, store } = await post(
+      { intent: "send-setup-code" },
+      { [mfaSetupCodeSessionKey]: slot }
+    );
+
+    expect(read(result).status).toBe(429);
+    expect(sendMfaSetupCodeEmail).not.toHaveBeenCalled();
+    expect(store.get(mfaSetupCodeSessionKey)).toEqual(slot);
+  });
+
+  it("sends a new code once the wait is over", async () => {
+    const { slot } = createSetupCode(USER_ID, Date.now() - 61_000);
+
+    const { result, store } = await post(
+      { intent: "send-setup-code" },
+      { [mfaSetupCodeSessionKey]: slot }
+    );
+
+    expect(read(result).body).toMatchObject({ setupCodeSent: true });
+    expect(store.get(mfaSetupCodeSessionKey)).not.toEqual(slot);
+  });
+
+  it("stores nothing when the email could not be sent", async () => {
+    vi.mocked(sendMfaSetupCodeEmail).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        message: "We could not email your code. Try again in a moment.",
+        label: "Auth",
+      })
+    );
+
+    const { result, store } = await post({ intent: "send-setup-code" });
+
+    const { status, body } = read(result);
+    expect(status).toBe(500);
+    expect(body.error?.message).toMatch(/could not email your code/i);
+    expect(store.has(mfaSetupCodeSessionKey)).toBe(false);
+  });
+});
+
 describe("account-details.security action: start-enrollment", () => {
   it("starts an enrollment, stores the session Supabase hands back and returns the QR code", async () => {
     const rotated = { ...signedIn, accessToken: "rotated-access" };
@@ -263,14 +346,24 @@ describe("account-details.security action: start-enrollment", () => {
       authSession: rotated,
     });
 
-    const { result, store } = await post({
-      intent: "start-enrollment",
-      friendlyName: "  Phone  ",
-    });
+    const { code, slot } = createSetupCode(USER_ID);
 
-    // No authenticator yet: no current code is asked for or checked.
-    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    const { result, store } = await post(
+      {
+        intent: "start-enrollment",
+        friendlyName: "  Phone  ",
+        emailCode: code,
+      },
+      { [mfaSetupCodeSessionKey]: slot }
+    );
+
+    // No authenticator yet: the emailed code is the proof, counted like any
+    // other code, and no authenticator code is checked.
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
     expect(verifyAnyFactorCode).not.toHaveBeenCalled();
+    // The emailed code is spent.
+    expect(store.has(mfaSetupCodeSessionKey)).toBe(false);
     expect(startEnrollment).toHaveBeenCalledWith({
       authSession: signedIn,
       friendlyName: "Phone",
@@ -283,6 +376,90 @@ describe("account-details.security action: start-enrollment", () => {
       qrCodeImage: "data:image/gif;base64,AAAA",
       secret: "SECRET",
     });
+  });
+
+  it("asks a user without an authenticator for the emailed code, without counting an attempt", async () => {
+    const { result } = await post({
+      intent: "start-enrollment",
+      friendlyName: "Phone",
+    });
+
+    const { status, body } = read(result);
+    expect(status).toBe(400);
+    const validation = body.error?.additionalData?.["validationErrors"] as
+      | Record<string, { message: string }>
+      | undefined;
+    expect(validation?.emailCode?.message).toMatch(/emailed/i);
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a wrong emailed code", "wrong"],
+    ["an emailed code that has expired", "expired"],
+    ["a code when none was sent", "none"],
+  ])("starts nothing for %s, and counts the attempt", async (_label, kind) => {
+    const { code, slot } = createSetupCode(USER_ID);
+    const seed =
+      kind === "none"
+        ? {}
+        : {
+            [mfaSetupCodeSessionKey]:
+              kind === "expired"
+                ? { ...slot, expiresAt: Date.now() - 1 }
+                : slot,
+          };
+    const typed =
+      kind === "wrong" ? (code === "000000" ? "000001" : "000000") : code;
+
+    const { result, store } = await post(
+      { intent: "start-enrollment", friendlyName: "Phone", emailCode: typed },
+      seed
+    );
+
+    const { status, body } = read(result);
+    expect(status).toBe(400);
+    expect(body.error?.message).toMatch(/not valid or has expired/i);
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(releaseCodeAttempt).not.toHaveBeenCalled();
+    expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+    expect(startEnrollment).not.toHaveBeenCalled();
+    // A code that was sent stays usable for the next try.
+    expect(store.has(mfaSetupCodeSessionKey)).toBe(kind !== "none");
+  });
+
+  it("refuses the emailed code with 429 while code entry is locked, without reading it", async () => {
+    const lockEnd = new Date(Date.now() + 15 * 60 * 1000);
+    vi.mocked(reserveCodeAttempt).mockResolvedValue({
+      allowed: false,
+      lockedUntil: lockEnd,
+    });
+    const { code, slot } = createSetupCode(USER_ID);
+
+    const { result } = await post(
+      { intent: "start-enrollment", friendlyName: "Phone", emailCode: code },
+      { [mfaSetupCodeSessionKey]: slot }
+    );
+
+    const { status, body } = read(result);
+    expect(status).toBe(429);
+    expect(body.lockedUntil).toBe(lockEnd.toISOString());
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+
+  it("keeps the emailed code when the enrollment could not be started", async () => {
+    vi.mocked(startEnrollment).mockRejectedValue(
+      new ShelfError({ cause: null, message: "enroll failed", label: "Auth" })
+    );
+    const { code, slot } = createSetupCode(USER_ID);
+
+    const { result, store } = await post(
+      { intent: "start-enrollment", friendlyName: "Phone", emailCode: code },
+      { [mfaSetupCodeSessionKey]: slot }
+    );
+
+    expect(read(result).status).toBe(500);
+    expect(store.get(mfaSetupCodeSessionKey)).toEqual(slot);
   });
 
   it("refuses a name already used by one of the user's authenticators", async () => {
@@ -501,6 +678,25 @@ describe("account-details.security action: confirm-enrollment", () => {
     expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
     expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
     expect(read(result).body.lockedUntil).toBeNull();
+  });
+
+  it("reports the lock still in force when the refund changes nothing", async () => {
+    const lockEnd = new Date(Date.now() + 15 * 60 * 1000);
+    // Another check used up the limit while this one was waiting.
+    vi.mocked(releaseCodeAttempt).mockResolvedValue(lockEnd);
+    vi.mocked(verifyFactorCode).mockRejectedValue(
+      new ShelfError({ cause: null, message: "rate limited", label: "Auth" })
+    );
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    const { status, body } = read(result);
+    expect(status).toBe(500);
+    expect(body.lockedUntil).toBe(lockEnd.toISOString());
   });
 
   it("still answers confirmed when the backup codes cannot be created", async () => {

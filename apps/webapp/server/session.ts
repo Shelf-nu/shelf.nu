@@ -30,6 +30,23 @@ export type PendingAuthSession = {
   createdAt: number;
 };
 
+/** Cookie-session key of the slot holding the emailed code for a first authenticator. */
+export const mfaSetupCodeSessionKey = "mfaSetupCode";
+
+/**
+ * The emailed code a signed-in user must enter before adding a first
+ * authenticator. Only a keyed hash of the code is kept; the code itself
+ * exists in the email alone.
+ */
+export type MfaSetupCodeSlot = {
+  /** Keyed hash of the code, bound to the user it was sent to. */
+  hash: string;
+  /** When the code stops working, in milliseconds since the epoch. */
+  expiresAt: number;
+  /** When the code was sent, in milliseconds since the epoch. */
+  sentAt: number;
+};
+
 /** How long a pending sign-in stays valid: 10 minutes after creation. */
 export const PENDING_AUTH_MAX_AGE_MS = 10 * 60 * 1000;
 
@@ -100,10 +117,23 @@ export function buildSessionContext(session: SessionSlots) {
       session.set(authSessionKey, auth);
       session.unset(pendingAuthSessionKey);
     },
-    /** Signs out and drops any pending sign-in. */
+    /** Signs out and drops any pending sign-in and any emailed setup code. */
     destroySession: () => {
       session.unset(authSessionKey);
       session.unset(pendingAuthSessionKey);
+      session.unset(mfaSetupCodeSessionKey);
+    },
+    /** Remembers the emailed code for a first authenticator. */
+    setMfaSetupCode: (slot: MfaSetupCodeSlot) => {
+      session.set(mfaSetupCodeSessionKey, slot);
+    },
+    /** The remembered emailed code, or `null`. Expiry is the reader's check. */
+    getMfaSetupCode: (): MfaSetupCodeSlot | null =>
+      (session.get(mfaSetupCodeSessionKey) as MfaSetupCodeSlot | undefined) ??
+      null,
+    /** Forgets the emailed code. */
+    clearMfaSetupCode: () => {
+      session.unset(mfaSetupCodeSessionKey);
     },
     setPendingSession: (pending: PendingAuthSession) => {
       session.set(pendingAuthSessionKey, pending);

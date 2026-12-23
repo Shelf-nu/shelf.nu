@@ -207,17 +207,24 @@ export async function reserveCodeAttempt(
  * that of two parallel checks failing without an answer only the later one is
  * given back, which errs on the side of counting.
  *
+ * Because the refund may change nothing, the lock is read again afterwards
+ * and returned: a caller reports that, never an assumed "unlocked".
+ *
  * @param userId - The user whose reservation is given back
  * @param reserved - The `reserved` value of that reservation
+ * @param now - The current time (injectable for tests)
+ * @returns The end of the lock in force after the refund, or `null`
  */
 export async function releaseCodeAttempt(
   userId: string,
-  reserved: { attempt: number; at: Date }
-): Promise<void> {
+  reserved: { attempt: number; at: Date },
+  now: Date = new Date()
+): Promise<Date | null> {
   await db.mfaCodeLock.updateMany({
     where: { userId, failedAttempts: reserved.attempt, updatedAt: reserved.at },
     data: { failedAttempts: { decrement: 1 }, lockedUntil: null },
   });
+  return (await getCodeLock(userId, now)).lockedUntil;
 }
 
 /**

@@ -6,15 +6,14 @@
  * encrypted (AES-256-GCM) so the tokens are not readable by anything that
  * sees the cookie: a browser extension, a proxy log, a copied request.
  *
- * Two formats are read, one is written:
- *
- * - `v1.<payload>`: the encrypted format, and the only one written.
- * - anything else: the signed, unencrypted format older releases wrote. It is
- *   still accepted so a signed-in browser stays signed in, and is replaced by
- *   the encrypted format the next time the session is committed.
+ * The value is `v1.<payload>`. Nothing else is accepted: a cookie in any
+ * other shape, the signed and readable format of older releases included,
+ * reads as no session, so its holder signs in again. Accepting the readable
+ * format would keep every copy of such a cookie usable for as long as its
+ * tokens live.
  *
  * The key is derived from `SESSION_SECRET`, so rotating that secret signs
- * everyone out, as it does for the signed format.
+ * everyone out.
  *
  * @see {@link file://./session.ts}
  */
@@ -26,7 +25,6 @@ import {
 } from "node:crypto";
 import { parse, serialize } from "cookie";
 import type { Cookie, CookieOptions } from "react-router";
-import { createCookie } from "react-router";
 
 /** Marks a cookie value as the encrypted format, version 1. */
 const ENCRYPTED_PREFIX = "v1.";
@@ -39,7 +37,7 @@ const TAG_BYTES = 16;
 
 /** Options for {@link createEncryptedCookie}. */
 type EncryptedCookieOptions = Omit<CookieOptions, "secrets"> & {
-  /** The secret the encryption key is derived from, and the legacy signing secret */
+  /** The secret the encryption key is derived from */
   secret: string;
 };
 
@@ -121,8 +119,6 @@ export function createEncryptedCookie(
   { secret, ...attributes }: EncryptedCookieOptions
 ): Cookie {
   const key = deriveKey(secret, name);
-  /** Reads the signed format older releases wrote. Never used to write. */
-  const legacy = createCookie(name, { ...attributes, secrets: [secret] });
 
   return {
     name,
@@ -130,15 +126,19 @@ export function createEncryptedCookie(
     // for here: a changed cookie is rejected.
     isSigned: true,
     get expires() {
-      return legacy.expires;
+      // Same rule as the framework's own cookie: `maxAge` wins over `expires`.
+      return attributes.maxAge !== undefined
+        ? new Date(Date.now() + attributes.maxAge * 1000)
+        : attributes.expires;
     },
+    // Only async to match the interface; decryption itself is synchronous.
+    // eslint-disable-next-line @typescript-eslint/require-await
     async parse(cookieHeader, parseOptions) {
       if (!cookieHeader) return null;
       const value = parse(cookieHeader, parseOptions)[name];
       if (value === undefined) return null;
       if (value === "") return "";
-      if (value.startsWith(ENCRYPTED_PREFIX)) return decrypt(value, key);
-      return legacy.parse(cookieHeader, parseOptions);
+      return value.startsWith(ENCRYPTED_PREFIX) ? decrypt(value, key) : null;
     },
     // Only async to match the interface; encryption itself is synchronous.
     // eslint-disable-next-line @typescript-eslint/require-await

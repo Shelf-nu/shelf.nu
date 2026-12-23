@@ -29,8 +29,9 @@ import {
   reserveCodeAttempt,
 } from "~/modules/auth/mfa/attempts.server";
 import {
-  clearBackupCodes,
   consumeBackupCode,
+  restoreBackupCodes,
+  withdrawBackupCodes,
 } from "~/modules/auth/mfa/backup-codes.server";
 import {
   removeAllFactors,
@@ -65,7 +66,8 @@ vi.mock("~/modules/auth/mfa/attempts.server", () => ({
 // code is one of the user's.
 vi.mock("~/modules/auth/mfa/backup-codes.server", () => ({
   consumeBackupCode: vi.fn(),
-  clearBackupCodes: vi.fn(),
+  withdrawBackupCodes: vi.fn(),
+  restoreBackupCodes: vi.fn(),
 }));
 
 // why: the security email sends mail; the tests only check it is asked for.
@@ -178,6 +180,15 @@ function dataResult(result: unknown) {
 }
 
 /** The token of an allowed reservation, as `reserveCodeAttempt` returns it. */
+/** The remaining backup codes, as taken out of use during a recovery. */
+const WITHDRAWN = [
+  {
+    id: "code-1",
+    codeHash: "hash-1",
+    createdAt: new Date("2026-12-01T10:00:00.000Z"),
+  },
+];
+
 const RESERVED = { attempt: 1, at: new Date("2026-12-18T12:00:00.000Z") };
 
 beforeEach(() => {
@@ -191,6 +202,9 @@ beforeEach(() => {
     locked: false,
     lockedUntil: null,
   });
+  // A refund applies and leaves no lock unless a test says otherwise.
+  vi.mocked(releaseCodeAttempt).mockResolvedValue(null);
+  vi.mocked(withdrawBackupCodes).mockResolvedValue(WITHDRAWN);
   // The pending session is live and not refreshed unless a test says so.
   vi.mocked(restoreSession).mockImplementation(({ authSession }) =>
     Promise.resolve(authSession)
@@ -337,6 +351,25 @@ describe("mfa-challenge action: verify-code", () => {
     expect(store.has(pendingAuthSessionKey)).toBe(true);
     // No code was answered, so the attempt does not count.
     expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
+  });
+
+  it("reports the lock still in force when the refund changes nothing", async () => {
+    const lockEnd = new Date(Date.now() + 15 * 60 * 1000);
+    // Another check used up the limit while this one was waiting.
+    vi.mocked(releaseCodeAttempt).mockResolvedValue(lockEnd);
+    vi.mocked(verifyAnyFactorCode).mockRejectedValue(
+      new ShelfError({ cause: null, message: "rate limited", label: "Auth" })
+    );
+    const { context } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "verify-code",
+      code: "123456",
+    });
+
+    const { status, body } = dataResult(result);
+    expect(status).toBe(500);
+    expect(body.lockedUntil).toBe(lockEnd.toISOString());
   });
 
   it("lands on / when the carried redirect points off-site", async () => {
@@ -497,7 +530,8 @@ describe("mfa-challenge action: use-backup-code", () => {
     expect(redirectTarget(result)).toBe("/login?mfa_reset=true");
     expect(consumeBackupCode).toHaveBeenCalledWith(USER_ID, "abcd-efgh");
     expect(removeAllFactors).toHaveBeenCalledWith(USER_ID);
-    expect(clearBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(withdrawBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(restoreBackupCodes).not.toHaveBeenCalled();
     expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
     expect(sendMfaChangedEmail).toHaveBeenCalledWith({
       userId: USER_ID,
@@ -566,6 +600,9 @@ describe("mfa-challenge action: use-backup-code", () => {
     // pending sign-in cannot be used for another try.
     expect(redirectTarget(result)).toBe("/login?mfa_reset_failed=true");
     expect(store.has(pendingAuthSessionKey)).toBe(false);
+    // The other backup codes are put back: an authenticator may be left,
+    // and the user cannot use it.
+    expect(restoreBackupCodes).toHaveBeenCalledWith(USER_ID, WITHDRAWN);
     expect(store.has(authSessionKey)).toBe(false);
     expect(sendMfaChangedEmail).not.toHaveBeenCalled();
     expect(logged).toHaveBeenCalled();
@@ -575,9 +612,9 @@ describe("mfa-challenge action: use-backup-code", () => {
   it("deletes the remaining backup codes before it removes the authenticators", async () => {
     vi.mocked(consumeBackupCode).mockResolvedValue(true);
     const order: string[] = [];
-    vi.mocked(clearBackupCodes).mockImplementation(() => {
+    vi.mocked(withdrawBackupCodes).mockImplementation(() => {
       order.push("codes");
-      return Promise.resolve();
+      return Promise.resolve(WITHDRAWN);
     });
     vi.mocked(removeAllFactors).mockImplementation(() => {
       order.push("factors");
@@ -592,7 +629,7 @@ describe("mfa-challenge action: use-backup-code", () => {
 
   it("leaves two-factor on when the remaining backup codes cannot be deleted", async () => {
     vi.mocked(consumeBackupCode).mockResolvedValue(true);
-    vi.mocked(clearBackupCodes).mockRejectedValueOnce(
+    vi.mocked(withdrawBackupCodes).mockRejectedValueOnce(
       new Error("database down")
     );
     const { context, store } = contextWith({ pending: pendingSignIn() });

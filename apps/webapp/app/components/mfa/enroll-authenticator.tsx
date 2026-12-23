@@ -1,10 +1,11 @@
 /**
  * Enroll authenticator
  *
- * The steps of adding an authenticator app: name it, scan the QR code (or type
- * the key), enter the first code. When this is the user's first authenticator
- * the answer carries their new backup codes, shown once in the backup codes
- * panel before the flow ends.
+ * The steps of adding an authenticator app: prove it is you and name it, scan
+ * the QR code (or type the key), enter the first code. The proof is a code
+ * from an authenticator the user already has, or a code emailed to them when
+ * this is their first. A first authenticator's answer carries the new backup
+ * codes, shown once in the backup codes panel before the flow ends.
  *
  * It posts through fetchers to the Security action (or the `action` given),
  * so the page around it does not navigate, and it reads nothing from any
@@ -40,7 +41,8 @@ type EnrollAuthenticatorProps = {
   action?: string;
   /**
    * Whether the user already has an authenticator. Adding another one then
-   * needs a current code from an existing one.
+   * needs a current code from an existing one; a first one needs the code
+   * the flow emails on request.
    */
   hasAuthenticator?: boolean;
   /** Called once the authenticator is added (and any backup codes saved) */
@@ -141,11 +143,13 @@ export function EnrollAuthenticator({
 type SecurityFetcher = ReturnType<typeof useFetcher<SecurityActionData>>;
 
 /**
- * The first step: the authenticator's name.
+ * The first step: proof that it is the account owner, and the
+ * authenticator's name.
  *
  * @param props.action - Where the form posts
  * @param props.fetcher - The fetcher that starts the enrollment
- * @param props.hasAuthenticator - Whether to ask for a current code first
+ * @param props.hasAuthenticator - Whether to ask for a current authenticator
+ *   code (true) or for an emailed code (false)
  * @param props.onCancel - Leaves the flow, if offered
  */
 function NameStep({
@@ -182,10 +186,14 @@ function NameStep({
   const currentCodeError = hasAuthenticator
     ? validationErrors?.currentCode?.message || actionMessage
     : undefined;
+  // The action's own message belongs to the code field in both variants: it
+  // is the code that was refused.
+  const emailCodeError = hasAuthenticator
+    ? undefined
+    : validationErrors?.emailCode?.message || actionMessage;
   const nameError =
     validationErrors?.friendlyName?.message ||
-    zo.errors.friendlyName()?.message ||
-    (hasAuthenticator ? undefined : actionMessage);
+    zo.errors.friendlyName()?.message;
 
   return (
     <fetcher.Form
@@ -217,7 +225,15 @@ function NameStep({
           </p>
           <CodeLockNotice lockedUntil={lockedUntil} />
         </div>
-      ) : null}
+      ) : (
+        <EmailCodeField
+          action={action}
+          name={zo.fields.emailCode()}
+          error={emailCodeError}
+          disabled={disabled || isLocked}
+          lockedUntil={lockedUntil}
+        />
+      )}
       <div>
         <Input
           ref={nameRef}
@@ -246,6 +262,90 @@ function NameStep({
         ) : null}
       </div>
     </fetcher.Form>
+  );
+}
+
+/**
+ * The emailed-code part of the name step, for a first authenticator: a button
+ * that asks the action to email a code, and the field to type it into.
+ *
+ * The send uses its own fetcher, so it neither submits nor resets the form
+ * around it.
+ *
+ * @param props.action - Where the send posts
+ * @param props.name - The form field name of the code
+ * @param props.error - The error to show under the field, if any
+ * @param props.disabled - Whether the field and the button are disabled
+ * @param props.lockedUntil - The end of a code-entry lock, if one is in force
+ */
+function EmailCodeField({
+  action,
+  name,
+  error,
+  disabled,
+  lockedUntil,
+}: {
+  action: string;
+  name: string;
+  error?: string;
+  disabled: boolean;
+  lockedUntil?: string | null;
+}) {
+  const sendFetcher = useFetcher<SecurityActionData>();
+  const sending = useDisabled(sendFetcher);
+  const fieldId = useId();
+  const helperId = useId();
+  const statusId = useId();
+  const sent = sendFetcher.data?.setupCodeSent === true;
+  const sendError = sendFetcher.data?.error?.message;
+  const sendLabel = sending
+    ? "Sending..."
+    : sent
+    ? "Send a new code"
+    : "Email me a code";
+  /** What the last send did; empty until one was asked for. */
+  const sendStatus =
+    sendError ??
+    (sent ? "Code sent. Check your inbox. It works for 10 minutes." : "");
+
+  return (
+    <div>
+      <Input
+        id={fieldId}
+        label="Email code"
+        name={name}
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        maxLength={6}
+        required
+        disabled={disabled}
+        aria-describedby={`${helperId} ${statusId}`}
+        error={error}
+      />
+      <p id={helperId} className="mt-1 text-sm text-gray-600">
+        We email a 6-digit code to your account address. This confirms it is
+        you.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={disabled || sending}
+          onClick={() => {
+            void sendFetcher.submit(
+              { intent: "send-setup-code" },
+              { method: "post", action }
+            );
+          }}
+        >
+          {sendLabel}
+        </Button>
+        <p id={statusId} role="status" className="text-sm text-gray-700">
+          {sendStatus}
+        </p>
+      </div>
+      <CodeLockNotice lockedUntil={lockedUntil} />
+    </div>
   );
 }
 

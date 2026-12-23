@@ -14,6 +14,8 @@ import {
   consumeBackupCode,
   countBackupCodes,
   generateBackupCodes,
+  restoreBackupCodes,
+  withdrawBackupCodes,
 } from "./backup-codes.server";
 
 type Row = { userId: string; codeHash: string };
@@ -35,6 +37,9 @@ const dbMocks = vi.hoisted(() => {
       store.rows.push(...data);
       return Promise.resolve({ count: data.length });
     }),
+    findMany: vi.fn(({ where }: { where: Partial<Row> }) =>
+      Promise.resolve(store.rows.filter((r) => matches(r, where)))
+    ),
     count: vi.fn(({ where }: { where: Partial<Row> }) =>
       Promise.resolve(store.rows.filter((r) => matches(r, where)).length)
     ),
@@ -171,5 +176,48 @@ describe("clearBackupCodes", () => {
     await clearBackupCodes("u1");
     expect(await countBackupCodes("u1")).toBe(0);
     expect(await countBackupCodes("u2")).toBe(10);
+  });
+});
+
+describe("withdrawBackupCodes and restoreBackupCodes", () => {
+  beforeEach(() => {
+    store.rows = [];
+    vi.clearAllMocks();
+  });
+
+  it("takes the user's codes out of use, and puts the same codes back", async () => {
+    const codes = await generateBackupCodes("u1");
+    await generateBackupCodes("u2");
+
+    const withdrawn = await withdrawBackupCodes("u1");
+
+    expect(withdrawn).toHaveLength(10);
+    expect(await countBackupCodes("u1")).toBe(0);
+    expect(await countBackupCodes("u2")).toBe(10);
+    // What is held cannot be read as codes.
+    for (const code of codes) {
+      expect(JSON.stringify(withdrawn)).not.toContain(code);
+    }
+    expect(await consumeBackupCode("u1", codes[0])).toBe(false);
+
+    await restoreBackupCodes("u1", withdrawn);
+
+    expect(await countBackupCodes("u1")).toBe(10);
+    expect(await consumeBackupCode("u1", codes[0])).toBe(true);
+  });
+
+  it("reads and deletes in one transaction", async () => {
+    await generateBackupCodes("u1");
+    dbMocks.$transaction.mockClear();
+
+    await withdrawBackupCodes("u1");
+
+    expect(dbMocks.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes nothing when there was nothing to put back", async () => {
+    await restoreBackupCodes("u1", []);
+
+    expect(dbMocks.mfaBackupCode.createMany).not.toHaveBeenCalled();
   });
 });

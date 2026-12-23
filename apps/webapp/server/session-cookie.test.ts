@@ -1,6 +1,7 @@
 /**
- * The session cookie is encrypted, still reads the signed format older
- * releases wrote, and rejects anything changed or made with another secret.
+ * The session cookie is encrypted, and anything else reads as no session: a
+ * changed value, one made with another secret, and the signed, readable
+ * format of older releases.
  *
  * @see {@link file://./session-cookie.ts}
  */
@@ -91,7 +92,7 @@ describe("createEncryptedCookie", () => {
     expect(await committed()).not.toBe(await committed());
   });
 
-  it("still reads the signed cookie an older release wrote", async () => {
+  it("treats the signed, readable cookie of an older release as no session", async () => {
     const legacy = createCookieSessionStorage({
       cookie: createCookie(NAME, { ...ATTRIBUTES, secrets: [SECRET] }),
     });
@@ -101,10 +102,7 @@ describe("createEncryptedCookie", () => {
 
     const session = await storage().getSession(asRequestCookie(setCookie));
 
-    expect(session.get("auth")).toEqual(AUTH);
-    // The next commit replaces it with the encrypted format.
-    const rewritten = await storage().commitSession(session);
-    expect(asRequestCookie(rewritten)).toContain(`${NAME}=v1.`);
+    expect(session.get("auth")).toBeUndefined();
   });
 
   it("treats a cookie made with another secret as no session", async () => {

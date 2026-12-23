@@ -171,7 +171,9 @@ describe("releaseCodeAttempt", () => {
     }
     // The 5th check never got an answer.
     const fifth = await reserveAllowed("u1");
-    await releaseCodeAttempt("u1", fifth.reserved);
+    expect(
+      await releaseCodeAttempt("u1", fifth.reserved, fake.clock)
+    ).toBeNull();
 
     expect((await getCodeLock("u1", fake.clock)).locked).toBe(false);
     // One check is left, and it is again the one that sets the lock.
@@ -193,8 +195,17 @@ describe("releaseCodeAttempt", () => {
     expect((await getCodeLock("u1", fake.clock)).locked).toBe(true);
 
     // The late refund belongs to a counter that no longer exists.
-    await releaseCodeAttempt("u1", hanging.reserved);
+    const lockAfter = await releaseCodeAttempt(
+      "u1",
+      hanging.reserved,
+      fake.clock
+    );
 
+    // The caller is told about the lock that is still in force.
+    expect(lockAfter).toEqual(
+      (await getCodeLock("u1", fake.clock)).lockedUntil
+    );
+    expect(lockAfter).not.toBeNull();
     expect((await getCodeLock("u1", fake.clock)).locked).toBe(true);
     expect((await reserveCodeAttempt("u1")).allowed).toBe(false);
   });

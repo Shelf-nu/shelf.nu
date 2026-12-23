@@ -32,7 +32,12 @@ import { runWithRequestCache } from "./request-cache.server";
 import { normalizeRequestPath } from "./request-path";
 import { securityHeaders } from "./security-headers";
 import { buildSessionContext, createSessionStorage } from "./session";
-import type { FlashData, PendingAuthSession, SessionData } from "./session";
+import type {
+  FlashData,
+  MfaSetupCodeSlot,
+  PendingAuthSession,
+  SessionData,
+} from "./session";
 import { serverTiming } from "./timing.server";
 import { switchWorkspaceFromLink } from "./workspace-switch";
 
@@ -349,6 +354,12 @@ declare module "react-router" {
     getPendingSession(): PendingAuthSession | null;
     /** Clear the pending sign-in slot. */
     clearPendingSession(): void;
+    /** Remember the emailed code a first authenticator setup must present. */
+    setMfaSetupCode(slot: MfaSetupCodeSlot): void;
+    /** The remembered emailed code, or `null` when none was sent. */
+    getMfaSetupCode(): MfaSetupCodeSlot | null;
+    /** Forget the emailed code. */
+    clearMfaSetupCode(): void;
     /**
      * The flash error message related to session
      */
