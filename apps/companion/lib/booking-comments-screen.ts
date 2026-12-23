@@ -233,3 +233,30 @@ export function bookingCommentsScreenId({
   const id = params?.id;
   return typeof id === "string" && id !== "" ? id : undefined;
 }
+
+/**
+ * The error the comments screen shows in place of the list, with what its
+ * retry loads again: the workspace, when it failed to load (the comments
+ * cannot load without one), otherwise the comments. Null once comments are
+ * on screen: a later failure keeps them, with the refresh banner instead.
+ *
+ * @param args.state - The screen's state
+ * @param args.workspaceLoaded - Whether a workspace is selected
+ * @param args.workspaceError - The workspace read's error, if it failed
+ * @returns The message and what to retry, or null
+ */
+export function bookingCommentsFirstLoadError({
+  state,
+  workspaceLoaded,
+  workspaceError,
+}: {
+  state: BookingCommentsState;
+  workspaceLoaded: boolean;
+  workspaceError: string | null;
+}): { message: string; retry: "workspace" | "comments" } | null {
+  if (state.page) return null;
+  if (!workspaceLoaded && workspaceError) {
+    return { message: workspaceError, retry: "workspace" };
+  }
+  return state.error ? { message: state.error, retry: "comments" } : null;
+}

@@ -350,3 +350,30 @@ test("comments at the same minute are ordered by id, as the server pages them", 
     ["c", "b", "a"]
   );
 });
+
+test("a reloaded first page that does not reach the comments shown replaces them", () => {
+  // Shown: only c1, all loaded. Then 21 new comments: the fresh first page
+  // holds c22 to c3, so c2 is on neither.
+  const shown = {
+    booking: null,
+    comments: [comment("c01", 1)],
+    nextCursor: null,
+    mentionNames: {},
+  };
+  const freshComments = Array.from({ length: 20 }, (_, i) =>
+    comment(`c${String(22 - i).padStart(2, "0")}`, 22 - i)
+  );
+  const fresh = {
+    booking: null,
+    comments: freshComments,
+    nextCursor: "after-c03",
+    mentionNames: {},
+  };
+  const merged = mergeReloadedFirstPage(shown, fresh);
+  // Paging goes on from the fresh page, so c2 and c1 load next.
+  assert.equal(merged.nextCursor, "after-c03");
+  assert.deepEqual(
+    merged.comments.map((c) => c.id),
+    freshComments.map((c) => c.id)
+  );
+});

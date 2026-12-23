@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  bookingCommentsFirstLoadError,
   bookingCommentsReducer,
   bookingCommentsRefused,
   bookingCommentsRefreshFailed,
@@ -273,4 +274,43 @@ test("each booking gets its own comments screen in the stack", () => {
   assert.equal(bookingCommentsScreenId({ params: {} }), undefined);
   assert.equal(bookingCommentsScreenId({ params: { id: "" } }), undefined);
   assert.equal(bookingCommentsScreenId({}), undefined);
+});
+
+test("a failed workspace read is the screen's error, and its retry loads the workspace", () => {
+  const waiting = INITIAL_BOOKING_COMMENTS_STATE;
+  assert.deepEqual(
+    bookingCommentsFirstLoadError({
+      state: waiting,
+      workspaceLoaded: false,
+      workspaceError: "Network request failed",
+    }),
+    { message: "Network request failed", retry: "workspace" }
+  );
+  // Still loading the workspace: the spinner, no error yet.
+  assert.equal(
+    bookingCommentsFirstLoadError({
+      state: waiting,
+      workspaceLoaded: false,
+      workspaceError: null,
+    }),
+    null
+  );
+  // A failed first load of the comments retries the comments.
+  assert.deepEqual(
+    bookingCommentsFirstLoadError({
+      state: { ...waiting, loading: false, error: "Booking not found" },
+      workspaceLoaded: true,
+      workspaceError: null,
+    }),
+    { message: "Booking not found", retry: "comments" }
+  );
+  // Comments on screen: never the full error view.
+  assert.equal(
+    bookingCommentsFirstLoadError({
+      state: { ...waiting, loading: false, error: "x", page: page(["c1"]) },
+      workspaceLoaded: true,
+      workspaceError: "y",
+    }),
+    null
+  );
 });

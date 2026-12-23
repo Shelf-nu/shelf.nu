@@ -140,8 +140,10 @@ function comesAfter(a: BookingComment, b: BookingComment): boolean {
  *
  * The fresh page replaces everything it covers: new comments appear, edited
  * or deleted ones in its range update. Comments older than its last one stay
- * as they were, and paging goes on from where it was. A fresh page with
- * nothing after it holds every comment, so it replaces the whole list.
+ * as they were, and paging goes on from where it was. The fresh page replaces
+ * the whole list when it holds every comment (nothing after it), and when it
+ * does not reach the newest comment shown: more comments arrived than a page
+ * holds, and joining the two would leave the ones in between unreachable.
  *
  * @param shown - The pages loaded so far, as one page
  * @param fresh - The first page, just loaded again
@@ -152,7 +154,10 @@ export function mergeReloadedFirstPage(
   fresh: BookingActivityPage
 ): BookingActivityPage {
   const last = fresh.comments.at(-1);
-  if (fresh.nextCursor === null || !last) return fresh;
+  const newestShown = shown.comments[0];
+  if (fresh.nextCursor === null || !last || !newestShown) return fresh;
+  // A gap between the fresh page and the comments shown: start over from it.
+  if (comesAfter(newestShown, last)) return fresh;
   const older = shown.comments.filter((comment) => comesAfter(comment, last));
   return {
     booking: fresh.booking ?? shown.booking,

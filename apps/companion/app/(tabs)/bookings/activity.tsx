@@ -47,6 +47,7 @@ import {
   indexOfBookingComment,
 } from "@/lib/api/booking-activity-payload";
 import {
+  bookingCommentsFirstLoadError,
   bookingCommentsReducer,
   bookingCommentsRefreshFailed,
   bookingCommentsScreenKey,
@@ -100,7 +101,7 @@ function BookingActivityScreen({
   id: string;
   commentId: string | undefined;
 }) {
-  const { currentOrg } = useOrg();
+  const { currentOrg, error: orgError, refresh: refreshOrg } = useOrg();
   const orgId = currentOrg?.id;
   const { colors } = useTheme();
   const styles = useStyles();
@@ -249,15 +250,29 @@ function BookingActivityScreen({
     [mentionNames, highlightedId]
   );
 
-  if (state.error && !state.page) {
+  // No workspace loaded because the workspace read failed: the comments
+  // cannot load until it does, so the screen says so and retries that read.
+  const firstLoadError = bookingCommentsFirstLoadError({
+    state,
+    workspaceLoaded: orgId !== undefined,
+    workspaceError: orgError,
+  });
+  if (firstLoadError) {
+    const retriesWorkspace = firstLoadError.retry === "workspace";
     return (
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
-        <Text style={styles.emptyText}>{state.error}</Text>
+        <Text style={styles.emptyText}>{firstLoadError.message}</Text>
         <TouchableOpacity
           style={styles.retryButton}
-          onPress={() => void loadFirstPage()}
-          accessibilityLabel="Retry loading comments"
+          onPress={() =>
+            retriesWorkspace ? void refreshOrg() : void loadFirstPage()
+          }
+          accessibilityLabel={
+            retriesWorkspace
+              ? "Retry loading your workspace"
+              : "Retry loading comments"
+          }
           accessibilityRole="button"
         >
           <Text style={styles.retryText}>Retry</Text>
