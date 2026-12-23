@@ -39,6 +39,12 @@ describe("fullLogoForDarkPages", () => {
     ).toBe("/static/images/my-logo-on-dark.png");
   });
 
+  it("gives Shelf's own logo its dark copy when the config leaves it out", () => {
+    expect(fullLogoForDarkPages({ fullLogo: SHELF_FULL_LOGO })).toBe(
+      SHELF_FULL_LOGO_ON_DARK
+    );
+  });
+
   it("has no dark-page logo when none is configured", () => {
     expect(
       fullLogoForDarkPages({ fullLogo: "/static/images/my-logo.png" })

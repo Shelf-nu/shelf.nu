@@ -4,7 +4,8 @@
  * The shipped config pairs Shelf's full logo with a copy for dark pages.
  * A self-hosted instance that swaps in its own `fullLogo` and leaves the
  * dark-page entry as shipped must not show Shelf's logo in dark mode, so the
- * dark-page logo is used only when it belongs to the same logo.
+ * dark-page logo is used only when it belongs to the same logo. Shelf's own
+ * `fullLogo` always gets its dark copy, even when the config leaves it out.
  *
  * @see {@link file://./shelf.config.ts}
  * @see {@link file://../components/marketing/logos.tsx}
@@ -42,17 +43,18 @@ export function symbolNeedsPlateOnDark(symbol: string): boolean {
  * The full logo dark pages show, or none when dark pages show `fullLogo`.
  *
  * @param logoPath - The configured logo paths
- * @returns `fullLogoOnDark` unless it is Shelf's while `fullLogo` is custom
+ * @returns `fullLogoOnDark` unless it is Shelf's while `fullLogo` is custom,
+ *   and Shelf's dark copy when `fullLogo` is Shelf's and none is set
  */
 export function fullLogoForDarkPages(logoPath: {
   fullLogo: string;
   fullLogoOnDark?: string;
 }): string | undefined {
   const { fullLogo, fullLogoOnDark } = logoPath;
-  if (
-    fullLogoOnDark === SHELF_FULL_LOGO_ON_DARK &&
-    fullLogo !== SHELF_FULL_LOGO
-  ) {
+  if (fullLogo === SHELF_FULL_LOGO) {
+    return fullLogoOnDark ?? SHELF_FULL_LOGO_ON_DARK;
+  }
+  if (fullLogoOnDark === SHELF_FULL_LOGO_ON_DARK) {
     return undefined;
   }
   return fullLogoOnDark;

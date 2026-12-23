@@ -21,6 +21,9 @@ describe("background pattern behind the blocking screens", () => {
       <BlockInteractions title="Down" content="Back soon" icon="tool" />
     );
     expect(container.querySelector("img")).toHaveClass("only-light-theme");
+    // Without the picture (dark mode, or before it loads) the page colour
+    // fills the screen around the card.
+    expect(container.firstElementChild).toHaveClass("bg-canvas");
   });
 
   it("is shown in Light only behind the welcome card", () => {

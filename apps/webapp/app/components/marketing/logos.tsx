@@ -9,11 +9,12 @@ import { tw } from "~/utils/tw";
 import When from "../when/when";
 
 /**
- * Sits a logo on a white plate on dark pages. A logo made for light pages
- * often has dark lettering, which disappears on the dark surface.
+ * Sits a logo on a white plate on dark screens. A logo made for light pages
+ * often has dark lettering, which disappears on the dark surface. Paper is
+ * light, so printing leaves the logo as it is.
  */
 const LIGHT_LOGO_PLATE_ON_DARK =
-  "dark:rounded-md dark:bg-always-white dark:p-1";
+  "[@media_screen]:dark:rounded-md [@media_screen]:dark:bg-always-white [@media_screen]:dark:p-1";
 
 /**
  * Logo shown in the sidebar

@@ -77,11 +77,13 @@ describe("destructive buttons on hover", () => {
   });
 
   it("no button is restyled red by hand instead of using the danger variant", () => {
-    // `bg-error-500 hover:bg-error-600` on a primary button skips the danger
-    // variant's fill, hover and disabled state in both themes.
+    // A red fill class on a <Button> (`bg-error-500 hover:bg-error-600`,
+    // `bg-red-600`) skips the danger variant's fill, hover and disabled state
+    // in both themes.
     const appDir = join(__dirname, "..", "..");
+    const redButton = /<Button\b[^>]*?\bbg-(?:error|red)-\d{2,3}\b/;
     const offenders = sourceFiles(appDir).filter((path) =>
-      /hover:bg-error-600/.test(readFileSync(path, "utf8"))
+      redButton.test(readFileSync(path, "utf8"))
     );
     expect(offenders).toEqual([]);
   });

@@ -30,7 +30,10 @@ vi.mock("~/config/shelf.config", () => ({
   },
 }));
 
-import { ShelfMobileLogo, ShelfSymbolLogo } from "./logos";
+import { ShelfMobileLogo, ShelfSidebarLogo, ShelfSymbolLogo } from "./logos";
+
+/** The class that puts the white plate behind a logo on dark screens. */
+const PLATE = "[@media_screen]:dark:bg-always-white";
 
 describe("full logo on dark pages", () => {
   it("shows Shelf's dark-page copy in dark mode and no plate", () => {
@@ -41,7 +44,7 @@ describe("full logo on dark pages", () => {
       expect.stringContaining("only-light-theme"),
       expect.stringContaining("only-dark-theme"),
     ]);
-    expect(container.innerHTML).not.toContain("dark:bg-always-white");
+    expect(container.innerHTML).not.toContain(PLATE);
   });
 
   it("puts a self-hosted logo with no dark version on a white plate in dark mode", () => {
@@ -55,7 +58,7 @@ describe("full logo on dark pages", () => {
 
     expect(images).toHaveLength(1);
     expect(images[0]).toHaveAttribute("src", "/static/images/my-logo.png");
-    expect(images[0]).toHaveClass("dark:bg-always-white");
+    expect(images[0]).toHaveClass(PLATE);
     expect(images[0]).not.toHaveClass("only-light-theme");
   });
 
@@ -82,9 +85,7 @@ describe("symbol on dark pages", () => {
     };
     const { container } = render(<ShelfSymbolLogo />);
 
-    expect(container.querySelector("img")).not.toHaveClass(
-      "dark:bg-always-white"
-    );
+    expect(container.querySelector("img")).not.toHaveClass(PLATE);
   });
 
   it("puts a self-hosted symbol on a white plate in dark mode", () => {
@@ -94,6 +95,31 @@ describe("symbol on dark pages", () => {
     };
     const { container } = render(<ShelfSymbolLogo />);
 
-    expect(container.querySelector("img")).toHaveClass("dark:bg-always-white");
+    expect(container.querySelector("img")).toHaveClass(PLATE);
+  });
+});
+
+describe("sidebar logo on dark pages", () => {
+  const selfHosted = {
+    fullLogo: "/static/images/my-logo.png",
+    symbol: "/static/images/my-symbol.png",
+  };
+
+  it("plates a self-hosted symbol in the collapsed sidebar", () => {
+    logoPath.current = selfHosted;
+    const { container } = render(<ShelfSidebarLogo minimized />);
+    const image = container.querySelector("img");
+
+    expect(image).toHaveAttribute("src", "/static/images/my-symbol.png");
+    expect(image).toHaveClass(PLATE);
+  });
+
+  it("plates a self-hosted full logo in the expanded sidebar", () => {
+    logoPath.current = selfHosted;
+    const { container } = render(<ShelfSidebarLogo minimized={false} />);
+    const image = container.querySelector("img");
+
+    expect(image).toHaveAttribute("src", "/static/images/my-logo.png");
+    expect(image).toHaveClass(PLATE);
   });
 });

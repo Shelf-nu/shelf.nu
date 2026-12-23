@@ -22,10 +22,10 @@ export interface Config {
   logoPath?: {
     fullLogo: string;
     /**
-     * The full logo for dark pages (light lettering). Shelf's own copy is used
-     * only with Shelf's `fullLogo`. Without a dark version, dark pages show
-     * `fullLogo` on a white plate; set this to the same file as `fullLogo` to
-     * show it without the plate.
+     * The full logo for dark pages (light lettering). Shelf's own `fullLogo`
+     * always gets Shelf's dark copy; a custom `fullLogo` never does. Without
+     * a dark version of a custom logo, dark pages show `fullLogo` on a white
+     * plate; set this to the same file as `fullLogo` to show it without it.
      */
     fullLogoOnDark?: string;
     symbol: string;
