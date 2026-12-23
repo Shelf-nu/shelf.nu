@@ -244,8 +244,10 @@ export function useArchiveActions({
         confirmShortfall: confirmArchiveAnyway,
         whenInForeground,
         // The shortfall prompt does not name the asset, so it never opens
-        // over another screen.
-        isCovered: () => !focused.current,
+        // over another screen. It names bookings of the account that asked, so
+        // after a sign-out it is not shown either.
+        isCovered: () =>
+          !focused.current || accountGeneration.current() !== account,
         isStillHere,
       }).finally(() => {
         inFlight.current = null;

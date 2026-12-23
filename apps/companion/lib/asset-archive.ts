@@ -236,9 +236,10 @@ export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
  *   shortfall is asked only then, about the screen shown at that moment
  * @param options.isStillHere - from {@link captureRequestScope}: the screen
  *   still shows the workspace and asset the request was sent for
- * @param options.isCovered - whether another screen or tab covers this one,
- *   where the shortfall is not asked and "Archive anyway" sends nothing. The
- *   first request is sent regardless: its confirm named the asset
+ * @param options.isCovered - whether another screen or tab covers this one, or
+ *   the account that asked has signed out: the shortfall is then not asked and
+ *   "Archive anyway" sends nothing. The first request is sent regardless: its
+ *   confirm named the asset
  * @returns the outcome; never throws for a refusal
  */
 export async function runArchive<T>({

@@ -448,6 +448,21 @@ describe("archiving an asset", () => {
     assert.equal(requests.length, 1);
   });
 
+  it("does not ask about a shortfall once the account signed out", async () => {
+    answers.push(refused("2 bookings fall short.", "model_shortfall"));
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    setAppState("background");
+    await press("Archive");
+    await act(async () => {
+      account = 2;
+      setAppState("active");
+      await settle();
+    });
+    assert.equal(alerts.length, 1, "only the confirm so far");
+    assert.equal(requests.length, 1);
+  });
+
   for (const [what, answer, reloads, title] of [
     ["a refusal", refused("Refused."), true, `Couldn't archive "ZZ Tripod"`],
     ["the draft note", archived(1), true, '"ZZ Tripod" archived'],
