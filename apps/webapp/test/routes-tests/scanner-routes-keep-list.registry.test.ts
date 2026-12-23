@@ -255,7 +255,7 @@ it("the audit scanner says when a removal was refused", () => {
   // feeds the reason that holds Complete Audit (see
   // `completeAuditDisabledReason` in audit-count-flow.test.ts).
   expect(drawer).toMatch(
-    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*resultReadFailed,\s*\}\)/
+    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*\}\)/
   );
   // The drawer counts only the scans the audit holds or is saving.
   expect(drawer).toMatch(/useMemo\(\(\) => scansOnList\(items\), \[items\]\)/);
@@ -268,7 +268,7 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(
     /onDialogOpenChange=\{handleCompleteDialogOpenChange\}/
   );
-  expect(drawer).toMatch(/isRefreshingResult,\n\s*resultReadFailed,\n\s*\}\);/);
+  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
   // Shown only on the audit whose removal was refused, read once, and
   // cleared when the audit changes.
   expect(drawer).toMatch(

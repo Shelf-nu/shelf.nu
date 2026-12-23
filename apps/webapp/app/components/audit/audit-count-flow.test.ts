@@ -33,7 +33,6 @@ import {
   nextFirstCountPrompt,
   recountPromptFor,
   refusedRecountMessage,
-  RESULT_READ_FAILED_REASON,
   RESULT_UPDATING_REASON,
   scanRemovalPlan,
   scansOnList,
@@ -236,19 +235,7 @@ describe("countExpectation", () => {
 });
 
 describe("completeAuditDisabledReason", () => {
-  it("holds completion when the latest read of the result failed", () => {
-    expect(
-      completeAuditDisabledReason({
-        removeRefusal: null,
-        pendingScanCount: 0,
-        isRemovingScan: false,
-        hasUnsavedCount: false,
-        resultReadFailed: true,
-      })
-    ).toBe(RESULT_READ_FAILED_REASON);
-  });
-
-  it("says it is updating, not that it failed, while a new read is on its way", () => {
+  it("holds completion while the result is read again", () => {
     expect(
       completeAuditDisabledReason({
         removeRefusal: null,
@@ -256,7 +243,6 @@ describe("completeAuditDisabledReason", () => {
         isRemovingScan: false,
         hasUnsavedCount: false,
         isRefreshingResult: true,
-        resultReadFailed: true,
       })
     ).toBe(RESULT_UPDATING_REASON);
   });

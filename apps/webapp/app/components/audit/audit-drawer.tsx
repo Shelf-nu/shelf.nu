@@ -42,10 +42,7 @@ import {
   refusedRemovalMessage,
   reloadWouldLoseWork,
 } from "~/components/audit/audit-remove-scan";
-import CompleteAuditDialog, {
-  completionResultStatus,
-  type CompletionResultStatus,
-} from "~/components/audit/complete-audit-dialog";
+import CompleteAuditDialog from "~/components/audit/complete-audit-dialog";
 import {
   createBlockers,
   type BlockerConfig,
@@ -153,7 +150,7 @@ function AuditDrawerFooter({
   auditName,
   portalContainer,
   result,
-  resultStatus,
+  isResultUpdating,
   expanded,
   onDialogOpenChange,
 }: {
@@ -164,8 +161,8 @@ function AuditDrawerFooter({
   portalContainer?: HTMLElement;
   /** What the audit holds right now, for the dialog's summary. */
   result: AuditResult;
-  /** Whether `result` is current, or being read again, or that read failed. */
-  resultStatus: CompletionResultStatus;
+  /** The saved result is being read again, so `result` may be older. */
+  isResultUpdating: boolean;
   expanded: boolean;
   /** Called when the Complete Audit dialog opens or closes. */
   onDialogOpenChange?: (open: boolean) => void;
@@ -190,7 +187,7 @@ function AuditDrawerFooter({
         // The scan route's client action reads the intent from the URL.
         intentInActionUrl
         result={result}
-        resultStatus={resultStatus}
+        isResultUpdating={isResultUpdating}
         onOpenChange={onDialogOpenChange}
       />
     </div>
@@ -414,7 +411,6 @@ export default function AuditDrawer({
   // for scans saved while it is open; completion waits for the latest read.
   const {
     isRefreshing: isRefreshingResult,
-    refreshFailed: resultReadFailed,
     onDialogOpenChange: handleCompleteDialogOpenChange,
   } = useCompletionResultRefresh({
     pendingScanCount,
@@ -698,7 +694,6 @@ export default function AuditDrawer({
     failingScanNames,
     failingRecountNames,
     isRefreshingResult,
-    resultReadFailed,
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;
@@ -754,10 +749,7 @@ export default function AuditDrawer({
             auditName={auditSession?.name || ""}
             portalContainer={portalContainer}
             result={completionResult}
-            resultStatus={completionResultStatus(
-              isRefreshingResult,
-              resultReadFailed
-            )}
+            isResultUpdating={isRefreshingResult}
             expanded={expanded}
             // The saved result is not re-read after each scan (see the audit
             // layout's shouldRevalidate): read it fresh when the dialog opens.

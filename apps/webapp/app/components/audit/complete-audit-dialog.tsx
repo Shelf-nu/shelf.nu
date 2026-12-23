@@ -3,7 +3,6 @@ import { CheckCircle2, X } from "lucide-react";
 import { Form, useRevalidator } from "react-router";
 import {
   completeAuditDisabledReason,
-  RESULT_READ_FAILED_REASON,
   RESULT_UPDATING_REASON,
 } from "~/components/audit/audit-count-flow";
 import { AuditImageUploadSection } from "~/components/audit/audit-image-upload-box";
@@ -38,33 +37,6 @@ const FIGURE_TONE: Record<AuditResultFigure["key"], string> = {
   unexpected: "text-warning-600",
 };
 
-/** Whether a Complete Audit dialog's result is the audit as it is now. */
-export type CompletionResultStatus = "current" | "updating" | "failed";
-
-/**
- * The dialog's result status from its owner's refresh state (see
- * `useCompletionResultRefresh`).
- *
- * @param isRefreshing - the saved result is being read again
- * @param refreshFailed - the latest read failed
- */
-export function completionResultStatus(
-  isRefreshing: boolean,
-  refreshFailed: boolean
-): CompletionResultStatus {
-  if (isRefreshing) return "updating";
-  return refreshFailed ? "failed" : "current";
-}
-
-/** The line the dialog shows in place of its figures, by result status. */
-const RESULT_STATUS_LINE: Record<
-  Exclude<CompletionResultStatus, "current">,
-  string
-> = {
-  updating: RESULT_UPDATING_REASON,
-  failed: RESULT_READ_FAILED_REASON,
-};
-
 type CompleteAuditDialogProps = {
   /** Whether the button should be disabled */
   disabled?: boolean;
@@ -95,12 +67,11 @@ type CompleteAuditDialogProps = {
    */
   result: AuditResult;
   /**
-   * Whether `result` is the audit as it is now. While the saved result is
-   * read again (`updating`) or that read failed (`failed`), the figures, the
+   * The saved result is being read again. Until it is back, the figures, the
    * units line and the no-scans warning are not shown, and a line says why in
    * their place: they may be from before the latest scans.
    */
-  resultStatus?: CompletionResultStatus;
+  isResultUpdating?: boolean;
   /**
    * Called when the dialog opens or closes. The scanner refreshes the audit's
    * result when it opens, and again for scans saved while it is open, so the
@@ -125,11 +96,10 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
-  resultStatus = "current",
+  isResultUpdating = false,
   onOpenChange,
 }: CompleteAuditDialogProps) {
-  const statusLine =
-    resultStatus === "current" ? null : RESULT_STATUS_LINE[resultStatus];
+  const statusLine = isResultUpdating ? RESULT_UPDATING_REASON : null;
   // The reason that holds completion is shown above the footer, unless the
   // status line already says it in place of the figures.
   const showDisabledReason =
@@ -203,12 +173,7 @@ export default function CompleteAuditDialog({
               {statusLine ? (
                 <p
                   role="status"
-                  className={tw(
-                    "rounded-lg p-4 text-sm",
-                    resultStatus === "failed"
-                      ? "border border-warning-300 bg-warning-25 text-warning-800"
-                      : "bg-gray-50 text-gray-600"
-                  )}
+                  className="rounded-lg bg-gray-50 p-4 text-sm text-gray-600"
                 >
                   {statusLine}
                 </p>
@@ -330,24 +295,22 @@ export function CompleteAuditDialogWithRefresh({
   result: AuditResult;
 }) {
   const revalidator = useRevalidator();
-  const { isRefreshing, refreshFailed, onDialogOpenChange } =
-    useCompletionResultRefresh({
-      pendingScanCount: 0,
-      revalidate: revalidator.revalidate,
-    });
+  const { isRefreshing, onDialogOpenChange } = useCompletionResultRefresh({
+    pendingScanCount: 0,
+    revalidate: revalidator.revalidate,
+  });
   const disabledReason = completeAuditDisabledReason({
     removeRefusal: null,
     pendingScanCount: 0,
     isRemovingScan: false,
     hasUnsavedCount: false,
     isRefreshingResult: isRefreshing,
-    resultReadFailed: refreshFailed,
   });
   return (
     <CompleteAuditDialog
       auditName={auditName}
       result={result}
-      resultStatus={completionResultStatus(isRefreshing, refreshFailed)}
+      isResultUpdating={isRefreshing}
       disabled={disabledReason !== null}
       disabledReason={disabledReason}
       onOpenChange={onDialogOpenChange}

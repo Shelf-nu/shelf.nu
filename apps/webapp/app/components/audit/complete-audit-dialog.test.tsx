@@ -13,13 +13,9 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { summarizeAudit } from "~/modules/audit/quantity";
-import {
-  RESULT_READ_FAILED_REASON,
-  RESULT_UPDATING_REASON,
-} from "./audit-count-flow";
+import { RESULT_UPDATING_REASON } from "./audit-count-flow";
 import CompleteAuditDialog, {
   CompleteAuditDialogWithRefresh,
-  completionResultStatus,
 } from "./complete-audit-dialog";
 
 // why: the notice reads the route's action data and the dialog its submission
@@ -257,7 +253,7 @@ describe("CompleteAuditDialog", () => {
     mockActionData.mockReturnValue(undefined);
     const dialog = openThenRender({
       result: BEFORE_THE_SCANS,
-      resultStatus: "updating",
+      isResultUpdating: true,
       disabled: true,
       disabledReason: RESULT_UPDATING_REASON,
     });
@@ -280,25 +276,10 @@ describe("CompleteAuditDialog", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("says the figures could not be read, rather than show older ones", () => {
-    mockActionData.mockReturnValue(undefined);
-    const dialog = openThenRender({
-      result: BEFORE_THE_SCANS,
-      resultStatus: "failed",
-      disabled: true,
-      disabledReason: RESULT_READ_FAILED_REASON,
-    });
-
-    expect(dialog).not.toHaveTextContent("Audit Summary");
-    expect(screen.getByRole("status")).toHaveTextContent(
-      RESULT_READ_FAILED_REASON
-    );
-  });
-
   it("keeps a different reason that holds completion while it reads", () => {
     mockActionData.mockReturnValue(undefined);
     openThenRender({
-      resultStatus: "updating",
+      isResultUpdating: true,
       disabled: true,
       disabledReason:
         "Saving 1 scan. You can complete the audit once it is saved.",
@@ -343,14 +324,5 @@ describe("CompleteAuditDialogWithRefresh", () => {
 
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Audit Summary");
     expect(screen.queryByRole("status")).toBeNull();
-  });
-});
-
-describe("completionResultStatus", () => {
-  it("reads updating while a read is on its way, failed after a failed one", () => {
-    expect(completionResultStatus(true, false)).toBe("updating");
-    expect(completionResultStatus(true, true)).toBe("updating");
-    expect(completionResultStatus(false, true)).toBe("failed");
-    expect(completionResultStatus(false, false)).toBe("current");
   });
 });
