@@ -58,6 +58,7 @@ import {
 } from "~/modules/auth/mfa/backup-codes.server";
 import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import {
+  listVerifiedFactors,
   removeAllFactors,
   restoreSession,
   verifyAnyFactorCode,
@@ -370,14 +371,23 @@ export async function action({ context, request }: ActionFunctionArgs) {
               label: "Auth",
             })
           );
-          // An authenticator may be left, and the user reached for a backup
-          // code because they cannot use it: without their other codes they
-          // would be locked out.
-          await runBestEffort(
-            () => restoreBackupCodes(userId, withdrawn),
-            "Could not put the backup codes back after the authenticators could not be removed",
+          // If an authenticator is left, the user reached for a backup code
+          // because they cannot use it: without their other codes they would
+          // be locked out. The codes stay deleted only when it is certain
+          // that no authenticator is left (the failure came after the
+          // removal), so they cannot outlive the setup they belonged to.
+          const remaining = await runBestEffort(
+            () => listVerifiedFactors(userId),
+            "Could not read the authenticators left after a failed removal",
             userId
           );
+          if (remaining === undefined || remaining.length > 0) {
+            await runBestEffort(
+              () => restoreBackupCodes(userId, withdrawn),
+              "Could not put the backup codes back after the authenticators could not be removed",
+              userId
+            );
+          }
           // The pending sign-in is over either way, and whether an
           // authenticator is left is unknown: the next sign-in shows it.
           context.clearPendingSession();

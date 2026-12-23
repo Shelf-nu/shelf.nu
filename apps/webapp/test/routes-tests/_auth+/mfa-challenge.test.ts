@@ -34,6 +34,7 @@ import {
   withdrawBackupCodes,
 } from "~/modules/auth/mfa/backup-codes.server";
 import {
+  listVerifiedFactors,
   removeAllFactors,
   restoreSession,
   verifyAnyFactorCode,
@@ -51,6 +52,7 @@ vi.mock("~/modules/auth/mfa/factors.server", () => ({
   verifyAnyFactorCode: vi.fn(),
   removeAllFactors: vi.fn(),
   restoreSession: vi.fn(),
+  listVerifiedFactors: vi.fn(),
 }));
 
 // why: the wrong-code counter lives in the database; each test sets whether
@@ -205,6 +207,15 @@ beforeEach(() => {
   // A refund applies and leaves no lock unless a test says otherwise.
   vi.mocked(releaseCodeAttempt).mockResolvedValue(null);
   vi.mocked(withdrawBackupCodes).mockResolvedValue(WITHDRAWN);
+  // An authenticator is still there after a failed removal unless a test
+  // says otherwise.
+  vi.mocked(listVerifiedFactors).mockResolvedValue([
+    {
+      id: "factor-1",
+      friendlyName: "Phone",
+      createdAt: "2026-12-01T10:00:00.000Z",
+    },
+  ]);
   // The pending session is live and not refreshed unless a test says so.
   vi.mocked(restoreSession).mockImplementation(({ authSession }) =>
     Promise.resolve(authSession)
@@ -600,14 +611,46 @@ describe("mfa-challenge action: use-backup-code", () => {
     // pending sign-in cannot be used for another try.
     expect(redirectTarget(result)).toBe("/login?mfa_reset_failed=true");
     expect(store.has(pendingAuthSessionKey)).toBe(false);
-    // The other backup codes are put back: an authenticator may be left,
-    // and the user cannot use it.
+    // The other backup codes are put back: an authenticator is left, and
+    // the user cannot use it.
     expect(restoreBackupCodes).toHaveBeenCalledWith(USER_ID, WITHDRAWN);
     expect(store.has(authSessionKey)).toBe(false);
     expect(sendMfaChangedEmail).not.toHaveBeenCalled();
     expect(logged).toHaveBeenCalled();
     logged.mockRestore();
   });
+
+  it.each([
+    ["no authenticator is left", () => Promise.resolve([]), false],
+    [
+      "the authenticators left cannot be read",
+      () => Promise.reject(new Error("admin API down")),
+      true,
+    ],
+  ])(
+    "after a failed removal, when %s, puts the codes back: %s",
+    async (_label, factorsLeft, restored) => {
+      vi.mocked(consumeBackupCode).mockResolvedValue(true);
+      vi.mocked(removeAllFactors).mockRejectedValue(
+        new Error("sign-out failed")
+      );
+      vi.mocked(listVerifiedFactors).mockImplementation(factorsLeft);
+      // why: the failure is reported through the logger, not the console
+      const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+      const { context } = contextWith({ pending: pendingSignIn() });
+
+      const result = await post(context, {
+        intent: "use-backup-code",
+        backupCode: "abcd-efgh",
+      });
+
+      expect(redirectTarget(result)).toBe("/login?mfa_reset_failed=true");
+      expect(vi.mocked(restoreBackupCodes).mock.calls.length > 0).toBe(
+        restored
+      );
+      logged.mockRestore();
+    }
+  );
 
   it("deletes the remaining backup codes before it removes the authenticators", async () => {
     vi.mocked(consumeBackupCode).mockResolvedValue(true);
