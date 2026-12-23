@@ -197,9 +197,9 @@ export default {
         // the base layer as is, so it has no `<alpha-value>`.
         DEFAULT: "rgb(var(--color-surface))",
       },
-      // Tailwind builds the default ring (`ring-2` with no colour) from
-      // blue-500, and falls back to a paler blue when that is a CSS variable.
-      // Pin the hex it had, so focus rings keep their contrast.
+      // The default ring (`ring-2` with no colour) is blue-500's hex. Tailwind
+      // cannot read a CSS-variable colour here and would fall back to a paler
+      // blue, so the hex is set directly.
       ringColor: {
         DEFAULT: "#3b82f6",
       },
@@ -341,32 +341,36 @@ export default {
     // on a field still wins, and a checked box keeps its own fill (`:checked`
     // outranks them).
     plugin(({ addBase }) => {
+      // Every field @tailwindcss/forms styles, with selectors that match or
+      // outrank its own.
+      const fields = [
+        "[type='text']",
+        "input:where(:not([type]))",
+        "[type='email']",
+        "[type='url']",
+        "[type='password']",
+        "[type='number']",
+        "[type='date']",
+        "[type='datetime-local']",
+        "[type='month']",
+        "[type='search']",
+        "[type='tel']",
+        "[type='time']",
+        "[type='week']",
+        "[multiple]",
+        "textarea",
+        "select",
+        "[type='checkbox']",
+        "[type='radio']",
+      ];
       addBase({
-        [[
-          "[type='text']",
-          "input:where(:not([type]))",
-          "[type='email']",
-          "[type='url']",
-          "[type='password']",
-          "[type='number']",
-          "[type='date']",
-          "[type='datetime-local']",
-          "[type='month']",
-          "[type='search']",
-          "[type='tel']",
-          "[type='time']",
-          "[type='week']",
-          "[multiple]",
-          "textarea",
-          "select",
-          "[type='checkbox']",
-          "[type='radio']",
-        ].join(", ")]: {
+        [fields.join(", ")]: {
           backgroundColor: "rgb(var(--color-surface))",
         },
-        // The plugin also gives a focused checkbox or radio a fixed white
-        // ring offset; it is the surface here too.
-        "[type='checkbox']:focus, [type='radio']:focus": {
+        // The plugin also gives a focused field a fixed white ring offset,
+        // which shows wherever a field adds `ring-offset-*`; it is the
+        // surface here too.
+        [fields.map((field) => `${field}:focus`).join(", ")]: {
           "--tw-ring-offset-color": "rgb(var(--color-surface))",
         },
       });

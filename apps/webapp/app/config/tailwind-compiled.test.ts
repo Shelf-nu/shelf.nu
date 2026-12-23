@@ -31,16 +31,18 @@ describe("compiled Tailwind CSS", () => {
 
   it("puts the surface colour, not white, between a field and its focus ring", async () => {
     const css = await compile(
-      '<button class="focus:ring-2 focus:ring-offset-2"></button><input type="checkbox">'
+      '<button class="focus:ring-2 focus:ring-offset-2"></button><input type="checkbox"><textarea></textarea>'
     );
     // The default every ring offset starts from.
     expect(css).toMatch(
       /\*, ::before, ::after \{[^}]*--tw-ring-offset-color: rgb\(var\(--color-surface\)\)/
     );
-    // @tailwindcss/forms sets a white offset on focused checkboxes and radios;
-    // this later, more specific rule replaces it.
-    expect(css).toMatch(
-      /\[type='checkbox'\]:focus, \[type='radio'\]:focus \{\s*--tw-ring-offset-color: rgb\(var\(--color-surface\)\)/
+    // @tailwindcss/forms sets a white offset on every focused field; a later
+    // rule with matching or higher specificity replaces it.
+    const focusRule = css.match(
+      /([^{}]*textarea:focus[^{}]*)\{\s*--tw-ring-offset-color: rgb\(var\(--color-surface\)\)/
     );
+    expect(focusRule?.[1]).toContain("[type='text']:focus");
+    expect(focusRule?.[1]).toContain("[type='checkbox']:focus");
   }, 30_000);
 });
