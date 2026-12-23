@@ -5,7 +5,7 @@ import {
   DELETE_CONSEQUENCE_LABELS,
   EXPLICIT_REQUIREMENT_LABELS,
 } from "@shelf/labels";
-import { useState, useCallback, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -32,14 +32,16 @@ import { pushIntoTab } from "@/lib/navigation";
 import { formatPersonName } from "@/lib/person-name";
 import { TagChip } from "@/components/tag-chip";
 import {
-  consumeBookingDirty,
   markBookingsListDirty,
+  checkoutSelectionStillOffered,
+  selectModeAfterReload,
 } from "@/lib/booking-refresh";
 import { Ionicons } from "@expo/vector-icons";
 import {
   api,
   type BookingDetail,
   type BookingDetailResponse,
+  type Organization,
   type AdjustBookingSourcesInput,
   type BookingAsset,
   type BookingAssetSlice,
@@ -50,7 +52,14 @@ import {
 import { useOrg } from "@/lib/org-context";
 import { useAuth } from "@/lib/auth-context";
 import { userHasPermission } from "@/lib/permissions";
-import { assetBadgeStatus, isArchivedAsset } from "@/lib/archived-assets";
+import { isArchivedAsset } from "@/lib/archived-assets";
+import {
+  activeOutOfServiceMembers,
+  assetStateWords,
+  bookingOutOfServiceRefusal,
+  fullCheckoutButton,
+  progressiveCheckoutView,
+} from "@/lib/out-of-service";
 import { duplicateLeftOutNote } from "@/lib/booking-duplicate-note";
 import {
   MODEL_SHORTFALL_NOTICE,
@@ -63,6 +72,8 @@ import {
   canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
+import { useBookingData } from "@/hooks/use-booking-data";
+import { detailScreenView } from "@/lib/refresh-on-refusal";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { FORM_MAX_WIDTH } from "@/lib/content-column";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -71,11 +82,12 @@ import { createStyles } from "@/lib/create-styles";
 import { BookingDetailSkeleton } from "@/components/skeleton-loader";
 import { QuantityInputSheet } from "@/components/quantity-input-sheet";
 import { QuantityBadge } from "@/components/quantity-badge";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { StatusPill } from "@/components/status-pill";
 import {
   CheckinDispositionSheet,
   type CheckinDispositionValue,
 } from "@/components/checkin-disposition-sheet";
-import { announce } from "@/lib/a11y";
 import { submitFromSheet } from "@/lib/sheet-submit";
 import { maybeAskForReview } from "@/lib/review-prompt";
 import { canOfferQuickCheckout } from "@/lib/booking-quick-actions";
@@ -109,6 +121,7 @@ import {
 import { BookingAssetsSearch } from "@/components/bookings/booking-assets-search";
 import { BookingKitHeader } from "@/components/bookings/booking-kit-header";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
+import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 import {
   bookingRowKey,
   buildBookingRows,
@@ -119,9 +132,12 @@ import {
   describeBookingRows,
   describeSelection,
   isBookingAssetSelectable,
+  keepSelectableSelection,
   getBookingAssetState,
+  hasRowsSelectableForCheckout,
   resolveBookingKitBadge,
   resolveKitSelectionState,
+  selectableKitMembers,
   splitRemovalSelection,
   unitsStillOut,
   type BookingRow,
@@ -146,6 +162,24 @@ const LIFECYCLE_COLORS = {
   out: "#7C3AED",
   returned: "#22C55E",
 } as const;
+
+/**
+ * The facts the shared booking write rule (`canWriteBooking`) reads from a
+ * booking.
+ *
+ * @param booking - The booking as the detail endpoint sends it
+ * @returns Its status, creator and custodian
+ */
+function writeFactsOf(booking: BookingDetail) {
+  return {
+    status: booking.status,
+    creatorId: booking.creator.id,
+    custodianUserId: booking.custodianUser?.id,
+    custodianTeamMember: booking.custodianTeamMember
+      ? { userId: booking.custodianTeamMember.userId ?? null }
+      : null,
+  };
+}
 
 /**
  * The booking detail route.
@@ -175,11 +209,10 @@ function BookingDetailScreen({ id }: { id: string }) {
   // Current auth user — the booking's creator/custodian ids are compared
   // against it to mirror the server's ownership gate for restricted roles.
   const { user } = useAuth();
-  const { colors, statusBadge, bookingStatusBadge } = useTheme();
+  const { colors, bookingStatusBadge } = useTheme();
   const styles = useStyles();
   const { formatDateTime, prefs } = useDateFormatter();
 
-  const [booking, setBooking] = useState<BookingDetail | null>(null);
   const [checkedInAssetIds, setCheckedInAssetIds] = useState<string[]>([]);
   // Which assets this booking sent out, from the per-slice check-out markers.
   // Empty when the server does not send the field — an older one does not — and
@@ -231,12 +264,6 @@ function BookingDetailScreen({ id }: { id: string }) {
   const [showDeleteSheet, setShowDeleteSheet] = useState(false);
   // The new-end picker (see ExtendBookingSheet).
   const [showExtendSheet, setShowExtendSheet] = useState(false);
-  // One Date per stored end: the sheet hands it to the native picker as its
-  // floor, and a fresh object on every render would re-key that picker.
-  const bookingEnd = useMemo(
-    () => (booking?.to ? new Date(booking.to) : null),
-    [booking?.to]
-  );
 
   /**
    * The member's access; booking item rules below read
@@ -244,8 +271,13 @@ function BookingDetailScreen({ id }: { id: string }) {
    * server applies.
    */
   const access = useRoleAccess();
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  // Decides how an out-of-service refusal tells the member to move on.
+  const canManageService = userHasPermission({
+    roles: currentOrg?.roles,
+    workspace: currentOrg,
+    entity: "asset",
+    action: "out-of-service",
+  });
   const [isActioning, setIsActioning] = useState(false);
   /**
    * The quantity-tracked row whose booked quantity is being changed (null =
@@ -262,7 +294,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     unitOfMeasure: string | null;
     sources: ReturnType<typeof adjustSheetSources>;
   } | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   // The asset ids picked in the current selection mode. A kit enters as the
   // members its header picked; a member's own row never adds itself.
@@ -276,6 +307,17 @@ function BookingDetailScreen({ id }: { id: string }) {
     "checkin" | "checkout" | "remove" | null
   >(null);
   const isSelectMode = selectMode !== null;
+  // The mode a reload reads to keep the selection, and the caller's reach it
+  // reads to tell whether they may still check out, without making
+  // `fetchBooking` change on every mode switch or render.
+  const selectModeRef = useRef(selectMode);
+  useEffect(() => {
+    selectModeRef.current = selectMode;
+  }, [selectMode]);
+  const callerRef = useRef({ access, userId: user?.id });
+  useEffect(() => {
+    callerRef.current = { access, userId: user?.id };
+  }, [access, user?.id]);
   // Kits open collapsed, as on the website: a booking of several kits should
   // read as a short list of cases, not as every asset inside them. Only the
   // user opens a kit; entering a selection mode leaves them as they are.
@@ -317,8 +359,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     batch: SelectionCounts;
   } | null>(null);
 
-  const lastFetchedAt = useRef(0);
-
   /**
    * Held while a check-in or check-out request runs, so a second tap cannot
    * send it twice. A ref rather than state: a state flag cannot block a tap
@@ -326,50 +366,104 @@ function BookingDetailScreen({ id }: { id: string }) {
    */
   const bookingSubmitLock = useRef(false);
 
-  const fetchBooking = useCallback(async () => {
-    if (!id || !currentOrg) return;
-    const { data, error: fetchErr } = await api.booking(id, currentOrg.id);
-    // Request cancelled (navigation) — ignore
-    if (!data && !fetchErr) return;
-    if (fetchErr || !data) {
-      setError(fetchErr || "Failed to load booking");
-      return;
-    }
-    setError(null);
-    setBooking(data.booking);
-    setCheckedInAssetIds(data.checkedInAssetIds);
-    setCheckedOutAssetIds(data.checkedOutAssetIds ?? []);
-    setCanCheckout(data.canCheckout);
-    setCanCheckin(data.canCheckin);
-    // An older server gates the quick check-in on `canCheckin` too, so read
-    // its absence as that server's own answer rather than hiding the button.
-    setCanCheckinAll(
-      data.canCheckinAll ?? (data.canCheckin && data.canQuickCheckin)
-    );
-    setCanQuickCheckin(data.canQuickCheckin ?? true);
-    setCanQuickCheckout(canOfferQuickCheckout(data));
-    setBookingActions(data.bookingActions);
-    setSourceQuestions(data.checkoutSourceQuestions ?? []);
-    // Clear stale selections: checked-in assets are no longer selectable
-    setSelectedAssetIds(new Set());
-    // A booking that can no longer be checked out (a request pending approval
-    // again, or a status change) leaves check-out selection, whose cancel
-    // toggle the screen no longer shows.
-    if (!data.canCheckout) {
-      setSelectMode((mode) => (mode === "checkout" ? null : mode));
-    }
-    lastFetchedAt.current = Date.now();
-  }, [id, currentOrg]);
+  /**
+   * Applies a load's answer beyond the booking itself (which the hook
+   * stores): what went out and came back, the action flags, and the
+   * selection, kept to the rows still selectable.
+   */
+  const applyLoaded = useCallback(
+    (data: BookingDetailResponse, currentOrg: Organization) => {
+      setCheckedInAssetIds(data.checkedInAssetIds);
+      setCheckedOutAssetIds(data.checkedOutAssetIds ?? []);
+      setCanCheckout(data.canCheckout);
+      setCanCheckin(data.canCheckin);
+      // An older server gates the quick check-in on `canCheckin` too, so read
+      // its absence as that server's own answer rather than hiding the button.
+      setCanCheckinAll(
+        data.canCheckinAll ?? (data.canCheckin && data.canQuickCheckin)
+      );
+      setCanQuickCheckin(data.canQuickCheckin ?? true);
+      setCanQuickCheckout(canOfferQuickCheckout(data));
+      setBookingActions(data.bookingActions);
+      setSourceQuestions(data.checkoutSourceQuestions ?? []);
+      // A booking that no longer offers the selection's action (check-out,
+      // removal or check-in) leaves that mode, whose toggle the screen no
+      // longer shows (lib/booking-refresh.ts). An out-of-service row alone
+      // does not end check-out: keepSelectableSelection drops it.
+      const writesBooking = canWriteBooking({
+        ...callerRef.current,
+        booking: writeFactsOf(data.booking),
+      });
+      const mode = selectModeAfterReload({
+        mode: selectModeRef.current,
+        checkoutStillOffered: checkoutSelectionStillOffered({
+          mayCheckOut:
+            userHasPermission({
+              roles: currentOrg.roles,
+              workspace: currentOrg,
+              entity: "booking",
+              action: "checkout",
+            }) && writesBooking,
+          status: data.booking.status,
+          mayCheckOutNow: bookingApprovalView(data.booking).mayCheckOutNow,
+          hasUnitsLeftToCheckOut: hasAssetsLeftToCheckOut(
+            data.booking.assets,
+            new Set(data.checkedInAssetIds)
+          ),
+        }),
+        mayRemoveItems:
+          writesBooking &&
+          canRemoveItemsFromBooking(
+            callerRef.current.access,
+            data.booking.status,
+            currentOrg.roles
+          ),
+        canCheckin: data.canCheckin,
+      });
+      if (mode !== selectModeRef.current) setSelectMode(mode);
+      // Keep what the operator picked, minus rows that can no longer be acted
+      // on, so a reload after a change elsewhere or a refusal does not wipe a
+      // selection in progress.
+      setSelectedAssetIds((prev) =>
+        keepSelectableSelection(
+          prev,
+          data.booking.assets,
+          mode,
+          data.checkedInAssetIds
+        )
+      );
+    },
+    []
+  );
+
+  const {
+    booking,
+    isLoading,
+    isRefreshing,
+    error,
+    heldBooking,
+    fetchBooking,
+    onRefresh,
+  } = useBookingData({ id, currentOrg, applyLoaded });
+
+  // One Date per stored end: the sheet hands it to the native picker as its
+  // floor, and a fresh object on every render would re-key that picker.
+  const bookingEnd = useMemo(
+    () => (booking?.to ? new Date(booking.to) : null),
+    [booking?.to]
+  );
 
   /**
    * The booking's model reservations as they stand right now, for a
    * confirmation that is about to name them.
    *
    * Deliberately does NOT apply the response to the screen. `fetchBooking`
-   * clears the selection, and the selection is what a "Select to Check Out"
-   * confirm is built from — refreshing there would wipe what the operator is
-   * checking out. A failed read answers `null` and the caller falls back to
-   * what the screen already holds.
+   * reconciles the selection with the reloaded rows (it drops rows that can
+   * no longer be acted on), and the selection is what a "Select to Check Out"
+   * confirm is built from: applying a reload while the confirm is being
+   * prepared could change what the operator is checking out under them. A
+   * failed read answers `null` and the caller falls back to what the screen
+   * already holds.
    *
    * @returns The reservations, or `null` when the read failed.
    */
@@ -378,19 +472,6 @@ function BookingDetailScreen({ id }: { id: string }) {
     const { data } = await api.booking(id, currentOrg.id);
     return data?.booking.modelRequests ?? null;
   }, [id, currentOrg]);
-
-  // Stale-while-revalidate: refetch on focus if data is > 60s old — UNLESS
-  // a flow that mutated this booking (e.g. scan-to-add) marked it dirty,
-  // which must bypass the freshness gate.
-  useFocusEffect(
-    useCallback(() => {
-      const mustRefresh = consumeBookingDirty(id);
-      const age = Date.now() - lastFetchedAt.current;
-      if (!mustRefresh && age < 60_000 && booking) return; // fresh enough
-      setIsLoading(!booking); // show skeleton only on first load
-      fetchBooking().finally(() => setIsLoading(false));
-    }, [fetchBooking, booking, id])
-  );
 
   // True while a push to the booking scanner is in flight, so a second fast
   // tap on a Scan button is ignored instead of stacking a second scanner.
@@ -410,14 +491,6 @@ function BookingDetailScreen({ id }: { id: string }) {
       scannerOpening.current = false;
       throw error;
     }
-  };
-
-  const onRefresh = async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsRefreshing(true);
-    await fetchBooking();
-    setIsRefreshing(false);
-    announce("Content refreshed");
   };
 
   /**
@@ -466,8 +539,10 @@ function BookingDetailScreen({ id }: { id: string }) {
         setIsActioning(false);
       }
       if (err) {
-        // A refusal keeps the source sheet (if any) open with its answers.
+        // A refusal keeps the source sheet (if any) open with its answers. The
+        // reload shows the rows as the server's sentence describes them.
         Alert.alert("Error", err);
+        void fetchBooking();
         return;
       }
       setSourcePrompt(null);
@@ -724,7 +799,12 @@ function BookingDetailScreen({ id }: { id: string }) {
         ]);
       },
       setSubmitting: setIsActioning,
-      showError: (message) => Alert.alert("Error", message),
+      showError: (message) => {
+        Alert.alert("Error", message);
+        // The rows behind the alert show what the refusal describes; the
+        // selection keeps every row still selectable.
+        void fetchBooking();
+      },
     });
   };
 
@@ -831,6 +911,7 @@ function BookingDetailScreen({ id }: { id: string }) {
             setIsActioning(false);
             if (err) {
               Alert.alert("Couldn't reserve", err);
+              void fetchBooking();
               return;
             }
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1379,12 +1460,15 @@ function BookingDetailScreen({ id }: { id: string }) {
    *
    * Only the members the current mode can act on move, so a header in check-in
    * mode leaves an already-returned member alone rather than selecting
-   * something the submit would drop.
+   * something the submit would drop. A kit holding an out-of-service member
+   * still to go out offers nothing for check-out.
    */
   const toggleKitSelection = useCallback(
     (members: BookingAsset[]) => {
-      const selectable = members.filter((member) =>
-        isBookingAssetSelectable(member, selectMode, checkedInAssetIds)
+      const selectable = selectableKitMembers(
+        members,
+        selectMode,
+        checkedInAssetIds
       );
       if (selectable.length === 0) return;
       setSelectedAssetIds((prev) => {
@@ -1436,25 +1520,14 @@ function BookingDetailScreen({ id }: { id: string }) {
     canWriteBooking({
       access,
       userId: user?.id,
-      booking: {
-        status: booking.status,
-        creatorId: booking.creator.id,
-        custodianUserId: booking.custodianUser?.id,
-        custodianTeamMember: booking.custodianTeamMember
-          ? { userId: booking.custodianTeamMember.userId ?? null }
-          : null,
-      },
+      booking: writeFactsOf(booking),
     });
 
   const renderAsset = useCallback(
     (item: BookingAsset, inKit: boolean) => {
-      const fallbackBadge = {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
       // QUANTITY_TRACKED rows get a booking-scoped state (reserved / N out /
       // returned) instead of the asset's global status, which is meaningless on
-      // a booking. INDIVIDUAL rows keep the existing status badge.
+      // a booking. INDIVIDUAL rows show the asset's own status badge.
       const qtState =
         item.type === "QUANTITY_TRACKED"
           ? getBookingAssetState({
@@ -1466,17 +1539,13 @@ function BookingDetailScreen({ id }: { id: string }) {
               bookingStatus: booking?.status ?? "",
             })
           : null;
-      // An archived row reads "Archived" whatever its type: it is out of
-      // service, which matters more here than any booking-scoped state.
-      const isArchived = isArchivedAsset(item);
-      const badge =
-        qtState && !isArchived
-          ? bookingStatusBadge[qtState.key] ?? fallbackBadge
-          : statusBadge[assetBadgeStatus(item)] ?? fallbackBadge;
-      const stateLabel =
-        qtState && !isArchived
-          ? qtState.label
-          : formatStatus(assetBadgeStatus(item));
+      // An archived row reads "Archived" whatever its type: it is frozen,
+      // which matters more here than any booking-scoped state. Otherwise the
+      // shared display rule names it, out of service included.
+      const bookingState = isArchivedAsset(item) ? null : qtState;
+      const stateLabel = bookingState
+        ? bookingState.label
+        : assetStateWords(item).join(", ");
       const isCheckedIn = checkedInAssetIds.includes(item.id);
       // A member of a picked kit reads as selected too, which shows what the
       // kit's one tick covers — in check-in mode, only the members still out.
@@ -1690,12 +1759,28 @@ function BookingDetailScreen({ id }: { id: string }) {
             ) : null}
           </View>
 
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {stateLabel}
-            </Text>
-          </View>
+          {bookingState ? (
+            <StatusPill
+              variant="row"
+              leading="dot"
+              colors={
+                bookingStatusBadge[bookingState.key] ?? {
+                  bg: colors.backgroundTertiary,
+                  text: colors.muted,
+                }
+              }
+              label={bookingState.label}
+            />
+          ) : (
+            <AssetStatusBadge
+              variant="row"
+              asset={{
+                status: item.status,
+                archivedAt: item.archivedAt,
+                outOfServiceAt: item.outOfServiceAt,
+              }}
+            />
+          )}
         </TouchableOpacity>
       );
     },
@@ -1708,7 +1793,6 @@ function BookingDetailScreen({ id }: { id: string }) {
       selectedAssetIds,
       router,
       colors,
-      statusBadge,
       bookingStatusBadge,
       booking?.status,
       access,
@@ -1725,6 +1809,9 @@ function BookingDetailScreen({ id }: { id: string }) {
         kit={row.kit}
         name={row.name}
         memberCount={row.members.length}
+        hasOutOfServiceMember={
+          activeOutOfServiceMembers(row.members).length > 0
+        }
         badge={resolveBookingKitBadge({
           kit: row.kit,
           members: row.members,
@@ -1777,7 +1864,14 @@ function BookingDetailScreen({ id }: { id: string }) {
     return <BookingDetailSkeleton />;
   }
 
-  if (error || !booking) {
+  // A failed reload keeps a loaded booking (and its selection) on screen, with
+  // the error in a banner over it; a booking of another workspace is never
+  // shown (lib/refresh-on-refusal.ts, `detailScreenView`).
+  const screenView = detailScreenView({ ...heldBooking, error });
+  if (screenView === "skeleton") {
+    return <BookingDetailSkeleton />;
+  }
+  if (screenView === "screen" || !booking) {
     return (
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
@@ -1825,15 +1919,24 @@ function BookingDetailScreen({ id }: { id: string }) {
    * as a flag. `?? false` reads a server that does not send the flag (rolling
    * deploy) as reporting no conflict, rather than blocking Reserve.
    *
-   * All four are enforced server-side too: the empty and unavailable rules in
-   * `bookings.reserve.ts`, the archived rule by `reserveBooking`'s archived
-   * guard, and the conflict by its race-safe conflict check.
+   * An out-of-service asset (taken out after it was added) cannot be
+   * reserved either, and the reason names it, kit members under their kit.
+   *
+   * All five are enforced server-side too: the empty and unavailable rules in
+   * `bookings.reserve.ts`, the archived and out-of-service rules by
+   * `reserveBooking`'s guards, and the conflict by its race-safe conflict
+   * check.
    *
    * `booking` is non-null here: the early return above already handled it.
    */
   const archivedAssetTitles = booking.assets
     .filter(isArchivedAsset)
     .map((asset) => asset.title);
+  const reserveOutOfServiceReason = bookingOutOfServiceRefusal({
+    assets: booking.assets,
+    action: "reserve",
+    canPutBack: canManageService,
+  });
   const reserveBlockedReason: string | null =
     booking.assetCount === 0 && (booking.modelRequestCount ?? 0) === 0
       ? BOOKING_RESERVE_BLOCKED_LABELS.NOTHING_TO_RESERVE
@@ -1849,6 +1952,8 @@ function BookingDetailScreen({ id }: { id: string }) {
             action: "archive",
           }),
         })
+      : reserveOutOfServiceReason
+      ? reserveOutOfServiceReason
       : booking.assets.some((a) => a.availableToBook === false)
       ? BOOKING_RESERVE_BLOCKED_LABELS.UNAVAILABLE_ASSETS
       : booking.hasAlreadyBookedAssets ?? false
@@ -1918,6 +2023,17 @@ function BookingDetailScreen({ id }: { id: string }) {
     ["RESERVED", "ONGOING", "OVERDUE"].includes(booking.status);
 
   /**
+   * Why "Check Out All Assets" is off: the booking holds out-of-service
+   * assets still to go out, which the server refuses to check out. The rest
+   * can still be scanned or selected out; only those assets cannot leave.
+   */
+  const checkoutOutOfServiceReason = bookingOutOfServiceRefusal({
+    assets: booking.assets,
+    action: "checkout",
+    canPutBack: canManageService,
+  });
+
+  /**
    * Whether to offer the progressive check-out affordances (scan and select).
    *
    * Both submit to the same endpoint, so they share one gate. It mirrors what
@@ -1937,6 +2053,29 @@ function BookingDetailScreen({ id }: { id: string }) {
     }) &&
     mayWriteThisBooking &&
     approvalView.mayCheckOutNow;
+
+  // "Check Out All Assets": shown blocked with its reason also when the server
+  // sends `canCheckout` false because a kit holds an out-of-service member.
+  const checkoutButton = fullCheckoutButton({
+    status: booking.status,
+    canCheckout,
+    canQuickCheckout,
+    mayCheckOut: canUseProgressiveCheckout,
+    outOfServiceReason: checkoutOutOfServiceReason,
+  });
+
+  // "Scan to Check Out" and "Select to Check Out", and the out-of-service
+  // sentence beside them on an underway booking (web parity).
+  const progressiveCheckout = progressiveCheckoutView({
+    canUseProgressiveCheckout,
+    anyRowSelectable: hasRowsSelectableForCheckout(
+      booking.assets,
+      checkedInAssetIds
+    ),
+    selecting: selectMode === "checkout",
+    outOfServiceReason: checkoutOutOfServiceReason,
+    fullButton: checkoutButton,
+  });
 
   // Item changes (add, remove, model reservations, fulfil) go through endpoints
   // that all ask the booking write rule, then a status rule per direction.
@@ -1983,6 +2122,16 @@ function BookingDetailScreen({ id }: { id: string }) {
           <ActivityIndicator size="large" color="#fff" />
         </View>
       )}
+
+      {screenView === "banner" ? (
+        <LoadErrorBanner
+          variant="detail"
+          message={error ?? ""}
+          onRetry={onRefresh}
+          retryAccessibilityLabel="Retry loading booking"
+          testID="booking-reload-error"
+        />
+      ) : null}
 
       <FlatList
         ref={listRef}
@@ -2319,13 +2468,31 @@ function BookingDetailScreen({ id }: { id: string }) {
                 requires explicit check-out for this role, which leaves
                 "Select to Check Out" below as the way to check out.
                 Unassigned reservations don't hide it: handleCheckout names
-                them and asks before checking out. */}
-            {canCheckout && canQuickCheckout && (
+                them and asks before checking out. `fullCheckoutButton`
+                decides it, so a kit held back by an out-of-service member
+                shows the disabled button with its reason. */}
+            {checkoutButton === "blocked" ? (
+              <Text
+                style={styles.reserveBlockedNote}
+                testID="checkout-out-of-service-reason"
+              >
+                {checkoutOutOfServiceReason}
+              </Text>
+            ) : null}
+            {checkoutButton !== "hidden" && (
               <TouchableOpacity
-                style={styles.actionButton}
+                style={[
+                  styles.actionButton,
+                  checkoutOutOfServiceReason
+                    ? styles.actionButtonDisabled
+                    : null,
+                ]}
                 onPress={() => void handleCheckout()}
+                disabled={!!checkoutOutOfServiceReason}
                 accessibilityLabel="Check out all assets in this booking"
+                accessibilityHint={checkoutOutOfServiceReason ?? undefined}
                 accessibilityRole="button"
+                accessibilityState={{ disabled: !!checkoutOutOfServiceReason }}
               >
                 <Ionicons
                   name="log-out-outline"
@@ -2492,7 +2659,15 @@ function BookingDetailScreen({ id }: { id: string }) {
                 canCheckout) so the user can keep taking the rest. Scanning is
                 the twin of "Scan to Check In" above: one asset at a time,
                 batched, submitted to the partial-checkout endpoint. */}
-            {canUseProgressiveCheckout && (
+            {progressiveCheckout.reason ? (
+              <Text
+                style={styles.reserveBlockedNote}
+                testID="progressive-checkout-out-of-service-reason"
+              >
+                {progressiveCheckout.reason}
+              </Text>
+            ) : null}
+            {progressiveCheckout.scan && (
               <TouchableOpacity
                 style={styles.actionButtonOutline}
                 onPress={() => openBookingScanner("checkout")}
@@ -2510,7 +2685,7 @@ function BookingDetailScreen({ id }: { id: string }) {
               </TouchableOpacity>
             )}
 
-            {canUseProgressiveCheckout && (
+            {progressiveCheckout.select && (
               <TouchableOpacity
                 style={[
                   styles.actionButtonOutline,
@@ -3330,22 +3505,10 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.sm,
     fontWeight: "600",
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
   statusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
 
   // Action buttons

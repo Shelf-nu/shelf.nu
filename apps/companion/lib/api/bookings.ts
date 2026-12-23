@@ -74,8 +74,19 @@ export const bookingsApi = {
   },
 
   /** Get full booking details with assets */
-  booking: (bookingId: string, orgId: string) =>
-    apiFetch<BookingDetailResponse>(mobilePaths.booking(bookingId, orgId)),
+  booking: (
+    bookingId: string,
+    orgId: string,
+    /**
+     * Lets the screen abandon this request when a newer load supersedes it.
+     *
+     * @see {@link file://./../latest-request.ts}
+     */
+    options?: { signal?: AbortSignal }
+  ) =>
+    apiFetch<BookingDetailResponse>(mobilePaths.booking(bookingId, orgId), {
+      signal: options?.signal,
+    }),
 
   /**
    * One page of a booking's comments, newest first. The answer is mapped by
