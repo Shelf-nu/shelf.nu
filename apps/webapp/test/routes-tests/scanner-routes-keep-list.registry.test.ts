@@ -255,13 +255,12 @@ it("the audit scanner says when a removal was refused", () => {
   // feeds the reason that holds Complete Audit (see
   // `completeAuditDisabledReason` in audit-count-flow.test.ts).
   expect(drawer).toMatch(
-    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*otherWorkAtRisk:/
+    /completeAuditDisabledReason\(\{\s*removeRefusal,[\s\S]*?failingScanNames,\s*failingRecountNames,\s*isRefreshingResult,\s*\}\)/
   );
-  // A failing recount's reason says to reload outright only when
-  // reloadWouldLoseWork, with the recounts left out, finds nothing else
-  // (tested in audit-count-flow.test.ts).
+  // The refused-removal notice warns before a reload only for unsaved work:
+  // a pool the audit holds without a count is not (audit-remove-scan.test.ts).
   expect(drawer).toMatch(
-    /otherWorkAtRisk:\s*removeScanFetcher\.state !== "idle" \|\|\s*reloadWouldLoseWork\(\{\s*pendingScanCount: pendingScanCountBesideRecounts \?\? pendingScanCount,[\s\S]*?exceptAssetIds: failingRecounts,\s*\}\)/
+    /reloadWouldLoseWork\(\{\s*pendingScanCount,\s*items,\s*auditCounts,\s*listedAssetIds: scannedAssetIds,\s*isScanSaved: isScanConfirmed,\s*\}\)/
   );
   // The drawer counts only the scans the audit holds or is saving.
   expect(drawer).toMatch(/useMemo\(\(\) => scansOnList\(items\), \[items\]\)/);
@@ -274,7 +273,7 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(
     /onDialogOpenChange=\{handleCompleteDialogOpenChange\}/
   );
-  expect(drawer).toMatch(/isRefreshingResult,\n\s*otherWorkAtRisk:/);
+  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
   // Shown only on the audit whose removal was refused, read once, and
   // cleared when the audit changes.
   expect(drawer).toMatch(
@@ -322,15 +321,6 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /failingScanNames=\{failingScanNames\(scannedItems, failingAssetIds\)\}/
   );
   expect(route).toMatch(/const action = duplicateScanAction\(\{/);
-  // The reason that holds Complete Audit counts what saves beside failing
-  // recounts (tested in audit-count-flow.test.ts), so other work outranks
-  // their reload advice.
-  expect(route).toMatch(
-    /countScansToSave\(\s*scannedItems,\s*auditCounts,\s*persistedItemsRef\.current,\s*refusedScans,\s*new Set\(failingRecountAssetIds\)\s*\)/
-  );
-  expect(route).toMatch(
-    /pendingScanCountBesideRecounts=\{pendingScanCountBesideRecounts\}\s*failingRecountAssetIds=\{failingRecountAssetIds\}/
-  );
   // A failing recount gets its own reason, which never offers removal.
   expect(route).toMatch(
     /failingRecountNames=\{failingScanNames\(\s*scannedItems,\s*failingRecountAssetIds/

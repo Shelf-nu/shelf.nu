@@ -585,15 +585,6 @@ export default function AuditSessionRoute() {
     persistedItemsRef.current,
     refusedScans
   );
-  // The same, failing recounts left out: what still saves beside them, which
-  // outranks their reload advice in the reason that holds Complete Audit.
-  const pendingScanCountBesideRecounts = countScansToSave(
-    scannedItems,
-    auditCounts,
-    persistedItemsRef.current,
-    refusedScans,
-    new Set(failingRecountAssetIds)
-  );
 
   const scopeMeta =
     typeof session.scopeMeta === "object" && session.scopeMeta
@@ -702,8 +693,6 @@ export default function AuditSessionRoute() {
         isAuditCompleted={isAuditCompleted(session)}
         savedResult={savedResult}
         pendingScanCount={pendingScanCount}
-        pendingScanCountBesideRecounts={pendingScanCountBesideRecounts}
-        failingRecountAssetIds={failingRecountAssetIds}
         failingScanNames={failingScanNames(scannedItems, failingAssetIds)}
         failingRecountNames={failingScanNames(
           scannedItems,

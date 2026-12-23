@@ -101,17 +101,6 @@ type AuditDrawerProps = {
   savedResult?: AuditResult;
   pendingScanCount?: number;
   /**
-   * Scans not saved yet other than the failing recounts, for the reason that
-   * holds Complete Audit: other work still saving outranks the recounts'
-   * reload advice. Defaults to `pendingScanCount`.
-   */
-  pendingScanCountBesideRecounts?: number;
-  /**
-   * The assets whose recount is failing and retried: their unsaved counts do
-   * not hold Complete Audit as "Saving a count"; the recount reason names them.
-   */
-  failingRecountAssetIds?: readonly string[];
-  /**
    * Names of the scans whose save failed and is being retried; the reason
    * Complete Audit is held names them and says removing a row frees it.
    */
@@ -357,8 +346,6 @@ export default function AuditDrawer({
   isAuditCompleted = false,
   savedResult,
   pendingScanCount = 0,
-  pendingScanCountBesideRecounts,
-  failingRecountAssetIds,
   failingScanNames,
   failingRecountNames,
   isLoading,
@@ -699,9 +686,6 @@ export default function AuditDrawer({
   // confirm its totals. A reload clears it.
   // Also while a scan or a removal is still being saved: the dialog shows the
   // saved result, which does not hold it yet.
-  // A failing recount's reason says to reload outright only when a reload
-  // would lose nothing beside the failing recounts themselves.
-  const failingRecounts = new Set(failingRecountAssetIds);
   const waitReason = completeAuditDisabledReason({
     removeRefusal,
     pendingScanCount,
@@ -710,15 +694,6 @@ export default function AuditDrawer({
     failingScanNames,
     failingRecountNames,
     isRefreshingResult,
-    otherWorkAtRisk:
-      removeScanFetcher.state !== "idle" ||
-      reloadWouldLoseWork({
-        pendingScanCount: pendingScanCountBesideRecounts ?? pendingScanCount,
-        items,
-        auditCounts,
-        listedAssetIds: scannedAssetIds,
-        exceptAssetIds: failingRecounts,
-      }),
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;
@@ -764,6 +739,7 @@ export default function AuditDrawer({
                   items,
                   auditCounts,
                   listedAssetIds: scannedAssetIds,
+                  isScanSaved: isScanConfirmed,
                 })
               }
             />
