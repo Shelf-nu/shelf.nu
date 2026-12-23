@@ -318,7 +318,7 @@ export function AltCheckmarkIcon(props: SVGProps<SVGSVGElement>) {
       xmlns="http://www.w3.org/2000/svg"
       {...props}
     >
-      <rect width="24" height="24" rx="12" fill="#FDEAD7" />
+      <rect width="24" height="24" rx="12" className="fill-primary-100" />
       <path
         fillRule="evenodd"
         clipRule="evenodd"
