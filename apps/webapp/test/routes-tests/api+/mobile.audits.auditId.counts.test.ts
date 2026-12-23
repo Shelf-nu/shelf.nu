@@ -145,13 +145,28 @@ describe("GET /api/mobile/audits/:auditId unit counts", () => {
     const body = await load();
 
     expect(body.audit.result).toEqual({
+      expected: 1,
+      located: 1,
       found: 0,
       countedShort: 1,
       notCounted: 0,
+      missing: 0,
+      unexpected: 0,
     });
     expect(getAuditResult).toHaveBeenCalledWith("audit-1", {
       organizationId: "org-1",
     });
+  });
+
+  it("reads no result for an audit the workspace check refuses", async () => {
+    vi.mocked(getAuditSessionDetails).mockRejectedValueOnce(
+      new Error("Audit not found")
+    );
+    vi.mocked(getAuditResult).mockClear();
+
+    await load().catch(() => undefined);
+
+    expect(getAuditResult).not.toHaveBeenCalled();
   });
 
   it("sends the counts and unit on each scan", async () => {

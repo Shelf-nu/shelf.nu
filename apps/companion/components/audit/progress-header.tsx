@@ -1,10 +1,13 @@
 /**
  * The scanner's progress line: lines fully found of those expected, pools
- * counted short and unexpected assets beside it, and a bar of lines scanned.
+ * counted short or not counted and unexpected assets beside it, and a bar of
+ * lines scanned.
  *
- * Worded like the web scan drawer's title. The bar and its percentage count
- * every expected line scanned at any count; the found figure leaves out pools
- * counted short (see `scannedResult` in lib/audit-result.ts).
+ * Worded like the web scan drawer's title, which leaves pools without a count
+ * to its units line; the phone has no units line, so it names them here. The
+ * bar and its percentage count every expected line scanned at any count; the
+ * found figure leaves out pools counted short or not counted (see
+ * `scannedResult` in lib/audit-result.ts).
  *
  * @see {@link file://./../../app/(tabs)/audits/scan.tsx}
  */
@@ -21,6 +24,8 @@ type ProgressHeaderProps = {
   foundCount: number;
   /** Located pools counted below what was expected. */
   countedShort?: number;
+  /** Located pools without a count. */
+  notCounted?: number;
   expectedCount: number;
   unexpectedCount: number;
   progressAnim: Animated.Value;
@@ -35,6 +40,7 @@ type ProgressHeaderProps = {
 export function ProgressHeader({
   foundCount,
   countedShort = 0,
+  notCounted = 0,
   expectedCount,
   unexpectedCount,
   progressAnim,
@@ -52,6 +58,11 @@ export function ProgressHeader({
         {countedShort > 0 && (
           <Text style={styles.progressUnexpected}>
             {countedShort} {AUDIT_RESULT_LABELS.countedShort.toLowerCase()}
+          </Text>
+        )}
+        {notCounted > 0 && (
+          <Text style={styles.progressUnexpected}>
+            {notCounted} {AUDIT_RESULT_LABELS.notCounted.toLowerCase()}
           </Text>
         )}
         {unexpectedCount > 0 && (

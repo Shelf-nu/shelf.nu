@@ -63,7 +63,7 @@ import {
   type ScanResult,
 } from "@/hooks/use-toast-notification";
 import { ProgressHeader } from "@/components/audit/progress-header";
-import { auditRowResultKey, scannedResult } from "@/lib/audit-result";
+import { scanFeedback, scannedResult } from "@/lib/audit-result";
 import { ScannedItemsList } from "@/components/audit/scanned-items-list";
 import {
   RemainingAssetsList,
@@ -854,27 +854,17 @@ function AuditScannerContent() {
                 animateProgress(newFound);
                 // The toast's figure is fully found, as the header's: a pool
                 // counted short is scanned without being found in full.
-                // The list update above may or may not have run yet, so the new
-                // row is added here by identity, never twice.
-                const fullyFound = scannedResult(newFound, [
+                const { fullyFound, announcement } = scanFeedback(
+                  newFound,
                   newItem,
-                  ...scannedItemsRef.current.filter((i) => i !== newItem),
-                ]).found;
-                const rowKey = auditRowResultKey({
-                  status: "FOUND",
-                  expectedQuantity: newItem.expectedQuantity,
-                  foundQuantity: newItem.foundQuantity,
-                });
+                  scannedItemsRef.current
+                );
                 flashFrame("found");
                 Haptics.notificationAsync(
                   Haptics.NotificationFeedbackType.Success
                 );
                 playScanSound();
-                announce(
-                  rowKey === "countedShort"
-                    ? "Asset counted short"
-                    : "Asset found"
-                );
+                announce(announcement);
                 showToast(
                   "found",
                   asset.title,
@@ -1920,6 +1910,7 @@ function AuditScannerContent() {
       <ProgressHeader
         foundCount={liveResult.found}
         countedShort={liveResult.countedShort}
+        notCounted={liveResult.notCounted}
         expectedCount={expectedTotal}
         unexpectedCount={unexpectedCount}
         progressAnim={progressAnim}

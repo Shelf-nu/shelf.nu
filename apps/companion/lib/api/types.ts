@@ -1,3 +1,4 @@
+import type { AuditSummary } from "../audit-result";
 import type {
   DateFormatPreference,
   TimeFormatPreference,
@@ -1791,15 +1792,12 @@ export type AuditDetailResponse = {
     missingAssetCount: number;
     unexpectedAssetCount: number;
     /**
-     * The located lines split into fully found, counted short and not
-     * counted. Absent on a server that does not send it: the phone then reads
-     * every located line as found.
+     * The summary's figures from one read of the audit's rows, with the
+     * located lines split into fully found, counted short and not counted.
+     * Absent on a server that does not send it: the phone then reads the
+     * counters above, with every located line as found.
      */
-    result?: {
-      found: number;
-      countedShort: number;
-      notCounted: number;
-    };
+    result?: AuditSummary;
     dueDate: string | null;
     startedAt: string | null;
     completedAt: string | null;

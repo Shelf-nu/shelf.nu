@@ -439,10 +439,9 @@ function AuditDetailContent({ id }: { id: string }) {
     setCanComplete(data.canComplete);
 
     // Animate progress bar
+    const summary = auditSummaryFigures(data.audit);
     const progress =
-      data.audit.expectedAssetCount > 0
-        ? data.audit.foundAssetCount / data.audit.expectedAssetCount
-        : 0;
+      summary.expected > 0 ? summary.located / summary.expected : 0;
     const progressTarget = Math.min(progress, 1);
 
     if (reduceMotion) {
@@ -964,16 +963,15 @@ function AuditDetailContent({ id }: { id: string }) {
   // Completion provenance survives archiving; the status does not. See
   // `notFoundStatus` above.
   const isCompleted = isAuditCompleted(audit);
+  // The summary's figures, all from one read (the server's `result` when it
+  // sends one, see `auditSummaryFigures`).
+  const figures = auditSummaryFigures(audit);
   const progress =
-    audit.expectedAssetCount > 0
-      ? audit.foundAssetCount / audit.expectedAssetCount
-      : 0;
+    figures.expected > 0 ? figures.located / figures.expected : 0;
   const progressPercent = Math.round(Math.min(progress, 1) * 100);
   // Expected assets not yet accounted for: "pending" mid-audit, "missing"
   // once completed (label switches with the audit state, see hero below).
-  const notFoundCount = audit.expectedAssetCount - audit.foundAssetCount;
-  // The summary's split of the located lines; the server's when it sends one.
-  const figures = auditSummaryFigures(audit);
+  const notFoundCount = figures.missing;
 
   // Context-aware asset filters: a live audit has Pending items (not yet
   // Missing); a completed one has Missing items (no longer Pending). Showing
@@ -1007,7 +1005,7 @@ function AuditDetailContent({ id }: { id: string }) {
         key={audit.id}
         visible={showCompleteSheet}
         auditName={audit.name}
-        pendingCount={audit.expectedAssetCount - audit.foundAssetCount}
+        pendingCount={figures.missing}
         countedShort={figures.countedShort}
         notCounted={figures.notCounted}
         isSubmitting={isActioning}
@@ -1240,7 +1238,7 @@ function AuditDetailContent({ id }: { id: string }) {
                   {figures.found}
                   <Text style={styles.heroCountMuted}>
                     {" "}
-                    of {audit.expectedAssetCount} found
+                    of {figures.expected} found
                   </Text>
                 </Text>
                 {/* The bar and this figure measure scanning, every expected
@@ -1323,7 +1321,7 @@ function AuditDetailContent({ id }: { id: string }) {
                     </Text>
                   </View>
                 ) : null}
-                {audit.unexpectedAssetCount > 0 ? (
+                {figures.unexpected > 0 ? (
                   <View style={styles.heroStat}>
                     <View
                       style={[
@@ -1332,7 +1330,7 @@ function AuditDetailContent({ id }: { id: string }) {
                       ]}
                     />
                     <Text style={styles.heroStatText}>
-                      {audit.unexpectedAssetCount} unexpected
+                      {figures.unexpected} unexpected
                     </Text>
                   </View>
                 ) : null}

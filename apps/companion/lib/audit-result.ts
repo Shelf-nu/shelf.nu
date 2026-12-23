@@ -10,8 +10,9 @@
  * - the scanner's live counter, from the scanned rows ({@link scannedResult}),
  *   as the web scan drawer does from its own rows.
  *
- * A server too old to send `result`, or rows without unit counts, read as
- * before: every located line is found.
+ * Without a `result` (a server too old to send one) the summary reads the
+ * session counters with every located line as found, and a row without unit
+ * counts reads as found.
  *
  * @see {@link file://./../app/(tabs)/audits/[id].tsx}
  * @see {@link file://./../app/(tabs)/audits/scan.tsx}
@@ -24,10 +25,11 @@ import {
 } from "@shelf/labels";
 import {
   locatedLineKind,
+  summarizeAudit,
   type AuditRowQuantity,
 } from "@shelf/quantity-control";
 
-/** The split of an audit's located lines, as the server sends it. */
+/** The split of an audit's located lines. */
 export type AuditResultSplit = {
   /** Expected lines fully found: individual assets, and pools counted in full. */
   found: number;
@@ -37,20 +39,42 @@ export type AuditResultSplit = {
   notCounted: number;
 };
 
+/** An audit's summary figures, as the server sends them in `audit.result`. */
+export type AuditSummary = AuditResultSplit & {
+  /** Lines the audit expected. */
+  expected: number;
+  /** Expected lines located at any count: `found + countedShort + notCounted`. */
+  located: number;
+  /** Expected lines not located: not scanned yet, or missing once completed. */
+  missing: number;
+  /** Lines scanned that the audit did not expect. */
+  unexpected: number;
+};
+
 /**
- * The figures an audit's summary shows.
+ * The figures an audit's summary shows, all from one read.
  *
  * @param audit - the audit from the detail payload; `result` is absent on a
  *   server that does not send it
- * @returns the server's split, or every located line as found when there is
- *   none (what the phone showed before the server sent the split)
+ * @returns the server's figures, or, without them, the session counters with
+ *   every located line as found
  */
 export function auditSummaryFigures(audit: {
+  expectedAssetCount: number;
   foundAssetCount: number;
-  result?: AuditResultSplit | null;
-}): AuditResultSplit {
+  unexpectedAssetCount: number;
+  result?: AuditSummary | null;
+}): AuditSummary {
   if (audit.result) return audit.result;
-  return { found: audit.foundAssetCount, countedShort: 0, notCounted: 0 };
+  return {
+    expected: audit.expectedAssetCount,
+    located: audit.foundAssetCount,
+    found: audit.foundAssetCount,
+    countedShort: 0,
+    notCounted: 0,
+    missing: Math.max(0, audit.expectedAssetCount - audit.foundAssetCount),
+    unexpected: audit.unexpectedAssetCount,
+  };
 }
 
 /**
@@ -108,21 +132,46 @@ export function scannedResult(
   located: number,
   items: readonly ({ isExpected: boolean } & Partial<AuditRowQuantity>)[]
 ): AuditResultSplit {
-  let countedShort = 0;
-  let notCounted = 0;
-  for (const item of items) {
-    if (!item.isExpected) continue;
-    const kind = locatedLineKind({
+  // Every scanned row is located; the located-line count comes from the
+  // screen's counter, as the web drawer passes its own to `summarizeAudit`.
+  const { found, countedShort, notCounted } = summarizeAudit({
+    lines: { expected: 0, found: located, missing: 0, unexpected: 0 },
+    rows: items.map((item) => ({
+      expected: item.isExpected,
+      status: "FOUND",
       expectedQuantity: item.expectedQuantity,
       foundQuantity: item.foundQuantity,
-    });
-    if (kind === "countedShort") countedShort += 1;
-    else if (kind === "notCounted") notCounted += 1;
-  }
+    })),
+    isAuditCompleted: false,
+  });
+  return { found, countedShort, notCounted };
+}
+
+/**
+ * What the scanner says when an expected asset is scanned: the fully found
+ * figure for its toast and the words it announces.
+ *
+ * @param located - expected lines scanned, this one included
+ * @param newItem - the row just scanned
+ * @param items - the scanned rows, which may or may not hold `newItem` yet
+ *   (the list update can run after this); it is counted once either way
+ * @returns the fully found figure and the announcement
+ */
+export function scanFeedback(
+  located: number,
+  newItem: { isExpected: boolean } & Partial<AuditRowQuantity>,
+  items: readonly ({ isExpected: boolean } & Partial<AuditRowQuantity>)[]
+): { fullyFound: number; announcement: string } {
+  const rows = [newItem, ...items.filter((item) => item !== newItem)];
+  const key = auditRowResultKey({
+    status: newItem.isExpected ? "FOUND" : "UNEXPECTED",
+    expectedQuantity: newItem.expectedQuantity,
+    foundQuantity: newItem.foundQuantity,
+  });
   return {
-    found: Math.max(0, located - countedShort - notCounted),
-    countedShort,
-    notCounted,
+    fullyFound: scannedResult(located, rows).found,
+    announcement:
+      key === "countedShort" ? "Asset counted short" : "Asset found",
   };
 }
 
