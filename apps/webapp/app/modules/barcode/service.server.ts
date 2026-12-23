@@ -1,11 +1,20 @@
-import type { Barcode, Organization, User, Asset, Kit } from "@prisma/client";
+import type {
+  Barcode,
+  Organization,
+  User,
+  Asset,
+  Kit,
+  Prisma,
+} from "@prisma/client";
 import { BarcodeType } from "@prisma/client";
 import { db } from "~/database/db.server";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { decodeCsvListCell } from "~/utils/csv-cells";
 import type { ErrorLabel } from "~/utils/error";
 import {
   ShelfError,
   maybeUniqueConstraintViolation,
+  rethrowIfClientError,
   VALIDATION_ERROR,
   isLikeShelfError,
 } from "~/utils/error";
@@ -14,6 +23,13 @@ import {
   assertAssetsBelongToOrg,
   assertKitsBelongToOrg,
 } from "~/utils/org-validation.server";
+import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
+import { MAX_BARCODES_PER_ITEM } from "./constants";
+import {
+  assertNoShelfQrBarcodes,
+  findShelfQrValues,
+} from "./shelf-qr-guard.server";
+import type { ShelfQrClient } from "./shelf-qr-guard.server";
 import { validateBarcodeValue, normalizeBarcodeValue } from "./validation";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
@@ -67,9 +83,105 @@ async function assertBarcodeTargetBelongsToOrg({
 }
 
 /**
+ * The slice of a Prisma client that {@link releaseUnattachedBarcodes} needs.
+ * The root client and an interactive transaction client both satisfy it.
+ * Derived from the extended client rather than the generated
+ * `Prisma.TransactionClient`, because the extended client's delegates are not
+ * assignable to the generated ones.
+ */
+export type BarcodeReleaseClient = Pick<ExtendedPrismaClient, "barcode">;
+
+/**
+ * Frees barcode values held by unattached rows, so the caller can write them.
+ *
+ * A barcode value is taken only while its row is attached to an asset or a
+ * kit. Deleting an asset or kit leaves its barcode rows behind with both
+ * links null (`onDelete: SetNull`), and those rows still occupy the
+ * `[organizationId, value]` unique index. Every write of a barcode value
+ * calls this first, in the same transaction as the write, so the next writer
+ * takes the value with the type it submitted.
+ *
+ * Only rows that are in `organizationId`, carry one of the submitted values
+ * and are attached to nothing are removed. Values match ignoring case:
+ * barcode lookup finds a scanned value in its own case and in upper case, so
+ * an unattached row that differs only in case would otherwise answer scans of
+ * the new value. A value held by a live asset or
+ * kit is left alone and still fails the caller's write on the unique index.
+ * Scans that recorded a removed row keep their scanned `code`; their
+ * `barcodeId` is nulled by the foreign key.
+ *
+ * Returns the query without awaiting it, so it can be an entry of a batch
+ * transaction or be awaited inside an interactive one.
+ *
+ * @param client - The root client or the caller's transaction client
+ * @param args.barcodes - The barcodes about to be written, as submitted
+ * @param args.organizationId - The caller's workspace
+ * @param args.keepIds - Rows the caller is about to update by id. They are
+ *   never deleted, so the update still finds its row even when that row is
+ *   unattached and already holds the submitted value.
+ * @returns The pending delete of the matching unattached rows
+ */
+export function releaseUnattachedBarcodes(
+  client: BarcodeReleaseClient,
+  {
+    barcodes,
+    organizationId,
+    keepIds = [],
+  }: {
+    barcodes: { type: BarcodeType; value: string }[];
+    organizationId: Organization["id"];
+    keepIds?: Barcode["id"][];
+  }
+) {
+  return client.barcode.deleteMany({
+    where: {
+      organizationId,
+      value: {
+        in: barcodes.map(({ type, value }) =>
+          normalizeBarcodeValue(type, value)
+        ),
+        mode: "insensitive",
+      },
+      assetId: null,
+      kitId: null,
+      ...(keepIds.length > 0 && { id: { notIn: keepIds } }),
+    },
+  });
+}
+
+/**
+ * Locks the asset or kit row a barcode is added to, until the transaction
+ * ends, so adds to one item run one after another. Asset and kit edits take
+ * the same row lock when they update the item.
+ *
+ * @param tx - The interactive transaction the add runs in
+ * @param target - The asset or the kit, scoped to its workspace
+ */
+async function lockBarcodeTarget(
+  tx: Pick<ExtendedPrismaClient, "$queryRaw">,
+  {
+    assetId,
+    kitId,
+    organizationId,
+  }: {
+    assetId?: Asset["id"];
+    kitId?: Kit["id"];
+    organizationId: Organization["id"];
+  }
+): Promise<void> {
+  if (assetId) {
+    await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} AND "organizationId" = ${organizationId} FOR UPDATE`;
+  } else if (kitId) {
+    await tx.$queryRaw`SELECT id FROM "Kit" WHERE id = ${kitId} AND "organizationId" = ${organizationId} FOR UPDATE`;
+  }
+}
+
+/**
  * Create a single barcode
  *
- * @throws {ShelfError} 400 when the target asset or kit is not in `organizationId`
+ * @throws {ShelfError} 400 when the target asset or kit is not in
+ *   `organizationId`, the asset is archived, the item already holds
+ *   {@link MAX_BARCODES_PER_ITEM} barcodes, or the value is already in use
  */
 export async function createBarcode({
   type,
@@ -95,17 +207,58 @@ export async function createBarcode({
       });
     }
 
-    const barcode = await db.barcode.create({
-      data: {
-        type,
-        value: normalizedValue, // Preserve case for ExternalQR, uppercase others
+    return await db.$transaction(async (tx) => {
+      // The item's row is locked first, so two adds to one item count and
+      // insert one after the other and cannot both pass the ceiling.
+      await lockBarcodeTarget(tx, { assetId, kitId, organizationId });
+
+      // Archived assets are frozen. Read under the row lock, so an archive
+      // that commits while this add is waiting is still refused.
+      if (assetId) {
+        await assertAssetsAreNotArchived(
+          { assetIds: [assetId], organizationId },
+          tx
+        );
+      }
+
+      // The same ceiling the asset and kit forms apply when they add barcodes.
+      const heldCount = await tx.barcode.count({
+        where: {
+          organizationId,
+          ...(assetId && { assetId }),
+          ...(kitId && { kitId }),
+        },
+      });
+      if (heldCount >= MAX_BARCODES_PER_ITEM) {
+        throw new ShelfError({
+          cause: null,
+          title: "Too many barcodes",
+          message: `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove one, then add this one again.`,
+          status: 400,
+          additionalData: { assetId, kitId, organizationId },
+          shouldBeCaptured: false,
+          label,
+        });
+      }
+
+      await releaseUnattachedBarcodes(tx, {
+        barcodes: [{ type, value }],
         organizationId,
-        ...(assetId && { assetId }),
-        ...(kitId && { kitId }),
-      },
+      });
+      return tx.barcode.create({
+        data: {
+          type,
+          value: normalizedValue, // Preserve case for ExternalQR, uppercase others
+          organizationId,
+          ...(assetId && { assetId }),
+          ...(kitId && { kitId }),
+        },
+      });
     });
-    return barcode;
   } catch (cause) {
+    // A refusal written for the user (400) reaches them as it is.
+    rethrowIfClientError(cause);
+
     // If it's a Prisma unique constraint violation on barcode values,
     // use our detailed validation to provide specific field errors
     if (cause instanceof Error && "code" in cause && cause.code === "P2002") {
@@ -125,6 +278,7 @@ export async function createBarcode({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { type, value, organizationId, userId, assetId, kitId },
     });
   }
@@ -151,6 +305,8 @@ export async function createBarcodes({
   }
 
   await assertBarcodeTargetBelongsToOrg({ assetId, kitId, organizationId });
+  // Outside the try: the catch below rewrites errors into a generic message.
+  await assertNoShelfQrBarcodes(barcodes);
 
   try {
     // Validate all barcode values first (preserve case for ExternalQR)
@@ -177,15 +333,18 @@ export async function createBarcodes({
     // Let Prisma handle unique constraint violations for performance
 
     // Use createMany for bulk insert performance
-    await db.barcode.createMany({
-      data: barcodes.map((barcode) => ({
-        type: barcode.type,
-        value: normalizeBarcodeValue(barcode.type, barcode.value),
-        organizationId,
-        ...(assetId && { assetId }),
-        ...(kitId && { kitId }),
-      })),
-    });
+    await db.$transaction([
+      releaseUnattachedBarcodes(db, { barcodes, organizationId }),
+      db.barcode.createMany({
+        data: barcodes.map((barcode) => ({
+          type: barcode.type,
+          value: normalizeBarcodeValue(barcode.type, barcode.value),
+          organizationId,
+          ...(assetId && { assetId }),
+          ...(kitId && { kitId }),
+        })),
+      }),
+    ]);
   } catch (cause) {
     // If it's a Prisma unique constraint violation on barcode values,
     // use our detailed validation to provide specific field errors
@@ -206,6 +365,7 @@ export async function createBarcodes({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { barcodes, organizationId, userId, assetId, kitId },
     });
   }
@@ -248,10 +408,22 @@ export async function updateBarcode({
       }
     }
 
-    const barcode = await db.barcode.update({
-      where: { id, organizationId },
-      data: updateData,
-    });
+    const updateArgs = { where: { id, organizationId }, data: updateData };
+
+    // The value only changes when both type and value are given; otherwise
+    // there is no value to free and the update runs on its own.
+    if (type === undefined || value === undefined) {
+      return await db.barcode.update(updateArgs);
+    }
+
+    const [, barcode] = await db.$transaction([
+      releaseUnattachedBarcodes(db, {
+        barcodes: [{ type, value }],
+        organizationId,
+        keepIds: [id],
+      }),
+      db.barcode.update(updateArgs),
+    ]);
     return barcode;
   } catch (cause) {
     // If it's a Prisma unique constraint violation on barcode values,
@@ -274,6 +446,7 @@ export async function updateBarcode({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { id, type, value, organizationId, assetId, kitId },
     });
   }
@@ -500,8 +673,19 @@ export async function replaceBarcodes({
 }
 
 /**
- * Validates that all barcode values are unique within the organization
- * Throws ShelfError with validation errors if duplicates are found
+ * Validates that no submitted barcode value is held by another asset or kit
+ * in the organization, and that none is submitted twice.
+ *
+ * Only rows attached to an asset or a kit count as holders: an unattached row
+ * is free to take (see {@link releaseUnattachedBarcodes}), so it never appears
+ * in an error. Each error names the asset or kit that holds the value.
+ *
+ * @param barcodes - The submitted barcodes, in form order
+ * @param organizationId - The caller's workspace
+ * @param currentItemId - The asset or kit being edited, whose own barcodes are
+ *   not conflicts
+ * @param relationshipType - Whether `currentItemId` is an asset or a kit
+ * @throws {ShelfError} 400 with one field error per conflicting barcode
  */
 export async function validateBarcodeUniqueness(
   barcodes: { type: BarcodeType; value: string }[],
@@ -559,26 +743,23 @@ export async function validateBarcodeUniqueness(
       })
     : existingBarcodes;
 
-  // Create a map for O(1) lookup: value -> existing barcode info
-  const existingValueMap = new Map<
-    string,
-    (typeof filteredExistingBarcodes)[0]
-  >();
+  // Map for O(1) lookup: value -> name of the asset or kit that holds it.
+  // A row attached to neither has no holder, so its value is not in the map.
+  const holderNameByValue = new Map<string, string>();
   filteredExistingBarcodes.forEach((barcode) => {
-    existingValueMap.set(barcode.value, barcode);
+    const holderName = barcode.asset?.title ?? barcode.kit?.name;
+    if (holderName !== undefined) {
+      holderNameByValue.set(barcode.value, holderName);
+    }
   });
 
   // Check each submitted barcode against the map
   for (let i = 0; i < barcodes.length; i++) {
     const barcode = barcodes[i];
     const normalizedValue = normalizeBarcodeValue(barcode.type, barcode.value);
-    const existingBarcode = existingValueMap.get(normalizedValue);
+    const itemName = holderNameByValue.get(normalizedValue);
 
-    if (existingBarcode) {
-      const itemName =
-        existingBarcode.asset?.title ||
-        existingBarcode.kit?.name ||
-        "Unknown item";
+    if (itemName !== undefined) {
       validationErrors[`barcodes[${i}].value`] = {
         message: `This barcode value is already used by "${itemName}"`,
       };
@@ -603,7 +784,257 @@ export async function validateBarcodeUniqueness(
 }
 
 /**
- * Update barcodes for an asset efficiently using ID-based matching
+ * Refuses a save that would leave an asset or kit with more than
+ * {@link MAX_BARCODES_PER_ITEM} barcodes by adding new ones. Saving writes one
+ * statement per barcode while the item is locked, so the count needs a ceiling.
+ *
+ * On an edit, a barcode with an `id` is one the item already holds (the caller
+ * checks that with {@link assertBarcodeIdsBelongToItem} and `updateBarcodes`),
+ * and each id may appear once. An item that already holds more than the limit
+ * can still be saved, and its barcodes removed; only adding is refused.
+ *
+ * @param params.barcodes - The barcodes the save leaves on the item
+ * @param params.item - `"new"` when the save creates the item, so every
+ *   barcode is new; `"existing"` when it edits one
+ * @throws {ShelfError} 400 with a validation error on `barcodes` when an id is
+ *   repeated, or when new barcodes would take the item past the limit
+ */
+export function assertBarcodeCountWithinLimit({
+  barcodes,
+  item,
+}: {
+  /** `value` is listed so any barcode shape is accepted, with or without an id. */
+  barcodes: { id?: string; value?: string }[];
+  item: "new" | "existing";
+}): void {
+  const refuse = (title: string, message: string) => {
+    throw new ShelfError({
+      cause: null,
+      title,
+      message,
+      status: 400,
+      additionalData: {
+        [VALIDATION_ERROR]: { barcodes: { message } },
+        submitted: barcodes.length,
+      },
+      shouldBeCaptured: false,
+      label,
+    });
+  };
+
+  if (item === "existing") {
+    const ids = barcodes
+      .map((barcode) => barcode.id)
+      .filter((id): id is string => Boolean(id));
+    if (new Set(ids).size !== ids.length) {
+      refuse(
+        "Barcode listed twice",
+        "A barcode appears more than once on this form. Reload the page and try again."
+      );
+    }
+  }
+
+  if (barcodes.length <= MAX_BARCODES_PER_ITEM) return;
+
+  const addsBarcodes =
+    item === "new" || barcodes.some((barcode) => !barcode.id);
+  if (addsBarcodes) {
+    refuse(
+      "Too many barcodes",
+      `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove some, then save again.`
+    );
+  }
+}
+
+/**
+ * Refuses a barcode whose value does not fit its type (length, characters).
+ * Values are normalised first, preserving case for ExternalQR.
+ *
+ * @param barcodes - The submitted barcodes
+ * @param organizationId - The workspace, for the error's context
+ * @throws {ShelfError} 400 naming the first invalid barcode
+ */
+export function assertBarcodeValuesValid(
+  barcodes: { type: BarcodeType; value: string }[],
+  organizationId: Organization["id"]
+): void {
+  for (const barcode of barcodes) {
+    const normalizedValue = normalizeBarcodeValue(barcode.type, barcode.value);
+    const validationError = validateBarcodeValue(barcode.type, normalizedValue);
+    if (validationError) {
+      throw new ShelfError({
+        cause: null,
+        message: `Invalid barcode "${barcode.value}": ${validationError}`,
+        status: 400,
+        additionalData: { barcodes, organizationId },
+        label,
+      });
+    }
+  }
+}
+
+/**
+ * Refuses submitted barcode ids that are not among the ids the item holds.
+ * An edit form only ever sends the ids of the item's own barcodes, so any
+ * other id is a barcode of another asset or kit, one deleted since the form
+ * loaded, or one that does not exist. Writing it would change another item's
+ * barcode, or fail part-way through the save.
+ *
+ * @param barcodes - The submitted barcodes; those without an id are new
+ * @param heldIds - The ids of the barcodes the item holds now
+ * @throws {ShelfError} 400 when a submitted id is not held
+ */
+function assertBarcodeIdsAreHeld(
+  barcodes: { id?: string }[],
+  heldIds: Set<string>
+): void {
+  const unknownIds = barcodes
+    .map((barcode) => barcode.id)
+    .filter((id): id is string => Boolean(id) && !heldIds.has(id!));
+  if (unknownIds.length === 0) {
+    return;
+  }
+
+  throw new ShelfError({
+    cause: null,
+    title: "Barcode not found",
+    message:
+      "A barcode on this form no longer belongs to this item. Reload the page and try again.",
+    status: 400,
+    additionalData: { unknownIds },
+    shouldBeCaptured: false,
+    label,
+  });
+}
+
+/**
+ * Refuses submitted barcode ids that do not belong to the asset or kit being
+ * edited, before the caller writes anything. `updateBarcodes` repeats the
+ * check against the rows it loads.
+ *
+ * @param params.barcodes - The submitted barcodes; those without an id are new
+ * @param params.organizationId - The workspace
+ * @param params.assetId - The asset being edited (or pass `kitId`)
+ * @param params.kitId - The kit being edited (or pass `assetId`)
+ * @throws {ShelfError} 400 when a submitted id is not one of the item's
+ */
+export async function assertBarcodeIdsBelongToItem({
+  barcodes,
+  organizationId,
+  assetId,
+  kitId,
+}: {
+  barcodes: { id?: string }[];
+  organizationId: Organization["id"];
+  assetId?: Asset["id"];
+  kitId?: Kit["id"];
+}): Promise<void> {
+  const submittedIds = barcodes
+    .map((barcode) => barcode.id)
+    .filter((id): id is string => Boolean(id));
+  if (submittedIds.length === 0) {
+    return;
+  }
+
+  const held = await db.barcode.findMany({
+    where: {
+      id: { in: submittedIds },
+      organizationId,
+      ...(assetId && { assetId }),
+      ...(kitId && { kitId }),
+    },
+    select: { id: true },
+  });
+  assertBarcodeIdsAreHeld(barcodes, new Set(held.map((barcode) => barcode.id)));
+}
+
+/**
+ * The status for an error about to be reported as a unique-constraint
+ * violation. A value already in use is the caller's mistake (400) even when
+ * the item holding it can no longer be named; anything else keeps the default.
+ *
+ * @param cause - The error caught from the write
+ * @returns `{ status: 400 }` for a barcode value conflict, otherwise nothing
+ */
+function valueConflictStatus(cause: unknown): { status?: 400 } {
+  return isBarcodeValueConflict(cause) ? { status: 400 } : {};
+}
+
+/** Whether an error is Prisma's unique-constraint error on a barcode value. */
+function isBarcodeValueConflict(cause: unknown): boolean {
+  if (
+    !(cause instanceof Error) ||
+    !("code" in cause) ||
+    cause.code !== "P2002"
+  ) {
+    return false;
+  }
+  const target = (cause as { meta?: { target?: unknown } }).meta?.target;
+  return (
+    (Array.isArray(target) || typeof target === "string") &&
+    target.includes("value")
+  );
+}
+
+/**
+ * Turns a barcode value clash from `updateBarcodes` into the form's field
+ * error naming the item that holds the value. Call it once the transaction
+ * that wrote the barcodes has rolled back. Returns without throwing for any
+ * other error, or when the clash is already gone.
+ *
+ * @param cause - The error the write threw
+ * @param params.barcodes - The barcodes the edit submitted
+ * @param params.organizationId - The item's workspace
+ * @param params.assetId - The asset being edited (or `kitId`)
+ * @param params.kitId - The kit being edited (or `assetId`)
+ * @throws {ShelfError} The validation error naming the clashing value
+ */
+export async function explainBarcodeValueConflict(
+  cause: unknown,
+  {
+    barcodes,
+    organizationId,
+    assetId,
+    kitId,
+  }: {
+    barcodes: { type: BarcodeType; value: string }[];
+    organizationId: Organization["id"];
+    assetId?: Asset["id"];
+    kitId?: Kit["id"];
+  }
+): Promise<void> {
+  if (!isBarcodeValueConflict(cause)) {
+    return;
+  }
+  await validateBarcodeUniqueness(
+    barcodes,
+    organizationId,
+    assetId || kitId,
+    assetId ? "asset" : "kit"
+  );
+}
+
+/**
+ * Replaces the barcodes of one asset or kit with the submitted list, matching
+ * rows by id: submitted rows with an id are updated, rows without one are
+ * created, and held rows missing from the list are deleted.
+ *
+ * Pass `tx` to write inside the caller's transaction, so the barcodes commit
+ * or roll back with the rest of the edit. Without it the writes run in a
+ * transaction of their own. With `tx`, a value another item holds is thrown
+ * as Prisma's unique-constraint error: the caller turns it into the field
+ * error with `explainBarcodeValueConflict` once its transaction has rolled
+ * back, because a failed statement leaves the transaction unusable.
+ *
+ * @param params.barcodes - The full list the item should hold after the call
+ * @param params.assetId - The asset being edited (or `kitId`)
+ * @param params.kitId - The kit being edited (or `assetId`)
+ * @param params.organizationId - The item's workspace
+ * @param params.userId - The editor, for error context
+ * @param params.tx - The caller's open transaction, when there is one
+ * @throws {ShelfError} 400 for an invalid value or a barcode id the item does
+ *   not hold; a validation error naming the field for a value another item
+ *   holds or a new value that is a Shelf QR code
  */
 export async function updateBarcodes({
   barcodes,
@@ -611,45 +1042,34 @@ export async function updateBarcodes({
   kitId,
   organizationId,
   userId,
+  tx,
 }: {
   barcodes: { id?: string; type: BarcodeType; value: string }[];
   assetId?: Asset["id"];
   kitId?: Kit["id"];
   organizationId: Organization["id"];
   userId: User["id"];
+  tx?: BarcodeReleaseClient & ShelfQrClient;
 }): Promise<void> {
+  const client = tx ?? db;
   try {
-    // Validate all barcode values first (preserve case for ExternalQR)
-    for (const barcode of barcodes) {
-      const normalizedValue = normalizeBarcodeValue(
-        barcode.type,
-        barcode.value
-      );
-      const validationError = validateBarcodeValue(
-        barcode.type,
-        normalizedValue
-      );
-      if (validationError) {
-        throw new ShelfError({
-          cause: null,
-          message: `Invalid barcode "${barcode.value}": ${validationError}`,
-          status: 400,
-          additionalData: { barcodes, organizationId },
-          label,
-        });
-      }
-    }
+    assertBarcodeValuesValid(barcodes, organizationId);
 
     // Let Prisma handle unique constraint violations for performance
 
     // Get existing barcodes
-    const existingBarcodes = await db.barcode.findMany({
+    const existingBarcodes = await client.barcode.findMany({
       where: {
         organizationId,
         ...(assetId && { assetId }),
         ...(kitId && { kitId }),
       },
     });
+
+    assertBarcodeIdsAreHeld(
+      barcodes,
+      new Set(existingBarcodes.map((barcode) => barcode.id))
+    );
 
     // Separate barcodes into updates and creates
     const barcodesToUpdate = barcodes.filter((barcode) => barcode.id);
@@ -661,15 +1081,59 @@ export async function updateBarcodes({
       (existing) => !submittedIds.has(existing.id)
     );
 
-    const operations = [];
+    // Barcodes whose value this item does not hold yet: new ones, and
+    // existing ones whose value changes.
+    const heldValueById = new Map(existingBarcodes.map((b) => [b.id, b.value]));
+
+    // A Shelf QR is refused on the barcodes taking a value only: a row the
+    // item already holds unchanged does not block the save.
+    await assertNoShelfQrBarcodes(barcodes, heldValueById, client);
+
+    const barcodesTakingAValue = barcodes.filter(
+      (barcode) =>
+        !barcode.id ||
+        heldValueById.get(barcode.id) !==
+          normalizeBarcodeValue(barcode.type, barcode.value)
+    );
+
+    const operations: Prisma.PrismaPromise<unknown>[] = [];
+
+    // First, so a submitted value held by an unattached row is free before
+    // the updates and creates below write it.
+    if (barcodesTakingAValue.length > 0) {
+      operations.push(
+        releaseUnattachedBarcodes(client, {
+          barcodes: barcodesTakingAValue,
+          organizationId,
+          keepIds: barcodesToUpdate.map((barcode) => barcode.id!),
+        })
+      );
+    }
+
+    // Removed barcodes go before the updates and creates, so a value dropped
+    // from one row and added back on another is free when it is written.
+    if (barcodesToDelete.length > 0) {
+      operations.push(
+        client.barcode.deleteMany({
+          where: {
+            id: { in: barcodesToDelete.map((b) => b.id) },
+            organizationId, // Security: ensure we only delete from this org
+            ...(assetId && { assetId }),
+            ...(kitId && { kitId }),
+          },
+        })
+      );
+    }
 
     // Update existing barcodes
     for (const barcode of barcodesToUpdate) {
       operations.push(
-        db.barcode.update({
+        client.barcode.update({
           where: {
             id: barcode.id!,
             organizationId, // Security: ensure the barcode belongs to this org
+            ...(assetId && { assetId }),
+            ...(kitId && { kitId }),
           },
           data: {
             type: barcode.type,
@@ -682,7 +1146,7 @@ export async function updateBarcodes({
     // Create new barcodes
     for (const barcode of barcodesToCreate) {
       operations.push(
-        db.barcode.create({
+        client.barcode.create({
           data: {
             type: barcode.type,
             value: normalizeBarcodeValue(barcode.type, barcode.value),
@@ -694,41 +1158,33 @@ export async function updateBarcodes({
       );
     }
 
-    // Delete removed barcodes
-    if (barcodesToDelete.length > 0) {
-      operations.push(
-        db.barcode.deleteMany({
-          where: {
-            id: { in: barcodesToDelete.map((b) => b.id) },
-            organizationId, // Security: ensure we only delete from this org
-          },
-        })
-      );
-    }
-
-    // Execute all operations in a transaction
-    await db.$transaction(operations);
-  } catch (cause) {
-    // If it's a Prisma unique constraint violation on barcode values,
-    // use our detailed validation to provide specific field errors
-    if (cause instanceof Error && "code" in cause && cause.code === "P2002") {
-      const prismaError = cause as any;
-      const target = prismaError.meta?.target;
-
-      if (target && target.includes("value")) {
-        // Use existing validation function for detailed error messages
-        const currentItemId = assetId || kitId;
-        const relationshipType = assetId ? "asset" : "kit";
-        await validateBarcodeUniqueness(
-          barcodes,
-          organizationId,
-          currentItemId,
-          relationshipType as "asset" | "kit"
-        );
-
-        // If validateBarcodeUniqueness completes without throwing,
-        // it means no duplicates were found, so continue with the generic error
+    // The order above matters (releases and removals free values before the
+    // writes take them), so inside a caller's transaction each query runs
+    // only after the one before it has finished.
+    if (tx) {
+      for (const operation of operations) {
+        await operation;
       }
+    } else {
+      await db.$transaction(operations);
+    }
+  } catch (cause) {
+    // A refusal raised above (an invalid value, a Shelf QR code, a barcode
+    // id the item does not hold) already says what is wrong; keep it.
+    if (isLikeShelfError(cause) && cause.status === 400) {
+      throw cause;
+    }
+    if (isBarcodeValueConflict(cause)) {
+      // Inside a caller's transaction the caller explains it after rollback.
+      if (tx) {
+        throw cause;
+      }
+      await explainBarcodeValueConflict(cause, {
+        barcodes,
+        organizationId,
+        assetId,
+        kitId,
+      });
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
@@ -847,6 +1303,21 @@ export async function parseBarcodesFromImportData({
         }
       });
 
+      // The same ceiling the asset form applies.
+      if (assetBarcodes.length > MAX_BARCODES_PER_ITEM) {
+        throw new ShelfError({
+          cause: null,
+          title: "Too many barcodes",
+          message: `Asset "${asset.title}" (row ${index + 2}) has ${
+            assetBarcodes.length
+          } barcodes. An asset can have up to ${MAX_BARCODES_PER_ITEM}.`,
+          additionalData: { asset: asset.title, count: assetBarcodes.length },
+          status: 400,
+          label,
+          shouldBeCaptured: false,
+        });
+      }
+
       // Only add to results if asset has barcodes
       if (assetBarcodes.length > 0) {
         barcodePerAsset.push({
@@ -904,6 +1375,41 @@ export async function parseBarcodesFromImportData({
         message:
           "Some barcodes appear multiple times in the import data. Each barcode must be unique.",
         additionalData: { duplicateBarcodes },
+        label,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // A Shelf QR code is never matched as an ExternalQR barcode, so it is
+    // refused here as it is in the forms.
+    const shelfQrValues = await findShelfQrValues(
+      barcodePerAsset.flatMap((asset) =>
+        asset.barcodes
+          .filter((barcode) => barcode.type === BarcodeType.ExternalQR)
+          .map((barcode) => barcode.value)
+      )
+    );
+    if (shelfQrValues.size > 0) {
+      const details = barcodePerAsset.flatMap((asset) =>
+        asset.barcodes
+          .filter(
+            (barcode) =>
+              barcode.type === BarcodeType.ExternalQR &&
+              shelfQrValues.has(barcode.value)
+          )
+          .map(
+            (barcode) =>
+              `"${barcode.value}" for asset "${asset.title}" (row ${asset.row})`
+          )
+      );
+      throw new ShelfError({
+        cause: null,
+        title: "Shelf QR code used as a barcode",
+        message: `Some ExternalQR barcodes are Shelf QR codes, which cannot be added as extra codes. To link a Shelf QR code to an asset, use the qrId column: ${details.join(
+          ", "
+        )}`,
+        additionalData: { shelfQrBarcodes: details },
+        status: 400,
         label,
         shouldBeCaptured: false,
       });

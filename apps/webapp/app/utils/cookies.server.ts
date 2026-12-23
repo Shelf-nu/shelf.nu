@@ -7,8 +7,15 @@ import {
   ADVANCED_ASSET_FILTER_COOKIE_SUFFIX,
   ALLOWED_FILTER_PATHNAMES,
   cleanParamsForFilterCookie,
+  namesExactRecords,
 } from "~/hooks/search-params";
 import { hasUnknownEnumFilterValue } from "~/modules/asset/enum-filter-values";
+import {
+  countFilterValues,
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+  splitFilterParam,
+} from "~/modules/asset/filter-param";
 import { advancedFilterFormatSchema } from "~/modules/asset/utils.server";
 import type { Column } from "~/modules/asset-index-settings/helpers";
 import { COOKIE_DOMAIN } from "./env";
@@ -88,6 +95,50 @@ export const mobilePkceChallengeCookie = createCookie("mobile_pkce_challenge", {
   secure: process.env.NODE_ENV === "production",
   maxAge: 60 * 10, // 10 min — must outlive the IdP login + the redirect chain
 });
+
+/**
+ * SSO CODE VERIFIER COOKIE
+ *
+ * Holds the PKCE code verifier of an SSO sign-in this browser started, from
+ * `/sso-login` until the callback trades Supabase's `?code=` for the session.
+ * It is the secret half of the pair, so it is HttpOnly and lives only as long
+ * as one sign-in. `sameSite: "lax"` because the browser arrives at the
+ * callback through a top-level redirect from Supabase.
+ *
+ * Scoped to `/oauth`, never `/oauth/callback`: the callback pages post through
+ * React Router, which sends the request to `/oauth/callback.data` (and
+ * `/oauth/callback/mobile.data`), and a cookie scoped to `/oauth/callback` is
+ * not sent there.
+ *
+ * @see apps/webapp/app/modules/auth/sso-pkce.server.ts
+ */
+export const ssoCodeVerifierCookie = createCookie("sso_code_verifier", {
+  path: "/oauth",
+  httpOnly: true,
+  sameSite: "lax",
+  secure: process.env.NODE_ENV === "production",
+  maxAge: 60 * 10, // must outlive the IdP login and the redirect chain
+});
+
+/**
+ * The `Set-Cookie` value that stores a sign-in's code verifier.
+ *
+ * @param codeVerifier - The verifier `startSsoSignIn` returned
+ * @returns The header value
+ */
+export function setSsoCodeVerifier(codeVerifier: string) {
+  return ssoCodeVerifierCookie.serialize(codeVerifier);
+}
+
+/**
+ * The `Set-Cookie` value that removes the code verifier once a callback has
+ * used it or given up on it, so it is never presented twice.
+ *
+ * @returns The header value
+ */
+export function clearSsoCodeVerifier() {
+  return ssoCodeVerifierCookie.serialize("", { maxAge: 0 });
+}
 
 /** USER PREFS COOKIE */
 
@@ -235,7 +286,7 @@ function getCookieNames(cookieHeader: string | null) {
  * @param cookieHeader - The request's Cookie header
  * @returns The value to send, or null when there is nothing to write
  */
-async function serializeFilterCookieForUrl(
+export async function serializeFilterCookieForUrl(
   filterCookie: Cookie,
   cleanedFilters: string,
   cookieHeader: string | null
@@ -281,6 +332,12 @@ export async function getFiltersFromRequest(
   // CASE 1: URL has filters
   // Save them to cookie and return (no redirect needed, URL already has filters)
   if (filters) {
+    // A link to exact records is a visit: it is answered as typed and leaves
+    // the remembered filters untouched.
+    if (namesExactRecords(filters)) {
+      return { filters, serializedCookie: null };
+    }
+
     // Remove pagination, one-off keys and the typed search before saving
     const serializedCookie = await serializeFilterCookieForUrl(
       filterCookie,
@@ -403,20 +460,44 @@ function normalizeAdvancedFilterParams(
 
 /**
  * The Advanced filters worth remembering: the cookie-clean params without any
- * enum filter the query rejects (e.g. `status=is:ARCHIVED`). The URL that
- * carries such a filter still reaches the query and gets its explaining 400;
- * only the cookie forgets it, so it is never restored onto a plain `/assets`.
+ * filter the query rejects, which is an unknown enum value (e.g.
+ * `status=is:ARCHIVED`) or a list over the value limits (see
+ * `MAX_FILTER_LIST_VALUES`). The URL that carries such a filter still reaches
+ * the query and gets its explaining 400; only the cookie forgets it, so it is
+ * never restored onto a plain `/assets`.
  *
  * @param params - Normalized Advanced filter params
+ * @param columns - The index's columns, which say which filters are on an
+ *   OPTION custom field (their lists are counted as the query reads them)
  * @returns The params string to store or restore
  */
-function cleanAdvancedParamsForFilterCookie(params: string): string {
+function cleanAdvancedParamsForFilterCookie(
+  params: string,
+  columns: Column[]
+): string {
+  const optionColumns = new Set<string>(
+    columns
+      // A custom field column only: the query reads JSON for those alone.
+      .filter((col) => col.name.startsWith("cf_") && col.cfType === "OPTION")
+      .map((col) => col.name)
+  );
   const searchParams = new URLSearchParams(cleanParamsForFilterCookie(params));
   const remembered = new URLSearchParams();
+  let totalValues = 0;
   searchParams.forEach((value, key) => {
-    if (!hasUnknownEnumFilterValue(key, value)) remembered.append(key, value);
+    if (hasUnknownEnumFilterValue(key, value)) return;
+    const [operator, filterValue] = splitFilterParam(value);
+    const count = countFilterValues(operator, filterValue, {
+      optionList: optionColumns.has(key),
+    });
+    if (count > MAX_FILTER_LIST_VALUES) return;
+    totalValues += count;
+    remembered.append(key, value);
   });
-  return remembered.toString();
+  // Together over the request limit, no subset is the view the person built.
+  return totalValues > MAX_FILTER_VALUES_PER_REQUEST
+    ? ""
+    : remembered.toString();
 }
 
 /**
@@ -426,8 +507,11 @@ function cleanAdvancedParamsForFilterCookie(params: string): string {
  * @param organizationId - The organization ID for the request
  * @param settings - The asset index settings containing column configuration
  * @param dropParam - Params the caller may not use. They are removed from both
- *   the URL (with a redirect, and from the saved cookie) and a restored cookie.
- * @returns Object containing filters, serialized cookie, and redirect status
+ *   the URL (with a redirect) and a restored cookie.
+ * @returns Object containing filters, serialized cookie, and redirect status.
+ *   A redirect for URL filters carries no cookie: the cleaned URL it lands on
+ *   is the request that saves the view. A URL cleaned down to nothing expires
+ *   the cookie with the redirect, so the landing is the unfiltered index.
  */
 export async function getAdvancedFiltersFromRequest(
   request: Request,
@@ -455,18 +539,36 @@ export async function getAdvancedFiltersFromRequest(
       dropParam
     );
     const validatedParamsString = validatedParams.toString();
-    const serializedCookie = await serializeFilterCookieForUrl(
-      advancedAssetFilterCookie,
-      cleanAdvancedParamsForFilterCookie(validatedParamsString),
-      cookieHeader
-    );
+    // Redirect needed if validation changed the params
+    const redirectNeeded = validatedParamsString !== filters;
+    // Nothing is saved in two cases. A link to exact records is a visit: it
+    // is answered as typed and leaves the remembered filters untouched. And a
+    // redirect only moves the browser to the cleaned URL: the request it
+    // lands on saves the view, once the query has accepted it. Saving here
+    // would replace the remembered view with one that may yet be refused.
+    // A URL cleaned down to nothing is the exception. There is no filter left
+    // to refuse, and a parameterless landing would restore the remembered
+    // view in place of the unfiltered one that was asked for, so the
+    // remembered view is expired here.
+    const savesOnTheLandingRequest =
+      redirectNeeded && validatedParamsString !== "";
+    const serializedCookie =
+      savesOnTheLandingRequest || namesExactRecords(validatedParamsString)
+        ? null
+        : await serializeFilterCookieForUrl(
+            advancedAssetFilterCookie,
+            cleanAdvancedParamsForFilterCookie(
+              validatedParamsString,
+              settings.columns as Column[]
+            ),
+            cookieHeader
+          );
 
     return {
       filters: validatedParamsString,
       // Save validated filters to cookie for next visit
       serializedCookie: serializedCookie ?? undefined,
-      // Redirect needed if validation changed the params
-      redirectNeeded: validatedParamsString !== filters,
+      redirectNeeded,
     };
   }
   // CASE 2: No URL filters, but cookie exists
@@ -483,7 +585,8 @@ export async function getAdvancedFiltersFromRequest(
       );
       const validatedParamsString = validatedParams.toString();
       const cleanedFilters = cleanAdvancedParamsForFilterCookie(
-        validatedParamsString
+        validatedParamsString,
+        settings.columns as Column[]
       );
 
       return {

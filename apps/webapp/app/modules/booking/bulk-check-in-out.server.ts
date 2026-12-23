@@ -12,8 +12,10 @@
  *    `MAX_BULK_CHECK_IN_OUT_BOOKINGS` bookings, or, naming the bookings, when
  *    any booking has the wrong status, still has reserved model units with no
  *    asset assigned (check-out only), is an expired reservation whose
- *    passed dates need a choice (check-out only), or needs a "From location"
- *    choice the list cannot ask (check-out only). Nothing is changed.
+ *    passed dates need a choice (check-out only), needs a "From location"
+ *    choice the list cannot ask (check-out only), has a plan already short
+ *    at a source (check-out only), or would send out an out-of-service asset
+ *    or a kit holding one (check-out only). Nothing is changed.
  * 3. Each booking then runs through the same `checkoutBooking` /
  *    `checkinBooking` the booking page's one-click buttons use, one at a time.
  *    Each call takes its own locked transaction, re-runs its own guards and
@@ -44,20 +46,28 @@ import {
 } from "~/modules/booking-settings/explicit-checkout";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { countUnassignedModelUnits } from "~/utils/booking-model-requests";
+import {
+  isBookingApprovalEnabled,
+  isBookingPendingApproval,
+} from "~/utils/bookings";
 import type { ClientHint } from "~/utils/client-hints";
 import type { ErrorLabel } from "~/utils/error";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import type { BookingMethodProvenance } from "./checkout-method";
+import { questionNeedsBookingPage } from "./checkout-source-location";
 import { getCheckoutSourceQuestions } from "./checkout-source-location.server";
 import { MAX_BULK_CHECK_IN_OUT_BOOKINGS } from "./constants";
 import { isReservationExpired } from "./helpers";
 import {
+  assertBookingDeparturesAreInService,
   assertSelectAllWithinOwnership,
   checkinBooking,
   checkoutBooking,
   getBulkBookingsWhereInput,
 } from "./service.server";
+import { getSliceSourceSummaries } from "./sources/booking-sources.server";
 import { assertBulkSelectionWithinOwnership } from "./utils.server";
 
 const label: ErrorLabel = "Booking";
@@ -91,6 +101,9 @@ const BULK_SELECTION_SELECT = {
   status: true,
   from: true,
   to: true,
+  // Null on a reservation request still waiting for a decision; bulk
+  // check-out refuses the batch rather than failing on it mid-loop.
+  approvedAt: true,
   modelRequests: {
     select: { quantity: true, fulfilledQuantity: true, fulfilledAt: true },
   },
@@ -127,11 +140,29 @@ async function loadBulkSelection(
     userId,
   });
 
+  // "Select all" stands for every booking the list's filters match. It is
+  // read one row past the batch size and refused on that alone, before the
+  // ownership checks count the rows: past the batch size the read is cut
+  // short, so its length is no longer the size of the selection.
+  const selectAll = bookingIds.includes(ALL_SELECTED_KEY);
   const bookings = await db.booking.findMany({
     where,
     select: BULK_SELECTION_SELECT,
     orderBy: { name: "asc" },
+    ...(selectAll ? { take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 } : {}),
   });
+
+  if (selectAll && bookings.length > MAX_BULK_CHECK_IN_OUT_BOOKINGS) {
+    throw new ShelfError({
+      cause: null,
+      title: "Nothing was changed",
+      message: `You can ${action} at most ${MAX_BULK_CHECK_IN_OUT_BOOKINGS} bookings at once, and this selection holds more. Narrow the selection and try again. Nothing was changed.`,
+      additionalData: { organizationId },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
 
   // A foreign id is filtered out by the ownership scope above; refuse the
   // selection instead of acting on the rest and reporting success.
@@ -154,6 +185,7 @@ async function loadBulkSelection(
 
   // Every booking runs in this one request, so the batch size bounds how long
   // it takes. Refused before the first write, like every other batch rule.
+  // Reached by a hand-picked selection; select-all is refused above.
   if (bookings.length > MAX_BULK_CHECK_IN_OUT_BOOKINGS) {
     throw new ShelfError({
       cause: null,
@@ -355,9 +387,13 @@ async function processOneByOne({
  * `MAX_BULK_CHECK_IN_OUT_BOOKINGS`, or when any selected booking is not
  * RESERVED, still has unassigned reserved model units, is an expired
  * reservation (its end has passed: as overdue or a new end date is the
- * operator's choice), or needs a "From location" choice (a pool at two or
- * more placements). The booking page asks both questions; the list cannot. Then each booking goes through {@link checkoutBooking} in
- * turn, which writes the same asset notes it writes for the booking page.
+ * operator's choice), needs a "From location" choice (a pool at two or
+ * more placements), has a plan already short at a source (units planned
+ * from a location that no longer has them, or not placed at all), or would
+ * send out an out-of-service asset or a kit holding one. The booking page
+ * asks both questions and shows the shortage; the list cannot. Then
+ * each booking goes through {@link checkoutBooking} in turn, which writes the
+ * same asset notes it writes for the booking page.
  *
  * @param args - See {@link BulkCheckInOutArgs}
  * @throws {ShelfError} 403 when the explicit flow is required or the selection reaches foreign bookings
@@ -385,6 +421,28 @@ export async function bulkCheckoutBookings(
         rule: `${
           notReserved.length === 1 ? "is" : "are"
         } not reserved, and only reserved bookings can be checked out`,
+        organizationId,
+      });
+    }
+
+    // The service refuses a pending request on its own, but one by one: a
+    // mixed batch would be half checked out before the refusal. Name them
+    // here, before any write, like the other batch rules. Approvers included:
+    // an approval needs the request as the approver saw it, which a batch from
+    // the list does not carry, so each request is approved from its page.
+    const pendingApproval = bookings.filter((booking) =>
+      isBookingPendingApproval({
+        status: booking.status,
+        approvedAt: booking.approvedAt,
+        requireBookingApproval: isBookingApprovalEnabled(bookingSettings),
+      })
+    );
+    if (pendingApproval.length > 0) {
+      refuseBatch({
+        bookings: pendingApproval,
+        rule: `${
+          pendingApproval.length === 1 ? "is" : "are"
+        } still waiting for approval; approve each request from its booking page first`,
         organizationId,
       });
     }
@@ -422,14 +480,37 @@ export async function bulkCheckoutBookings(
 
     // One booking at a time: each lookup is a handful of queries, and a
     // select-all can name a whole page, which fired at once would flood the
-    // connection pool before anything is validated.
+    // connection pool before anything is validated. A slice that dispatches
+    // by allocation (planned, or converting at this check-out) goes out by
+    // that plan when nobody picks; only a question whose default is a shelf
+    // guess sends a booking to its page.
+    //
+    // A plan that goes out "as planned" can still be short already: units
+    // planned from a location that no longer has them, or pending units on
+    // no location at all. Its check-out would refuse inside the dispatch,
+    // after the bookings before it had committed, so it is refused here with
+    // the others. This reads the plan as it stands now; stock that moves
+    // between this read and a booking's own transaction can still refuse
+    // that booking mid-batch, and its check-out keeps the dispatch's own
+    // refusal for that.
     const needingSourceChoice: SelectedBooking[] = [];
+    const shortAtPlannedSource: SelectedBooking[] = [];
     for (const booking of bookings) {
       const questions = await getCheckoutSourceQuestions({
         organizationId,
         bookingId: booking.id,
       });
-      if (questions.length > 0) needingSourceChoice.push(booking);
+      if (questions.some(questionNeedsBookingPage)) {
+        needingSourceChoice.push(booking);
+        continue;
+      }
+      const summaries = await getSliceSourceSummaries({
+        organizationId,
+        bookingId: booking.id,
+      });
+      if ([...summaries.values()].some((summary) => summary.short)) {
+        shortAtPlannedSource.push(booking);
+      }
     }
     if (needingSourceChoice.length > 0) {
       refuseBatch({
@@ -439,6 +520,45 @@ export async function bulkCheckoutBookings(
         } a from-location choice, which only the booking page can ask`,
         organizationId,
       });
+    }
+    if (shortAtPlannedSource.length > 0) {
+      const one = shortAtPlannedSource.length === 1;
+      refuseBatch({
+        bookings: shortAtPlannedSource,
+        rule: `${
+          one ? "is" : "are"
+        } short at a planned source, and only the booking page can fix where ${
+          one ? "its" : "their"
+        } units leave from`,
+        organizationId,
+      });
+    }
+
+    // The service refuses a booking that would send out an out-of-service
+    // asset, or a kit holding one, but one by one: a batch would be half
+    // checked out before the refusal. Ask for each booking here, before any
+    // write, and refuse with the guard's own sentence under the booking's
+    // name. One at a time, for the reason given above.
+    for (const booking of bookings) {
+      try {
+        await assertBookingDeparturesAreInService({
+          bookingId: booking.id,
+          organizationId,
+          action: "checkout",
+          actorUserId: userId,
+        });
+      } catch (cause) {
+        if (!isLikeShelfError(cause)) throw cause;
+        throw new ShelfError({
+          cause,
+          title: "Nothing was changed",
+          message: `"${booking.name}": ${cause.message} Nothing was changed.`,
+          additionalData: { organizationId, bookingIds: [booking.id] },
+          label,
+          status: cause.status,
+          shouldBeCaptured: cause.shouldBeCaptured,
+        });
+      }
     }
 
     await processOneByOne({
@@ -456,6 +576,7 @@ export async function bulkCheckoutBookings(
           from: selected.from,
           to: selected.to,
           userId,
+          access,
           // A refusal names other members' conflicting bookings only to a
           // caller who may see them, the same as on the booking page.
           seesAllBookings: access.bookings.seeAll,

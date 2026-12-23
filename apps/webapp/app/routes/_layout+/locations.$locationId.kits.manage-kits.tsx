@@ -55,6 +55,10 @@ import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useSeedFormSelection } from "~/hooks/use-seed-form-selection";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
 import { getPaginatedAndFilterableKits } from "~/modules/kit/service.server";
 import { updateLocationKits } from "~/modules/location/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -68,6 +72,7 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 const paramsSchema = z.object({ locationId: z.string() });
 
@@ -118,6 +123,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         userId,
         extraInclude: {
           location: LOCATION_WITH_HIERARCHY,
+          // Only the members that are out of service, for the kit badge's
+          // chip that names them. Archived members never mark a kit.
+          assetKits: {
+            where: {
+              asset: { archivedAt: null, outOfServiceAt: { not: null } },
+            },
+            select: { asset: { select: KIT_MEMBER_OUT_OF_SERVICE_SELECT } },
+          },
         },
       });
 
@@ -175,8 +188,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     const { kitIds, removedKitIds, redirectTo } = parseData(
       await request.formData(),
       z.object({
-        kitIds: z.array(z.string()).optional().default([]),
-        removedKitIds: z.array(z.string()).optional().default([]),
+        kitIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
+        removedKitIds: z
+          .array(z.string())
+          .max(MAX_LIST_ITEMS)
+          .optional()
+          .default([]),
         redirectTo: z.string().optional(),
       }),
       { additionalData: { userId, organizationId, locationId } }
@@ -440,6 +457,18 @@ const RowComponent = ({
       location: typeof LOCATION_WITH_HIERARCHY;
       qrCodes: { take: 1; select: { id: true } };
       barcodes: { select: { id: true; type: true; value: true } };
+      assetKits: {
+        select: {
+          asset: {
+            select: {
+              id: true;
+              title: true;
+              archivedAt: true;
+              outOfServiceAt: true;
+            };
+          };
+        };
+      };
     };
   }>;
 }) => {
@@ -476,7 +505,13 @@ const RowComponent = ({
                 {item.name}
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                <KitStatusBadge status={item.status} availableToBook />
+                <KitStatusBadge
+                  status={item.status}
+                  availableToBook
+                  outOfServiceMembers={outOfServiceKitMembers(
+                    item.assetKits.map((ak) => ak.asset)
+                  )}
+                />
                 {/* why: this modal is where someone matches a physical label
                     to a row, which is exactly when the code matters most. The
                     data was already on every row (getPaginatedAndFilterableKits

@@ -10,6 +10,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { CLIENT_DECLARED_BOOKING_METHODS } from "~/modules/booking/checkout-method";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { partialCheckinBooking } from "~/modules/booking/service.server";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -19,6 +20,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { canPartialCheckInOut } from "~/utils/permissions/role-access";
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 /**
  * POST /api/mobile/bookings/partial-checkin
@@ -64,7 +66,7 @@ export async function action({ request }: ActionFunctionArgs) {
           // bare id still means "check in all remaining" (simple case); explicit
           // per-unit dispositions go in `checkins`. Optional so the picker can
           // send a QT-only, checkins-only payload.
-          assetIds: z.array(z.string().min(1)).optional(),
+          assetIds: z.array(z.string().min(1)).max(MAX_LIST_ITEMS).optional(),
           // Per-asset dispositions for QUANTITY_TRACKED assets: how many units
           // were returned / consumed / lost / damaged. Powers the mobile
           // check-in picker; mirrors the web drawer payload the service already
@@ -80,6 +82,7 @@ export async function action({ request }: ActionFunctionArgs) {
                 damaged: z.number().int().min(0).optional(),
               })
             )
+            .max(MAX_LIST_ITEMS)
             .optional(),
           /**
            * How the app collected the rows: Scan to Check In sends `"scanned"`,
@@ -103,6 +106,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         from: true,
         to: true,
         custodianUserId: true,
@@ -118,15 +122,18 @@ export async function action({ request }: ActionFunctionArgs) {
 
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    const canCheckin = canPartialCheckInOut({
-      access,
-      booking: {
-        status: booking.status,
-        custodianUserId: booking.custodianUserId,
-      },
-      userId: user.id,
-      direction: "checkin",
-    });
+    // Someone else's draft is out of reach for every role.
+    const canCheckin =
+      !isOthersDraft({ booking, userId: user.id }) &&
+      canPartialCheckInOut({
+        access,
+        booking: {
+          status: booking.status,
+          custodianUserId: booking.custodianUserId,
+        },
+        userId: user.id,
+        direction: "checkin",
+      });
 
     if (!canCheckin) {
       throw new ShelfError({

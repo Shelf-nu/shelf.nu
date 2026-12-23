@@ -44,9 +44,15 @@
 import type { Asset, BookingModelRequest } from "@prisma/client";
 import { AssetType, BookingStatus, Prisma } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
+import { isOutOfService } from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import type { ModelReservationShortfall } from "~/modules/asset/archive-shortfall";
+import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
+import {
+  assertCanWriteBookingUnderLock,
+  touchBookingVersion,
+} from "~/modules/booking/utils.server";
 import {
   canEditModelReservations,
   getReservationCeiling,
@@ -65,6 +71,7 @@ import {
   wrapNameForNote,
   wrapUserLinkForNote,
 } from "~/utils/markdoc-wrappers";
+import type { RoleAccess } from "~/utils/permissions/role-access";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
 import type {
   ActivityEventInput,
@@ -649,6 +656,23 @@ function sumQuantityByModel(rows: CustodyOnModelRow[]): Map<string, number> {
   return byModel;
 }
 
+/**
+ * A unit of a model's pool: an asset book-by-model can hand out.
+ *
+ * INDIVIDUAL only, because QUANTITY_TRACKED assets have their own quantity
+ * booking path. Not archived and not out of service, because neither can be
+ * booked. Every read that measures a pool uses this one definition, on both
+ * sides of the comparison: the pool itself ({@link getAssetModelAvailabilities})
+ * and the units a booking is charged for holding ({@link readOwnNamedUnits}).
+ * Filtering only the pool would charge a booking for a unit the pool no
+ * longer counts, and refuse it over nothing.
+ */
+const MODEL_POOL_UNIT = {
+  type: AssetType.INDIVIDUAL,
+  archivedAt: null,
+  outOfServiceAt: null,
+} satisfies Prisma.AssetWhereInput;
+
 /** Arguments for {@link getAssetModelAvailabilities}. */
 type GetAssetModelAvailabilitiesArgs = Omit<
   GetAssetModelAvailabilityArgs,
@@ -683,19 +707,45 @@ type GetAssetModelAvailabilitiesArgs = Omit<
  * @returns One {@link AssetModelAvailability} per distinct id asked for
  * @throws {ShelfError} When any of the reads fails
  */
-export async function getAssetModelAvailabilities({
+export async function getAssetModelAvailabilities(
+  args: GetAssetModelAvailabilitiesArgs
+): Promise<Map<string, AssetModelAvailability>> {
+  return (await readModelPools(args)).availabilities;
+}
+
+/** What {@link readModelPools} reads for a set of models. */
+type ModelPools = {
+  /** One entry per distinct model asked for. */
+  availabilities: Map<string, AssetModelAvailability>;
+  /**
+   * Per model, what each OTHER booking overlapping the window takes from the
+   * pool. A model nobody else touches has no entry.
+   */
+  claimsByModel: Map<string, ModelPoolClaim[]>;
+};
+
+/**
+ * The reads behind {@link getAssetModelAvailabilities}, with the other
+ * bookings' claims the availability was measured from.
+ *
+ * {@link measureModelPoolFits} needs the claims themselves: a unit the
+ * measured booking names can be the very unit another claim names (two
+ * bookings holding it back to back), and only the claims say so.
+ *
+ * @throws {ShelfError} When any of the reads fails
+ */
+async function readModelPools({
   assetModelIds,
   organizationId,
   bookingId,
   from,
   to,
   db: dbClient,
-}: GetAssetModelAvailabilitiesArgs): Promise<
-  Map<string, AssetModelAvailability>
-> {
+}: GetAssetModelAvailabilitiesArgs): Promise<ModelPools> {
   const ids = [...new Set(assetModelIds)];
   const availabilities = new Map<string, AssetModelAvailability>();
-  if (ids.length === 0) return availabilities;
+  const claimsByModel = new Map<string, ModelPoolClaim[]>();
+  if (ids.length === 0) return { availabilities, claimsByModel };
 
   const client = dbClient ?? db;
 
@@ -705,24 +755,21 @@ export async function getAssetModelAvailabilities({
     const unitOfTheseModels: Prisma.AssetWhereInput = {
       organizationId,
       assetModelId: { in: ids },
-      type: AssetType.INDIVIDUAL,
-      archivedAt: null,
+      ...MODEL_POOL_UNIT,
     };
 
     const [totalRows, custodyRows, otherBookings] = await Promise.all([
-      // INDIVIDUAL assets of these models in the org. QUANTITY_TRACKED
-      // assets aren't part of the model-request flow (they have their own
-      // quantity booking path).
-      // Archived assets are out of service and can't be booked (issue #382),
-      // so they are not part of the pool. The custody and booking reads below
-      // read the same asset set, so the subtraction stays coherent.
+      // The pool: see `MODEL_POOL_UNIT`. The custody and booking reads below
+      // read the same asset set, so the subtraction stays coherent: a unit
+      // that is not in the pool is deducted from it nowhere.
       client.asset.groupBy({
         by: ["assetModelId"],
+        // The same filter as `unitOfTheseModels`, written inline: `groupBy`
+        // infers its row type from a literal argument.
         where: {
           organizationId,
           assetModelId: { in: ids },
-          type: AssetType.INDIVIDUAL,
-          archivedAt: null,
+          ...MODEL_POOL_UNIT,
         },
         _count: { _all: true },
       }),
@@ -797,12 +844,15 @@ export async function getAssetModelAvailabilities({
     // model (a unit holding both a standalone and a kit row counts once) plus
     // what it is still owed of it.
     type MutableClaim = Omit<ModelPoolClaim, "named"> & { named: Set<string> };
-    const claimsByModel = new Map<string, Map<string, MutableClaim>>();
+    const claimsByModelAndBooking = new Map<
+      string,
+      Map<string, MutableClaim>
+    >();
     const claimFor = (assetModelId: string, booking: PoolBookingRow) => {
-      let byBooking = claimsByModel.get(assetModelId);
+      let byBooking = claimsByModelAndBooking.get(assetModelId);
       if (!byBooking) {
         byBooking = new Map();
-        claimsByModel.set(assetModelId, byBooking);
+        claimsByModelAndBooking.set(assetModelId, byBooking);
       }
       let claim = byBooking.get(booking.id);
       if (!claim) {
@@ -838,10 +888,11 @@ export async function getAssetModelAvailabilities({
     for (const assetModelId of ids) {
       const total = totalByModel.get(assetModelId) ?? 0;
       const inCustody = inCustodyByModel.get(assetModelId) ?? 0;
-      const peak = measureModelPoolPeak(
-        [...(claimsByModel.get(assetModelId)?.values() ?? [])],
-        { from, to }
-      );
+      const claims = [
+        ...(claimsByModelAndBooking.get(assetModelId)?.values() ?? []),
+      ];
+      if (claims.length > 0) claimsByModel.set(assetModelId, claims);
+      const peak = measureModelPoolPeak(claims, { from, to });
       const reservedConcrete = peak.named;
       const reservedViaRequest = peak.requested;
       const reserved = reservedConcrete + reservedViaRequest;
@@ -855,7 +906,7 @@ export async function getAssetModelAvailabilities({
         peak: { at: peak.at, requestedBy: peak.requestedBy },
       });
     }
-    return availabilities;
+    return { availabilities, claimsByModel };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -1101,12 +1152,14 @@ export type ModelReservationGuardClient = RawQueryClient &
         select: {
           id: true;
           assetModelId: true;
+          outOfServiceAt: true;
           custody: { select: { id: true }; take: 1 };
         };
       }) => Promise<
         Array<{
           id: string;
           assetModelId: string | null;
+          outOfServiceAt: Date | null;
           custody: Array<{ id: string }>;
         }>
       >;
@@ -1149,6 +1202,14 @@ type AssertModelUnitsNotReservedElsewhereArgs = {
    * again, exactly as for a draft, even though nothing is being added.
    */
   windowChanged?: boolean;
+  /**
+   * `assets` are the booking's units off the shelf ahead of its planned start
+   * (leaving now or already out), and `from` to `to` is the stretch before
+   * that start. Only those units are charged: neither the units it holds for
+   * later nor its request's unassigned remainder take anything there. They are
+   * measured whatever the status is or the write adds.
+   */
+  departingUnitsOnly?: boolean;
   organizationId: string;
   /**
    * The booking's window. When either end is missing there is nothing to
@@ -1196,10 +1257,20 @@ function groupAssetIdsByModel(
 
 /** Units of one model a booking holds by name, and how many are in custody. */
 type OwnNamedUnits = {
-  /** Distinct asset ids, standalone and kit-driven alike. */
+  /**
+   * Distinct asset ids, standalone and kit-driven alike, that are units of the
+   * pool. Out-of-service units the booking holds are not among them.
+   */
   unitIds: Set<string>;
   /** How many of those units a custodian is holding. */
   inCustody: number;
+  /** Those units: the subset of `unitIds` a custodian is holding. */
+  inCustodyUnitIds: Set<string>;
+  /**
+   * The units the booking holds that are out of service. They are not part of
+   * the pool, so they are charged to neither side of a pool comparison.
+   */
+  outOfServiceUnitIds: Set<string>;
 };
 
 /**
@@ -1218,6 +1289,11 @@ type OwnNamedUnits = {
  * - **Custody is already deducted.** `available` subtracts every unit of the
  *   model a custodian holds. Charging such a unit again as a named one refuses
  *   a booking that took nothing a foreign reservation could have drawn on.
+ * - **Out-of-service units are not pool units.** The pool leaves them out
+ *   (`MODEL_POOL_UNIT`), so a booking that holds one, for instance a unit
+ *   taken out of service while it was checked out, is not charged for it.
+ *   They are returned apart, in `outOfServiceUnitIds`, so a caller holding
+ *   the booking's asset ids can leave them out of its own count too.
  *
  * @param args.assetModelIds - Models to report on; others are ignored
  * @returns One entry per model that has at least one held unit
@@ -1244,7 +1320,8 @@ export async function readOwnNamedUnits({
     select: {
       id: true,
       assetModelId: true,
-      // Existence only — the count of rows is irrelevant, a unit is either in
+      outOfServiceAt: true,
+      // Existence only: the count of rows is irrelevant, a unit is either in
       // someone's hands or it is not.
       custody: { select: { id: true }, take: 1 },
     },
@@ -1256,10 +1333,17 @@ export async function readOwnNamedUnits({
     const entry = byModel.get(row.assetModelId) ?? {
       unitIds: new Set<string>(),
       inCustody: 0,
+      inCustodyUnitIds: new Set<string>(),
+      outOfServiceUnitIds: new Set<string>(),
     };
-    if (!entry.unitIds.has(row.id)) {
+    if (isOutOfService(row)) {
+      entry.outOfServiceUnitIds.add(row.id);
+    } else if (!entry.unitIds.has(row.id)) {
       entry.unitIds.add(row.id);
-      if (row.custody.length > 0) entry.inCustody += 1;
+      if (row.custody.length > 0) {
+        entry.inCustody += 1;
+        entry.inCustodyUnitIds.add(row.id);
+      }
     }
     byModel.set(row.assetModelId, entry);
   }
@@ -1376,7 +1460,9 @@ type ModelClaim = {
  * units beyond its own request is measured, and a write that only fulfils the
  * request is never refused, even on a pool that is already over-committed.
  * When the window changes (`windowChanged`), the pool for the new dates has
- * never seen this booking, so its whole footprint is measured again.
+ * never seen this booking, so its whole footprint is measured again. A
+ * check-out before the planned start (`departingUnitsOnly`) is measured over
+ * the stretch before that start, where only the units leaving count.
  *
  * @throws {ShelfError} 400 (`shouldBeCaptured: false`) naming every model whose
  *   units do not fit, in one message.
@@ -1387,6 +1473,7 @@ export async function assertModelUnitsNotReservedElsewhere({
   bookingId,
   bookingStatus,
   windowChanged = false,
+  departingUnitsOnly = false,
   organizationId,
   from,
   to,
@@ -1433,32 +1520,76 @@ export async function assertModelUnitsNotReservedElsewhere({
     tx,
   });
 
-  const isDraft = bookingStatus === BookingStatus.DRAFT;
-  const claims: ModelClaim[] = [];
-  for (const [assetModelId, newAssetIds] of newAssetIdsByModel) {
-    const held = heldByModel.get(assetModelId);
+  /**
+   * The booking's footprint on one model once the write lands, from one read
+   * of the units it holds, and how many units the write adds to it.
+   */
+  const claimOf = (
+    assetModelId: string,
+    held: OwnNamedUnits | undefined
+  ): { claim: ModelClaim; addedUnits: number } => {
     const heldAssetIds = held?.unitIds ?? new Set<string>();
-    const addedUnits = [...newAssetIds].filter(
+    // An out-of-service unit the booking holds is not a unit of the pool, so
+    // it is charged to neither side. Without this a window change on a
+    // booking that has such a unit out would be measured as claiming a unit
+    // the pool no longer counts, and be refused over nothing.
+    const newAssetIds = [...newAssetIdsByModel.get(assetModelId)!].filter(
+      (assetId) => !held?.outOfServiceUnitIds.has(assetId)
+    );
+    const addedUnits = newAssetIds.filter(
       (assetId) => !heldAssetIds.has(assetId)
     ).length;
     const remaining = remainingByModel.get(assetModelId) ?? 0;
-    // On an active booking a write that stays within its own request adds no
-    // claim: the units it names were promised to it already. A window change
-    // is measured in full, whatever it adds.
-    if (!isDraft && !windowChanged && addedUnits <= remaining) continue;
-    const named = new Set([...newAssetIds, ...heldAssetIds]);
-    claims.push({
+    // Before the planned start only the units off the shelf take anything:
+    // the caller names them (leaving now or already out). A unit the booking
+    // holds for later stays on the shelf until then.
+    const named = new Set(
+      departingUnitsOnly ? newAssetIds : [...newAssetIds, ...heldAssetIds]
+    );
+    return {
+      addedUnits,
+      claim: {
+        assetModelId,
+        named: named.size,
+        // `available` has already deducted every unit of this model a
+        // custodian holds. A named unit among them takes nothing a foreign
+        // reservation could have drawn on, so charging it again would refuse
+        // the booking for a unit that was never in the promisable pool. Only
+        // units this booking holds can be discounted: a unit it is merely
+        // adding is not yet known to be one of them.
+        // In `departingUnitsOnly` mode only the named units off the shelf are
+        // charged, so only those among them a custodian holds are discounted.
+        namedNotInCustody:
+          named.size -
+          (departingUnitsOnly
+            ? newAssetIds.filter((id) => held?.inCustodyUnitIds.has(id)).length
+            : held?.inCustody ?? 0),
+        stillToAssign: departingUnitsOnly
+          ? 0
+          : Math.max(0, remaining - addedUnits),
+      },
+    };
+  };
+
+  const isDraft = bookingStatus === BookingStatus.DRAFT;
+  const claims: ModelClaim[] = [];
+  for (const assetModelId of newAssetIdsByModel.keys()) {
+    const { claim, addedUnits } = claimOf(
       assetModelId,
-      named: named.size,
-      // `available` has already deducted every unit of this model a custodian
-      // holds. A named unit among them takes nothing a foreign reservation
-      // could have drawn on, so charging it again would refuse the booking for
-      // a unit that was never in the promisable pool. Only units this booking
-      // holds can be discounted — a unit it is merely adding is not yet known
-      // to be one of them.
-      namedNotInCustody: named.size - (held?.inCustody ?? 0),
-      stillToAssign: Math.max(0, remaining - addedUnits),
-    });
+      heldByModel.get(assetModelId)
+    );
+    // On an active booking a write that stays within its own request adds no
+    // claim: the units it names were promised to it already. A window change,
+    // or a departure ahead of the start, is measured in full, whatever it adds.
+    if (
+      !isDraft &&
+      !windowChanged &&
+      !departingUnitsOnly &&
+      addedUnits <= (remainingByModel.get(assetModelId) ?? 0)
+    ) {
+      continue;
+    }
+    claims.push(claim);
   }
   if (claims.length === 0) return;
 
@@ -1497,10 +1628,27 @@ export async function assertModelUnitsNotReservedElsewhere({
     to,
     db: tx,
   });
-  const contestedClaims = claims.filter((claim) =>
+  const contestedModelClaims = claims.filter((claim) =>
     contestedModelIds.has(claim.assetModelId)
   );
-  if (contestedClaims.length === 0) return;
+  if (contestedModelClaims.length === 0) return;
+
+  /**
+   * The units the booking holds, read again under the locks: a take-out or a
+   * put-back takes the same model lock, so this read and the pool read below
+   * see each unit in one service state. The read above decided only which
+   * models to measure, and a unit's service state does not change that.
+   */
+  const heldUnderLock = await readOwnNamedUnits({
+    bookingId,
+    assetModelIds: contestedModelClaims.map((claim) => claim.assetModelId),
+    organizationId,
+    tx,
+  });
+  const contestedClaims = contestedModelClaims.map(
+    ({ assetModelId }) =>
+      claimOf(assetModelId, heldUnderLock.get(assetModelId)).claim
+  );
 
   // One batched read for every contested model, under the locks above.
   const availabilities = await getAssetModelAvailabilities({
@@ -1667,7 +1815,7 @@ export async function measureModelPoolFits({
   const assetModelIds = [...outstandingByModel.keys()];
   if (assetModelIds.length === 0) return fits;
 
-  const availabilities = await getAssetModelAvailabilities({
+  const { availabilities, claimsByModel } = await readModelPools({
     assetModelIds,
     organizationId,
     bookingId,
@@ -1687,13 +1835,42 @@ export async function measureModelPoolFits({
     // The batch returns an entry for every id it is asked about.
     const availability = availabilities.get(assetModelId)!;
     const held = heldByModel.get(assetModelId);
-    const namedNotInCustody =
-      (held?.unitIds.size ?? 0) - (held?.inCustody ?? 0);
+    const ownUnits = new Set(
+      [...(held?.unitIds ?? [])].filter(
+        (unitId) => !held?.inCustodyUnitIds.has(unitId)
+      )
+    );
+    /**
+     * The booking's claim is swept with everyone else's, so a unit it names
+     * that another claim also names in the window counts once. That happens
+     * when a window grows over a neighbour's: two bookings holding one unit
+     * back to back share it for the time they now overlap, and that unit is
+     * one unit of demand on the pool, not two. Whether the booking may hold
+     * the unit over that time is the per-asset conflict rule's question.
+     * When no unit is shared this is the booking's footprint on top of the
+     * others' peak, the same as comparing it with `availability.available`.
+     */
+    const peak = measureModelPoolPeak(
+      [
+        ...(claimsByModel.get(assetModelId) ?? []),
+        {
+          bookingId,
+          bookingName: "",
+          from: null,
+          to: null,
+          named: ownUnits,
+          outstanding,
+        },
+      ],
+      { from, to }
+    );
     fits.set(assetModelId, {
       availability,
-      namedNotInCustody,
+      namedNotInCustody: ownUnits.size,
       outstanding,
-      fits: namedNotInCustody + outstanding <= availability.available,
+      fits:
+        peak.named + peak.requested <=
+        availability.total - availability.inCustody,
     });
   }
   return fits;
@@ -1957,15 +2134,20 @@ export async function findModelRequestShortfallsForBooking({
  * @param tx - Transaction client, already holding the booking row.
  * @param args.bookingId - Booking whose outstanding reservations to lock.
  * @param args.organizationId - Workspace the booking must belong to.
+ * @param args.alsoLockAssetModelIds - Other models the transaction measures
+ *   later, locked in the same sorted pass, as
+ *   {@link assertOutstandingModelRequestsFit} takes them.
  */
 export async function lockModelsForOutstandingRequests(
   tx: ModelReservationGuardClient,
   {
     bookingId,
     organizationId,
+    alsoLockAssetModelIds = [],
   }: {
     bookingId: string;
     organizationId: string;
+    alsoLockAssetModelIds?: string[];
   }
 ): Promise<void> {
   // Workspace-scoped as well as booking-scoped: `bookingId` reaches this from
@@ -1980,9 +2162,38 @@ export async function lockModelsForOutstandingRequests(
 
   await lockAssetModelsForReservation(
     tx,
-    requests.map((request) => request.assetModelId),
+    [
+      ...requests.map((request) => request.assetModelId),
+      ...alsoLockAssetModelIds,
+    ],
     organizationId
   );
+}
+
+/**
+ * The models the given assets belong to, for a transaction that has to lock
+ * them before it locks the asset rows. Read without the asset rows' lock: a
+ * model the asset moves to in between is locked later by the guard that
+ * measures it.
+ *
+ * @param client - The transaction client
+ * @param args.assetIds - The assets; an empty list reads nothing
+ * @param args.organizationId - The caller's workspace
+ * @returns Unique model ids, in no particular order
+ */
+export async function findAssetModelIdsOfAssets(
+  client: Pick<ExtendedPrismaClient, "assetModel">,
+  { assetIds, organizationId }: { assetIds: string[]; organizationId: string }
+): Promise<string[]> {
+  if (assetIds.length === 0) return [];
+  const models = await client.assetModel.findMany({
+    where: {
+      organizationId,
+      assets: { some: { id: { in: [...new Set(assetIds)] }, organizationId } },
+    },
+    select: { id: true },
+  });
+  return models.map((model) => model.id);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1993,8 +2204,8 @@ export async function lockModelsForOutstandingRequests(
 type OutstandingModelShortfall = ModelPoolFit & { assetModelId: string };
 
 /**
- * Refuses a booking's exit from DRAFT when the units it still owes by model no
- * longer fit their pools.
+ * Refuses a booking's claim on a window when the units it still owes by model
+ * do not fit their pools over it.
  *
  * A DRAFT's reservations claim nothing: `ACTIVE_BOOKING_STATUSES` covers
  * RESERVED, ONGOING and OVERDUE, so no other booking's availability is reduced
@@ -2003,10 +2214,13 @@ type OutstandingModelShortfall = ModelPoolFit & { assetModelId: string };
  * the only point at which they can be measured against each other, so every
  * outstanding request on the booking is checked here.
  *
- * Call on a DRAFT exit only. An active booking's reservations are already on
- * the pool and were measured when it got there; measuring again at check-out
- * would refuse an operator holding the physical units, over a pool that shrank
- * for reasons the booking did not cause.
+ * Call it over time the booking has not been measured over: a DRAFT exit's
+ * whole window, or the span an active booking newly claims when its window
+ * grows (an early check-out that moves the start to now). An active booking's
+ * reservations are already on the pool for the window it holds and were
+ * measured when it got there; measuring that window again at check-out would
+ * refuse an operator holding the physical units, over a pool that shrank for
+ * reasons the booking did not cause.
  *
  * **No model may be skipped.** The by-name guard in
  * {@link assertModelUnitsNotReservedElsewhere} measures only models another
@@ -2343,16 +2557,14 @@ export async function getBookingModelTabData({
       : {};
 
     // Models with something to book, plus those this booking already
-    // reserves. Mirrors the asset filter `total` counts in
+    // reserves. The same pool unit `total` counts in
     // `getAssetModelAvailabilities`, so a listed model never shows "No assets".
     const withAssetsWhere: Prisma.AssetModelWhereInput = showModelsWithoutAssets
       ? {}
       : {
           OR: [
             {
-              assets: {
-                some: { type: AssetType.INDIVIDUAL, archivedAt: null },
-              },
+              assets: { some: MODEL_POOL_UNIT },
             },
             {
               id: { in: booking.modelRequests.map((r) => r.assetModelId) },
@@ -2540,6 +2752,11 @@ type UpsertBookingModelRequestArgs = {
   quantity: number;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
+   */
+  access: Pick<RoleAccess, "bookings">;
 };
 
 /**
@@ -2852,6 +3069,17 @@ export async function writeBookingModelRequestInTx(
     );
   }
 
+  // A model reservation added or raised asks for more than an approval
+  // covered.
+  // Decided on the quantity read under the row lock: none before, or less.
+  if (previousQuantity == null || quantity > previousQuantity) {
+    await applyRequestGrowthRule(tx, {
+      bookingId,
+      organizationId,
+      actorUserId: userId,
+    });
+  }
+
   return { request, booking, assetModel, previousQuantity, wasCreated };
 }
 
@@ -2878,6 +3106,7 @@ export async function upsertBookingModelRequest({
   quantity,
   organizationId,
   userId,
+  access,
 }: UpsertBookingModelRequestArgs) {
   try {
     if (!Number.isInteger(quantity) || quantity < 1) {
@@ -2896,16 +3125,24 @@ export async function upsertBookingModelRequest({
     // Serves both the in-tx event and the post-tx note.
     const actor = await loadActorBestEffort(userId);
 
-    const result = await db.$transaction((tx) =>
-      writeBookingModelRequestInTx(tx, {
+    const result = await db.$transaction(async (tx) => {
+      await touchBookingVersion(tx, { bookingId, organizationId });
+      // The write rule, decided under the lock just taken.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+        access,
+      });
+      return writeBookingModelRequestInTx(tx, {
         bookingId,
         assetModelId,
         quantity,
         organizationId,
         userId,
         actor,
-      })
-    );
+      });
+    });
 
     // Activity note — best-effort, outside the tx so a markdoc hiccup
     // can't roll back the upsert. Phrasing depends on whether this was
@@ -2973,6 +3210,11 @@ type UpsertBookingModelRequestsArgs = {
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
+   */
+  access: Pick<RoleAccess, "bookings">;
   /** One entry per model. Repeated models are summed into a single write. */
   additions: BookingModelRequestAddition[];
 };
@@ -3022,6 +3264,7 @@ export async function upsertBookingModelRequests({
   bookingId,
   organizationId,
   userId,
+  access,
   additions,
 }: UpsertBookingModelRequestsArgs) {
   if (additions.length === 0) {
@@ -3079,6 +3322,14 @@ export async function upsertBookingModelRequests({
   try {
     return await db.$transaction(
       async (tx) => {
+        await touchBookingVersion(tx, { bookingId, organizationId });
+        // The write rule, decided under the lock just taken.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId,
+          organizationId,
+          userId,
+          access,
+        });
         /**
          * Locks first, then the read they protect.
          *
@@ -3210,11 +3461,17 @@ export async function reserveModelsUpToAvailability({
   bookingId,
   organizationId,
   userId,
+  access,
   requested,
 }: {
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
+   */
+  access: Pick<RoleAccess, "bookings">;
   requested: BookingModelRequestAddition[];
 }): Promise<ReducedModelReservation[]> {
   const wantedByModel = new Map<string, number>();
@@ -3258,6 +3515,14 @@ export async function reserveModelsUpToAvailability({
     try {
       const batchReduced = await db.$transaction(
         async (tx) => {
+          await touchBookingVersion(tx, { bookingId, organizationId });
+          // The write rule, decided under the lock just taken.
+          await assertCanWriteBookingUnderLock(tx, {
+            bookingId,
+            organizationId,
+            userId,
+            access,
+          });
           const booking = await tx.booking.findUnique({
             where: { id: bookingId, organizationId },
             select: { from: true, to: true },
@@ -3352,6 +3617,11 @@ type RemoveBookingModelRequestArgs = {
   assetModelId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
+   */
+  access: Pick<RoleAccess, "bookings">;
 };
 
 /**
@@ -3370,6 +3640,7 @@ export async function removeBookingModelRequest({
   assetModelId,
   organizationId,
   userId,
+  access,
 }: RemoveBookingModelRequestArgs) {
   try {
     // Hoisted out of the tx for the same reason as in the upsert path, and
@@ -3380,12 +3651,19 @@ export async function removeBookingModelRequest({
      * The cancelled reservation, or `null` on the idempotent no-op path.
      *
      * Returns the `quantity` alongside the name because the note is written
-     * after the tx and the row is gone by then. Every sibling note in this
-     * file states the count ("reserved **3 × Model**", "decreased … from **5**
-     * to **2**"), and `updateBookingAssets` was reworked for exactly this on
-     * the concrete-asset side — cancellation was the one outlier.
+     * after the tx and the row is gone by then. Every note in this file
+     * states the count ("reserved **3 × Model**", "decreased … from **5** to
+     * **2**"), and the cancellation note does too.
      */
     const cancelled = await db.$transaction(async (tx) => {
+      await touchBookingVersion(tx, { bookingId, organizationId });
+      // The write rule, decided under the lock just taken.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+        access,
+      });
       const booking = await tx.booking.findUnique({
         where: { id: bookingId, organizationId },
         select: { id: true, status: true },
@@ -3925,13 +4203,12 @@ export async function fulfilModelRequestsForAssets({
    * Short-circuit the overwhelmingly common case: the booking has no
    * outstanding reservations, so no asset can discharge one.
    *
-   * Without this, the loop below costs one sequential `findUnique` per
-   * model-tagged asset INSIDE the caller's interactive transaction. An
-   * assets-index select-all through `api/assets.add-to-booking` can carry
-   * hundreds of them, and Prisma's default interactive-transaction timeout is
-   * 5s — so a bulk add that worked before this PR could start failing with
-   * P2028 and roll the whole thing back. One indexed count up front is the
-   * difference between one round-trip and N.
+   * The loop below costs one sequential `findUnique` per model-tagged asset
+   * INSIDE the caller's interactive transaction. An assets-index select-all
+   * through `api/assets.add-to-booking` can carry hundreds of them, and
+   * Prisma's default interactive-transaction timeout is 5s, so without this
+   * check a bulk add fails with P2028 and rolls the whole thing back. One
+   * indexed count up front is the difference between one round-trip and N.
    */
   if (assets.length === 0) return fulfilledRequestIdByAssetId;
 

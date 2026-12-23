@@ -14,6 +14,7 @@
  * @see {@link file://./locations.$locationId.overview.tsx}
  */
 
+import { useState } from "react";
 import type {
   Asset,
   BarcodeType,
@@ -35,8 +36,10 @@ import {
 } from "~/components/assets/archived-view-menu";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
 import { AssetImage } from "~/components/assets/asset-image";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
-import { ASSET_SORTING_OPTIONS } from "~/components/assets/assets-index/filters";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import DynamicDropdown from "~/components/dynamic-dropdown/dynamic-dropdown";
@@ -49,6 +52,7 @@ import { Filters } from "~/components/list/filters";
 import { SortBy } from "~/components/list/filters/sort-by";
 import AssetRowActionsDropdown from "~/components/location/asset-row-actions-dropdown";
 import ListBulkActionsDropdown from "~/components/location/list-bulk-actions-dropdown";
+import { PlacementBreakdown } from "~/components/location/placement-breakdown";
 import { Button } from "~/components/shared/button";
 import { EmptyTableValue } from "~/components/shared/empty-table-value";
 import { GrayBadge } from "~/components/shared/gray-badge";
@@ -73,17 +77,25 @@ import {
   canViewArchivedAssets,
   resolveArchivedViewForMember,
 } from "~/modules/asset/data.server";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { loadMultiPlacedPoolIds } from "~/modules/booking/checkout-source-location.server";
+import { formatLocationPoolLine } from "~/modules/booking/sources/location-holds";
+import {
+  loadOperatorCustodyByPool,
+  loadReservedNextAtLocation,
+} from "~/modules/booking/sources/location-holds.server";
 import { countUnitsOnBookingsFromLocation } from "~/modules/booking/units-out-by-source.server";
 import { getPrimaryCustody } from "~/modules/custody/utils";
 import { resolveLocationAssetIds } from "~/modules/location/bulk-select.server";
 import {
   getLocation,
+  getPoolUnitsAtLocationByAsset,
   updateLocationAssets,
 } from "~/modules/location/service.server";
+import { getPlacementBreakdownAtLocation } from "~/modules/location/utils";
 import {
   getTeamMemberForCustodianFilter,
   scopeCustodianFilterIdsWithoutCustodyKept,
@@ -117,6 +129,7 @@ import {
 import { userHasPermission } from "~/utils/permissions/permission.validator.client";
 import { requirePermission } from "~/utils/roles.server";
 import { resolveTeamMemberName } from "~/utils/user";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 const paramsSchema = z.object({ locationId: z.string() });
 
@@ -222,34 +235,72 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const totalPages = Math.ceil(totalAssetsWithinLocation / perPage);
 
     /**
-     * For pools placed at two or more locations, how many of this location's
-     * units are out with people ("· 2 in custody"), and how many are out on a
-     * booking having left from here ("· 10 on a booking"). Counts only,
-     * never a name, and neither changes the location's placed count.
+     * The now-figures and the reservation behind each pool's line ("8 here ·
+     * 2 out on bookings · 1 in custody · 3 reserved next"). The line is
+     * decomposed only for a pool whose units out and in custody from here are
+     * measured, so it never shows a figure nobody counted:
+     *  - a pool placed at two or more locations: custody and booked units
+     *    record the place they left from;
+     *  - a converted pool at one placement: its units out are its LOCATION
+     *    source rows here, and its units in custody are the custody rows
+     *    recorded as taken from here (custody from the unplaced units or
+     *    with no recorded source is left out).
+     * Every other pool keeps "N units at this location". "Reserved next" is
+     * the peak of units still to leave here over the next booking window.
+     * Counts only, never a name, and none changes the placed count. While
+     * every group is LEGACY the booking side costs one probe.
      */
     const pools = assets.filter((asset) => isQuantityTracked(asset));
-    const [custodyFromHere, onBookingByAssetId] = await Promise.all([
-      getCustodyFromLocationByPool({
-        locationId,
-        organizationId,
-        pools: pools.map((asset) => ({
-          id: asset.id,
-          total: asset.quantity ?? 0,
-        })),
-      }),
-      // Only pools at two or more placements say where booked units came
-      // from; a pool at one location shows nothing new.
-      loadMultiPlacedPoolIds({
-        organizationId,
-        assetIds: pools.map((asset) => asset.id),
-      }).then((multiPlaced) =>
-        countUnitsOnBookingsFromLocation({
-          organizationId,
+    const poolIds = pools.map((asset) => asset.id);
+    const [unitsAtLocation, custodyFromHere, sourceFigures] = await Promise.all(
+      [
+        getPoolUnitsAtLocationByAsset({ pools, locationId, organizationId }),
+        getCustodyFromLocationByPool({
           locationId,
-          assetIds: [...multiPlaced],
-        })
-      ),
-    ]);
+          organizationId,
+          pools: pools.map((asset) => ({
+            id: asset.id,
+            total: asset.quantity ?? 0,
+          })),
+        }),
+        Promise.all([
+          loadMultiPlacedPoolIds({ organizationId, assetIds: poolIds }),
+          loadReservedNextAtLocation({
+            organizationId,
+            locationId,
+            assetIds: poolIds,
+          }),
+        ]).then(async ([multiPlaced, holds]) => {
+          const singlePlacedConverted = [...holds.convertedAssetIds].filter(
+            (assetId) => !multiPlaced.has(assetId)
+          );
+          const measured = new Set([...multiPlaced, ...singlePlacedConverted]);
+          // Nothing measured, nothing to read.
+          const [onBooking, singlePlacedCustody] = await Promise.all([
+            measured.size === 0
+              ? new Map<string, number>()
+              : countUnitsOnBookingsFromLocation({
+                  organizationId,
+                  locationId,
+                  assetIds: [...measured],
+                }),
+            singlePlacedConverted.length === 0
+              ? new Map<string, number>()
+              : loadOperatorCustodyByPool({
+                  organizationId,
+                  locationId,
+                  assetIds: singlePlacedConverted,
+                }),
+          ]);
+          return {
+            measured,
+            onBooking,
+            singlePlacedCustody,
+            reservedNext: holds.reservedNext,
+          };
+        }),
+      ]
+    );
     // Rows carry each custodian's name and email whether or not the UI draws
     // them, so a viewer without custody visibility could read them out of the
     // route's data payload. Redact here, not in the component.
@@ -264,8 +315,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       }
     ).map((asset) => ({
       ...asset,
-      inCustodyHere: custodyFromHere[asset.id] ?? 0,
-      onBookingFromHere: onBookingByAssetId.get(asset.id) ?? 0,
+      inCustodyHere:
+        custodyFromHere[asset.id] ??
+        sourceFigures.singlePlacedCustody.get(asset.id) ??
+        0,
+      onBookingFromHere: sourceFigures.onBooking.get(asset.id) ?? 0,
+      reservedNextHere: sourceFigures.reservedNext.get(asset.id) ?? 0,
+      sourceFiguresMeasured: sourceFigures.measured.has(asset.id),
+      unitsAtLocation: unitsAtLocation.get(asset.id),
     }));
 
     const header: HeaderData = {
@@ -346,7 +403,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           formData,
           z
             .object({
-              assetIds: z.array(z.string()).min(1),
+              assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).min(1),
             })
             .and(CurrentSearchParamsSchema)
         );
@@ -571,10 +628,10 @@ const ListAssetContent = ({
     tags?: Tag[];
     location?: Location;
     /**
-     * The pivot row for the current location, included by `getLocation`'s
-     * `assetLocations: { where: { locationId: id } }` filter. Always
-     * length-1 in this page's data — the row for the location the user
-     * is viewing.
+     * This asset's placement rows at the current location, from
+     * `getLocation`'s `assetLocations: { where: { locationId: id } }` filter:
+     * at most one manual row, plus one kit-driven row per kit slice placed
+     * here.
      */
     assetLocations: Array<{
       locationId: string;
@@ -607,6 +664,26 @@ const ListAssetContent = ({
      * sources; 0 otherwise. Set by the loader.
      */
     inCustodyHere?: number;
+    /**
+     * Peak of this pool's units still to leave THIS location for bookings,
+     * over the next booking window (see `loadReservedNextAtLocation`); 0
+     * otherwise. Set by the loader. Never read by the status badge, which
+     * shows now-figures only.
+     */
+    reservedNextHere?: number;
+    /**
+     * True when this pool's units out and in custody from THIS location are
+     * measured (placed at two or more locations, or converted at one
+     * placement); only then does the row decompose its count. Set by the
+     * loader.
+     */
+    sourceFiguresMeasured?: boolean;
+    /**
+     * Units of this pool at this location, with units a hand placement and
+     * a kit share counted once (see `getPoolUnitsAtLocationByAsset`). Unset
+     * for individual assets.
+     */
+    unitsAtLocation?: number;
     custody: Array<{
       quantity: number;
       custodian: {
@@ -626,6 +703,10 @@ const ListAssetContent = ({
   extraProps: { canReadCustody: boolean; userRoleCanManageAssets: boolean };
 }) => {
   const { category, tags, custody } = item;
+  // The units breakdown is a hover tooltip, and a tap does not hover: the
+  // count's click opens it too, so it is reachable on a touch screen. It
+  // closes the way any tooltip does (tap elsewhere, Escape, pointer leaving).
+  const [isBreakdownOpen, setIsBreakdownOpen] = useState(false);
   // The list column shows one badge, so it shows the primary holder — the
   // same choice `getPrimaryCustody` makes everywhere else custody is
   // summarised in a single slot.
@@ -676,117 +757,110 @@ const ListAssetContent = ({
                   ? (() => {
                       /**
                        * Render `· N units at this location` for qty-
-                       * tracked rows. `AssetLocation.quantity` is the
-                       * source of truth — the picker writes it, the
-                       * orthogonal-MAX formula reads it, the DEFERRED
-                       * trigger enforces the sum. Surface the
-                       * location-specific count only; the asset's total
-                       * is irrelevant on the location page. Mirrors
-                       * `kits.$kitId.assets.tsx`'s `· N units in kit`.
+                       * tracked rows: the location-specific count only,
+                       * the asset's total is not this page's subject.
+                       * Mirrors `kits.$kitId.assets.tsx`'s
+                       * `· N units in kit`.
                        *
-                       * An asset can have both a manual row and one
-                       * or more kit-driven rows at the same location,
-                       * so SUM across all rows for this asset at this
-                       * location. Track whether any row is kit-driven
-                       * to surface the "via kit" badge inline.
+                       * An asset can have both a manual row and one or
+                       * more kit-driven rows at the same location. They
+                       * can describe the same physical units, so the
+                       * loader counts shared units once
+                       * (`getPoolUnitsAtLocationByAsset`). It is the
+                       * figure the location's value is built on.
+                       *
+                       * When a kit put units here, the count is underlined
+                       * with dots and opens the breakdown: the units
+                       * placed by hand, then each kit's units.
                        */
                       const unit = item.unitOfMeasure || "units";
-                      const rowsAtThisLocation = item.assetLocations.filter(
-                        (al) => al.locationId === locationId
+                      const {
+                        total: atLocation,
+                        placedByHand,
+                        kits: kitEntries,
+                        countsSharedUnitsOnce,
+                      } = getPlacementBreakdownAtLocation({
+                        unitsAtLocation: item.unitsAtLocation ?? 0,
+                        assetLocations: item.assetLocations,
+                        locationId,
+                      });
+                      const countText = `${atLocation} ${unit} at this location`;
+                      // A manual placement here reads as the pool line when
+                      // its figures are measured. Otherwise, and for units
+                      // here only through kits, the plain count shows (the
+                      // kit badge explains kit units). A placement reduced to
+                      // 0 still has its row, so the line still renders.
+                      const manualRows = item.assetLocations.filter(
+                        (al) =>
+                          al.locationId === locationId && al.assetKitId === null
                       );
-                      const atLocation = rowsAtThisLocation.reduce(
-                        (sum, al) => sum + (al.quantity ?? 0),
-                        0
-                      );
-                      // An asset can have multiple kit-driven rows at
-                      // the same location (one per AssetKit) — see the
-                      // schema comment on `AssetLocation.assetKitId`.
-                      // Dedup by kit id so the badge pluralises
-                      // correctly ("via 2 kits") and the tooltip lists
-                      // every kit + its slice.
-                      const kitRowsByKitId = new Map<
-                        string,
-                        { kit: { id: string; name: string }; quantity: number }
-                      >();
-                      for (const al of rowsAtThisLocation) {
-                        const k = al.assetKit?.kit;
-                        if (!k) continue;
-                        const existing = kitRowsByKitId.get(k.id);
-                        kitRowsByKitId.set(k.id, {
-                          kit: k,
-                          quantity:
-                            (existing?.quantity ?? 0) + (al.quantity ?? 0),
-                        });
-                      }
-                      const kitEntries = Array.from(kitRowsByKitId.values());
+                      const poolLine =
+                        manualRows.length > 0 && item.sourceFiguresMeasured
+                          ? formatLocationPoolLine({
+                              placed: manualRows.reduce(
+                                (sum, al) => sum + (al.quantity ?? 0),
+                                0
+                              ),
+                              outOnBookings: item.onBookingFromHere ?? 0,
+                              inCustody: item.inCustodyHere ?? 0,
+                              reservedNext: item.reservedNextHere ?? 0,
+                            })
+                          : null;
+                      const label = poolLine ?? countText;
                       return (
                         <span className="ml-2 inline-flex items-center gap-2 text-xs font-normal text-gray-500">
-                          · {atLocation} {unit} at this location
-                          {item.inCustodyHere
-                            ? ` · ${item.inCustodyHere} in custody`
-                            : null}
-                          {item.onBookingFromHere
-                            ? ` · ${item.onBookingFromHere} on a booking`
-                            : null}
-                          {kitEntries.length > 0 ? (
-                            <TooltipProvider delayDuration={150}>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    to={
-                                      kitEntries.length === 1
-                                        ? `/kits/${kitEntries[0].kit.id}`
-                                        : "#"
-                                    }
-                                    role="link"
-                                    variant="link"
-                                    target={
-                                      kitEntries.length === 1
-                                        ? "_blank"
-                                        : undefined
-                                    }
-                                    className="shrink-0 cursor-help rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 no-underline hover:bg-blue-100 hover:text-blue-800"
-                                    onClick={
-                                      kitEntries.length > 1
-                                        ? (e) => e.preventDefault()
-                                        : undefined
-                                    }
+                          {/* The dot and the count stay side by side when
+                              the count wraps in a narrow column. */}
+                          <span className="inline-flex gap-1">
+                            <span aria-hidden="true">·</span>
+                            {kitEntries.length > 0 ? (
+                              <TooltipProvider delayDuration={150}>
+                                <Tooltip
+                                  open={isBreakdownOpen}
+                                  onOpenChange={setIsBreakdownOpen}
+                                >
+                                  <TooltipTrigger asChild>
+                                    <button
+                                      type="button"
+                                      onClick={() => setIsBreakdownOpen(true)}
+                                      className="cursor-help text-left underline decoration-gray-400 decoration-dotted underline-offset-2 hover:text-gray-700 hover:decoration-gray-600"
+                                    >
+                                      {label}
+                                    </button>
+                                  </TooltipTrigger>
+                                  <TooltipContent
+                                    side="top"
+                                    className="max-w-xs"
                                   >
-                                    {kitEntries.length === 1
-                                      ? "via kit"
-                                      : `via ${kitEntries.length} kits`}
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent side="top" className="max-w-xs">
-                                  <p className="text-xs font-semibold text-gray-700">
-                                    {kitEntries.length === 1
-                                      ? kitEntries[0].kit.name
-                                      : "Placed via multiple kits"}
-                                  </p>
-                                  <ul className="mt-1 flex flex-col gap-0.5 text-xs text-gray-500">
-                                    {kitEntries.map((e) => (
-                                      <li key={e.kit.id}>
-                                        {e.kit.name}
-                                        {isQuantityTracked(item) ? (
-                                          <span className="ml-1 tabular-nums">
-                                            ({e.quantity} {unit})
-                                          </span>
-                                        ) : null}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                  <p className="mt-1 text-xs text-gray-500">
-                                    These units are at this location because the
-                                    asset is in {""}
-                                    {kitEntries.length === 1
-                                      ? "this kit"
-                                      : "these kits"}
-                                    . Change the kit&apos;s location to move
-                                    them.
-                                  </p>
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                                    <PlacementBreakdown
+                                      countText={countText}
+                                      unit={unit}
+                                      placedByHand={placedByHand}
+                                      kits={kitEntries}
+                                      countsSharedUnitsOnce={
+                                        countsSharedUnitsOnce
+                                      }
+                                    />
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            ) : (
+                              <span>{label}</span>
+                            )}
+                          </span>
+                          {kitEntries.length === 1 ? (
+                            <Button
+                              to={`/kits/${kitEntries[0].kit.id}`}
+                              variant="link"
+                              target="_blank"
+                              className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 no-underline hover:bg-blue-100 hover:text-blue-800"
+                            >
+                              via kit
+                            </Button>
+                          ) : kitEntries.length > 1 ? (
+                            <span className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                              via {kitEntries.length} kits
+                            </span>
                           ) : null}
                         </span>
                       );
@@ -803,6 +877,7 @@ const ListAssetContent = ({
                   status={item.status}
                   availableToBook={item.availableToBook}
                   isArchived={!!item.archivedAt}
+                  outOfService={outOfServiceFieldsOf(item)}
                   asset={item}
                 />
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}

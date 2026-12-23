@@ -13,21 +13,32 @@ import { updateDynamicTitleAtom } from "~/atoms/dynamic-title-atom";
 import { useBookingSettings } from "~/hooks/use-booking-settings";
 import { useBookingStatusHelpers } from "~/hooks/use-booking-status";
 import { useCanArchiveAssets } from "~/hooks/use-can-archive-assets";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useDiscardRemount } from "~/hooks/use-discard-remount";
 import { useFormatPrefs } from "~/hooks/use-format-prefs";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { useRerenderAt } from "~/hooks/use-rerender-at";
-import { useReservationIsRequest } from "~/hooks/use-reservation-is-request";
+import {
+  useReservationIsRequest,
+  useReservationWordedAsRequest,
+} from "~/hooks/use-reservation-is-request";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useTrackedFormRef } from "~/hooks/use-unsaved-changes";
 import { useWorkingHours } from "~/hooks/use-working-hours";
+import { isReservationExpired } from "~/modules/booking/helpers";
+import { hasItemsToCheckOut as bookingHasItemsToCheckOut } from "~/modules/booking/items-to-check-out";
+import { outOfServiceBookingReason } from "~/modules/booking/unavailable-assets";
 import type { UnavailableAssetRow } from "~/modules/booking/unavailable-assets";
 import type {
   BookingPageActionData,
   BookingPageLoaderData,
 } from "~/routes/_layout+/bookings.$bookingId.overview";
 import { getOutstandingModelRequests } from "~/utils/booking-model-requests";
-import { bookingCustodianIsSelf } from "~/utils/bookings";
+import {
+  bookingCustodianIsSelf,
+  isBookingPendingApproval,
+  isBookingApprovalEnabled,
+} from "~/utils/bookings";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
 import { toIsoDateTimeToUserTimezone } from "~/utils/date-fns";
 import { isFormProcessing } from "~/utils/form";
@@ -50,6 +61,7 @@ import { AbsolutePositionedHeaderActions } from "../../layout/header/absolute-po
 import { Button } from "../../shared/button";
 import When from "../../when/when";
 import { ActionsDropdown } from "../actions-dropdown";
+import ApproveBookingDialog from "../approval/approve-booking-dialog";
 import { canActOnBooking } from "../booking-actions";
 import BookingProcessSidebar from "../booking-process-sidebar";
 import CheckinDropdown from "../checkin-dropdown";
@@ -121,6 +133,11 @@ type BookingFlags = {
   hasUnavailableAssets: boolean;
   /** The booking holds an archived asset; reserve and check-out refuse it. */
   hasArchivedAssets?: boolean;
+  /**
+   * The booking still has an out-of-service asset to send out, kit members
+   * included; reserve and check-out refuse it.
+   */
+  hasOutOfServiceAssets: boolean;
   hasCheckedOutAssets: boolean;
   hasAlreadyBookedAssets: boolean;
   hasAssetsInCustody: boolean;
@@ -146,6 +163,12 @@ type BookingFormData = {
      * outside the booking page, which never carry an archived asset.
      */
     archivedAssets?: UnavailableAssetRow[];
+    /**
+     * The out-of-service assets `bookingFlags.hasOutOfServiceAssets` refuses
+     * over, each with the kit it sits in, named on the disabled Reserve and
+     * Check out buttons.
+     */
+    outOfServiceAssets: UnavailableAssetRow[];
     description: string | null;
     status: BookingStatus;
     tags: Pick<Tag, "id" | "name">[];
@@ -195,6 +218,7 @@ function EditBookingFormInner({
     bookingFlags,
     unavailableAssets,
     archivedAssets,
+    outOfServiceAssets,
     description,
     status,
     tags,
@@ -208,6 +232,22 @@ function EditBookingFormInner({
         canReinstate: canReinstateAssets,
       })
     : null;
+  const canPutBackAssets = useCanTakeAssetsOutOfService();
+  /**
+   * Why Reserve, Check out and Check out remaining are off while an
+   * out-of-service asset is still to go out. Named per asset, and per kit for
+   * a kit member, in the words the server refuses with.
+   */
+  const outOfServiceReasonFor = (action: "reserve" | "checkout") =>
+    bookingFlags?.hasOutOfServiceAssets
+      ? outOfServiceBookingReason({
+          assets: outOfServiceAssets,
+          action,
+          canPutBack: canPutBackAssets,
+        })
+      : null;
+  const reserveOutOfServiceReason = outOfServiceReasonFor("reserve");
+  const checkoutOutOfServiceReason = outOfServiceReasonFor("checkout");
 
   const bookingStatus = useBookingStatusHelpers(status);
   const {
@@ -217,7 +257,9 @@ function EditBookingFormInner({
     currentOrganization,
     booking: loaderBooking,
     lifecycleProgress,
+    itemsLeftToCheckOut,
     checkoutSourceQuestions,
+    requestVersion,
   } = useLoaderData<BookingPageLoaderData>();
 
   /**
@@ -232,10 +274,29 @@ function EditBookingFormInner({
     loaderBooking.modelRequests
   ).length;
 
-  // Progressive checkout is only offered while there are still items that
-  // haven't been checked out yet (the Booked bucket). Once everything has been
-  // checked out, hide the "Scan to check out" entry point.
-  const hasItemsToCheckOut = (lifecycleProgress?.bookedCount ?? 0) > 0;
+  // Progressive checkout is only offered while something is still to go out:
+  // an asset (kit members included) that has not left at all, or what
+  // "Check out remaining" would still send (the bookings list's rule).
+  // Otherwise hide the actions.
+  const hasItemsToCheckOut = bookingHasItemsToCheckOut({
+    anyAssetNotLeft: lifecycleProgress?.hasItemsToCheckOut ?? false,
+    itemsLeftToCheckOut,
+  });
+
+  /**
+   * Approval: while a reservation request is pending, the checkout controls
+   * are replaced: approvers get an Approve button (approving is the next
+   * logical step, and the server refuses checkout anyway), and Base /
+   * Self-service custodians see only the "Pending approval" badge in the
+   * header. Derived client-side from the same helper the server guard uses.
+   */
+  const bookingSettings = useBookingSettings();
+  const isPendingApprovalRequired = isBookingApprovalEnabled(bookingSettings);
+  const isPendingApproval = isBookingPendingApproval({
+    status,
+    approvedAt: loaderBooking.approvedAt ?? null,
+    requireBookingApproval: isPendingApprovalRequired,
+  });
 
   const isProcessing = isFormProcessing(navigation.state);
   // TIMEZONE FIX: seed the datetime-local inputs with the wall-clock in the
@@ -287,11 +348,11 @@ function EditBookingFormInner({
         bookingStatus?.isOverdue ||
         bookingStatus?.isCancelled
     );
-  const bookingSettings = useBookingSettings();
 
   const roles = useOrganizationRoles();
   const roleAccess = useRoleAccess();
   const reservationIsRequest = useReservationIsRequest();
+  const reserveWordedAsRequest = useReservationWordedAsRequest();
 
   /**
    * Why the start date blocks Reserve, read from the date the form would
@@ -361,6 +422,14 @@ function EditBookingFormInner({
     roles,
     entity: PermissionEntity.booking,
     action: PermissionAction.checkin,
+  });
+  // Who may approve a pending reservation request. Resolved through the same
+  // shared permissions package the server uses, so the button and the
+  // `approve-booking` intent can never disagree about who gets to decide.
+  const canApproveBooking = userHasPermission({
+    roles,
+    entity: PermissionEntity.booking,
+    action: PermissionAction.approve,
   });
   const canCheckOutBooking = userHasPermission({
     roles,
@@ -521,6 +590,7 @@ function EditBookingFormInner({
                   bookingFlags?.hasAlreadyBookedAssets ||
                   bookingFlags?.hasUnavailableAssets ||
                   archivedAssetsReason ||
+                  reserveOutOfServiceReason ||
                   startBlockedReason
                     ? {
                         // Wording lives in @shelf/labels so the tooltip, the
@@ -529,6 +599,8 @@ function EditBookingFormInner({
                         // way.
                         reason: archivedAssetsReason ? (
                           archivedAssetsReason
+                        ) : reserveOutOfServiceReason ? (
+                          reserveOutOfServiceReason
                         ) : bookingFlags?.hasUnavailableAssets ? (
                           <UnavailableAssetsReason
                             assets={unavailableAssets ?? []}
@@ -550,7 +622,10 @@ function EditBookingFormInner({
                 className="grow whitespace-nowrap"
                 size="sm"
               >
-                {reservationIsRequest ? "Request reservation" : "Reserve"}
+                {/* When the workspace requires approval, a Self-service
+                    user's Reserve is a REQUEST too, so the button must say so,
+                    or the pending state that follows reads as a failure. */}
+                {reserveWordedAsRequest ? "Request reservation" : "Reserve"}
               </Button>
             ) : null}
 
@@ -569,19 +644,51 @@ function EditBookingFormInner({
               through the dropdown's "Scan to check out", like any other
               booking; unassigned units stay open for "Scan to assign".
             */}
+            {/* An ended request is refused by the server, so it gets no Approve. */}
+            <When
+              truthy={
+                isPendingApproval &&
+                canApproveBooking &&
+                !isReservationExpired(status, loaderBooking.to)
+              }
+            >
+              <ApproveBookingDialog
+                booking={{
+                  name: name ?? "",
+                  status,
+                  requestVersion,
+                }}
+              />
+            </When>
+
             <When
               truthy={
                 (bookingStatus?.isReserved ||
                   ((bookingStatus?.isOngoing || bookingStatus?.isOverdue) &&
                     hasItemsToCheckOut)) &&
-                canCheckOutBooking
+                canCheckOutBooking &&
+                // A pending request is approved first (Approve above), never
+                // checked out: approving and checking out are two steps.
+                !isPendingApproval
               }
             >
               {(() => {
-                const checkoutDisabled =
+                const requireExplicitCheckout = isExplicitScanRequired({
+                  access: roleAccess,
+                  settings: bookingSettings,
+                  direction: "checkout",
+                });
+                /**
+                 * Whether a check-out control is off, and why, given the
+                 * out-of-service reason that applies to what it sends out.
+                 */
+                const checkoutDisabledFor = (
+                  outOfServiceReason: string | null
+                ) =>
                   disabled ||
                   isLoadingWorkingHours ||
                   archivedAssetsReason ||
+                  outOfServiceReason ||
                   bookingFlags?.hasUnavailableAssets ||
                   bookingFlags?.hasAlreadyBookedAssets ||
                   bookingFlags?.hasCheckedOutAssets ||
@@ -590,6 +697,8 @@ function EditBookingFormInner({
                     ? {
                         reason: archivedAssetsReason
                           ? archivedAssetsReason
+                          : outOfServiceReason
+                          ? outOfServiceReason
                           : bookingFlags?.hasAssetsInCustody
                           ? "Some assets in this booking are currently in custody. You need to resolve that before you can check-out"
                           : bookingFlags?.hasKitsInCustody
@@ -601,6 +710,9 @@ function EditBookingFormInner({
                           : "Some assets in this booking are not Available because they're part of an Ongoing or Overdue booking",
                       }
                     : false;
+                const checkoutDisabled = checkoutDisabledFor(
+                  checkoutOutOfServiceReason
+                );
 
                 // A reserved booking's first check-out goes through the fulfil
                 // scanner while model units are unassigned, so the operator
@@ -612,7 +724,16 @@ function EditBookingFormInner({
                   return (
                     <Button
                       to="fulfil-and-checkout"
-                      disabled={checkoutDisabled}
+                      // Under the explicit check-out rule the scanner sends
+                      // out only what is scanned, and the server refuses only
+                      // a scanned out-of-service unit, so the rest can still
+                      // go. Without the rule it sends the whole booking,
+                      // which the server refuses.
+                      disabled={checkoutDisabledFor(
+                        requireExplicitCheckout
+                          ? null
+                          : checkoutOutOfServiceReason
+                      )}
                       className="grow"
                       size="sm"
                     >
@@ -660,11 +781,15 @@ function EditBookingFormInner({
                       )
                     }
                     checkOutDisabled={checkoutDisabled}
-                    requireExplicitCheckout={isExplicitScanRequired({
-                      access: roleAccess,
-                      settings: bookingSettings,
-                      direction: "checkout",
-                    })}
+                    // "Check out remaining" sends every item still to go,
+                    // so the server refuses it while one of them is out of
+                    // service. "Scan to check out" stays open for the rest.
+                    checkOutRemainingDisabled={
+                      checkoutOutOfServiceReason
+                        ? { reason: checkoutOutOfServiceReason }
+                        : undefined
+                    }
+                    requireExplicitCheckout={requireExplicitCheckout}
                   />
                 );
               })()}

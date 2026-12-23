@@ -5,7 +5,11 @@
  * `ASSET_IMPORT_CHUNK_SIZE` rows) in a single transaction, with one batch
  * statement per table. Each row ends up exactly as `createAsset` would leave
  * it: the asset with its sequential id, a QR code, tags, placement, kit pivot,
- * direct custody, custom field values, barcodes and one `ASSET_CREATED` event.
+ * a pool's starting stock on the stock ledger, direct custody (with its
+ * `CUSTODY_ASSIGNED` event and, for a pool, its `CHECKOUT` log), custom field
+ * values, barcodes, one `ASSET_CREATED` event and, for a placed row, one
+ * `ASSET_LOCATION_CHANGED` event from no location plus, after the commit, its
+ * line on the location's Activity tab.
  * Kit custody is not written here: the FINALIZE step assigns it per kit.
  *
  * The first statement advances `AssetImport.processedRows` guarded on the
@@ -41,6 +45,15 @@ import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
 import { resolveImportedAssetModel } from "~/modules/asset-model/service.server";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
+import { emptyStockState } from "~/modules/consumption-log/stock-ledger";
+import { recordStockChanges } from "~/modules/consumption-log/stock-ledger.server";
+import { custodyOnCreateRecords } from "~/modules/custody/custody-on-create";
+import type { AssetLocationMove } from "~/modules/location-note/service.server";
+import {
+  createAssetLocationMoveNotes,
+  firstPlacementMove,
+} from "~/modules/location-note/service.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { decodeCsvListCell } from "~/utils/csv-cells";
 import {
   buildCustomFieldValue,
@@ -48,6 +61,7 @@ import {
 } from "~/utils/custom-fields";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { id } from "~/utils/id/id.server";
+import { Logger } from "~/utils/logger";
 import {
   assertAssetModelsBelongToOrg,
   assertCategoriesBelongToOrg,
@@ -74,6 +88,74 @@ type ChunkTxClient = Omit<ExtendedPrismaClient, ITXClientDenyList>;
 
 /** Signed main image for one asset, uploaded before the transaction starts. */
 export type ImportedImage = { mainImage: string; mainImageExpiration: Date };
+
+/** A row a chunk placed at a location, for the location activity log. */
+type ChunkArrival = {
+  asset: AssetLocationMove["asset"];
+  locationId: string;
+  /** Units on the new placement: the pool for a quantity-tracked row, else 1. */
+  placedUnits: number;
+};
+
+/**
+ * Reads what the location activity lines of a committed chunk name: the
+ * importing user and each destination location. The chunk is already saved,
+ * so a failed read is logged and only the lines are lost.
+ *
+ * @param params.userId - The user running the import
+ * @param params.organizationId - Workspace of the import
+ * @param params.locationIds - Locations the chunk placed rows at
+ * @returns The actor and the locations by id, or `null` when either read fails
+ */
+async function loadArrivalNoteContext({
+  userId,
+  organizationId,
+  locationIds,
+}: {
+  userId: string;
+  organizationId: string;
+  locationIds: string[];
+}) {
+  try {
+    const [actor, locations] = await Promise.all([
+      db.user.findUnique({
+        where: { id: userId },
+        select: { id: true, ...USER_NAME_SELECT },
+      }),
+      db.location.findMany({
+        where: { id: { in: locationIds }, organizationId },
+        select: { id: true, name: true },
+      }),
+    ]);
+    if (!actor) {
+      Logger.error(
+        new ShelfError({
+          cause: null,
+          message:
+            "The user running an import was not found, so its location activity lines were not written.",
+          additionalData: { userId, organizationId },
+          label,
+        })
+      );
+      return null;
+    }
+    return {
+      actor,
+      locations: new Map(locations.map((location) => [location.id, location])),
+    };
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message:
+          "Could not load the names for the location activity lines of an import.",
+        additionalData: { userId, organizationId },
+        label,
+      })
+    );
+    return null;
+  }
+}
 
 /** Arguments for {@link writeImportChunk}. */
 export type WriteImportChunkArgs = {
@@ -143,9 +225,9 @@ function warningFor(row: StoredImportRow, message: string): ImportWarning {
 }
 
 /**
- * Units a placement or kit pivot holds: the full pool for a
+ * Units a placement, kit pivot or direct custody holds: the full pool for a
  * QUANTITY_TRACKED asset, otherwise 1. Same rule as `createAsset`'s
- * placement and `buildAssetKitCreateData`.
+ * placement and custody, and `buildAssetKitCreateData`.
  */
 function poolQuantity(prepared: PreparedRow): number {
   return prepared.type === AssetType.QUANTITY_TRACKED && prepared.quantity
@@ -261,11 +343,8 @@ function toAssetCreateManyInput(
     minQuantity: prepared.minQuantity,
     consumptionType: prepared.consumptionType,
     unitOfMeasure: prepared.unitOfMeasure,
-    // Kit rows get their custody from the kit in FINALIZE, so only a row with
-    // a custodian and no kit is in custody from the start.
-    ...(prepared.custodianId && !prepared.kitId
-      ? { status: AssetStatus.IN_CUSTODY }
-      : {}),
+    // Only a row that gets direct custody is in custody from the start.
+    ...(hasDirectCustody(prepared) ? { status: AssetStatus.IN_CUSTODY } : {}),
   };
 }
 
@@ -300,16 +379,34 @@ async function getCreatedAtStamps(
 }
 
 /**
- * Direct custody for a row with a custodian and no kit. A quantity-tracked
- * asset placed at a location takes its units from there.
+ * Whether the row is put in its custodian's custody by this chunk.
+ *
+ * Kit rows get their custody from the kit in FINALIZE, so only a row with a
+ * custodian and no kit qualifies.
+ */
+function hasDirectCustody(prepared: PreparedRow): boolean {
+  return Boolean(prepared.custodianId) && !prepared.kitId;
+}
+
+/**
+ * Direct custody for a row with a custodian and no kit (see
+ * {@link hasDirectCustody}).
+ *
+ * A quantity-tracked asset goes to its custodian whole: the row's quantity is
+ * the units held, as a custodian on an individual asset's row holds that
+ * asset. The quantity is at least 1 (`validateQtyTrackedFields` refuses less
+ * on create). Placed at a location, the asset takes its units from there. An
+ * individual asset's custody is its one unit, the column default.
  */
 function toCustodyCreateManyInput(
   prepared: PreparedRow
 ): Prisma.CustodyCreateManyInput {
+  const isPool = prepared.type === AssetType.QUANTITY_TRACKED;
   return {
     assetId: prepared.row.assetId,
     teamMemberId: prepared.custodianId!,
-    ...(prepared.type === AssetType.QUANTITY_TRACKED && prepared.locationId
+    ...(isPool ? { quantity: poolQuantity(prepared) } : {}),
+    ...(isPool && prepared.locationId
       ? { locationId: prepared.locationId }
       : {}),
   };
@@ -655,9 +752,11 @@ export async function writeImportChunk({
   extraWarnings = [],
 }: WriteImportChunkArgs): Promise<WriteImportChunkResult> {
   const nextProcessedRows = chunkStart + rows.length;
+  /** Rows placed at a location by this chunk, for the location activity log. */
+  let arrivals: ChunkArrival[] = [];
 
   try {
-    return await db.$transaction(
+    const result = await db.$transaction(
       async (tx): Promise<WriteImportChunkResult> => {
         // Progress guard. Holds the import row's lock for the rest of the
         // transaction, so a concurrent duplicate waits and then matches 0.
@@ -673,7 +772,7 @@ export async function writeImportChunk({
         const prepared = rows.map((row) => prepareRow(row, resolved));
         const withLocation = prepared.filter((p) => p.locationId);
         const withKit = prepared.filter((p) => p.kitId);
-        const withCustody = prepared.filter((p) => p.custodianId && !p.kitId);
+        const withCustody = prepared.filter(hasDirectCustody);
 
         // The ids come from PREPARE, but every id written still has to be
         // proven to belong to this workspace.
@@ -853,10 +952,71 @@ export async function writeImportChunk({
           });
         }
 
+        // The stock each quantity-tracked row starts with, where it landed:
+        // the INITIAL ledger rows `createAsset` writes, so the pool's ledger
+        // sums to its live stock from the start.
+        const pools = prepared.filter(
+          (p) => p.type === AssetType.QUANTITY_TRACKED && p.quantity
+        );
+        if (pools.length > 0) {
+          await recordStockChanges(tx, {
+            organizationId,
+            userId,
+            changes: pools.map((p) => ({
+              assetId: p.row.assetId,
+              before: emptyStockState(),
+              events: [
+                {
+                  category: "INITIAL" as const,
+                  change: poolQuantity(p),
+                  locationId: p.locationId ?? null,
+                },
+              ],
+            })),
+          });
+        }
+
+        // Recorded after the assets' ASSET_CREATED events, so a feed never
+        // shows a custody before the asset it belongs to.
+        let custodyEvents: ReturnType<typeof custodyOnCreateRecords>["events"] =
+          [];
         if (withCustody.length > 0) {
           await tx.custody.createMany({
             data: withCustody.map(toCustodyCreateManyInput),
           });
+
+          // The records an assignment writes: one CUSTODY_ASSIGNED event per
+          // row and, for a quantity-tracked row, the CHECKOUT log of the
+          // units handed out. The same units and source as the custody rows.
+          const custodians = await tx.teamMember.findMany({
+            where: {
+              id: { in: distinct(withCustody.map((p) => p.custodianId)) },
+              organizationId,
+            },
+            select: { id: true, userId: true },
+          });
+          const userIdByTeamMember = new Map(
+            custodians.map((member) => [member.id, member.userId])
+          );
+          const { events, checkoutLogs } = custodyOnCreateRecords({
+            organizationId,
+            userId,
+            custodies: withCustody.map((p) => {
+              const custody = toCustodyCreateManyInput(p);
+              return {
+                assetId: p.row.assetId,
+                type: p.type ?? AssetType.INDIVIDUAL,
+                teamMemberId: custody.teamMemberId,
+                targetUserId: userIdByTeamMember.get(custody.teamMemberId),
+                quantity: custody.quantity ?? 1,
+                locationId: custody.locationId ?? null,
+              };
+            }),
+          });
+          custodyEvents = events;
+          if (checkoutLogs.length > 0) {
+            await tx.consumptionLog.createMany({ data: checkoutLogs });
+          }
         }
 
         if (customFieldValues.length > 0) {
@@ -887,11 +1047,71 @@ export async function writeImportChunk({
           })),
           tx
         );
+        if (custodyEvents.length > 0) {
+          await recordEvents(custodyEvents, tx);
+        }
+
+        // Each first placement, in the same shape as a move from nowhere, so
+        // the Activity Summary shows where the asset arrived. The same list
+        // feeds the location activity lines after the commit.
+        arrivals = withLocation.map((p) => ({
+          asset: {
+            id: p.row.assetId,
+            title: p.row.title,
+            type: p.type ?? AssetType.INDIVIDUAL,
+            unitOfMeasure: p.unitOfMeasure ?? null,
+          },
+          locationId: p.locationId!,
+          placedUnits: poolQuantity(p),
+        }));
+        await recordEvents(
+          arrivals.map((arrival) => ({
+            organizationId,
+            actorUserId: userId,
+            action: "ASSET_LOCATION_CHANGED" as const,
+            entityType: "ASSET" as const,
+            entityId: arrival.asset.id,
+            assetId: arrival.asset.id,
+            locationId: arrival.locationId,
+            field: "locationId",
+            fromValue: null,
+            toValue: arrival.locationId,
+            // Qty-tracked: the units placed.
+            meta:
+              arrival.asset.type === AssetType.QUANTITY_TRACKED
+                ? { quantity: arrival.placedUnits }
+                : {},
+          })),
+          tx
+        );
 
         return { applied: true, nextProcessedRows, warnings };
       },
       { timeout: 30_000, maxWait: 10_000 }
     );
+
+    // Each placed row's arrival on its location's Activity tab, written after
+    // the commit. A chunk another run already wrote placed nothing here.
+    if (result.applied && arrivals.length > 0) {
+      const context = await loadArrivalNoteContext({
+        userId,
+        organizationId,
+        locationIds: distinct(arrivals.map((a) => a.locationId)),
+      });
+      if (context) {
+        await createAssetLocationMoveNotes({
+          moves: arrivals.flatMap((arrival): AssetLocationMove[] => {
+            const to = context.locations.get(arrival.locationId);
+            return to
+              ? [firstPlacementMove(arrival.asset, to, arrival.placedUnits)]
+              : [];
+          }),
+          actor: context.actor,
+        });
+      }
+    }
+
+    return result;
   } catch (cause) {
     const innerCause = isLikeShelfError(cause) ? cause.cause : cause;
     const rawMessage =

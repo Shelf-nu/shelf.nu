@@ -9,13 +9,17 @@
  * @see {@link file://./query.server.ts} `assertEnumFilterValues`
  * @see {@link file://./../../utils/cookies.server.ts} `getAdvancedFiltersFromRequest`
  */
-import { AssetStatus, AssetType } from "@prisma/client";
+import { AssetType } from "@prisma/client";
 import { splitFilterParam } from "./filter-param";
+import { ASSET_STATUS_FILTER_VALUES } from "./status-filter";
 
-/** The accepted values of each enum filter, keyed by its URL param. */
+/**
+ * The accepted values of each enum filter, keyed by its URL param. `status`
+ * takes the `AssetStatus` values plus `OUT_OF_SERVICE` (see `status-filter.ts`).
+ */
 export const ENUM_FILTER_VALUES: Record<"status" | "type", readonly string[]> =
   {
-    status: Object.values(AssetStatus),
+    status: ASSET_STATUS_FILTER_VALUES,
     type: Object.values(AssetType),
   };
 

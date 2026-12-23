@@ -1,4 +1,5 @@
 import type { Location } from "@prisma/client";
+import { unitsPlacedOnce } from "~/modules/asset/placed-units";
 import {
   wrapKitsWithDataForNote,
   wrapLinkForNote,
@@ -19,33 +20,139 @@ export const LOCATION_SORTING_OPTIONS = {
   assets: "Number of assets",
 } as const;
 
+/** One `AssetLocation` row of an asset, at any location. */
+type AssetPlacement = {
+  locationId: string;
+  quantity: number | null;
+  /** Set on a kit-driven row, null on a row placed by hand. */
+  assetKitId: string | null;
+};
+
 /**
  * Units of one asset that a location holds, for per-location value and
  * counts.
  *
- * An asset can have several `AssetLocation` rows at one location: at most one
- * manual row plus one kit-driven row per kit slice. The Location and Kit
- * axes describe the same physical units (each is capped at `Asset.quantity`
- * on its own), so a pool of 100 placed by hand here that also has a 50-unit
- * kit slice here still holds 100 units, not 150. The rows are summed and
- * capped at the stock.
+ * A pool is placed by hand and through kits, and each of the two is bounded
+ * by `Asset.quantity` on its own, so a hand placement and a kit slice at one
+ * location can be the same physical units. They are counted once, by the rule
+ * the audit baseline and the asset overview use (`unitsPlacedOnce`): of a
+ * pool of 10 with 8 by hand at Warehouse, 2 by hand at Van and a 2-unit kit
+ * at Van, Van holds 2. The rule needs the asset's rows at every location,
+ * because rows elsewhere decide how many units the two share here.
  *
- * `getLocationTotalValuation` applies the same rule in SQL
- * (`LEAST(COALESCE(a.quantity, 1), SUM(al.quantity))`); keep the two in step.
+ * An INDIVIDUAL asset is one item, so it counts 1 wherever it is placed,
+ * whatever quantity its row carries. A quantity-tracked pool with no stock
+ * recorded has nothing to measure shared units against, so its rows at the
+ * location are added up as they are.
  *
- * @param stock - `Asset.quantity`; null for INDIVIDUAL assets, which count as 1
- * @param placedQuantities - `AssetLocation.quantity` of every row for this asset at this location
- * @returns The units at this location, never more than the stock
+ * The distribution report and the location's asset list read this function.
+ * `getLocationTotalValuation` applies the same rule in SQL; keep the two in
+ * step (`test/db/location-valuation.db.test.ts` compares them).
+ *
+ * @param args.tracksQuantity - True for a QUANTITY_TRACKED asset, false for an INDIVIDUAL one
+ * @param args.stock - `Asset.quantity`; null for INDIVIDUAL assets and for a pool with no quantity recorded
+ * @param args.placements - Every placement row of the asset, at any location
+ * @param args.locationId - The location to count
+ * @returns The units at that location, never more than the stock
  */
 export function getUnitsAtLocation({
+  tracksQuantity,
   stock,
-  placedQuantities,
+  placements,
+  locationId,
 }: {
+  tracksQuantity: boolean;
   stock: number | null;
-  placedQuantities: number[];
+  placements: AssetPlacement[];
+  locationId: string;
 }): number {
-  const placed = placedQuantities.reduce((sum, quantity) => sum + quantity, 0);
-  return Math.min(stock ?? 1, placed);
+  if (!tracksQuantity || stock === null) {
+    const placedHere = placements
+      .filter((row) => row.locationId === locationId)
+      .reduce((sum, row) => sum + (row.quantity ?? 0), 0);
+    return tracksQuantity ? placedHere : Math.min(1, placedHere);
+  }
+  return Math.min(
+    stock,
+    unitsPlacedOnce({
+      placements: placements.map((row) => ({
+        locationId: row.locationId,
+        assetKitId: row.assetKitId,
+        quantity: row.quantity ?? 0,
+      })),
+      pool: stock,
+      locationIds: new Set([locationId]),
+    })
+  );
+}
+
+/** One placement row of an asset, as a location page loads it. */
+type PlacementRow = {
+  locationId: string;
+  quantity: number | null;
+  /** The kit whose location put the units here; null for a row placed by hand. */
+  assetKit?: { kit: { id: string; name: string } } | null;
+};
+
+/**
+ * How a quantity-tracked asset's units at one location break down: the units
+ * placed there by hand, and the units there through each kit.
+ *
+ * The parts are what is recorded, so they can add up to more than `total`: a
+ * kit's units may be among the hand-placed ones, and `total` counts those
+ * once (see {@link getUnitsAtLocation}). `countsSharedUnitsOnce` says
+ * when that happened, so the reader of the breakdown can be told why.
+ *
+ * @param args.unitsAtLocation - The asset's units here, from
+ *   {@link getUnitsAtLocation} over its rows at every location
+ * @param args.assetLocations - The asset's placement rows; rows at other
+ *   locations are ignored
+ * @param args.locationId - The location being viewed
+ * @returns The total, the hand-placed units, one entry per kit (a kit with
+ *   several rows is added up), and whether the parts add up to more than it
+ */
+export function getPlacementBreakdownAtLocation({
+  unitsAtLocation,
+  assetLocations,
+  locationId,
+}: {
+  unitsAtLocation: number;
+  assetLocations: PlacementRow[];
+  locationId: string | undefined;
+}): {
+  total: number;
+  placedByHand: number;
+  kits: { kit: { id: string; name: string }; quantity: number }[];
+  countsSharedUnitsOnce: boolean;
+} {
+  let placedByHand = 0;
+  const kitsById = new Map<
+    string,
+    { kit: { id: string; name: string }; quantity: number }
+  >();
+  for (const row of assetLocations) {
+    if (row.locationId !== locationId) continue;
+    const units = row.quantity ?? 0;
+    const kit = row.assetKit?.kit;
+    if (!kit) {
+      placedByHand += units;
+      continue;
+    }
+    const existing = kitsById.get(kit.id);
+    kitsById.set(kit.id, {
+      kit,
+      quantity: (existing?.quantity ?? 0) + units,
+    });
+  }
+  const kits = Array.from(kitsById.values());
+  const recorded =
+    placedByHand + kits.reduce((sum, entry) => sum + entry.quantity, 0);
+  return {
+    total: unitsAtLocation,
+    placedByHand,
+    kits,
+    countsSharedUnitsOnce: recorded > unitsAtLocation,
+  };
 }
 
 /** Helper to safely display a value, showing a dash if empty */

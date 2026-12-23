@@ -101,11 +101,14 @@ const SOMEONE_ELSE = "user-2";
  * @param status - The booking status
  * @param custodianUserId - Who holds the booking through the user link
  * @param assetStatus - The asset's status; CHECKED_OUT keeps it out
+ * @param creatorId - Who created the booking; the caller unless a case says
+ *   otherwise, since someone else's draft is never served at all
  */
 function bookingRow(
   status: string,
   custodianUserId: string,
-  assetStatus = "CHECKED_OUT"
+  assetStatus = "CHECKED_OUT",
+  creatorId: string = CALLER
 ) {
   return {
     id: "booking-1",
@@ -116,7 +119,7 @@ function bookingRow(
     to: new Date("2026-01-02T00:00:00.000Z"),
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
     updatedAt: new Date("2026-01-01T00:00:00.000Z"),
-    creator: null,
+    creator: { id: creatorId },
     custodianUserId,
     custodianUser: null,
     custodianTeamMember: null,
@@ -220,7 +223,7 @@ describe("GET /api/mobile/bookings/:bookingId: canDiscardDraft", () => {
   );
 
   it.each([OrganizationRoles.OWNER, OrganizationRoles.MANAGER])(
-    "is false for %s, which may delete the draft instead",
+    "is false for %s on its own draft, which it may delete instead",
     async (role) => {
       expect(
         await canDiscardDraftFor(
@@ -231,13 +234,39 @@ describe("GET /api/mobile/bookings/:bookingId: canDiscardDraft", () => {
     }
   );
 
-  it("is false for SELF_SERVICE on someone else's DRAFT it can see", async () => {
+  it("is false for SELF_SERVICE on a booking it can see but does not own", async () => {
     expect(
       await canDiscardDraftFor(
         [OrganizationRoles.SELF_SERVICE],
-        bookingRow("DRAFT", SOMEONE_ELSE, "AVAILABLE"),
+        bookingRow("RESERVED", SOMEONE_ELSE, "AVAILABLE", SOMEONE_ELSE),
         { selfServiceCanSeeBookings: true }
       )
     ).toBe(false);
+  });
+
+  it("does not serve someone else's DRAFT, even with the see-toggle on", async () => {
+    // A draft is visible only to its creator, whatever the role or toggle.
+    const { db } = await import("~/database/db.server");
+    vi.mocked(db.booking.findFirst).mockResolvedValue(
+      bookingRow("DRAFT", SOMEONE_ELSE, "AVAILABLE", SOMEONE_ELSE)
+    );
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({
+        roles: [OrganizationRoles.SELF_SERVICE],
+        workspace: { selfServiceCanSeeBookings: true },
+      })
+    );
+
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request(
+          "http://localhost:3000/api/mobile/bookings/booking-1"
+        ),
+        params: { bookingId: "booking-1" },
+      })
+    );
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
   });
 });

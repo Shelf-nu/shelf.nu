@@ -2,6 +2,8 @@
  * Archive Messages
  *
  * The success messages for archiving and reinstating assets, single and bulk.
+ * Reinstating leaves an out-of-service asset out of service, and the
+ * reinstate messages say so.
  * Pure, so every route words the same outcome the same way and the wording is
  * tested without a request.
  *
@@ -9,6 +11,8 @@
  * @see {@link file://./../../routes/api+/assets.bulk-archive.ts} bulk archive
  * @see {@link file://./../../routes/api+/mobile+/asset.archive.ts} phone archive
  */
+import { reinstatedOutOfServiceSentence } from "@shelf/labels";
+import { stillOutOfServiceSentence } from "./out-of-service-messages";
 
 /** A draft booking that still holds an archived asset. */
 type DraftBooking = { id: string; name: string };
@@ -55,6 +59,46 @@ export function archivedAssetMessage(drafts: DraftBooking[]): string {
 }
 
 /**
+ * The message for reinstating one asset. Archiving changes neither the
+ * "available for bookings" switch nor the out-of-service state, so a
+ * reinstated asset keeps both, and the message says which still holds it
+ * back. Out of service is named first: it blocks custody too. Putting it back
+ * is offered as the way to book it only when the switch allows booking.
+ *
+ * @param args.availableToBook - The asset's "available for bookings" switch
+ * @param args.outOfService - Whether the asset is still out of service
+ */
+export function reinstateMessage({
+  availableToBook,
+  outOfService,
+}: {
+  availableToBook: boolean;
+  outOfService: boolean;
+}): string {
+  if (outOfService) {
+    return `The asset is active again. ${reinstatedOutOfServiceSentence({
+      availableToBook,
+    })}`;
+  }
+  return availableToBook
+    ? "The asset is active again and available to book."
+    : "The asset is active again. It is still marked as unavailable for bookings.";
+}
+
+/**
+ * The sentence that says some reinstated assets are still out of service, or
+ * "" when none are.
+ *
+ * @param count - Reinstated assets that are still out of service
+ * @param reinstated - Assets reinstated, for "it" or "N of them"
+ * @returns A leading-space sentence, or ""
+ */
+function stillOutOfServiceNote(count: number, reinstated: number): string {
+  const sentence = stillOutOfServiceSentence(count, reinstated);
+  return sentence ? ` ${sentence}` : "";
+}
+
+/**
  * Title, message and tone for a bulk archive or reinstate.
  *
  * A run that changed nothing is not a success, so it does not get the green
@@ -64,17 +108,21 @@ export function archivedAssetMessage(drafts: DraftBooking[]): string {
  * @param args.changed - Assets archived or reinstated by this run
  * @param args.skipped - Selected assets left as they were
  * @param args.draftBookings - Drafts holding the archived assets (archive only)
+ * @param args.stillOutOfService - Reinstated assets that are still out of
+ *   service (reinstate only)
  */
 export function bulkArchiveResultMessage({
   action,
   changed,
   skipped,
   draftBookings = [],
+  stillOutOfService = 0,
 }: {
   action: "archive" | "reinstate";
   changed: number;
   skipped: number;
   draftBookings?: DraftBooking[];
+  stillOutOfService?: number;
 }): { title: string; message: string; success: boolean } {
   const verb = action === "archive" ? "archived" : "reinstated";
   const skipReason =
@@ -100,7 +148,9 @@ export function bulkArchiveResultMessage({
   return {
     title: action === "archive" ? "Assets archived" : "Assets reinstated",
     message: `${counts}${
-      action === "archive" ? draftBookingsNote(draftBookings, changed) : ""
+      action === "archive"
+        ? draftBookingsNote(draftBookings, changed)
+        : stillOutOfServiceNote(stillOutOfService, changed)
     }`,
     success: true,
   };

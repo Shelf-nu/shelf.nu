@@ -32,6 +32,7 @@ import {
   assertCanAddBookingItems,
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
+import { BOOKING_WRITE_RULE_SELECT } from "~/utils/bookings";
 import { getClientHint } from "~/utils/client-hints";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -49,6 +50,8 @@ import {
 } from "~/utils/permissions/permission.data";
 import { canManageBookingItems } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import { scanSaveError } from "~/utils/scan-save-error.server";
+import { keepScanListOnSubmitFailure } from "~/utils/scan-submit-failure";
 
 export const links: LinksFunction = () => [
   { rel: "stylesheet", href: scannerCss },
@@ -66,7 +69,7 @@ export const links: LinksFunction = () => [
  * reserved model is labelled as over the reserved count.
  *
  * `booking:update` is a permission every role holds, so past that gate this
- * also proves the caller may write the booking (they created it or hold it,
+ * also proves the caller may write the booking (they hold it, or created it and still see it,
  * unless their access writes every booking), then applies the add-items rule
  * for the caller's role and the booking's status. The action repeats both
  * checks, since a direct POST skips this loader.
@@ -179,7 +182,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     // re-checks, under a row lock, that the booking is not closed.
     const target = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { status: true, creatorId: true, custodianUserId: true },
+      select: BOOKING_WRITE_RULE_SELECT,
     });
     if (!target) {
       throw new ShelfError({
@@ -378,9 +381,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     return redirect(`/bookings/${bookingId}`);
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
-    return data(error(reason), { status: reason.status });
+    return scanSaveError(reason);
   }
 }
+
+/**
+ * Keeps the scanner, and the list on it, on screen when the save request gets
+ * no answer (a gateway timeout, an unreachable server, a dropped connection).
+ * The drawer then tells the operator to check the booking before confirming
+ * again, because a request cut off in transit may still have been saved.
+ */
+export const clientAction = keepScanListOnSubmitFailure;
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? appendToMetaTitle(data.header.title) : "" },

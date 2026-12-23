@@ -1,4 +1,4 @@
-import type { ComponentType, HTMLAttributes, ReactNode } from "react";
+import type { ComponentType, HTMLAttributes, ReactNode, Ref } from "react";
 
 interface Props {
   /** What type of heading element do you want to render?
@@ -11,6 +11,9 @@ interface Props {
 
   /** Available options for heading size */
   size?: "h1" | "h2" | "h3" | "h4" | "h5";
+
+  /** The heading element, for a caller that moves focus to it. */
+  ref?: Ref<HTMLHeadingElement>;
 }
 
 /** Returns a title/heading with the correct size and styling */

@@ -14,16 +14,14 @@ import { pushIntoTab } from "@/lib/navigation";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type AssetListItem } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+import { custodyRowLabel, heldUnitsText } from "@/lib/custody-held-units";
+import { assetStateWords } from "@/lib/out-of-service";
 import { useOrg } from "@/lib/org-context";
-import {
-  formatStatus,
-  fontSize,
-  spacing,
-  borderRadius,
-  hitSlop,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { announce } from "@/lib/a11y";
@@ -43,7 +41,10 @@ export default function MyCustodyScreen() {
 
 function MyCustodyContent() {
   const { currentOrg, isLoading: orgLoading, error: orgError } = useOrg();
-  const { colors, statusBadge } = useTheme();
+  // The signed-in user: the tab lists their custody, so a quantity-tracked
+  // row shows the units THEY hold, matched on the server's custodian.userId.
+  const { user } = useAuth();
+  const { colors } = useTheme();
   const styles = useStyles();
   const [assets, setAssets] = useState<AssetListItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -193,10 +194,10 @@ function MyCustodyContent() {
 
   const renderAsset = useCallback(
     ({ item }: { item: AssetListItem }) => {
-      const badge = statusBadge[item.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
+      // Units this person holds of a quantity-tracked asset, out of the
+      // pool: "3 of 14 pcs". Null for an individual asset, and on a server
+      // that sends no custody list.
+      const heldText = heldUnitsText(item, user?.id);
 
       return (
         <TouchableOpacity
@@ -205,9 +206,16 @@ function MyCustodyContent() {
             pushIntoTab("/(tabs)/assets", `/(tabs)/assets/${item.id}`)
           }
           activeOpacity={0.6}
-          accessibilityLabel={`${item.title}, ${formatStatus(item.status)}${
-            item.category ? `, ${item.category.name}` : ""
-          }${item.location ? `, ${item.location.name}` : ""}`}
+          accessibilityLabel={custodyRowLabel({
+            title: item.title,
+            statusText: assetStateWords({
+              status: item.status,
+              outOfServiceAt: item.outOfServiceAt,
+            }).join(", "),
+            heldText,
+            categoryName: item.category?.name,
+            locationName: item.location?.name,
+          })}
           accessibilityRole="button"
         >
           {item.thumbnailImage || item.mainImage ? (
@@ -227,6 +235,11 @@ function MyCustodyContent() {
               {item.title}
             </Text>
             <View style={styles.assetMeta}>
+              {heldText && (
+                <Text style={styles.assetHeldUnits} numberOfLines={1}>
+                  {heldText}
+                </Text>
+              )}
               {item.category && (
                 <Text style={styles.assetCategory} numberOfLines={1}>
                   {item.category.name}
@@ -247,16 +260,19 @@ function MyCustodyContent() {
             </View>
           </View>
 
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {formatStatus(item.status)}
-            </Text>
-          </View>
+          {/* The list endpoint returns active assets only, so no row is archived. */}
+          <AssetStatusBadge
+            variant="row"
+            asset={{
+              status: item.status,
+              archivedAt: null,
+              outOfServiceAt: item.outOfServiceAt,
+            }}
+          />
         </TouchableOpacity>
       );
     },
-    [colors, statusBadge, styles]
+    [colors, styles, user?.id]
   );
 
   if (orgLoading) {
@@ -469,6 +485,11 @@ const useStyles = createStyles((colors, shadows) => ({
   assetMeta: {
     gap: 2,
   },
+  assetHeldUnits: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.foreground,
+  },
   assetCategory: {
     fontSize: fontSize.sm,
     color: colors.muted,
@@ -481,25 +502,6 @@ const useStyles = createStyles((colors, shadows) => ({
   assetLocation: {
     fontSize: fontSize.xs,
     color: colors.mutedLight,
-  },
-
-  // Status badge
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
 
   // Empty / error states

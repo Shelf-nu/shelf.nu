@@ -110,10 +110,13 @@ const BOOKING_TITLES: Record<
   (bookingName: string) => string
 > = {
   RESERVATION: (name) => `✅ Booking reserved (${name})`,
+  REQUEST_RECEIVED: (name) => `🕐 Booking request received (${name})`,
+  APPROVED: (name) => `✅ Booking approved (${name})`,
   CHECKOUT_REMINDER: (name) => `🔔 Checkout reminder (${name})`,
   CHECKIN_REMINDER: (name) => `🔔 Checkin reminder (${name})`,
   CHECKIN: (name) => `🎉 Booking complete (${name})`,
   OVERDUE: (name) => `⚠️ Overdue booking (${name})`,
+  OVERDUE_REMINDER: (name) => `⚠️ Still overdue (${name})`,
   CANCEL: (name) => `❌ Booking cancelled (${name})`,
   REVERT_TO_DRAFT: (name) => `↩️ Booking reverted to draft (${name})`,
   EXTEND: (name) => `Booking extended (${name})`,
@@ -216,6 +219,14 @@ export const PUSH_MESSAGES: {
   [E in PushEvent]: (context: PushContexts[E]) => PushMessageDraft;
 } = {
   BOOKING_RESERVATION: (c) => bookingPush(c, "RESERVATION", bookingPeriod(c)),
+  BOOKING_REQUEST_RECEIVED: (c) =>
+    bookingPush(
+      c,
+      "REQUEST_RECEIVED",
+      `Waiting for approval. ${bookingPeriod(c)}`
+    ),
+  BOOKING_APPROVED: (c) =>
+    bookingPush(c, "APPROVED", `Ready for check-out. ${bookingPeriod(c)}`),
   BOOKING_CHECKOUT_REMINDER: (c) =>
     bookingPush(c, "CHECKOUT_REMINDER", `Checkout on ${c.from}`),
   BOOKING_CHECKIN_REMINDER: (c) =>
@@ -223,6 +234,8 @@ export const PUSH_MESSAGES: {
   BOOKING_CHECKIN: (c) => bookingPush(c, "CHECKIN", bookingPeriod(c)),
   BOOKING_OVERDUE: (c) =>
     bookingPush(c, "OVERDUE", `Checkin was due on ${c.to}`),
+  BOOKING_OVERDUE_REMINDER: (c) =>
+    bookingPush(c, "OVERDUE_REMINDER", `Checkin was due on ${c.to}`),
   BOOKING_CANCEL: (c) => bookingPush(c, "CANCEL", bookingPeriod(c)),
   BOOKING_REVERT_TO_DRAFT: (c) =>
     bookingPush(c, "REVERT_TO_DRAFT", bookingPeriod(c)),

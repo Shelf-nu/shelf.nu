@@ -17,13 +17,13 @@
  * @see {@link file://./middleware.ts}
  */
 import { Hono } from "hono";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   refreshAccessToken,
   validateSession,
 } from "~/modules/auth/service.server";
 import { protect, refreshSession } from "./middleware";
-import { authSessionKey } from "./session";
+import { authSessionKey, SESSION_VALIDATED_KEY } from "./session";
 
 // why: the session lives in a signed cookie managed by remix-hono; each case
 // supplies the session state directly and the assertions read what was flashed
@@ -163,5 +163,91 @@ describe("protect: sending a signed-out request to login", () => {
     await app().request("/kits");
 
     expect(validateSession).toHaveBeenCalledWith("valid", "user-1");
+  });
+});
+
+describe("protect: marking a validated session", () => {
+  /** protect in front of a page that answers with whether the flag is set. */
+  function flagApp() {
+    const server = new Hono<{ Variables: Record<string, unknown> }>();
+    server.use(
+      "*",
+      protect({ onFailRedirectTo: "/login", publicPaths: ["/login"] })
+    );
+    server.get("*", (c) =>
+      c.text(c.get(SESSION_VALIDATED_KEY) === true ? "validated" : "unchecked")
+    );
+    return server;
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session.get.mockImplementation((key: string) =>
+      key === authSessionKey
+        ? { refreshToken: "live", userId: "user-1", expiresAt: FRESH }
+        : undefined
+    );
+    vi.mocked(validateSession).mockResolvedValue(true);
+  });
+
+  it("marks a private page's request once the session is validated", async () => {
+    const res = await flagApp().request("/kits");
+
+    expect(await res.text()).toBe("validated");
+  });
+
+  it("does not mark a public page's request, whose session it never checks", async () => {
+    const res = await flagApp().request("/login");
+
+    expect(await res.text()).toBe("unchecked");
+    expect(validateSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("refreshSession: the visitor IP reaches Supabase", () => {
+  /** An access token past its expiry, so the request goes through a refresh. */
+  const EXPIRED = { refreshToken: "refresh-token", expiresAt: 1 };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session.get.mockImplementation((key: string) =>
+      key === authSessionKey ? EXPIRED : undefined
+    );
+    vi.mocked(refreshAccessToken).mockResolvedValue({
+      ...EXPIRED,
+      expiresAt: FRESH,
+    } as Awaited<ReturnType<typeof refreshAccessToken>>);
+    vi.mocked(validateSession).mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("passes the address the Fly edge reported", async () => {
+    // why: on Fly, Fly-Client-IP is the trusted source of the visitor IP
+    vi.stubEnv("FLY_APP_NAME", "shelf-webapp");
+
+    await app().request("/kits", {
+      headers: { "Fly-Client-IP": "203.0.113.7" },
+    });
+
+    expect(refreshAccessToken).toHaveBeenCalledWith("refresh-token", {
+      clientIp: "203.0.113.7",
+    });
+  });
+
+  it("never passes a client-written X-Forwarded-For on an instance without trusted proxies", async () => {
+    // why: off Fly with no TRUSTED_PROXY_HOPS, nothing in the request is trusted
+    vi.stubEnv("FLY_APP_NAME", "");
+    vi.stubEnv("TRUSTED_PROXY_HOPS", undefined);
+
+    await app().request("/kits", {
+      headers: { "X-Forwarded-For": "198.51.100.99" },
+    });
+
+    expect(refreshAccessToken).toHaveBeenCalledWith("refresh-token", {
+      clientIp: null,
+    });
   });
 });

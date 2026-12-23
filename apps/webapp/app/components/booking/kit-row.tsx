@@ -16,6 +16,7 @@
 import React from "react";
 import type { Barcode, BookingStatus, Category, Kit } from "@prisma/client";
 import { ChevronDownIcon } from "lucide-react";
+import { useLoaderData } from "react-router";
 import { LocationBadge } from "~/components/location/location-badge";
 import { useBookingBulkActions } from "~/hooks/use-booking-bulk-actions";
 import { useBookingStatusHelpers } from "~/hooks/use-booking-status";
@@ -32,6 +33,12 @@ import type {
   PartialCheckinDetailsType,
   PartialCheckoutDetailsType,
 } from "~/modules/booking/service.server";
+import {
+  resolveSliceRowAttribution,
+  rowWasCheckedOut,
+} from "~/modules/booking/slice-attribution";
+import type { BookingSliceAttribution } from "~/modules/booking/slice-attribution";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import { getBookingContextKitStatus } from "~/utils/booking-assets";
 import { mayRemoveBookingItems } from "~/utils/bookings";
@@ -84,6 +91,14 @@ type KitRowProps = {
   shouldShowCheckinColumns: boolean;
   /** Per-asset partial check-OUT details (date + user) keyed by asset id. */
   partialCheckoutDetails: PartialCheckoutDetailsType;
+  /**
+   * Whether the booking has any progressive check-out session. Decides how an
+   * empty `partialCheckoutDetails` reads: with sessions it means the item never
+   * went out by scan; without, the booking checked out all at once and every
+   * item went out. Never infer it from that map, which holds only assets
+   * whose slice left.
+   */
+  hasCheckoutSessions: boolean;
   /** Whether the "Checked out on/by" columns should render. */
   shouldShowCheckoutColumns: boolean;
 };
@@ -98,6 +113,7 @@ export default function KitRow({
   partialCheckinDetails,
   shouldShowCheckinColumns,
   partialCheckoutDetails,
+  hasCheckoutSessions,
   shouldShowCheckoutColumns,
 }: KitRowProps) {
   const roles = useOrganizationRoles();
@@ -128,6 +144,10 @@ export default function KitRow({
         entityKind: "kit",
       })
     : null;
+
+  // The kit's members on this booking that are out of service. The rows come
+  // from the booking page's include, which selects the out-of-service columns.
+  const outOfServiceMembers = outOfServiceKitMembers(assets);
 
   // Create booking asset IDs set for context-aware status calculation
   const bookingAssetIds = new Set(assets.map((asset) => asset.id));
@@ -176,15 +196,22 @@ export default function KitRow({
   const isBookable = !assets.some((asset) => !asset.availableToBook);
 
   // A kit "returned" as a unit only when EVERY one of its assets was actually
-  // checked out — the same unanimity rule the lifecycle bar uses in unit mode
-  // (a kit split across buckets counts as Booked). When the booking used
-  // progressive checkout, partialCheckoutDetails identifies the checked-out
-  // assets; when it has no checkout records (quick/all-at-once checkout), every
-  // asset was checked out.
-  const hasProgressiveCheckout = Object.keys(partialCheckoutDetails).length > 0;
-  const kitWasCheckedOut = hasProgressiveCheckout
-    ? assets.every((a) => Boolean(partialCheckoutDetails[a.id]))
-    : true;
+  // checked out, the same unanimity rule the lifecycle bar uses in unit mode
+  // (a kit split across buckets counts as Booked). Each member is judged as
+  // its own row is: by its slice markers, else by the session records.
+  const { sliceAttribution } = useLoaderData<{
+    sliceAttribution?: BookingSliceAttribution;
+  }>();
+  const kitWasCheckedOut = assets.every((asset) =>
+    rowWasCheckedOut({
+      sliceRow: resolveSliceRowAttribution(
+        sliceAttribution,
+        asset.bookingAssetId
+      ),
+      hasCheckoutSessions,
+      hasSessionRecord: Boolean(partialCheckoutDetails[asset.id]),
+    })
+  );
 
   return (
     <React.Fragment>
@@ -234,13 +261,14 @@ export default function KitRow({
                   <>
                     {/*
                       `availableToBook` is held true on purpose: it only
-                      controls this badge's icon-only marker, and this row
+                      draws this badge's "Not bookable" chip, and this row
                       spells the same fact out in words beside it. Showing
                       both would say it twice on one line.
                     */}
                     <KitStatusBadge
                       status={contextAwareKitStatus}
                       availableToBook
+                      outOfServiceMembers={outOfServiceMembers}
                     />
                     <When truthy={!isBookable}>
                       <AvailabilityBadge
@@ -393,6 +421,7 @@ export default function KitRow({
               partialCheckinDetails={partialCheckinDetails}
               shouldShowCheckinColumns={shouldShowCheckinColumns}
               partialCheckoutDetails={partialCheckoutDetails}
+              hasCheckoutSessions={hasCheckoutSessions}
               shouldShowCheckoutColumns={shouldShowCheckoutColumns}
             />
           </ListItem>

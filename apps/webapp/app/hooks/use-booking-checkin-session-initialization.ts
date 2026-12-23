@@ -3,11 +3,11 @@
  *
  * Seeds the booking partial-checkin drawer's Jotai atoms from loader
  * data on mount and tears them down on unmount. Mirrors the
- * equivalent audit hook (`use-audit-session-initialization.ts`),
- * minus the audit-specific scan restoration — partial check-in has
- * no cross-session scan persistence, so `scannedItemsAtom` is left
- * alone (it's cleared as a side effect of
- * `startBookingCheckinSessionAtom`).
+ * equivalent audit hook (`use-audit-session-initialization.ts`), but
+ * where an audit restores its scans from the server, partial check-in
+ * restores a list parked in a local scan draft (`useScanDraft`): seeding
+ * clears `scannedItemsAtom` (`startBookingCheckinSessionAtom`), then the
+ * draft for this booking and user is put back.
  *
  * Mounted from the route component in
  * `bookings.$bookingId.overview.checkin-assets.tsx`, which provides
@@ -15,10 +15,11 @@
  *
  * Re-runs its seeding effect when the booking ID or session status
  * changes, or when the expected-asset list's significant fields
- * (identity, qty-tracked `remaining`, `logged`, `booked`,
- * `alreadyCheckedIn`) change — so a loader refresh after the
- * operator submits a session (with the drawer still mounted)
- * re-syncs the atoms.
+ * (asset and slice identity, qty-tracked `remaining`, `logged`,
+ * `booked`, `alreadyCheckedIn`) change, so a loader refresh
+ * after the operator submits a session (with the drawer still mounted)
+ * re-syncs the atoms. The slice id (`bookingAssetId`) is part of the
+ * signature because the drawer keys every slice lookup by it.
  *
  * @see {@link file://./../routes/_layout+/bookings.$bookingId.overview.checkin-assets.tsx}
  * @see {@link file://./../atoms/qr-scanner.ts}
@@ -34,6 +35,7 @@ import {
   setBookingExpectedAssetsAtom,
   startBookingCheckinSessionAtom,
 } from "~/atoms/qr-scanner";
+import { useScanDraft } from "~/hooks/use-scan-draft";
 
 /**
  * Arguments for {@link useBookingCheckinSessionInitialization}.
@@ -54,6 +56,11 @@ type UseBookingCheckinSessionInitializationArgs = {
    * scanned, and already-reconciled buckets.
    */
   expectedAssets: BookingExpectedAsset[];
+  /**
+   * Which scanner this is. Check Out and Check In share this hook and can be
+   * open on the same booking, so each keeps its own draft of the scan list.
+   */
+  draftScope: "checkin" | "checkout";
 };
 
 /**
@@ -76,8 +83,9 @@ type UseBookingCheckinSessionInitializationArgs = {
  * partial session and the drawer stays mounted — re-syncs the atoms
  * without thrashing on every render).
  *
- * Intentionally does NOT hydrate `scannedItemsAtom`: partial check-in
- * has no cross-session scan persistence, unlike audits.
+ * Fills `scannedItemsAtom` only from this booking's scan draft, right
+ * after the session is seeded, so a reload or an error page brings the
+ * operator's list back.
  *
  * @param args.session - Booking-level session metadata for the atom.
  * @param args.expectedAssets - Full expected-asset list for the drawer.
@@ -85,7 +93,7 @@ type UseBookingCheckinSessionInitializationArgs = {
 export function useBookingCheckinSessionInitialization(
   args: UseBookingCheckinSessionInitializationArgs
 ): void {
-  const { session, expectedAssets } = args;
+  const { session, expectedAssets, draftScope } = args;
 
   const startSession = useSetAtom(startBookingCheckinSessionAtom);
   const setExpectedAssets = useSetAtom(setBookingExpectedAssetsAtom);
@@ -97,11 +105,18 @@ export function useBookingCheckinSessionInitialization(
   // booking.
   const initializedBookingIdRef = useRef<string | null>(null);
 
+  // Keeps the scanned codes through a reload, a closed tab or an error page.
+  const { restoreDraft } = useScanDraft({
+    scope: draftScope,
+    targetId: session.bookingId,
+    seededTargetIdRef: initializedBookingIdRef,
+  });
+
   /**
    * Stable signature of the fields that meaningfully affect the
    * expected-asset list. Used as a dependency so the second effect
    * re-seeds `bookingExpectedAssetsAtom` when a loader refresh
-   * returns updated `remaining`/`logged` counts — but NOT on every
+   * returns updated `remaining`/`logged` counts, but NOT on every
    * render (which would be the case if we depended on
    * `expectedAssets` directly, since Remix gives us a new array
    * reference on each loader call).
@@ -114,12 +129,14 @@ export function useBookingCheckinSessionInitialization(
             ? {
                 k: "I",
                 id: asset.id,
+                bi: asset.bookingAssetId,
                 c: asset.alreadyCheckedIn,
                 ki: asset.kitId ?? null,
               }
             : {
                 k: "Q",
                 id: asset.id,
+                bi: asset.bookingAssetId,
                 b: asset.booked,
                 l: asset.logged,
                 r: asset.remaining,
@@ -141,7 +158,9 @@ export function useBookingCheckinSessionInitialization(
     }
     initializedBookingIdRef.current = session.bookingId;
     startSession(session);
-  }, [session, session.bookingId, session.status, startSession]);
+    // After the clear above, so a parked list is what the operator sees.
+    restoreDraft();
+  }, [session, session.bookingId, session.status, startSession, restoreDraft]);
 
   // Effect 2: seed expected assets. Runs on initial mount and again
   // whenever the signature changes (loader refresh after a submit).

@@ -7,13 +7,14 @@ import {
   refreshAccessToken,
   validateSession,
 } from "~/modules/auth/service.server";
+import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { SERVER_URL } from "~/utils/env";
 import { ShelfError } from "~/utils/error";
 import { safeRedirect } from "~/utils/http.server";
 import { isQrId } from "~/utils/id";
 import { Logger } from "~/utils/logger";
 import type { FlashData, SessionData } from "./session";
-import { authSessionKey } from "./session";
+import { authSessionKey, SESSION_VALIDATED_KEY } from "./session";
 
 /**
  * Ensure host headers for React Router CSRF protection
@@ -206,6 +207,7 @@ export function protect({
         `${onFailRedirectTo}?redirectTo=${pathToCheck}${LOGGED_OUT_PARAM}`
       );
     }
+    c.set(SESSION_VALIDATED_KEY, true);
     return next();
   });
 }
@@ -273,7 +275,14 @@ export function refreshSession() {
     }
 
     try {
-      session.set(authSessionKey, await refreshAccessToken(auth.refreshToken));
+      session.set(
+        authSessionKey,
+        await refreshAccessToken(auth.refreshToken, {
+          // The verified helper, never getClientIp(c): this value leaves the
+          // server, and getClientIp falls back to client-written headers.
+          clientIp: getClientIpFromHeaders(c.req.raw.headers),
+        })
+      );
     } catch (_cause) {
       session.flash(
         "errorMessage",

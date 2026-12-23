@@ -14,11 +14,17 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
+  assertBookingDeparturesAreInService,
   getBookingFlags,
   reserveBooking,
 } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
 import { isValidTimeZone } from "~/utils/date-format";
@@ -98,6 +104,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         name: true,
         description: true,
         from: true,
@@ -119,9 +126,11 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    // A caller who does not write every booking may only reserve bookings
-    // they are the custodian of.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // The booking write rule, as on web: someone else's draft is out of reach
+    // for every role, and a caller who does not write every booking may only
+    // reserve one they hold, or created and still see. The service asks it again under the
+    // booking lock.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only reserve your own bookings.",
@@ -214,6 +223,19 @@ export async function action({ request }: ActionFunctionArgs) {
       });
     }
 
+    // An out-of-service asset, or a kit holding one, is refused before the
+    // generic answer below, with the guard's own sentence: it names the asset
+    // and the way out, which "unavailable" would not for an asset that is
+    // both. `reserveBooking` asks again inside its transaction.
+    if (flags.hasOutOfServiceAssets) {
+      await assertBookingDeparturesAreInService({
+        bookingId: booking.id,
+        organizationId,
+        action: "reserve",
+        actorUserId: userId,
+      });
+    }
+
     if (flags.hasUnavailableAssets) {
       throw new ShelfError({
         cause: null,
@@ -276,7 +298,7 @@ export async function action({ request }: ActionFunctionArgs) {
       if (cause instanceof z.ZodError) {
         throw new ShelfError({
           cause,
-          message: cause.errors[0]?.message ?? "Booking cannot be reserved.",
+          message: cause.issues[0]?.message ?? "Booking cannot be reserved.",
           label: "Booking",
           status: 400,
           shouldBeCaptured: false,
@@ -297,7 +319,9 @@ export async function action({ request }: ActionFunctionArgs) {
       hints,
       alertsOrgOnReservation:
         access.policy.notifications.reservationAlertsAdmins,
+      actorApprovalSetting: access.policy.bookings.approvalSetting,
       userId: user.id,
+      access,
       seesAllBookings: access.bookings.seeAll,
     });
 
@@ -307,8 +331,21 @@ export async function action({ request }: ActionFunctionArgs) {
         name: reserved.name,
         status: reserved.status,
       },
+      // What the reservation became, from the write itself: the app words its
+      // success message from this rather than from a prediction made when the
+      // booking loaded, which the workspace switches may have outdated.
+      isPendingApproval: reserved.approvedAt === null,
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     // why: message-only by contract. The companion's shared API client
     // flattens every response to `json.error.message` (lib/api/client.ts) and

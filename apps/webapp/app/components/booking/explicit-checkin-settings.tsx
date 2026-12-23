@@ -21,6 +21,7 @@ import {
   explicitRequirementSwitchDescription,
 } from "@shelf/labels";
 import z from "zod";
+import { BOOKING_SETTINGS_ANCHORS } from "~/utils/settings-card-anchors";
 import { ExplicitRequirementSettingsCard } from "./explicit-requirement-settings-card";
 
 /**
@@ -31,11 +32,11 @@ export const ExplicitCheckinSettingsSchema = z.object({
   requireExplicitCheckinForAdmin: z
     .string()
     .transform((val) => val === "on")
-    .default("false"),
+    .default(false),
   requireExplicitCheckinForSelfService: z
     .string()
     .transform((val) => val === "on")
-    .default("false"),
+    .default(false),
 });
 
 type ExplicitCheckinField = keyof z.infer<typeof ExplicitCheckinSettingsSchema>;
@@ -56,6 +57,7 @@ export function ExplicitCheckinSettings({
 }) {
   return (
     <ExplicitRequirementSettingsCard
+      id={BOOKING_SETTINGS_ANCHORS.explicitCheckin}
       header={header}
       exemption={EXPLICIT_REQUIREMENT_LABELS.CHECKIN.EXEMPTION}
       intent="updateExplicitCheckin"

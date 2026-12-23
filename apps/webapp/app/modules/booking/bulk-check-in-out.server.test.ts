@@ -5,7 +5,8 @@
  * then hand each booking to the one-click service the booking page uses.
  * Those services are mocked here: what this suite pins is the batch rule
  * around them (status refusal, ownership refusal, the check-out-only refusals
- * for unassigned units and from-location questions, the explicit-mode guard),
+ * for unassigned units, from-location questions and plans already short at a
+ * source, the explicit-mode guard),
  * the size cap, the arguments each booking is handed (dates kept, web quick
  * provenance), that the batch writes no asset notes of its own (the services
  * write them), and how a mid-batch failure is reported.
@@ -14,6 +15,7 @@
  */
 import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createBookingSettings } from "@factories";
 import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
@@ -25,6 +27,7 @@ import {
   bulkCheckoutBookings,
   listBookingNames,
 } from "./bulk-check-in-out.server";
+import { ALLOCATION_SOURCE_FORM_VALUE } from "./checkout-source-location";
 import { getCheckoutSourceQuestions } from "./checkout-source-location.server";
 import { MAX_BULK_CHECK_IN_OUT_BOOKINGS } from "./constants";
 import {
@@ -33,6 +36,7 @@ import {
   checkoutBooking,
   getBulkBookingsWhereInput,
 } from "./service.server";
+import { getSliceSourceSummaries } from "./sources/booking-sources.server";
 
 // @vitest-environment node
 
@@ -52,6 +56,10 @@ vi.mock("./service.server", () => ({
   checkinBooking: vi.fn(),
   getBulkBookingsWhereInput: vi.fn().mockResolvedValue({}),
   assertSelectAllWithinOwnership: vi.fn(),
+  // The batch asks this for each booking before its first write. It reads a
+  // booking's slices and their assets; no booking here holds an
+  // out-of-service asset unless a test says so.
+  assertBookingDeparturesAreInService: vi.fn().mockResolvedValue(undefined),
 }));
 
 // why: the explicit scan switches are a settings row; drive them per test.
@@ -63,6 +71,12 @@ vi.mock("~/modules/booking-settings/service.server", () => ({
 // whether there is one.
 vi.mock("./checkout-source-location.server", () => ({
   getCheckoutSourceQuestions: vi.fn().mockResolvedValue([]),
+}));
+
+// why: the source summaries sweep capacity and competing holds over raw
+// source rows; the batch only asks whether any slice is short.
+vi.mock("./sources/booking-sources.server", () => ({
+  getSliceSourceSummaries: vi.fn().mockResolvedValue(new Map()),
 }));
 
 // why: asserted never called. The one-click services write the asset notes,
@@ -88,6 +102,7 @@ const settingsMock = vi.mocked(getBookingSettingsForOrganization);
 const checkoutMock = vi.mocked(checkoutBooking);
 const checkinMock = vi.mocked(checkinBooking);
 const questionsMock = vi.mocked(getCheckoutSourceQuestions);
+const summariesMock = vi.mocked(getSliceSourceSummaries);
 const notesMock = vi.mocked(createNotes);
 
 /**
@@ -142,6 +157,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   settingsMock.mockResolvedValue(NO_EXPLICIT_SCAN as never);
   questionsMock.mockResolvedValue([]);
+  summariesMock.mockResolvedValue(new Map());
   vi.mocked(getBulkBookingsWhereInput).mockResolvedValue({});
   // A failed step left its booking where it was, unless a test says otherwise.
   findFirstMock.mockResolvedValue(null);
@@ -212,6 +228,22 @@ describe("bulkCheckoutBookings", () => {
     });
     expect(questionsMock).not.toHaveBeenCalled();
     expect(checkoutMock).not.toHaveBeenCalled();
+    // Select-all is read one row past the batch size, never the whole list.
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 })
+    );
+  });
+
+  it("reads a hand-picked selection by its ids, with no row limit", async () => {
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+    ] as never);
+
+    await bulkCheckoutBookings(args(["b1"])).catch(() => {
+      // Only the read matters here.
+    });
+
+    expect(findManyMock.mock.calls[0][0]).not.toHaveProperty("take");
   });
 
   it("refuses the whole batch, naming the bookings, when one is not RESERVED", async () => {
@@ -239,6 +271,32 @@ describe("bulkCheckoutBookings", () => {
     await expect(bulkCheckoutBookings(args(["b1", "b2"]))).rejects.toThrow(
       /"Booking b1" still has reserved units with no asset assigned/
     );
+    expect(checkoutMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses the whole batch when a booking is a request still waiting for approval, whoever asks", async () => {
+    // A batch carries no request version, so it cannot approve a request,
+    // even for someone who may approve. The batch is refused before any
+    // write rather than when the pending booking's turn comes.
+    settingsMock.mockResolvedValueOnce(
+      createBookingSettings({
+        requireApprovalForBase: true,
+        requireApprovalForSelfService: true,
+      })
+    );
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED, { approvedAt: new Date() }),
+      selected("b2", BookingStatus.RESERVED, { approvedAt: null }),
+    ] as never);
+
+    await expect(
+      bulkCheckoutBookings(args(["b1", "b2"]))
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(
+        /"Booking b2" is still waiting for approval.*Nothing was changed/
+      ),
+    });
     expect(checkoutMock).not.toHaveBeenCalled();
   });
 
@@ -279,6 +337,77 @@ describe("bulkCheckoutBookings", () => {
     expect(checkoutMock).not.toHaveBeenCalled();
   });
 
+  it("refuses the whole batch, before any check-out, when a booking's plan is already short at a source", async () => {
+    // b2's planned source no longer holds its units: its check-out would fail
+    // inside the dispatch after b1 had already committed.
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+      selected("b2", BookingStatus.RESERVED),
+    ] as never);
+    summariesMock.mockImplementation(({ bookingId }) =>
+      Promise.resolve(
+        new Map([
+          [
+            `s-${bookingId}`,
+            { parts: [], short: bookingId === "b2", mode: "AUTO" as const },
+          ],
+        ])
+      )
+    );
+
+    await expect(
+      bulkCheckoutBookings(args(["b1", "b2"]))
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(
+        /^"Booking b2" is short at a planned source.*Nothing was changed\.$/
+      ),
+    });
+    expect(summariesMock).toHaveBeenCalledWith({
+      organizationId: ORG,
+      bookingId: "b2",
+    });
+    expect(checkoutMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a LEGACY slice whose default is a shelf location (adoption off)", async () => {
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+    ] as never);
+    // The question adoption off builds for a LEGACY slice: no plan, and a
+    // shelf default nobody chose.
+    questionsMock.mockResolvedValue([
+      { sliceId: "s1", fromAllocation: false, defaultLocationId: "loc-1" },
+    ] as never);
+
+    await expect(bulkCheckoutBookings(args(["b1"]))).rejects.toThrow(
+      /"Booking b1" needs a from-location choice/
+    );
+    expect(checkoutMock).not.toHaveBeenCalled();
+  });
+
+  it("checks out a LEGACY slice that defaults to as planned (adoption on): it converts and goes out by allocation", async () => {
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+    ] as never);
+    // The question adoption on builds for a LEGACY slice: not converted yet,
+    // but its unanswered default dispatches by allocation.
+    questionsMock.mockResolvedValue([
+      {
+        sliceId: "s1",
+        fromAllocation: false,
+        defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      },
+    ] as never);
+    checkoutMock.mockResolvedValueOnce(processed("b1", ["a1"]));
+
+    await bulkCheckoutBookings(args(["b1"]));
+
+    expect(checkoutMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "b1" })
+    );
+  });
+
   it("refuses the whole batch with 403 when the workspace requires explicit check-out for the caller", async () => {
     settingsMock.mockResolvedValue({
       ...NO_EXPLICIT_SCAN,
@@ -306,7 +435,8 @@ describe("bulkCheckoutBookings", () => {
       )
     ).rejects.toMatchObject({
       status: 403,
-      message: "You can only check out bookings you created or hold.",
+      message:
+        "You can only check out bookings you hold, or created and can still see.",
     });
     expect(checkoutMock).not.toHaveBeenCalled();
   });
@@ -433,6 +563,9 @@ describe("bulkCheckinBookings", () => {
       })
     ).rejects.toMatchObject({ status: 400 });
     expect(checkinMock).not.toHaveBeenCalled();
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 })
+    );
   });
 
   it("refuses the whole batch, naming the bookings, when one is not in progress", async () => {
@@ -474,7 +607,8 @@ describe("bulkCheckinBookings", () => {
       )
     ).rejects.toMatchObject({
       status: 403,
-      message: "You can only check in bookings you created or hold.",
+      message:
+        "You can only check in bookings you hold, or created and can still see.",
     });
     expect(checkinMock).not.toHaveBeenCalled();
   });

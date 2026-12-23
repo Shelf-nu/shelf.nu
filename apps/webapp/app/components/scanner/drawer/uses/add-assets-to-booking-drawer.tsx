@@ -36,6 +36,7 @@ import type {
 } from "~/routes/api+/get-scanned-item.$qrId";
 import { BADGE_COLORS } from "~/utils/badge-colors";
 import { tw } from "~/utils/tw";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 import {
   assetLabelPresets,
   createAvailabilityLabels,
@@ -50,13 +51,18 @@ import {
   buildAddToBookingBlockers,
   resolveScannedUnitsAvailable,
 } from "./booking-scan-blockers";
-import { kitHasUnavailableActiveMember } from "./scan-blocker-helpers";
+import {
+  isOutOfServiceNotArchived,
+  kitHasUnavailableActiveMember,
+  outOfServiceMemberTitlesOf,
+} from "./scan-blocker-helpers";
+import { bookingSavedCheck } from "../scan-submit-failure-alert";
 
 // Export the schema so it can be reused
 export const addScannedAssetsToBookingSchema = z
   .object({
-    assetIds: z.array(z.string()),
-    kitIds: z.array(z.string()).optional().default([]),
+    assetIds: z.array(z.string()).max(MAX_LIST_ITEMS),
+    kitIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
     /**
      * JSON-encoded `Record<assetId, quantity>` matching the booking
      * picker's `quantities` wire format. Missing entries default
@@ -379,6 +385,7 @@ export default function AddAssetsToBookingDrawer({
       className={className}
       style={style}
       formName="AddScannedAssetsToBooking"
+      savedCheck={bookingSavedCheck(booking.id)}
       headerContent={
         <AssignReservationHeader
           progressByModel={progressByModel}
@@ -565,6 +572,7 @@ export function AssetRow({
    */
   const refusedOnSubmit =
     !!asset.archivedAt ||
+    isOutOfServiceNotArchived(asset) ||
     !asset.availableToBook ||
     (asset.type === AssetType.INDIVIDUAL && asset.assetKits.length > 0) ||
     (bookingIsCheckedOut && isCheckedOut) ||
@@ -574,6 +582,7 @@ export function AssetRow({
   // Use a combination of standard presets and custom configurations
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset)),
     assetLabelPresets.unavailable(!asset.availableToBook),
     assetLabelPresets.partOfKit(
       asset.assetKits.length > 0,
@@ -726,6 +735,7 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     kitLabelPresets.containsUnavailableAssets(
       kitHasUnavailableActiveMember(kit)
     ),
+    kitLabelPresets.containsOutOfServiceAssets(outOfServiceMemberTitlesOf(kit)),
     // Custom preset for "already checked out" - only show when booking is checked out
     {
       condition: bookingIsCheckedOut && isCheckedOut,

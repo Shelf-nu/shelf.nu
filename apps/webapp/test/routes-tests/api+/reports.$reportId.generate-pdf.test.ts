@@ -14,7 +14,10 @@ import { db } from "~/database/db.server";
 import { captureServerEvent } from "~/integrations/posthog/client.server";
 import { buildReportAssetFilter } from "~/modules/reports/asset-filter";
 import { resolveReportFilters } from "~/modules/reports/filters.server";
-import { custodySnapshotReport } from "~/modules/reports/helpers.server";
+import {
+  assetInventoryReport,
+  custodySnapshotReport,
+} from "~/modules/reports/helpers.server";
 import { loader } from "~/routes/api+/reports.$reportId.generate-pdf";
 import { requirePermission } from "~/utils/roles.server";
 
@@ -185,5 +188,69 @@ describe("report PDF loader: filters", () => {
     expect(custodySnapshotReport).toHaveBeenCalledWith(
       expect.objectContaining({ teamMemberId: "tm-1", assetFilter })
     );
+  });
+});
+
+describe("report PDF loader: asset inventory statuses", () => {
+  /** An inventory row with the fields the PDF reads. */
+  function inventoryRow(
+    assetId: string,
+    status: "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT",
+    outOfServiceAt: Date | null
+  ) {
+    return {
+      assetId,
+      assetName: assetId,
+      status,
+      outOfServiceAt,
+      outOfServiceReason: outOfServiceAt ? "Cracked lens" : null,
+      outOfServiceUntil: null,
+      category: null,
+      location: null,
+      custodian: null,
+      valuation: null,
+      quantity: null,
+      qrId: null,
+    };
+  }
+
+  it("counts Out of service apart from Available, keeps held ones in their status, and sends the stamp per row", async () => {
+    const since = new Date("2026-11-20T09:00:00.000Z");
+    vi.mocked(assetInventoryReport).mockResolvedValue({
+      rows: [
+        inventoryRow("a1", "AVAILABLE", null),
+        inventoryRow("a2", "AVAILABLE", since),
+        inventoryRow("a3", "IN_CUSTODY", since),
+        inventoryRow("a4", "CHECKED_OUT", null),
+      ],
+      totalRows: 4,
+    } as never);
+
+    const response = (await loader({
+      context: { getSession: () => ({ userId: "user-1" }) },
+      request: new Request(
+        "https://example.com/api/reports/asset-inventory/generate-pdf"
+      ),
+      params: { reportId: "asset-inventory" },
+    } as unknown as LoaderFunctionArgs)) as unknown as Response;
+    const { pdfMeta } = (await response.json()) as {
+      pdfMeta: {
+        statusBreakdown: Record<string, number>;
+        rows: { assetId: string; outOfServiceAt: string | null }[];
+      };
+    };
+
+    expect(pdfMeta.statusBreakdown).toEqual({
+      available: 1,
+      inCustody: 1,
+      checkedOut: 1,
+      outOfService: 1,
+    });
+    expect(pdfMeta.rows.map((r) => [r.assetId, r.outOfServiceAt])).toEqual([
+      ["a1", null],
+      ["a2", "2026-11-20T09:00:00.000Z"],
+      ["a3", "2026-11-20T09:00:00.000Z"],
+      ["a4", null],
+    ]);
   });
 });

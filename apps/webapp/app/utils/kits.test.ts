@@ -10,7 +10,11 @@
  */
 
 import type { AssetStatus } from "@prisma/client";
-import { someKitMemberBlocksCustodyAssignment } from "./kits";
+import {
+  selectedKitsKnownInService,
+  someKitMemberBlocksCustodyAssignment,
+} from "./kits";
+import { ALL_SELECTED_KEY } from "./list";
 
 let nextKitId = 0;
 
@@ -71,5 +75,57 @@ describe("someKitMemberBlocksCustodyAssignment", () => {
     expect(someKitMemberBlocksCustodyAssignment([{ id: "kit-unloaded" }])).toBe(
       false
     );
+  });
+});
+
+describe("selectedKitsKnownInService", () => {
+  const BROKEN_SINCE = "2026-11-30T09:00:00.000Z";
+
+  /** A kit row whose members are given as `[title, outOfServiceAt, archivedAt]`. */
+  const kitWithMembers = (
+    ...members: [string, string | null, string | null][]
+  ) => ({
+    id: `kit-${(nextKitId += 1)}`,
+    assetKits: members.map(([title, outOfServiceAt, archivedAt]) => ({
+      asset: { id: `asset-${title}`, title, outOfServiceAt, archivedAt },
+    })),
+  });
+
+  it("knows kits whose members are all in service are in service", () => {
+    expect(
+      selectedKitsKnownInService([
+        kitWithMembers(["Lens", null, null], ["Body", null, null]),
+      ])
+    ).toBe(true);
+  });
+
+  it("does not, once a kit holds an out-of-service member", () => {
+    expect(
+      selectedKitsKnownInService([
+        kitWithMembers(["Lens", null, null]),
+        kitWithMembers(["Body", BROKEN_SINCE, null]),
+      ])
+    ).toBe(false);
+  });
+
+  it("leaves out an archived member, as the kit's custody does", () => {
+    expect(
+      selectedKitsKnownInService([
+        kitWithMembers(["Lens", BROKEN_SINCE, "2026-11-01T09:00:00.000Z"]),
+      ])
+    ).toBe(true);
+  });
+
+  it("does not for a kit row that carries no members", () => {
+    expect(selectedKitsKnownInService([{ id: "kit-unloaded" }])).toBe(false);
+  });
+
+  it("skips the select-all marker, which is not a kit", () => {
+    expect(
+      selectedKitsKnownInService([
+        { id: ALL_SELECTED_KEY },
+        kitWithMembers(["Lens", null, null]),
+      ])
+    ).toBe(true);
   });
 });

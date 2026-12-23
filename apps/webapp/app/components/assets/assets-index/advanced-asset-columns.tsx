@@ -38,6 +38,7 @@ import { useAssetIndexFreezeColumn } from "~/hooks/use-asset-index-freeze-column
 import { useAssetIndexShowImage } from "~/hooks/use-asset-index-show-image";
 import { useAssetIndexViewState } from "~/hooks/use-asset-index-view-state";
 
+import { useBookingSettings } from "~/hooks/use-booking-settings";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useDateFormatter } from "~/hooks/use-date-formatter";
 import type { ListContextLinkState } from "~/hooks/use-list-context";
@@ -53,6 +54,10 @@ import { formatCustodyList } from "~/modules/custody/utils";
 import { LIST_DETAIL_PATH } from "~/modules/list-navigation/list-context";
 import { type AssetIndexLoaderData } from "~/routes/_layout+/assets._index";
 import { formatAssetValueWithBreakdown } from "~/utils/asset-value";
+import {
+  isBookingApprovalEnabled,
+  isBookingPendingApproval,
+} from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { formatCurrency } from "~/utils/currency";
 import { getCustomFieldDisplayValue } from "~/utils/custom-fields";
@@ -78,7 +83,11 @@ import { LastAuditDateCell } from "./last-audit-date-cell";
 import { ListItemTagsColumn } from "./list-item-tags-column";
 import { resolveReservedDisplay } from "./reserved-display";
 import { AssetImage } from "../asset-image/component";
-import { AssetStatusBadge } from "../asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+  type OutOfServiceFields,
+} from "../asset-status-badge";
 import { CategoryBadge } from "../category-badge";
 
 export function AdvancedIndexColumn({
@@ -241,6 +250,7 @@ export function AdvancedIndexColumn({
           availableToBook={item.availableToBook}
           asset={item}
           isArchived={!!item.archivedAt}
+          outOfService={outOfServiceFieldsOf(item)}
         />
       );
 
@@ -592,13 +602,16 @@ function StatusColumn({
   status,
   availableToBook,
   asset,
-  isArchived = false,
+  isArchived,
+  outOfService,
 }: {
   id: string;
   status: AssetStatus;
   availableToBook?: boolean;
   asset?: AdvancedIndexAsset;
-  isArchived?: boolean;
+  isArchived: boolean;
+  /** The row's out-of-service state; the index SQL projects the columns. */
+  outOfService: OutOfServiceFields;
 }) {
   /**
    * The index query already computed every claim on the pool, so hand the badge
@@ -678,6 +691,7 @@ function StatusColumn({
         quantityBreakdown={quantityBreakdown}
         quantityListsDeferred
         isArchived={isArchived}
+        outOfService={outOfService}
       />
     </Td>
   );
@@ -1121,6 +1135,10 @@ function UpcomingBookingsColumn({
 }) {
   const roles = useOrganizationRoles();
   const organization = useCurrentOrganization();
+  // A reservation request still waiting for a decision is drawn in the
+  // pending palette here as on the calendar, so the asset index tells staff
+  // the booking is not settled without opening it.
+  const requireBookingApproval = isBookingApprovalEnabled(useBookingSettings());
   const canSeeAllCustody = userHasCustodyViewPermission({
     roles,
     organization: organization as OrganizationPermissionSettings, // Here we can be sure as TeamMemberBadge is only used in the context of an organization/logged in route
@@ -1156,6 +1174,11 @@ function UpcomingBookingsColumn({
               if (canSeeAllCustody) {
                 title += ` | ${custodianName}`;
               }
+              const isPendingApproval = isBookingPendingApproval({
+                status: booking.status,
+                approvedAt: booking.approvedAt,
+                requireBookingApproval,
+              });
 
               return (
                 <HoverCard key={booking.id} openDelay={0} closeDelay={0}>
@@ -1163,7 +1186,9 @@ function UpcomingBookingsColumn({
                     className={tw(
                       getStatusClasses(
                         booking.status,
-                        isOneDayEvent(booking.from, booking.to)
+                        isOneDayEvent(booking.from, booking.to),
+                        undefined,
+                        { pendingApproval: isPendingApproval }
                       ),
                       "min-w-48 border px-2 py-1 text-left"
                     )}
@@ -1182,6 +1207,7 @@ function UpcomingBookingsColumn({
                         name: booking.name,
                         description: booking.description,
                         status: booking.status,
+                        isPendingApproval,
                         tags: booking.tags,
                         start: booking.from,
                         end: booking.to,

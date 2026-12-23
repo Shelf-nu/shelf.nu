@@ -303,10 +303,33 @@ describe("resolveReportFilters", () => {
     });
 
     expect(resolved.bookingStatuses).toEqual([]);
+    // Available leaves out out-of-service assets (the display rule).
     expect(resolved.assetFilter.where).toEqual({
-      status: { in: ["AVAILABLE"] },
+      status: "AVAILABLE",
+      outOfServiceAt: null,
     });
     expect(resolved.active[0].label).toBe("Status: Available");
+  });
+
+  it("reads Out of service as a status filter for asset reports", async () => {
+    const resolved = await resolveReportFilters({
+      organizationId: "org-1",
+      searchParams: new URLSearchParams(
+        "status=OUT_OF_SERVICE&status=IN_CUSTODY"
+      ),
+      reportDef: inventory,
+    });
+
+    expect(resolved.assetFilter.where).toEqual({
+      OR: [
+        { status: { in: ["IN_CUSTODY"] } },
+        { outOfServiceAt: { not: null } },
+      ],
+    });
+    expect(resolved.active.map((a) => a.label)).toEqual([
+      "Status: Out of service",
+      "Status: In custody",
+    ]);
   });
 });
 
@@ -400,10 +423,11 @@ describe("loadReportFilterOptions", () => {
       reportDef: compliance,
     });
 
-    expect(asset.statuses.map((s) => s.value)).toEqual([
-      "AVAILABLE",
-      "IN_CUSTODY",
-      "CHECKED_OUT",
+    expect(asset.statuses).toEqual([
+      { value: "AVAILABLE", label: "Available" },
+      { value: "IN_CUSTODY", label: "In custody" },
+      { value: "CHECKED_OUT", label: "Checked out" },
+      { value: "OUT_OF_SERVICE", label: "Out of service" },
     ]);
     expect(booking.statuses.map((s) => s.value)).not.toContain("DRAFT");
     expect(booking.statuses.map((s) => s.value)).toContain("COMPLETE");

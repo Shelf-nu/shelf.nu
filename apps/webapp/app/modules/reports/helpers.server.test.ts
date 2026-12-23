@@ -30,6 +30,8 @@ vi.mock("~/database/db.server", () => ({
     asset: {
       findMany: vi.fn(),
       count: vi.fn(),
+      // why: the inventory KPIs count assets per status with groupBy.
+      groupBy: vi.fn(),
     },
     category: {
       findMany: vi.fn(),
@@ -47,6 +49,11 @@ vi.mock("~/database/db.server", () => ({
     // chart series. We stub it to a resolved empty array so the hero-data
     // path is not coupled to chart math.
     $queryRaw: vi.fn(),
+    // why: the overdue report reads the units already back on each booking
+    // from the consumption logs, grouped per asset and slice.
+    consumptionLog: {
+      groupBy: vi.fn(),
+    },
   },
 }));
 
@@ -55,11 +62,13 @@ import { db } from "~/database/db.server";
 import { buildReportAssetFilter } from "./asset-filter";
 import {
   assetDistributionReport,
+  assetInventoryReport,
   bookingComplianceReport,
   overdueItemsReport,
 } from "./helpers.server";
 import type { DistributionAsset } from "./helpers.server";
 import type { ResolvedTimeframe } from "./types";
+import { BOOKING_DISPOSITION_CATEGORIES } from "../booking/checkout-attribution";
 
 const TIMEFRAME: ResolvedTimeframe = {
   preset: "last_30d",
@@ -430,6 +439,8 @@ describe("overdueItemsReport — booked-unit value math", () => {
     // why: the KPI helper and row fetch both read booking.findMany; count
     // feeds totalRows only.
     vi.mocked(db.booking.count).mockResolvedValue(1 as any);
+    // why: nothing has come back on these bookings unless a case says so.
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([] as any);
   });
 
   it("multiplies row value-at-risk by BookingAsset.quantity", async () => {
@@ -444,11 +455,17 @@ describe("overdueItemsReport — booked-unit value math", () => {
       custodianTeamMember: null,
       bookingAssets: [
         {
+          id: "ba-1",
           quantity: 5,
-          asset: { id: "asset-1", valuation: 100 },
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
       partialCheckins: [],
+      partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
     vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
@@ -463,6 +480,293 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(vaRKpi?.rawValue).toBe(500);
   });
 
+  it("leaves out the units of a pool already returned", async () => {
+    // 5 units of a $100 pool booked, 3 returned: the 2 still out are $200 at
+    // risk, not $500 and not $0, and the pool is still outstanding.
+    const overdueBooking = {
+      id: "booking-partly-back",
+      name: "Partly back",
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [
+        {
+          id: "ba-1",
+          quantity: 5,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+        },
+      ],
+      partialCheckins: [],
+      partialCheckouts: [],
+      _count: { bookingAssets: 1 },
+    };
+    vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([
+      {
+        bookingId: "booking-partly-back",
+        assetId: "asset-1",
+        bookingAssetId: "ba-1",
+        _sum: { quantity: 3 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(result.rows[0].valueAtRisk).toBe(200);
+    const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
+    expect(vaRKpi?.rawValue).toBe(200);
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 1,
+      uncheckedCount: 1,
+      checkedInCount: 0,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(1);
+  });
+
+  it("counts a pool back once its last unit is returned", async () => {
+    const overdueBooking = {
+      id: "booking-all-back",
+      name: "All back",
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [
+        {
+          id: "ba-1",
+          quantity: 5,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+        },
+        {
+          id: "ba-drill",
+          quantity: 1,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 1,
+          asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
+        },
+      ],
+      partialCheckins: [],
+      partialCheckouts: [],
+      _count: { bookingAssets: 2 },
+    };
+    vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([
+      {
+        bookingId: "booking-all-back",
+        assetId: "asset-1",
+        bookingAssetId: "ba-1",
+        _sum: { quantity: 5 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    // The pool is back; the drill is still out.
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 2,
+      uncheckedCount: 1,
+      checkedInCount: 1,
+      valueAtRisk: 150,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(1);
+  });
+
+  it("counts an asset that never left as outstanding, at no value", async () => {
+    // Two drills booked; one went out, the other was never scanned out.
+    const drill = (id: string, checkedOutAt: Date | null) => ({
+      id,
+      quantity: 1,
+      assetKitId: null,
+      checkedOutAt,
+      checkedInAt: null,
+      checkedOutQuantity: checkedOutAt ? 1 : 0,
+      asset: { id: `asset-${id}`, type: "INDIVIDUAL", valuation: 150 },
+    });
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      {
+        id: "booking-half-out",
+        name: "Half out",
+        to: new Date("2026-04-10T12:00:00Z"),
+        custodianUserId: null,
+        custodianUser: null,
+        custodianTeamMember: null,
+        bookingAssets: [
+          drill("ba-out", new Date("2026-04-01T09:00:00Z")),
+          drill("ba-never", null),
+        ],
+        partialCheckins: [],
+        partialCheckouts: [],
+        _count: { bookingAssets: 2 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 2,
+      uncheckedCount: 2,
+      checkedInCount: 0,
+      valueAtRisk: 150,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(2);
+  });
+
+  it("lowers only the value of the booking a return was logged on", async () => {
+    // Two overdue bookings of the same $100 pool, 5 units each, all sent out.
+    // 3 came back on booking A only.
+    const outSlice = (id: string) => ({
+      id,
+      quantity: 5,
+      assetKitId: null,
+      checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+      checkedInAt: null,
+      checkedOutQuantity: 5,
+      asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+    });
+    const booking = (id: string, sliceId: string) => ({
+      id,
+      name: id,
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [outSlice(sliceId)],
+      partialCheckins: [],
+      partialCheckouts: [],
+      _count: { bookingAssets: 1 },
+    });
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      booking("booking-a", "ba-a"),
+      booking("booking-b", "ba-b"),
+    ] as any);
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([
+      {
+        bookingId: "booking-a",
+        assetId: "asset-1",
+        bookingAssetId: "ba-a",
+        _sum: { quantity: 3 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const valueOf = (id: string) =>
+      result.rows.find((row) => row.bookingId === id)?.valueAtRisk;
+    expect(valueOf("booking-a")).toBe(200);
+    expect(valueOf("booking-b")).toBe(500);
+    const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
+    expect(vaRKpi?.rawValue).toBe(700);
+    // Both pools still have units out.
+    expect(result.rows.map((row) => row.uncheckedCount)).toEqual([1, 1]);
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(2);
+  });
+
+  it("asks for no return logs when the bookings hold only individual assets", async () => {
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      {
+        id: "booking-drill",
+        name: "Drill",
+        to: new Date("2026-04-10T12:00:00Z"),
+        custodianUserId: null,
+        custodianUser: null,
+        custodianTeamMember: null,
+        bookingAssets: [
+          {
+            id: "ba-drill",
+            quantity: 1,
+            assetKitId: null,
+            checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+            checkedInAt: null,
+            checkedOutQuantity: 1,
+            asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
+          },
+        ],
+        partialCheckins: [],
+        partialCheckouts: [],
+        _count: { bookingAssets: 1 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(result.rows[0].valueAtRisk).toBe(150);
+    expect(db.consumptionLog.groupBy).not.toHaveBeenCalled();
+  });
+
+  it("reads the returned units of these bookings only", async () => {
+    const overdueBooking = {
+      id: "booking-qt",
+      name: "QT Overdue",
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [
+        {
+          id: "ba-1",
+          quantity: 5,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+        },
+      ],
+      partialCheckins: [],
+      partialCheckouts: [],
+      _count: { bookingAssets: 1 },
+    };
+    vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
+
+    await overdueItemsReport({ organizationId: "org-1", currency: "USD" });
+
+    for (const [args] of vi.mocked(db.consumptionLog.groupBy).mock.calls) {
+      expect((args as { where: unknown }).where).toMatchObject({
+        bookingId: { in: ["booking-qt"] },
+        category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+      });
+    }
+    expect(db.consumptionLog.groupBy).toHaveBeenCalled();
+  });
+
   it("formats the Value at Risk KPI in the workspace currency", async () => {
     // The KPI value string is assembled server-side, so the workspace
     // currency must be threaded in — a EUR workspace must never see "$".
@@ -475,11 +779,17 @@ describe("overdueItemsReport — booked-unit value math", () => {
       custodianTeamMember: null,
       bookingAssets: [
         {
+          id: "ba-1",
           quantity: 5,
-          asset: { id: "asset-1", valuation: 100 },
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
       partialCheckins: [],
+      partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
     vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
@@ -566,10 +876,12 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         categoryId: null,
         status: "AVAILABLE",
         valuation: 5,
+        type: "QUANTITY_TRACKED",
         quantity: 10,
         assetLocations: [
           {
             quantity: 6,
+            assetKitId: null,
             location: { id: "loc-1", name: "Warehouse" },
           },
         ],
@@ -606,11 +918,21 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         categoryId: null,
         assetModelId: null,
         status: "AVAILABLE",
+        outOfServiceAt: null,
         valuation: 1.5,
+        type: "QUANTITY_TRACKED",
         quantity: 100,
         assetLocations: [
-          { quantity: 100, location: { id: "loc-1", name: "Warehouse" } },
-          { quantity: 50, location: { id: "loc-1", name: "Warehouse" } },
+          {
+            quantity: 100,
+            assetKitId: null,
+            location: { id: "loc-1", name: "Warehouse" },
+          },
+          {
+            quantity: 50,
+            assetKitId: "ak-1",
+            location: { id: "loc-1", name: "Warehouse" },
+          },
         ],
       },
     ];
@@ -630,6 +952,90 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     );
     expect(warehouse?.totalValue).toBe(150);
     expect(warehouse?.assetCount).toBe(1);
+  });
+
+  it("counts a kit's units once at its location when hand placements elsewhere claim the rest", async () => {
+    // 10 filters at $3: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van.
+    // All 10 are placed by hand, so the kit's 2 are the 2 at Van: Van is
+    // worth 2 units, not 4, and the two locations add up to the stock.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-filters",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 3,
+        type: "QUANTITY_TRACKED",
+        quantity: 10,
+        assetLocations: [
+          {
+            quantity: 8,
+            assetKitId: null,
+            location: { id: "loc-wh", name: "Warehouse" },
+          },
+          {
+            quantity: 2,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+          {
+            quantity: 2,
+            assetKitId: "ak-1",
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const byLocation = result.distributionBreakdown!.byLocation;
+    expect(byLocation.find((b) => b.id === "loc-van")?.totalValue).toBe(6);
+    expect(byLocation.find((b) => b.id === "loc-wh")?.totalValue).toBe(24);
+  });
+
+  it("values a pool with no quantity recorded at the units placed, as the location page does", async () => {
+    // 20 units at $5 placed at Van on a pool whose quantity is empty: there
+    // is no stock to cap against, and it is not a single item either.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-no-quantity",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 5,
+        type: "QUANTITY_TRACKED",
+        quantity: null,
+        assetLocations: [
+          {
+            quantity: 20,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(
+      result.distributionBreakdown!.byLocation.find((b) => b.id === "loc-van")
+        ?.totalValue
+    ).toBe(100);
   });
 
   it("reads the asset table once for all four breakdowns", async () => {
@@ -733,6 +1139,150 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     // Category/location counts come from the filtered rows, not org totals.
     expect(vi.mocked(db.category.count)).not.toHaveBeenCalled();
     expect(vi.mocked(db.location.count)).not.toHaveBeenCalled();
+  });
+});
+
+describe("assetDistributionReport: status buckets under the display rule", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // why: the headline KPIs are not the subject; fixed results keep them
+    // stable while the status buckets read asset.findMany.
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ total: 0 }] as never);
+    vi.mocked(db.asset.count).mockResolvedValue(4 as never);
+    vi.mocked(db.category.count).mockResolvedValue(0 as never);
+    vi.mocked(db.location.count).mockResolvedValue(0 as never);
+    vi.mocked(db.category.findMany).mockResolvedValue([] as never);
+    vi.mocked(db.assetModel.findMany).mockResolvedValue([] as never);
+  });
+
+  it("counts an unheld out-of-service asset as Out of service and a held one in its status", async () => {
+    const asset = (
+      id: string,
+      status: string,
+      outOfServiceAt: Date | null,
+      valuation: number
+    ) => ({
+      id,
+      categoryId: null,
+      assetModelId: null,
+      status,
+      outOfServiceAt,
+      valuation,
+      quantity: null,
+      assetLocations: [],
+    });
+    const since = new Date("2026-11-20T09:00:00.000Z");
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      asset("a1", "AVAILABLE", null, 10),
+      asset("a2", "AVAILABLE", since, 20),
+      asset("a3", "IN_CUSTODY", since, 30),
+      asset("a4", "IN_CUSTODY", null, 40),
+    ] as never);
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const byStatus = result.distributionBreakdown!.byStatus;
+    expect(
+      byStatus.map(({ id, groupName, assetCount, totalValue }) => ({
+        id,
+        groupName,
+        assetCount,
+        totalValue,
+      }))
+    ).toEqual([
+      {
+        id: "IN_CUSTODY",
+        groupName: "In Custody",
+        assetCount: 2,
+        totalValue: 70,
+      },
+      {
+        id: "AVAILABLE",
+        groupName: "Available",
+        assetCount: 1,
+        totalValue: 10,
+      },
+      {
+        id: "OUT_OF_SERVICE",
+        groupName: "Out of service",
+        assetCount: 1,
+        totalValue: 20,
+      },
+    ]);
+    // A partition: the buckets add up to every asset in the report.
+    expect(byStatus.reduce((sum, b) => sum + b.assetCount, 0)).toBe(4);
+    // The "Out of service" link opens every out-of-service asset, the held
+    // one too, so only that bucket's link says the list can be longer.
+    expect(byStatus.map(({ id, linkTitle }) => ({ id, linkTitle }))).toEqual([
+      { id: "IN_CUSTODY", linkTitle: undefined },
+      { id: "AVAILABLE", linkTitle: undefined },
+      {
+        id: "OUT_OF_SERVICE",
+        linkTitle:
+          "View every out-of-service asset, including those in custody or checked out",
+      },
+    ]);
+  });
+});
+
+describe("assetInventoryReport: status KPIs under the display rule", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ total: 0 }] as never);
+    vi.mocked(db.asset.count).mockResolvedValue(10 as never);
+    vi.mocked(db.asset.findMany).mockResolvedValue([] as never);
+    // why: the groupBy result is the database's answer; the partition of the
+    // two answers into KPIs is the subject. The in-service query is the one
+    // whose `outOfServiceAt` is null.
+    vi.mocked(db.asset.groupBy).mockImplementation(((args: {
+      where: { AND: { outOfServiceAt?: unknown }[] };
+    }) => {
+      const inService = args.where.AND[1]?.outOfServiceAt === null;
+      return Promise.resolve(
+        inService
+          ? [
+              { status: "AVAILABLE", _count: { id: 4 } },
+              { status: "IN_CUSTODY", _count: { id: 2 } },
+            ]
+          : [
+              { status: "AVAILABLE", _count: { id: 3 } },
+              { status: "IN_CUSTODY", _count: { id: 1 } },
+            ]
+      );
+    }) as never);
+  });
+
+  it("adds an Out of service count taken out of Available; In custody keeps its out-of-service member", async () => {
+    const result = await assetInventoryReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const kpi = (id: string) => result.kpis.find((k) => k.id === id)?.rawValue;
+    expect(kpi("available_count")).toBe(4);
+    expect(kpi("in_custody_count")).toBe(3);
+    expect(kpi("out_of_service_count")).toBe(3);
+    expect(
+      result.kpis.find((k) => k.id === "out_of_service_count")?.label
+    ).toBe("Out of service");
+
+    // Both status counts read active assets only, one per side of the state.
+    const wheres = vi
+      .mocked(db.asset.groupBy)
+      .mock.calls.map((call) => (call[0] as { where: unknown }).where);
+    expect(wheres).toEqual([
+      {
+        AND: [expect.anything(), { outOfServiceAt: null }],
+        archivedAt: null,
+      },
+      {
+        AND: [expect.anything(), { outOfServiceAt: { not: null } }],
+        archivedAt: null,
+      },
+    ]);
   });
 });
 

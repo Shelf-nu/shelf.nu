@@ -18,6 +18,7 @@ import {
   CONFIRM_MODEL_SHORTFALL_FIELD,
   isModelShortfallMessage,
 } from "~/modules/asset/archive-shortfall";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 import { BulkUpdateDialogContent } from "../bulk-update-dialog/bulk-update-dialog";
 import { Button } from "../shared/button";
 
@@ -32,7 +33,7 @@ import { Button } from "../shared/button";
  *   it. The route branches on this to pick the service.
  */
 export const BulkArchiveSchema = z.object({
-  assetIds: z.string().array().min(1),
+  assetIds: z.string().array().max(MAX_LIST_ITEMS).min(1),
   type: z.enum(["archive", "reinstate"]),
 });
 
@@ -57,7 +58,7 @@ export default function BulkArchiveDialog({
       description={
         isArchive
           ? "Archive all selected assets. They will be hidden from your lists and can't be booked or assigned custody. Assets that are checked out, in custody, in a reserved or checked-out booking, quantity-tracked, or already archived are skipped. You can reinstate them at any time."
-          : "Reinstate all selected assets. They will be active and bookable again. Assets that aren't archived are skipped."
+          : "Reinstate all selected assets. They return to your lists as they were before archiving: an asset that was not bookable or out of service stays that way. Assets that aren't archived are skipped."
       }
       actionUrl="/api/assets/bulk-archive"
       arrayFieldId="assetIds"

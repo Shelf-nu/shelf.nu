@@ -38,6 +38,19 @@ describe("KIT_INCLUDE", () => {
     expect(KIT_INCLUDE.assetKits.select.quantity).toBe(true);
   });
 
+  it("carries each member's title and out-of-service state, for the kit blockers", () => {
+    // A kit with an out-of-service member takes no custody and no booking; the
+    // drawers name the member and say why and until when. Absent, every
+    // member reads as in service and the drawer reports a success the server
+    // refuses.
+    expect(KIT_INCLUDE.assetKits.select.asset.select).toMatchObject({
+      title: true,
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+  });
+
   it("keeps the fields the other scanner drawers branch on", () => {
     expect(KIT_INCLUDE.assetKits.select.id).toBe(true);
     expect(KIT_INCLUDE.assetKits.select.asset.select).toMatchObject({

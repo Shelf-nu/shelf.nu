@@ -37,6 +37,9 @@ type BulkDialogType =
   | "deactivate"
   | "archive"
   | "reinstate"
+  // Asset index: take the selection out of service, or put it back.
+  | "take-out-of-service"
+  | "put-back-in-service"
   | "tag-add"
   | "tag-remove"
   | "cancel"

@@ -16,8 +16,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { Role2PermissionMap } from "./matrix";
+import type { OrganizationRole } from "./roles";
 import { roleHasPermission } from "./resolver";
 import { PermissionAction, PermissionEntity } from "./vocabulary";
+import type { WorkspaceGrantSettings } from "./workspace-grants";
 
 describe("roleHasPermission — ADMIN/OWNER short-circuit", () => {
   test("grants an action that appears in NO role's matrix entry", () => {
@@ -318,8 +320,24 @@ describe("MANAGER matrix row", () => {
       "cancel",
       "extend",
       "export",
+      "approve",
     ]) {
       assert.equal(can("booking", action), true, action);
+    }
+  });
+
+  test("decides booking requests; the requesting roles cannot", () => {
+    assert.equal(can("booking", "approve"), true);
+    for (const role of ["SELF_SERVICE", "BASE"]) {
+      assert.equal(
+        roleHasPermission({
+          roles: [role as OrganizationRole],
+          entity: "booking" as PermissionEntity,
+          action: "approve" as PermissionAction,
+        }),
+        false,
+        role
+      );
     }
   });
 
@@ -369,6 +387,122 @@ describe("MANAGER matrix row", () => {
       "teamMemberNote",
     ]) {
       assert.equal(can(entity, "read"), false, entity);
+    }
+  });
+});
+
+describe("roleHasPermission: taking an asset out of service", () => {
+  const ON: WorkspaceGrantSettings = { managersCanEditAssets: true };
+  const OFF: WorkspaceGrantSettings = { managersCanEditAssets: false };
+  const mayTakeOutOfService = (
+    roles: OrganizationRole[],
+    workspace?: WorkspaceGrantSettings | null
+  ) =>
+    roleHasPermission({
+      roles,
+      entity: PermissionEntity.asset,
+      action: PermissionAction.outOfService,
+      workspace,
+    });
+
+  test("a Manager may, whatever the 'Managers can edit assets' switch says", () => {
+    assert.equal(mayTakeOutOfService(["MANAGER"], OFF), true);
+    assert.equal(mayTakeOutOfService(["MANAGER"], ON), true);
+    assert.equal(mayTakeOutOfService(["MANAGER"], null), true);
+  });
+
+  test("an Owner or an Administrator may", () => {
+    for (const role of ["OWNER", "ADMIN"] as const) {
+      assert.equal(mayTakeOutOfService([role], OFF), true, role);
+    }
+  });
+
+  test("Base and Self service members may not, with the switch on or off", () => {
+    for (const role of ["BASE", "SELF_SERVICE"] as const) {
+      assert.equal(mayTakeOutOfService([role], OFF), false, role);
+      assert.equal(mayTakeOutOfService([role], ON), false, role);
+    }
+  });
+
+  test("is asked by its wire value, on assets only", () => {
+    // The companion passes the action as its string value.
+    assert.equal(
+      roleHasPermission({
+        roles: ["MANAGER"],
+        entity: "asset",
+        action: "out-of-service",
+      }),
+      true
+    );
+    // A kit has no out-of-service state of its own.
+    assert.equal(
+      roleHasPermission({
+        roles: ["MANAGER"],
+        entity: "kit",
+        action: "out-of-service",
+      }),
+      false
+    );
+  });
+});
+
+describe("roleHasPermission: problem reports", () => {
+  test("every role may report an issue, without the general note grant", () => {
+    const roles: OrganizationRole[] = [
+      "OWNER",
+      "ADMIN",
+      "MANAGER",
+      "SELF_SERVICE",
+      "BASE",
+    ];
+    for (const role of roles) {
+      assert.equal(
+        roleHasPermission({
+          roles: [role],
+          entity: PermissionEntity.problemReport,
+          action: PermissionAction.create,
+        }),
+        true,
+        role
+      );
+    }
+    for (const role of ["SELF_SERVICE", "BASE"] as const) {
+      assert.equal(
+        roleHasPermission({
+          roles: [role],
+          entity: PermissionEntity.note,
+          action: PermissionAction.create,
+        }),
+        false,
+        role
+      );
+    }
+  });
+
+  test("only the roles that are emailed a report may read and resolve reports", () => {
+    for (const action of [PermissionAction.read, PermissionAction.update]) {
+      for (const role of ["OWNER", "ADMIN", "MANAGER"] as const) {
+        assert.equal(
+          roleHasPermission({
+            roles: [role],
+            entity: PermissionEntity.problemReport,
+            action,
+          }),
+          true,
+          `${role} ${action}`
+        );
+      }
+      for (const role of ["SELF_SERVICE", "BASE"] as const) {
+        assert.equal(
+          roleHasPermission({
+            roles: [role],
+            entity: PermissionEntity.problemReport,
+            action,
+          }),
+          false,
+          `${role} ${action}`
+        );
+      }
     }
   });
 });

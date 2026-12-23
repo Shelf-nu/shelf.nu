@@ -5,7 +5,8 @@
  *  - Seeding the session + expected-assets atoms on mount.
  *  - Clearing both atoms on unmount.
  *  - Re-syncing the expected-asset atom when the loader returns a new
- *    signature (e.g. a qty-tracked asset's `remaining` changed).
+ *    signature (e.g. a qty-tracked asset's `remaining` changed, or a
+ *    slice was replaced by a new booking row).
  *
  * Uses a scoped jotai `Provider` with an isolated `createStore()` per
  * test so atom state doesn't bleed across cases.
@@ -18,7 +19,7 @@ import { BookingStatus } from "@prisma/client";
 import { renderHook } from "@testing-library/react";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   type BookingCheckinSessionInfo,
@@ -34,6 +35,17 @@ import { useBookingCheckinSessionInitialization } from "./use-booking-checkin-se
  * customize `bookingId` / `status` / `expectedCount` without repeating
  * the full shape.
  */
+// why: the hook keeps a draft of the scan list, which reads router state and
+// the signed-in user. Neither exists without a mounted router; the draft has
+// its own suite, so here they are held still.
+vi.mock("react-router", () => ({
+  // The draft reads the action's answer to keep a save that got none.
+  useActionData: () => undefined,
+  useNavigation: () => ({ state: "idle" }),
+  useLocation: () => ({ pathname: "/bookings/booking-1/overview/checkin" }),
+}));
+vi.mock("~/hooks/use-user-data", () => ({ useUserData: () => undefined }));
+
 function makeSession(
   overrides: Partial<Exclude<BookingCheckinSessionInfo, null>> = {}
 ): Exclude<BookingCheckinSessionInfo, null> {
@@ -102,7 +114,12 @@ describe("useBookingCheckinSessionInitialization", () => {
     );
 
     renderHook(
-      () => useBookingCheckinSessionInitialization({ session, expectedAssets }),
+      () =>
+        useBookingCheckinSessionInitialization({
+          session,
+          expectedAssets,
+          draftScope: "checkin",
+        }),
       { wrapper }
     );
 
@@ -120,7 +137,12 @@ describe("useBookingCheckinSessionInitialization", () => {
     );
 
     const { unmount } = renderHook(
-      () => useBookingCheckinSessionInitialization({ session, expectedAssets }),
+      () =>
+        useBookingCheckinSessionInitialization({
+          session,
+          expectedAssets,
+          draftScope: "checkin",
+        }),
       { wrapper }
     );
 
@@ -146,7 +168,11 @@ describe("useBookingCheckinSessionInitialization", () => {
 
     const { rerender } = renderHook(
       ({ expectedAssets }: { expectedAssets: BookingExpectedAsset[] }) =>
-        useBookingCheckinSessionInitialization({ session, expectedAssets }),
+        useBookingCheckinSessionInitialization({
+          session,
+          expectedAssets,
+          draftScope: "checkin",
+        }),
       { wrapper, initialProps: { expectedAssets: initial } }
     );
 
@@ -164,4 +190,39 @@ describe("useBookingCheckinSessionInitialization", () => {
       expect(first.logged).toBe(8);
     }
   });
+
+  it.each([
+    ["quantity-tracked", qty({ id: "asset-swap" })],
+    ["individual", individual({ id: "asset-swap" })],
+  ])(
+    "re-syncs expected-assets when a %s slice is replaced by a new row with the same figures",
+    (_label, original) => {
+      const store = createStore();
+      const session = makeSession({ bookingId: "booking-swap" });
+      const initial = [original];
+      // Same asset and identical figures, but a different BookingAsset row:
+      // the drawer keys every slice lookup by bookingAssetId.
+      const replaced = [{ ...original, bookingAssetId: "ba-replacement" }];
+
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <Provider store={store}>{children}</Provider>
+      );
+
+      const { rerender } = renderHook(
+        ({ expectedAssets }: { expectedAssets: BookingExpectedAsset[] }) =>
+          useBookingCheckinSessionInitialization({
+            session,
+            expectedAssets,
+            draftScope: "checkin",
+          }),
+        { wrapper, initialProps: { expectedAssets: initial } }
+      );
+
+      rerender({ expectedAssets: replaced });
+
+      expect(
+        store.get(bookingExpectedAssetsAtom).map((a) => a.bookingAssetId)
+      ).toEqual(["ba-replacement"]);
+    }
+  );
 });

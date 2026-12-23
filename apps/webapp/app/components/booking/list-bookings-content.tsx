@@ -15,6 +15,7 @@
  * @see {@link file://../../routes/_layout+/bookings._index.tsx}
  */
 import type { Prisma } from "@prisma/client";
+import { useBookingSettings } from "~/hooks/use-booking-settings";
 import type { ListContextLinkState } from "~/hooks/use-list-context";
 import { LIST_DETAIL_PATH } from "~/modules/list-navigation/list-context";
 import { BADGE_COLORS } from "~/utils/badge-colors";
@@ -22,6 +23,10 @@ import {
   canAssignModelUnits,
   countUnassignedModelUnits,
 } from "~/utils/booking-model-requests";
+import {
+  isBookingApprovalEnabled,
+  isBookingPendingApproval,
+} from "~/utils/bookings";
 import { resolveUserDisplayName } from "~/utils/user";
 import { AvailabilityBadge } from "./availability-label";
 import { BookingAssetsSidebar } from "./booking-assets-sidebar";
@@ -141,6 +146,12 @@ type ListBookingsContentProps = {
      */
     hasUnavailableAssets?: boolean;
     /**
+     * Set by the same decorator: true when the booking still has an
+     * out-of-service asset to send out, which Reserve and Check out refuse
+     * (see `getBookingIdsWithOutOfServiceAssets`).
+     */
+    hasOutOfServiceAssets?: boolean;
+    /**
      * Set by the same decorator: true when the booking's "Check out remaining"
      * would find something to send, by the server's own rule (see
      * `getBookingIdsWithItemsToCheckOut`). Decides whether an ONGOING or
@@ -176,6 +187,8 @@ export default function ListBookingsContent({
   item,
   extraProps,
 }: ListBookingsContentProps) {
+  const requireBookingApproval = isBookingApprovalEnabled(useBookingSettings());
+
   return (
     <>
       {/* Item */}
@@ -198,6 +211,11 @@ export default function ListBookingsContent({
                   status={item.status}
                   custodianUserId={item.custodianUserId || undefined}
                   to={item.to}
+                  isPendingApproval={isBookingPendingApproval({
+                    status: item.status,
+                    approvedAt: item.approvedAt,
+                    requireBookingApproval,
+                  })}
                 />
               </div>
             </div>
@@ -212,6 +230,17 @@ export default function ListBookingsContent({
        * 3. Have other bookings with the same period - this I am not sure how to handle yet
        * */}
       <Td>
+        {/* Out of service first: it refuses Reserve and Check out outright,
+            and says what to do about it. */}
+        {item.hasOutOfServiceAssets ? (
+          <AvailabilityBadge
+            variant="error"
+            className="mr-1"
+            badgeText="Includes out-of-service assets"
+            tooltipTitle="Booking includes out-of-service assets"
+            tooltipContent="Some assets in this booking are out of service and still to go out. It can't be reserved or checked out until they are removed from it or put back in service."
+          />
+        ) : null}
         {item.hasUnavailableAssets ? (
           <AvailabilityBadge
             badgeText={"Includes unavailable assets"}

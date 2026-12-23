@@ -54,6 +54,9 @@ vi.mock("~/modules/booking/service.server", () => ({
 // why: we need to control error formatting in the catch block
 vi.mock("~/utils/error", () => ({
   makeShelfError: vi.fn(),
+  // The route asks whether a caught error is an out-of-service refusal
+  // (mobile-out-of-service.server). None of the errors staged here is one.
+  isLikeShelfError: vi.fn().mockReturnValue(false),
   ShelfError: class ShelfError extends Error {
     status: number;
     constructor(opts: any) {
@@ -117,9 +120,12 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
     (getMobileUserContext as any).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.SELF_SERVICE] })
     );
+    // The creator holds it through the team-member link, so they still see
+    // it with the workspace see-toggle off.
     (db.booking.findFirst as any).mockResolvedValue({
       creatorId: "user-1",
       custodianUserId: null,
+      custodianTeamMember: { userId: "user-1" },
     });
   });
 
@@ -163,6 +169,9 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       // Legacy clients omit `checkouts` — service treats this as INDIVIDUAL.
       checkouts: undefined,
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
       hints: { timeZone: "UTC", locale: "en-US" },
       // The phone keeps the stored dates: an expired reservation's first scan
       // goes out as overdue (see `resolveExpiredCheckoutState`).
@@ -171,6 +180,9 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       provenance: { surface: "phone", method: null },
       // No `sourceLocations` in the body: no answers, so the default applies.
       sourceLocations: new Map(),
+      // No `X-Shelf-Capabilities` header: an older build.
+      clientSupportsSources: false,
+      onDispatched: expect.any(Function),
     });
   });
 
@@ -259,11 +271,16 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       assetIds: [assetCuid1, assetCuid2],
       checkouts,
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
       // Body-supplied timeZone overrides the Accept-Language/cookie hints.
       hints: expect.objectContaining({ timeZone: "Europe/Berlin" }),
       intentChoice: "without-adjusted-date",
       provenance: { surface: "phone", method: null },
       sourceLocations: new Map(),
+      clientSupportsSources: false,
+      onDispatched: expect.any(Function),
     });
   });
 

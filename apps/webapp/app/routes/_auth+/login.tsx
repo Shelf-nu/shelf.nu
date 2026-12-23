@@ -33,6 +33,7 @@ import {
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { expireListPreferenceCookies, setCookie } from "~/utils/cookies.server";
 import {
   ShelfError,
@@ -67,9 +68,7 @@ const LoginFormSchema = z.object({
   email: z
     .string()
     .transform((email) => email.toLowerCase())
-    .refine(validEmail, () => ({
-      message: "Please enter a valid email",
-    })),
+    .refine(validEmail, { message: "Please enter a valid email" }),
   password: z.string().min(8, "Password is too short. Minimum 8 characters."),
   redirectTo: z.string().optional(),
 });
@@ -135,7 +134,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
         let authSession: Awaited<ReturnType<typeof signInWithEmail>>;
         try {
-          authSession = await signInWithEmail(email, password);
+          authSession = await signInWithEmail(email, password, {
+            clientIp: getClientIpFromHeaders(request.headers),
+          });
         } catch (cause) {
           if (
             isLikeShelfError(cause) &&

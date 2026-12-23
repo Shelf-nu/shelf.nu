@@ -107,7 +107,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       case "bulk-archive": {
         const { bookingIds } = parseData(formData, BulkArchiveBookingsSchema);
 
-        await bulkArchiveBookings({
+        const { archivedCount, skippedCount } = await bulkArchiveBookings({
           bookingIds,
           organizationId,
           userId,
@@ -116,12 +116,25 @@ export async function action({ request, context }: ActionFunctionArgs) {
           list,
         });
 
-        sendNotification({
-          title: "Bookings archived",
-          message: "Your bookings has been archived successfully",
-          icon: { name: "success", variant: "success" },
-          senderId: userId,
-        });
+        // A booking that changed (or changed hands) after the list was read is
+        // skipped by the guarded write; say so rather than report full success.
+        sendNotification(
+          skippedCount > 0
+            ? {
+                title: "Some bookings were not archived",
+                message: `Archived ${archivedCount} of ${
+                  archivedCount + skippedCount
+                } bookings. The rest changed before they could be archived. Refresh the list and try again.`,
+                icon: { name: "trash", variant: "error" },
+                senderId: userId,
+              }
+            : {
+                title: "Bookings archived",
+                message: "Your bookings has been archived successfully",
+                icon: { name: "success", variant: "success" },
+                senderId: userId,
+              }
+        );
 
         return data(payload({ success: true }));
       }

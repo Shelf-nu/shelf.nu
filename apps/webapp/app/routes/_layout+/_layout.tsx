@@ -27,6 +27,7 @@ import {
   CommandPaletteButton,
   CommandPaletteRoot,
 } from "~/components/layout/command-palette";
+import { FlashNoticeToast } from "~/components/layout/flash-notice";
 import { NewVersionPrompt } from "~/components/layout/new-version-prompt";
 import AppSidebar from "~/components/layout/sidebar/app-sidebar";
 import {
@@ -56,6 +57,7 @@ import {
 } from "~/modules/asset-import/viewer-payload";
 import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
+import { getPendingApprovalCount } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import {
   getSelectedOrganization,
@@ -194,6 +196,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if (!decision.allowed) {
         await revokeAllSessions(authSession.accessToken);
         context.destroySession();
+        // The switch notice stays: the selected workspace outlives this
+        // sign-out.
         return redirect("/login?sso_required=true");
       }
     }
@@ -309,13 +313,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         );
         return null;
       });
+    const bookingSettingsPromise = getBookingSettingsForOrganization(
+      currentOrganization.id
+    );
     const [
       bookingSettings,
       workingHours,
       unreadUpdatesCount,
       activeAssetImport,
+      pendingApprovalCount,
     ] = await Promise.all([
-      getBookingSettingsForOrganization(currentOrganization.id),
+      bookingSettingsPromise,
       getWorkingHoursForOrganization(currentOrganization.id),
       (() => {
         // Same audience rule as the updates page (announcementRole), so the
@@ -328,6 +336,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       // The import in flight (or just finished for the starter), shown by
       // the floating card and the assets index notice.
       activeAssetImportPromise,
+      // Reservation requests waiting for a decision, counted on the Bookings
+      // menu for the people who can decide them.
+      bookingSettingsPromise.then((settings) =>
+        getPendingApprovalCount({
+          organizationId,
+          userId,
+          roles: currentOrganizationUserRoles ?? [],
+          settings,
+        })
+      ),
     ]);
 
     return data(
@@ -336,6 +354,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         organizations,
         currentOrganizationId: organizationId,
         bookingSettings,
+        pendingApprovalCount,
         workingHours,
         currentOrganization,
         currentOrganizationUserRoles,
@@ -415,6 +434,7 @@ export default function App() {
     needsSequentialIdMigration,
     currentOrganizationId,
     activeAssetImport,
+    user,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
@@ -482,6 +502,10 @@ export default function App() {
             </>
           )}
           <Toaster />
+          <FlashNoticeToast
+            userId={user.id}
+            organizationId={currentOrganizationId}
+          />
           {isFullImportPayload(activeAssetImport) ? (
             <AssetImportCard
               key={activeAssetImport.id}

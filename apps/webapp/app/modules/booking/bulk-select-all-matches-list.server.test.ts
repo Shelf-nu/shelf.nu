@@ -23,12 +23,19 @@ import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import type { LoaderFunctionArgs } from "react-router";
 import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
+import { bookingDraftVisibilityClause } from "~/modules/booking/draft-visibility";
 import { loader as assetTabLoader } from "~/routes/_layout+/assets.$assetId.bookings";
 import { loader as indexLoader } from "~/routes/_layout+/bookings._index";
 import { loader as kitTabLoader } from "~/routes/_layout+/kits.$kitId.bookings";
+import { BOOKING_APPROVAL_ENABLED_WHERE } from "~/utils/bookings";
+import { createFilterCookie } from "~/utils/cookies.server";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import {
+  MAX_SELECT_ALL_ITEMS,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
 import {
   bulkArchiveBookings,
   bulkCancelBookings,
@@ -62,6 +69,15 @@ vitest.mock("~/database/db.server", () => ({
     },
     tag: { findMany: vitest.fn().mockResolvedValue([]) },
     kit: { findFirst: vitest.fn().mockResolvedValue({ name: "Rack Kit" }) },
+    // why: the index loader drops a "Pending approval" filter when the
+    // workspace does not require approval; the lockstep cases below need the
+    // filter kept, so the workspace requires it unless a case says otherwise.
+    bookingSettings: {
+      findUnique: vitest.fn().mockResolvedValue({
+        requireApprovalForBase: true,
+        requireApprovalForSelfService: true,
+      }),
+    },
   },
 }));
 
@@ -116,8 +132,24 @@ const IN_MY_CUSTODY = {
   OR: [{ custodianUserId: ME }, { custodianTeamMemberId: { in: ["tm-me"] } }],
 };
 
-/** Bookings a restricted role may write: ones it created or holds. */
-const MINE_TO_WRITE = { OR: [{ creatorId: ME }, { custodianUserId: ME }] };
+/**
+ * Bookings a restricted role may write: ones it holds through the user link,
+ * or created and still sees (every booking with the see-toggle on, otherwise
+ * ones it holds through the team-member link).
+ */
+const MINE_TO_WRITE = {
+  OR: [
+    { custodianUserId: ME },
+    { creatorId: ME, custodianTeamMember: { userId: ME } },
+  ],
+};
+const MINE_TO_WRITE_SEEING_ALL = {
+  OR: [{ custodianUserId: ME }, { creatorId: ME }],
+};
+
+/** The write scope for `access`, as the see-toggle decides it. */
+const mineToWrite = (access: RoleAccess) =>
+  access.bookings.seeAll ? MINE_TO_WRITE_SEEING_ALL : MINE_TO_WRITE;
 
 const HIDE_ARCHIVED_AND_CANCELLED = {
   notIn: [BookingStatus.ARCHIVED, BookingStatus.CANCELLED],
@@ -270,6 +302,8 @@ const LIST_URLS = [
   "status=ALL",
   "status=RESERVED",
   "status=reserved",
+  "status=PENDING_APPROVAL",
+  "s=camera&status=PENDING_APPROVAL&teamMember=tm-1",
   "teamMember=tm-1&teamMember=tm-2",
   "tag=t-1",
   "tag=untagged",
@@ -317,9 +351,118 @@ describe.each(LIST_PAGES)("select all matches the list on $name", (page) => {
       "at ?%s, narrowed to the bookings they may write",
       async (qs) => {
         expect(await selectAllWhere(page, qs, access)).toEqual({
-          AND: [await listWhere(page, qs, access), MINE_TO_WRITE],
+          AND: [await listWhere(page, qs, access), mineToWrite(access)],
         });
       }
+    );
+  });
+});
+
+describe("the Pending approval filter", () => {
+  /** RESERVED, never approved, in a workspace that requires approval. */
+  const PENDING_APPROVAL = {
+    status: BookingStatus.RESERVED,
+    approvedAt: null,
+    organization: { bookingSettings: BOOKING_APPROVAL_ENABLED_WHERE },
+  };
+
+  it("resolves to never-approved reservations in a workspace that requires approval, in SQL", async () => {
+    expect(
+      await listWhere(BOOKINGS_INDEX, "status=PENDING_APPROVAL", ADMIN)
+    ).toEqual({
+      organizationId: ORG,
+      AND: [ONLY_MY_DRAFTS],
+      ...PENDING_APPROVAL,
+    });
+  });
+
+  it("keeps the other filters, which can only narrow it", async () => {
+    expect(
+      await listWhere(
+        BOOKINGS_INDEX,
+        "status=PENDING_APPROVAL&teamMember=tm-1",
+        ADMIN
+      )
+    ).toEqual({
+      organizationId: ORG,
+      AND: [ONLY_MY_DRAFTS, { custodianTeamMemberId: { in: ["tm-1"] } }],
+      ...PENDING_APPROVAL,
+    });
+  });
+
+  it("is dropped from the URL when the workspace does not require approval", async () => {
+    // why: with the switch off the picker has no such option, so the filter
+    // would show "All" over an empty list; the loader redirects to the
+    // unfiltered list instead, keeping the rest of the query.
+    vitest.mocked(db.bookingSettings.findUnique).mockResolvedValueOnce({
+      requireApprovalForBase: false,
+      requireApprovalForSelfService: false,
+    } as never);
+    requirePermissionMock.mockResolvedValue({
+      organizationId: ORG,
+      access: ADMIN,
+      currentOrganization: { id: ORG },
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+
+    const response = await BOOKINGS_INDEX.loader({
+      context: { getSession: () => ({ userId: ME }) },
+      request: new Request(
+        "http://localhost/bookings?status=PENDING_APPROVAL&teamMember=tm-1&page=3"
+      ),
+      params: {},
+    } as unknown as LoaderFunctionArgs);
+
+    expect(response).toBeInstanceOf(Response);
+    expect((response as Response).status).toBe(302);
+    expect((response as Response).headers.get("Location")).toBe(
+      "/bookings?teamMember=tm-1"
+    );
+    // why: the saved filter cookie is rewritten from the cleaned query, so a
+    // later visit without a query cannot restore the stale status.
+    const cookie = (response as Response).headers.get("Set-Cookie") ?? "";
+    const saved = await createFilterCookie({
+      orgId: ORG,
+      name: "bookingFilter_v2",
+      path: "/",
+    }).parse(cookie);
+    expect(saved).toBe("teamMember=tm-1");
+  });
+
+  it("expires a saved filter cookie that only held the stale status", async () => {
+    // why: a cookie holding only status=PENDING_APPROVAL would otherwise
+    // restore the status on the next visit and loop back to this redirect.
+    vitest.mocked(db.bookingSettings.findUnique).mockResolvedValueOnce({
+      requireApprovalForBase: false,
+      requireApprovalForSelfService: false,
+    } as never);
+    requirePermissionMock.mockResolvedValue({
+      organizationId: ORG,
+      access: ADMIN,
+      currentOrganization: { id: ORG },
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+
+    const response = await BOOKINGS_INDEX.loader({
+      context: { getSession: () => ({ userId: ME }) },
+      request: new Request(
+        "http://localhost/bookings?status=PENDING_APPROVAL",
+        {
+          headers: { Cookie: `${ORG}_bookingFilter_v2=stale` },
+        }
+      ),
+      params: {},
+    } as unknown as LoaderFunctionArgs);
+
+    expect((response as Response).headers.get("Location")).toBe("/bookings");
+    const cookie = (response as Response).headers.get("Set-Cookie") ?? "";
+    expect(cookie).toContain(`${ORG}_bookingFilter_v2=`);
+    expect(cookie).toMatch(/Max-Age=0/);
+  });
+
+  it("is not a status: a lowercase value resolves the same way", async () => {
+    expect(
+      await listWhere(BOOKINGS_INDEX, "status=pending_approval", ADMIN)
+    ).toEqual(
+      await listWhere(BOOKINGS_INDEX, "status=PENDING_APPROVAL", ADMIN)
     );
   });
 });
@@ -366,7 +509,7 @@ describe("select all with no filters", () => {
           AND: [ONLY_MY_DRAFTS],
           status: HIDE_ARCHIVED_AND_CANCELLED,
         },
-        MINE_TO_WRITE,
+        MINE_TO_WRITE_SEEING_ALL,
       ],
     });
   });
@@ -485,9 +628,11 @@ describe("a kit or asset id posted with select all", () => {
       })
     ).rejects.toThrow();
 
+    // The ids, plus the rule that keeps someone else's draft out of reach.
     expect(findManyMock.mock.calls[0][0].where).toEqual({
       id: { in: ["bk-1", "bk-2"] },
       organizationId: ORG,
+      AND: [bookingDraftVisibilityClause(ME)],
     });
   });
 });
@@ -512,7 +657,7 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
   (action) => {
     const countMock = vitest.mocked(db.booking.count);
     // BASE with the workspace see-toggle on: the list shows every booking,
-    // but bulk actions reach only the ones the user created or holds.
+    // but bulk actions reach only the ones the user holds, or created and still sees.
     const SEES_ALL_WRITES_OWN = accessFor([OrganizationRoles.BASE], {
       baseUserCanSeeBookings: true,
     });
@@ -541,7 +686,7 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       ).rejects.toMatchObject({
         status: 403,
         message: expect.stringContaining(
-          `You can only ${action} bookings you created or hold`
+          `You can only ${action} bookings you hold, or created and can still see`
         ),
       });
       // Counted on the list's own rows, without the ownership scope.
@@ -569,6 +714,86 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       });
 
       expect(countMock).not.toHaveBeenCalled();
+    });
+  }
+);
+
+describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
+  "a %s select all larger than one bulk action works on",
+  (action) => {
+    afterEach(() => {
+      findManyMock.mockResolvedValue([]);
+    });
+
+    it("reads one row past the cap, so an oversized selection shows", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: [ALL_SELECTED_KEY],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // An empty selection may be refused further on; only the read matters.
+      });
+
+      expect(findManyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ take: SELECT_ALL_TAKE })
+      );
+    });
+
+    it("is refused whole, before any other check and before anything is written", async () => {
+      const countMock = vitest.mocked(db.booking.count);
+      // One booking more than the cap: the read came back cut short. The
+      // caller sees every booking but writes only their own, and the list
+      // holds more rows than the read matched, so the ownership check that
+      // follows would refuse this selection with a 403 of its own.
+      findManyMock.mockResolvedValue(
+        Array.from({ length: SELECT_ALL_TAKE }, (_, index) => ({
+          id: `b-${index}`,
+          status: BookingStatus.RESERVED,
+          creatorId: ME,
+        }))
+      );
+      countMock.mockResolvedValue(SELECT_ALL_TAKE + 5);
+
+      await expect(
+        BULK_ACTIONS[action]({
+          bookingIds: [ALL_SELECTED_KEY],
+          organizationId: ORG,
+          userId: ME,
+          access: accessFor([OrganizationRoles.BASE], {
+            baseUserCanSeeBookings: true,
+          }),
+          currentSearchParams: "",
+          list: { kind: "index" },
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(
+          `up to ${MAX_SELECT_ALL_ITEMS.toLocaleString("en-US")} items`
+        ),
+      });
+      // The size refusal is the first thing after the read: the ownership
+      // check never counted the list, and the read is the only statement.
+      expect(countMock).not.toHaveBeenCalled();
+      expect(findManyMock).toHaveBeenCalledTimes(1);
+      countMock.mockResolvedValue(0);
+    });
+
+    it("leaves a hand-picked selection uncapped by the read: the request schema caps it", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: ["b-1", "b-2"],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // Two ids that match nothing may be refused; only the read matters.
+      });
+
+      expect(findManyMock.mock.calls[0][0]).not.toHaveProperty("take");
     });
   }
 );

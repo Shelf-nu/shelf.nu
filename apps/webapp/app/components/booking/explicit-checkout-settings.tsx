@@ -22,6 +22,7 @@ import {
   explicitRequirementSwitchDescription,
 } from "@shelf/labels";
 import z from "zod";
+import { BOOKING_SETTINGS_ANCHORS } from "~/utils/settings-card-anchors";
 import { ExplicitRequirementSettingsCard } from "./explicit-requirement-settings-card";
 
 /**
@@ -32,11 +33,11 @@ export const ExplicitCheckoutSettingsSchema = z.object({
   requireExplicitCheckoutForAdmin: z
     .string()
     .transform((val) => val === "on")
-    .default("false"),
+    .default(false),
   requireExplicitCheckoutForSelfService: z
     .string()
     .transform((val) => val === "on")
-    .default("false"),
+    .default(false),
 });
 
 type ExplicitCheckoutField = keyof z.infer<
@@ -59,6 +60,7 @@ export function ExplicitCheckoutSettings({
 }) {
   return (
     <ExplicitRequirementSettingsCard
+      id={BOOKING_SETTINGS_ANCHORS.explicitCheckout}
       header={header}
       exemption={EXPLICIT_REQUIREMENT_LABELS.CHECKOUT.EXEMPTION}
       intent="updateExplicitCheckout"

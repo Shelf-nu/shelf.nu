@@ -13,7 +13,11 @@
  */
 
 import type { ActivityAction, BookingStatus, Currency } from "@prisma/client";
-import { Prisma } from "@prisma/client";
+import { AssetStatus, AssetType, Prisma } from "@prisma/client";
+import {
+  ASSET_DISPLAY_STATE_LABELS,
+  toOutOfServiceDateString,
+} from "@shelf/labels";
 import { DateTime } from "luxon";
 
 import { db } from "~/database/db.server";
@@ -25,6 +29,11 @@ import {
   resolvePlannedEnd,
   resolvePlannedStart,
 } from "~/modules/booking/lateness";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
+import {
+  MOVE_CATEGORY,
+  OPENING_BALANCE_CATEGORY,
+} from "~/modules/consumption-log/stock-ledger";
 import { getAssetTotalValue } from "~/utils/asset-value";
 import { formatCurrency } from "~/utils/currency";
 import { ShelfError } from "~/utils/error";
@@ -42,6 +51,10 @@ import { mergeAssetWhere, type ReportAssetFilter } from "./asset-filter";
 import { resolveCheckInTimes } from "./check-in-time.server";
 import { WITHOUT_LOCATION_ID } from "./filter-params";
 
+import {
+  summariseOverdueBooking,
+  type OverdueDispositionLog,
+} from "./overdue-value-at-risk";
 import type {
   AssetActivityRow,
   AssetActivityType,
@@ -70,8 +83,15 @@ import { CURRENT_BOOKING_SLICE_FILTER } from "../asset/fields";
 import type { ResolvableAssetModelImage } from "../asset/image-resolution";
 import { ASSET_MODEL_IMAGE_SELECT } from "../asset/image-select";
 import { refreshExpiredAssetImages } from "../asset/service.server";
+import {
+  OUT_OF_SERVICE_DRILL_DOWN_TITLE,
+  OUT_OF_SERVICE_STATUS_FILTER,
+  partitionAssetStatusCounts,
+  type AssetStatusFilterValue,
+} from "../asset/status-filter";
 import { getPrimaryLocation } from "../asset/utils";
 import { ASSET_CODE_RESOLUTION_SELECT } from "../barcode/display";
+import { BOOKING_DISPOSITION_CATEGORIES } from "../booking/checkout-attribution";
 import { refreshExpiredKitImages } from "../kit/service.server";
 import { getUnitsAtLocation } from "../location/utils";
 import { USER_NAME_SELECT } from "../user/fields";
@@ -1340,6 +1360,49 @@ export async function overdueItemsReport(
   }
 }
 
+/**
+ * The RETURN / CONSUME / LOSS / DAMAGE units logged on each overdue booking
+ * that books a quantity-tracked asset, summed per asset and slice tag: what
+ * has come back, or been used up, and so is no longer at risk. An individual
+ * asset's value reads its slice markers instead, so a booking with no pool is
+ * not asked for.
+ *
+ * @param bookings - The bookings, already scoped to the workspace
+ * @returns The logs, keyed by booking id
+ */
+async function loadOverdueDispositionLogs(
+  bookings: { id: string; bookingAssets: { asset: { type: string } }[] }[]
+): Promise<Map<string, OverdueDispositionLog[]>> {
+  const logsByBooking = new Map<string, OverdueDispositionLog[]>();
+  const bookingIds = bookings
+    .filter((b) =>
+      b.bookingAssets.some((ba) => ba.asset.type === "QUANTITY_TRACKED")
+    )
+    .map((b) => b.id);
+  if (bookingIds.length === 0) return logsByBooking;
+
+  const rows = await db.consumptionLog.groupBy({
+    by: ["bookingId", "assetId", "bookingAssetId"],
+    where: {
+      ...COUNTS_ON_BOOKING,
+      bookingId: { in: bookingIds },
+      category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+    },
+    _sum: { quantity: true },
+  });
+  for (const row of rows) {
+    if (!row.bookingId) continue;
+    const logs = logsByBooking.get(row.bookingId) ?? [];
+    logs.push({
+      assetId: row.assetId,
+      bookingAssetId: row.bookingAssetId,
+      quantity: row._sum.quantity ?? 0,
+    });
+    logsByBooking.set(row.bookingId, logs);
+  }
+  return logsByBooking;
+}
+
 async function fetchOverdueRows(
   where: Prisma.BookingWhereInput,
   page: number,
@@ -1371,19 +1434,36 @@ async function fetchOverdueRows(
       // count pivot rows for asset count.
       bookingAssets: {
         select: {
-          // Booked units — the value-at-risk multiplier for this surface
-          // (see .claude/rules/quantity-semantics-per-surface.md).
+          id: true,
+          // Booked units: the cap on what a slice can have out (see
+          // .claude/rules/quantity-semantics-per-surface.md).
           quantity: true,
+          assetKitId: true,
+          // Whether, and how many of, the slice's units went out and came
+          // back: the record of what is still at risk.
+          checkedOutAt: true,
+          checkedInAt: true,
+          checkedOutQuantity: true,
+          // A converted slice's departures are its counter alone.
+          sourceAllocation: true,
           asset: {
-            select: { id: true, valuation: true },
+            select: { id: true, type: true, valuation: true },
           },
         },
       },
-      // Fetch partial check-ins to calculate outstanding assets
-      partialCheckins: {
+      // Checkout sessions: how many units each slice sent out by scanning.
+      partialCheckouts: {
         select: {
           assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
         },
+      },
+      // Check-in sessions date the returns of individual slices, for the
+      // still-out test the completion gate uses.
+      partialCheckins: {
+        select: { assetIds: true, checkinTimestamp: true },
       },
       _count: {
         select: {
@@ -1392,6 +1472,8 @@ async function fetchOverdueRows(
       },
     },
   });
+
+  const logsByBooking = await loadOverdueDispositionLogs(bookings);
 
   return bookings.map((b) => {
     // why: this is a live operational list — "what is late right now, and by
@@ -1406,30 +1488,15 @@ async function fetchOverdueRows(
       Math.ceil(msOverdue / (1000 * 60 * 60 * 24))
     );
 
-    /**
-     * Calculate check-in progress from partial check-ins. Intersect with the
-     * booking's current pivot rows so a partial-checkin row referencing an
-     * asset that was later removed from the booking doesn't overcount
-     * `checkedInCount` and desync it from `valueAtRisk` (which already
-     * filters through `bookingAssets`).
-     */
-    const currentAssetIds = new Set(b.bookingAssets.map((ba) => ba.asset.id));
-    const checkedInAssetIds = new Set(
-      b.partialCheckins
-        .flatMap((pc) => pc.assetIds)
-        .filter((id) => currentAssetIds.has(id))
-    );
-    const checkedInCount = checkedInAssetIds.size;
-    const uncheckedCount = Math.max(0, b._count.bookingAssets - checkedInCount);
-
-    /**
-     * Sum valuations only for assets still outstanding (not yet checked in),
-     * walking the Phase 3a `BookingAsset` pivot.
-     */
-    // Per-unit valuation × booked units, matching the hero KPI's math.
-    const valueAtRisk = b.bookingAssets
-      .filter((ba) => !checkedInAssetIds.has(ba.asset.id))
-      .reduce((sum, ba) => sum + (ba.asset.valuation ?? 0) * ba.quantity, 0);
+    // What is still out, read from each slice's units: the same figures the
+    // hero KPIs sum. A pool slice with some units back stays outstanding.
+    const { valueAtRisk, slicesOutstanding, slicesBack } =
+      summariseOverdueBooking({
+        bookingAssets: b.bookingAssets,
+        checkoutSessions: b.partialCheckouts,
+        checkinSessions: b.partialCheckins,
+        dispositionLogs: logsByBooking.get(b.id) ?? [],
+      });
 
     return {
       id: b.id,
@@ -1442,8 +1509,8 @@ async function fetchOverdueRows(
         : null,
       custodianId: b.custodianUserId,
       assetCount: b._count.bookingAssets,
-      checkedInCount,
-      uncheckedCount,
+      checkedInCount: slicesBack,
+      uncheckedCount: slicesOutstanding,
       scheduledEnd,
       daysOverdue,
       valueAtRisk: valueAtRisk > 0 ? valueAtRisk : null,
@@ -1458,30 +1525,50 @@ async function computeOverdueKpis(
 ): Promise<ReportKpi[]> {
   const now = new Date();
 
-  // Fetch all overdue bookings with asset info via the BookingAsset pivot
-  // and partial check-ins.
+  // Fetch all overdue bookings with their slices and checkout sessions; their
+  // disposition logs are read below. Together: what each slice still has out.
   // `organizationId` is spread into the where alongside `baseWhere` as a
   // defense-in-depth guard — if a caller forgets to scope the base where
   // we still won't leak across orgs.
   const overdueBookings = await db.booking.findMany({
     where: { ...baseWhere, organizationId },
     select: {
+      id: true,
       to: true,
       bookingAssets: {
         select: {
-          // `BookingAsset.quantity` = booked units. Value-at-risk for an
-          // overdue booking is the value of what hasn't been returned —
-          // `valuation × bookedUnits`, NOT `valuation × workspaceStock`.
+          id: true,
+          // `BookingAsset.quantity` = booked units, the cap on what a slice can
+          // have out. Value-at-risk for an overdue booking is the value of
+          // what is still out: `valuation × units still out`, NOT
+          // `valuation × workspaceStock`.
           quantity: true,
+          assetKitId: true,
+          // Whether, and how many of, the slice's units went out and came
+          // back: the record of what is still at risk.
+          checkedOutAt: true,
+          checkedInAt: true,
+          checkedOutQuantity: true,
+          // A converted slice's departures are its counter alone.
+          sourceAllocation: true,
           asset: {
-            select: { id: true, valuation: true },
+            select: { id: true, type: true, valuation: true },
           },
         },
       },
-      partialCheckins: {
+      // Checkout sessions: how many units each slice sent out by scanning.
+      partialCheckouts: {
         select: {
           assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
         },
+      },
+      // Check-in sessions date the returns of individual slices, for the
+      // still-out test the completion gate uses.
+      partialCheckins: {
+        select: { assetIds: true, checkinTimestamp: true },
       },
       _count: {
         select: {
@@ -1492,35 +1579,25 @@ async function computeOverdueKpis(
   });
 
   const totalOverdue = overdueBookings.length;
+  const logsByBooking = await loadOverdueDispositionLogs(overdueBookings);
 
   /**
-   * Compute outstanding asset count and value at risk from the same filtered
-   * set of checked-in IDs (intersected with the booking's current pivot
-   * rows) so the two stay in sync when a partially-checked-in asset is
-   * later removed from the booking.
+   * Both figures read each slice's units still out: a slice is outstanding
+   * while it has any unit out, and valued at `valuation x units still out`.
+   * Using `asset.quantity` (workspace stock) would value a 5-of-100 booked +
+   * overdue row at 100 units of risk. See select above.
    */
   let totalAssetsOutstanding = 0;
   let totalValueAtRisk = 0;
   for (const b of overdueBookings) {
-    const currentAssetIds = new Set(b.bookingAssets.map((ba) => ba.asset.id));
-    const checkedInAssetIds = new Set(
-      b.partialCheckins
-        .flatMap((pc) => pc.assetIds)
-        .filter((id) => currentAssetIds.has(id))
-    );
-    totalAssetsOutstanding += Math.max(
-      0,
-      b._count.bookingAssets - checkedInAssetIds.size
-    );
-    // Multiplies per-unit valuation × booked units (BookingAsset.quantity).
-    // Using `asset.quantity` (workspace stock) would value a 5-of-100
-    // booked + overdue row at 100 units of risk. See select above.
-    totalValueAtRisk += b.bookingAssets
-      .filter((ba) => !checkedInAssetIds.has(ba.asset.id))
-      .reduce(
-        (assetSum, ba) => assetSum + (ba.asset.valuation ?? 0) * ba.quantity,
-        0
-      );
+    const { valueAtRisk, slicesOutstanding } = summariseOverdueBooking({
+      bookingAssets: b.bookingAssets,
+      checkoutSessions: b.partialCheckouts,
+      checkinSessions: b.partialCheckins,
+      dispositionLogs: logsByBooking.get(b.id) ?? [],
+    });
+    totalAssetsOutstanding += slicesOutstanding;
+    totalValueAtRisk += valueAtRisk;
   }
 
   // Also track total for context in hero subtitle
@@ -3245,11 +3322,17 @@ export type DistributionAsset = {
   id: string;
   categoryId: string | null;
   assetModelId: string | null;
-  status: string;
+  status: AssetStatus;
+  /** Set while the asset is out of service; decides its status bucket. */
+  outOfServiceAt: Date | null;
   valuation: number | null;
+  /** Decides how the asset's units at a location are counted. */
+  type: AssetType;
   quantity: number | null;
   assetLocations: {
     quantity: number;
+    /** Set on a kit-driven row, null on a row placed by hand. */
+    assetKitId: string | null;
     location: { id: string; name: string };
   }[];
 };
@@ -3273,11 +3356,14 @@ async function fetchDistributionAssets(
       categoryId: true,
       assetModelId: true,
       status: true,
+      outOfServiceAt: true,
       valuation: true,
+      type: true,
       quantity: true,
       assetLocations: {
         select: {
           quantity: true,
+          assetKitId: true,
           location: { select: { id: true, name: true } },
         },
       },
@@ -3337,8 +3423,8 @@ function computeDistributionByLocation(
 ): AssetDistributionRow[] {
   // A QUANTITY_TRACKED asset can span multiple locations, so it may
   // contribute to several buckets; value weighs the per-unit valuation by
-  // the UNITS AT THAT LOCATION (`getUnitsAtLocation`), counted once per
-  // location even when a manual row and kit slices share it.
+  // the UNITS AT THAT LOCATION (`getUnitsAtLocation`), where units a manual
+  // row and a kit slice share are counted once.
   //
   // "No Location" holds only assets with no placement rows at all: the
   // donut slice drills down to `/assets?location=without-location`, whose
@@ -3375,24 +3461,26 @@ function computeDistributionByLocation(
       continue;
     }
     // One bucket entry per location, not per row: a manual row and a kit
-    // slice at the same location are the same physical units, so they are
-    // combined by `getUnitsAtLocation` rather than added up.
-    const rowsByLocation = new Map<
-      string,
-      { name: string; quantities: number[] }
-    >();
-    for (const pivot of asset.assetLocations) {
-      const entry = rowsByLocation.get(pivot.location.id) ?? {
-        name: pivot.location.name,
-        quantities: [],
-      };
-      entry.quantities.push(pivot.quantity);
-      rowsByLocation.set(pivot.location.id, entry);
-    }
-    for (const [locationId, { name, quantities }] of rowsByLocation) {
+    // slice at the same location can be the same physical units, so
+    // `getUnitsAtLocation` counts them from the asset's rows at every
+    // location rather than adding them up.
+    const placements = asset.assetLocations.map((pivot) => ({
+      locationId: pivot.location.id,
+      quantity: pivot.quantity,
+      assetKitId: pivot.assetKitId,
+    }));
+    const locationNames = new Map(
+      asset.assetLocations.map((pivot) => [
+        pivot.location.id,
+        pivot.location.name,
+      ])
+    );
+    for (const [locationId, name] of locationNames) {
       const units = getUnitsAtLocation({
+        tracksQuantity: asset.type === AssetType.QUANTITY_TRACKED,
         stock: asset.quantity,
-        placedQuantities: quantities,
+        placements,
+        locationId,
       });
       addToBucket(
         locationId,
@@ -3419,23 +3507,37 @@ function computeDistributionByLocation(
     .sort((a, b) => b.assetCount - a.assetCount);
 }
 
+/**
+ * Assets and value per status, under the display rule: an AVAILABLE asset
+ * that is out of service counts in the "Out of service" bucket, one in
+ * custody or checked out keeps its status, so the buckets sum to the total.
+ * Each bucket id is a status filter value, which the legend links to. The
+ * "Out of service" filter lists every out-of-service asset, held ones
+ * included, so that bucket's link says so in its title, as the home
+ * dashboard's does.
+ */
 function computeDistributionByStatus(
   assets: DistributionAsset[]
 ): AssetDistributionRow[] {
   const totalAssets = assets.length;
 
-  const statusLabels: Record<string, string> = {
+  const statusLabels: Record<AssetStatusFilterValue, string> = {
     AVAILABLE: "Available",
     IN_CUSTODY: "In Custody",
     CHECKED_OUT: "Checked Out",
+    OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
   };
 
   const buckets = new Map<
-    string,
+    AssetStatusFilterValue,
     { assetCount: number; totalValue: number | null }
   >();
   for (const a of assets) {
-    const bucket = buckets.get(a.status) ?? {
+    const key: AssetStatusFilterValue =
+      a.status === AssetStatus.AVAILABLE && a.outOfServiceAt
+        ? OUT_OF_SERVICE_STATUS_FILTER
+        : a.status;
+    const bucket = buckets.get(key) ?? {
       assetCount: 0,
       totalValue: null,
     };
@@ -3445,7 +3547,7 @@ function computeDistributionByStatus(
       bucket.totalValue =
         (bucket.totalValue ?? 0) + a.valuation * (a.quantity ?? 1);
     }
-    buckets.set(a.status, bucket);
+    buckets.set(key, bucket);
   }
 
   return Array.from(buckets.entries())
@@ -3456,6 +3558,9 @@ function computeDistributionByStatus(
       percentage:
         totalAssets > 0 ? Math.round((b.assetCount / totalAssets) * 100) : 0,
       totalValue: b.totalValue,
+      ...(status === OUT_OF_SERVICE_STATUS_FILTER && {
+        linkTitle: OUT_OF_SERVICE_DRILL_DOWN_TITLE,
+      }),
     }))
     .sort((a, b) => b.assetCount - a.assetCount);
 }
@@ -3738,6 +3843,9 @@ async function fetchInventoryRows(
       // Model cover image for assets with no image of their own
       ...ASSET_MODEL_IMAGE_SELECT,
       status: true,
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
       valuation: true,
       type: true,
       quantity: true,
@@ -3774,9 +3882,12 @@ async function fetchInventoryRows(
     category: a.category?.name || null,
     location: getPrimaryLocation(a)?.name || null,
     status: a.status,
-    // Phase 2 turned `Asset.custody` into a `Custody[]` array, so we
-    // pick the first row (assets with no custody resolve to `null`
-    // through the optional chain).
+    outOfServiceAt: a.outOfServiceAt,
+    outOfServiceReason: a.outOfServiceReason,
+    outOfServiceUntil: toOutOfServiceDateString(a.outOfServiceUntil),
+    // `Asset.custody` is a `Custody[]` array (a quantity-tracked asset can
+    // have several holders), so the first row names the custodian; assets
+    // with no custody resolve to `null` through the optional chain.
     custodian: a.custody[0]?.custodian?.name
       ? stripNameSuffix(a.custody[0].custodian.name)
       : null,
@@ -3826,28 +3937,43 @@ async function computeInventoryKpis(
     " AND "
   );
 
-  const [totalAssets, totalValueRows, statusCounts] = await Promise.all([
-    db.asset.count({ where: scopedWhere }),
-    // Column is `value` (Asset.valuation is `@map("value")`). COALESCE
-    // mirrors `getAssetTotalValue`. No `::bigint` cast — truncated floats.
-    db.$queryRaw<{ total: number | null }[]>(
-      Prisma.sql`
-        SELECT COALESCE(SUM(COALESCE(value, 0) * COALESCE(quantity, 1)), 0) AS total
-        FROM "Asset"
-        WHERE ${whereSql}
-      `
-    ),
-    db.asset.groupBy({
-      by: ["status"],
-      where: scopedWhere,
-      _count: { id: true },
-    }),
-  ]);
+  // Status counts under the display rule. groupBy cannot split on a nullable
+  // timestamp, so one runs per side of `outOfServiceAt`. `archivedAt: null`
+  // restates what `scopedWhere` already carries (active inventory).
+  const countByStatus = (
+    outOfServiceAt: Prisma.AssetWhereInput["outOfServiceAt"]
+  ) =>
+    db.asset
+      .groupBy({
+        by: ["status"],
+        where: { AND: [scopedWhere, { outOfServiceAt }], archivedAt: null },
+        _count: { id: true },
+      })
+      .then((groups) =>
+        groups.map((g) => ({ status: g.status, count: g._count.id }))
+      );
 
-  const availableCount =
-    statusCounts.find((s) => s.status === "AVAILABLE")?._count.id || 0;
-  const inCustodyCount =
-    statusCounts.find((s) => s.status === "IN_CUSTODY")?._count.id || 0;
+  const [totalAssets, totalValueRows, inService, outOfService] =
+    await Promise.all([
+      db.asset.count({ where: scopedWhere }),
+      // Column is `value` (Asset.valuation is `@map("value")`). COALESCE
+      // mirrors `getAssetTotalValue`. No `::bigint` cast, which would
+      // truncate fractional totals.
+      db.$queryRaw<{ total: number | null }[]>(
+        Prisma.sql`
+          SELECT COALESCE(SUM(COALESCE(value, 0) * COALESCE(quantity, 1)), 0) AS total
+          FROM "Asset"
+          WHERE ${whereSql}
+        `
+      ),
+      countByStatus(null),
+      countByStatus({ not: null }),
+    ]);
+
+  const statusCounts = partitionAssetStatusCounts({ inService, outOfService });
+  const availableCount = statusCounts.AVAILABLE;
+  const inCustodyCount = statusCounts.IN_CUSTODY;
+  const outOfServiceCount = statusCounts.OUT_OF_SERVICE;
   const totalAssetValue = Number(totalValueRows[0]?.total ?? 0);
 
   return [
@@ -3886,6 +4012,17 @@ async function computeInventoryKpis(
       label: "In Custody",
       value: inCustodyCount.toLocaleString(),
       rawValue: inCustodyCount,
+      format: "number",
+      delta: null,
+      deltaType: "neutral",
+    },
+    {
+      // Out-of-service assets nobody holds, taken out of Available, so the
+      // status counts still sum to the total.
+      id: "out_of_service_count",
+      label: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+      value: outOfServiceCount.toLocaleString(),
+      rawValue: outOfServiceCount,
       format: "number",
       delta: null,
       deltaType: "neutral",
@@ -4237,6 +4374,195 @@ function sumMergedIntervalsMs(
 }
 
 /**
+ * Represents a booking slice associated with a quantity-tracked asset pool.
+ * `quantity` specifies how many units were booked in this slice (defaults to 1 if omitted/null).
+ */
+export interface QuantityBookingSlice {
+  quantity?: number | null;
+  booking: {
+    id: string;
+    from: Date | null;
+    to: Date | null;
+  };
+}
+
+/**
+ * One stock change from the pool's ledger, used to rebuild its stock over time.
+ * Callers pass only rows that change the pool total: no `MOVE` or
+ * `OPENING_BALANCE` rows, and no zero changes.
+ */
+export interface QuantityLedgerRow {
+  createdAt: Date;
+  stockChange: number;
+}
+
+/**
+ * The pool's stock history, split around the report period.
+ *
+ * Both parts are needed to rebuild the stock at the period start from the live
+ * quantity: the live quantity includes every change up to now, so changes after
+ * the period must be subtracted too, not only the ones inside it.
+ */
+export interface QuantityUtilizationLedger {
+  /** Stock changes strictly inside `(windowStart, windowEnd)`, oldest first. */
+  inPeriodLogs?: QuantityLedgerRow[];
+  /** Net stock change of every row at or after `windowEnd`. */
+  postPeriodStockChange?: number;
+}
+
+/**
+ * Arguments for the pure quantity-tracked utilization calculation.
+ * @property windowStart - Millisecond epoch timestamp for the period start.
+ * @property windowEnd - Millisecond epoch timestamp for the period end.
+ * @property liveQuantity - Current live stock of the asset pool.
+ * @property slices - Booking slices clamped and swept over the timeline.
+ * @property ledger - Stock changes inside the period and the net change after it.
+ */
+export interface ComputeQuantityUtilizationArgs {
+  windowStart: number;
+  windowEnd: number;
+  liveQuantity: number | null | undefined;
+  slices: QuantityBookingSlice[];
+  ledger?: QuantityUtilizationLedger;
+}
+
+/**
+ * Output metrics computed for a quantity-tracked asset pool.
+ */
+export interface QuantityUtilizationResult {
+  daysInUse: number;
+  utilizationRate: number;
+  bookingCount: number;
+}
+
+/**
+ * Pure helper to compute daysInUse and utilizationRate for quantity-tracked assets.
+ * Reconstructs historical capacity from the stock ledger and sweeps timeline
+ * alongside clamped bookings, capping instantaneous usage at capacity.
+ */
+export function computeQuantityUtilization({
+  windowStart,
+  windowEnd,
+  liveQuantity,
+  slices,
+  ledger,
+}: ComputeQuantityUtilizationArgs): QuantityUtilizationResult {
+  const dayMs = 1000 * 60 * 60 * 24;
+  const liveQty =
+    typeof liveQuantity === "number" ? Math.max(0, liveQuantity) : 0;
+
+  const bookingQuantities = new Map<
+    string,
+    { start: number; end: number; quantity: number }
+  >();
+  const bookingIds = new Set<string>();
+
+  for (const ba of slices) {
+    const booking = ba.booking;
+    if (!booking.from || !booking.to) continue;
+    bookingIds.add(booking.id);
+
+    const start = Math.max(booking.from.getTime(), windowStart);
+    const end = Math.min(booking.to.getTime(), windowEnd);
+    if (end <= start) continue;
+
+    const sliceQty = ba.quantity ?? 1;
+    const existing = bookingQuantities.get(booking.id);
+    if (existing) {
+      existing.quantity += sliceQty;
+    } else {
+      bookingQuantities.set(booking.id, {
+        start,
+        end,
+        quantity: sliceQty,
+      });
+    }
+  }
+
+  const inPeriodLogs = ledger?.inPeriodLogs ?? [];
+  const postPeriodStockChange = ledger?.postPeriodStockChange ?? 0;
+
+  let totalUnitMsAvailable = 0;
+  let totalUnitMsInUse = 0;
+
+  if (windowEnd > windowStart) {
+    let capacityAtStart = liveQty - postPeriodStockChange;
+    const events: Array<{
+      time: number;
+      bookingDelta: number;
+      capacityDelta: number;
+    }> = [
+      { time: windowStart, bookingDelta: 0, capacityDelta: 0 },
+      { time: windowEnd, bookingDelta: 0, capacityDelta: 0 },
+    ];
+
+    for (const log of inPeriodLogs) {
+      const delta = log.stockChange;
+      const logTime = log.createdAt.getTime();
+      capacityAtStart -= delta;
+      events.push({
+        time: logTime,
+        bookingDelta: 0,
+        capacityDelta: delta,
+      });
+    }
+
+    for (const { start, end, quantity } of bookingQuantities.values()) {
+      if (quantity <= 0) continue;
+      events.push({
+        time: start,
+        bookingDelta: quantity,
+        capacityDelta: 0,
+      });
+      events.push({
+        time: end,
+        bookingDelta: -quantity,
+        capacityDelta: 0,
+      });
+    }
+
+    events.sort((a, b) => a.time - b.time);
+
+    let currentCapacity = capacityAtStart;
+    let activeUnits = 0;
+    let prevTime = windowStart;
+    for (const ev of events) {
+      if (ev.time > prevTime) {
+        const dt = ev.time - prevTime;
+        const effectiveCapacity = Math.max(0, currentCapacity);
+        totalUnitMsAvailable += dt * effectiveCapacity;
+        if (activeUnits > 0 && effectiveCapacity > 0) {
+          totalUnitMsInUse += dt * Math.min(activeUnits, effectiveCapacity);
+        }
+        prevTime = ev.time;
+      }
+      activeUnits += ev.bookingDelta;
+      currentCapacity += ev.capacityDelta;
+    }
+  }
+
+  const daysInUse = Math.ceil(
+    sumMergedIntervalsMs([...bookingQuantities.values()]) / dayMs
+  );
+
+  // The rate divides exact unit-time, with no rounding to whole days first:
+  // rounding both sides up to unit-days hides how many units a short booking
+  // took (1 unit and 14 units booked for an hour would both read as one
+  // unit-day). In-use time is capped at stock on every step of the sweep, so
+  // the rate stays within 0-100.
+  const utilizationRate =
+    totalUnitMsAvailable > 0
+      ? Math.round((totalUnitMsInUse / totalUnitMsAvailable) * 100)
+      : 0;
+
+  return {
+    daysInUse,
+    utilizationRate,
+    bookingCount: bookingIds.size,
+  };
+}
+
+/**
  * Generate the Asset Utilization report (R8).
  *
  * Measures how effectively assets are being used based on booking time.
@@ -4261,10 +4587,13 @@ export async function assetUtilizationReport(
     // Build asset where clause
     const assetWhere = mergeAssetWhere({ organizationId }, assetFilter);
 
-    // Calculate total days in period
-    const totalDays = Math.ceil(
-      (timeframe.to.getTime() - timeframe.from.getTime()) /
-        (1000 * 60 * 60 * 24)
+    // Calculate total days in period (clamped to >= 0 for reversed custom ranges)
+    const totalDays = Math.max(
+      0,
+      Math.ceil(
+        (timeframe.to.getTime() - timeframe.from.getTime()) /
+          (1000 * 60 * 60 * 24)
+      )
     );
 
     // Fetch assets with their bookings in the timeframe — Phase 3a:
@@ -4306,6 +4635,7 @@ export async function assetUtilizationReport(
             },
           },
           select: {
+            quantity: true,
             booking: {
               select: {
                 id: true,
@@ -4318,44 +4648,116 @@ export async function assetUtilizationReport(
       },
     });
 
+    const quantityAssets = assets.filter((a) => a.type === "QUANTITY_TRACKED");
+    const quantityAssetIds = quantityAssets.map((a) => a.id);
+
+    const inPeriodLogsByAssetId = new Map<string, QuantityLedgerRow[]>();
+    const postPeriodStockChangeByAssetId = new Map<string, number>();
+
+    if (quantityAssetIds.length > 0) {
+      const [inPeriodLogs, postPeriodSums] = await Promise.all([
+        db.consumptionLog.findMany({
+          where: {
+            assetId: { in: quantityAssetIds },
+            createdAt: {
+              gt: timeframe.from,
+              lt: timeframe.to,
+            },
+            stockChange: { not: 0 },
+            category: { notIn: [MOVE_CATEGORY, OPENING_BALANCE_CATEGORY] },
+          },
+          select: {
+            assetId: true,
+            createdAt: true,
+            stockChange: true,
+          },
+          orderBy: { createdAt: "asc" },
+        }),
+        db.consumptionLog.groupBy({
+          by: ["assetId"],
+          where: {
+            assetId: { in: quantityAssetIds },
+            createdAt: { gte: timeframe.to },
+            stockChange: { not: 0 },
+            category: { notIn: [MOVE_CATEGORY, OPENING_BALANCE_CATEGORY] },
+          },
+          _sum: {
+            stockChange: true,
+          },
+        }),
+      ]);
+
+      for (const log of inPeriodLogs) {
+        if (typeof log.stockChange !== "number") continue;
+        const row: QuantityLedgerRow = {
+          createdAt: log.createdAt,
+          stockChange: log.stockChange,
+        };
+        const list = inPeriodLogsByAssetId.get(log.assetId);
+        if (list) {
+          list.push(row);
+        } else {
+          inPeriodLogsByAssetId.set(log.assetId, [row]);
+        }
+      }
+
+      for (const group of postPeriodSums) {
+        postPeriodStockChangeByAssetId.set(
+          group.assetId,
+          group._sum.stockChange ?? 0
+        );
+      }
+    }
+
     // Index raw assets by id so we can refresh only the paginated subset
-    // below — saves work for large workspaces with many idle assets.
+    // below; saves work for large workspaces with many idle assets.
     const rawAssetsById = new Map(assets.map((a) => [a.id, a]));
 
     // Calculate utilization for each asset
     const rows: AssetUtilizationRow[] = assets.map((asset) => {
-      // One booking can hold several pivot rows for the same asset
-      // (standalone + kit-driven slices — the pivot's partial unique indexes
-      // allow it), so both aggregates key on the BOOKING: `bookingIds`
-      // dedupes the count, and each booking contributes its in-window
-      // interval once.
-      const bookingIds = new Set<string>();
-      const inUseIntervals: Array<{ start: number; end: number }> = [];
+      let daysInUse: number;
+      let utilizationRate: number;
+      let bookingCount: number;
 
-      for (const ba of asset.bookingAssets) {
-        const booking = ba.booking;
-        if (!booking.from || !booking.to) continue;
-        if (bookingIds.has(booking.id)) continue;
-        bookingIds.add(booking.id);
-
-        // Clamp to the report window.
-        inUseIntervals.push({
-          start: Math.max(booking.from.getTime(), timeframe.from.getTime()),
-          end: Math.min(booking.to.getTime(), timeframe.to.getTime()),
+      if (asset.type === "QUANTITY_TRACKED") {
+        const res = computeQuantityUtilization({
+          windowStart: timeframe.from.getTime(),
+          windowEnd: timeframe.to.getTime(),
+          liveQuantity: asset.quantity,
+          slices: asset.bookingAssets,
+          ledger: {
+            inPeriodLogs: inPeriodLogsByAssetId.get(asset.id) ?? [],
+            postPeriodStockChange:
+              postPeriodStockChangeByAssetId.get(asset.id) ?? 0,
+          },
         });
+        daysInUse = res.daysInUse;
+        utilizationRate = res.utilizationRate;
+        bookingCount = res.bookingCount;
+      } else {
+        const bookingIds = new Set<string>();
+        const inUseIntervals: Array<{ start: number; end: number }> = [];
+
+        for (const ba of asset.bookingAssets) {
+          const booking = ba.booking;
+          if (!booking.from || !booking.to) continue;
+          if (bookingIds.has(booking.id)) continue;
+          bookingIds.add(booking.id);
+
+          inUseIntervals.push({
+            start: Math.max(booking.from.getTime(), timeframe.from.getTime()),
+            end: Math.min(booking.to.getTime(), timeframe.to.getTime()),
+          });
+        }
+
+        daysInUse = Math.ceil(
+          sumMergedIntervalsMs(inUseIntervals) / (1000 * 60 * 60 * 24)
+        );
+
+        utilizationRate =
+          totalDays > 0 ? Math.round((daysInUse / totalDays) * 100) : 0;
+        bookingCount = bookingIds.size;
       }
-
-      // In-use time is the UNION of the clamped intervals, not their sum:
-      // concurrent bookings of the same asset cover the same calendar time,
-      // so coverage can never exceed the window and utilization stays ≤100%.
-      // Exact milliseconds are summed and converted to days once, so
-      // per-booking rounding cannot compound.
-      const daysInUse = Math.ceil(
-        sumMergedIntervalsMs(inUseIntervals) / (1000 * 60 * 60 * 24)
-      );
-
-      const utilizationRate =
-        totalDays > 0 ? Math.round((daysInUse / totalDays) * 100) : 0;
 
       return {
         id: asset.id,
@@ -4369,7 +4771,7 @@ export async function assetUtilizationReport(
         totalDays,
         daysInUse,
         utilizationRate,
-        bookingCount: bookingIds.size,
+        bookingCount,
         valuation: asset.valuation,
         type: asset.type,
         quantity: asset.quantity,
@@ -4552,8 +4954,14 @@ export async function assetActivityReport(
       "CUSTODY_RELEASED",
       "BOOKING_CHECKED_OUT",
       "BOOKING_CHECKED_IN",
+      // A scanned or selected batch records its own departures and returns;
+      // the full check-out and check-in record only the rest.
+      "BOOKING_PARTIAL_CHECKOUT",
+      "BOOKING_PARTIAL_CHECKIN",
       "ASSET_ARCHIVED",
       "ASSET_UNARCHIVED",
+      "ASSET_OUT_OF_SERVICE",
+      "ASSET_BACK_IN_SERVICE",
     ];
 
     // An export ends when it starts: a range ending later today would
@@ -4744,7 +5152,9 @@ export async function assetActivityReport(
       (actionCounts.get("CUSTODY_RELEASED") || 0);
     const bookingActivities =
       (actionCounts.get("BOOKING_CHECKED_OUT") || 0) +
-      (actionCounts.get("BOOKING_CHECKED_IN") || 0);
+      (actionCounts.get("BOOKING_CHECKED_IN") || 0) +
+      (actionCounts.get("BOOKING_PARTIAL_CHECKOUT") || 0) +
+      (actionCounts.get("BOOKING_PARTIAL_CHECKIN") || 0);
 
     let mostActiveName = "—";
     if (mostActive) {
@@ -5085,14 +5495,22 @@ function mapActionToActivityType(action: ActivityAction): AssetActivityType {
       return "CUSTODY_ASSIGNED";
     case "CUSTODY_RELEASED":
       return "CUSTODY_RELEASED";
+    // A batch's departure or return is a check-out or check-in all the same;
+    // its description says it was partial.
     case "BOOKING_CHECKED_OUT":
+    case "BOOKING_PARTIAL_CHECKOUT":
       return "BOOKING_CHECKED_OUT";
     case "BOOKING_CHECKED_IN":
+    case "BOOKING_PARTIAL_CHECKIN":
       return "BOOKING_CHECKED_IN";
     case "ASSET_ARCHIVED":
       return "ARCHIVED";
     case "ASSET_UNARCHIVED":
       return "REINSTATED";
+    case "ASSET_OUT_OF_SERVICE":
+      return "OUT_OF_SERVICE";
+    case "ASSET_BACK_IN_SERVICE":
+      return "BACK_IN_SERVICE";
     default:
       return "UPDATED";
   }
@@ -5125,8 +5543,12 @@ function buildActivityDescription(
     CUSTODY_RELEASED: "Custody released",
     BOOKING_CHECKED_OUT: "Checked out",
     BOOKING_CHECKED_IN: "Checked in",
+    BOOKING_PARTIAL_CHECKOUT: "Partially checked out",
+    BOOKING_PARTIAL_CHECKIN: "Partially checked in",
     ASSET_ARCHIVED: "Archived",
     ASSET_UNARCHIVED: "Reinstated",
+    ASSET_OUT_OF_SERVICE: "Out of service",
+    ASSET_BACK_IN_SERVICE: "Back in service",
   };
 
   const label =

@@ -45,12 +45,16 @@ type ExtendSlice = {
 };
 
 /**
- * The booking's assets that are still out and not returned by a partial
- * check-in.
+ * The booking's individual assets that are still out and not returned by a
+ * partial check-in.
+ *
+ * Quantity-tracked assets are left to {@link getQuantityAssetIdsStillOut}:
+ * their `Asset.status` is shared by every booking holding their units, so it
+ * cannot say whether this booking's units are out.
  *
  * @param assets - The assets on the booking
  * @param checkedInAssetIds - Assets returned through partial check-in
- * @returns The assets a new end keeps out
+ * @returns The individual assets a new end keeps out
  */
 export function getAssetsStillOutForExtend<T extends ExtendAsset>(
   assets: T[],
@@ -59,6 +63,7 @@ export function getAssetsStillOutForExtend<T extends ExtendAsset>(
   const checkedIn = new Set(checkedInAssetIds);
   return assets.filter(
     (asset) =>
+      asset.type !== AssetType.QUANTITY_TRACKED &&
       (asset.status === AssetStatus.CHECKED_OUT ||
         asset.status === AssetStatus.IN_CUSTODY) &&
       !checkedIn.has(asset.id)

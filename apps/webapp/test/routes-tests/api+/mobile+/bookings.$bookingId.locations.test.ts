@@ -70,10 +70,42 @@ vi.mock("~/modules/booking/service.server", async () => {
   const actual = await vi.importActual<typeof BookingServiceServer>(
     "~/modules/booking/service.server"
   );
+  const computeBookingAssetRemaining = vi.fn().mockResolvedValue(0);
+  const computeBookingAssetRemainingToCheckOut = vi.fn().mockResolvedValue(0);
+  /** Answers a batched read one asset at a time, from a per-asset mock. */
+  const perAsset =
+    (single: typeof computeBookingAssetRemaining) =>
+    async (client: unknown, bookingId: string, assetIds: string[]) =>
+      new Map(
+        await Promise.all(
+          assetIds.map(
+            async (assetId): Promise<[string, number]> => [
+              assetId,
+              await single(client, bookingId, assetId),
+            ]
+          )
+        )
+      );
   return {
     ...actual,
-    computeBookingAssetRemaining: vi.fn().mockResolvedValue(0),
-    computeBookingAssetRemainingToCheckOut: vi.fn().mockResolvedValue(0),
+    computeBookingAssetRemaining,
+    computeBookingAssetRemainingToCheckOut,
+    // why: the loader reads every asset's remaining units in one batched call
+    // each. These answer from the per-asset mocks above, so a test sets an
+    // asset's remaining the same way whichever helper the loader calls.
+    computeBookingCheckinRemaining: vi.fn(
+      async (client: unknown, bookingId: string, assetIds: string[]) => ({
+        byAsset: await perAsset(computeBookingAssetRemaining)(
+          client,
+          bookingId,
+          assetIds
+        ),
+        bySlice: new Map<string, number>(),
+      })
+    ),
+    computeBookingAssetsRemainingToCheckOut: vi.fn(
+      perAsset(computeBookingAssetRemainingToCheckOut)
+    ),
     getDetailedPartialCheckinData: vi
       .fn()
       .mockResolvedValue({ checkedInAssetIds: [], partialCheckinDetails: {} }),
@@ -168,7 +200,7 @@ function bookingRow(bookingAssets: ReturnType<typeof slice>[]) {
     to: null,
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
     updatedAt: new Date("2026-01-01T00:00:00.000Z"),
-    creator: null,
+    creator: { id: "user-1" },
     custodianUserId: null,
     custodianUser: null,
     custodianTeamMember: null,
@@ -259,6 +291,47 @@ describe("GET /api/mobile/bookings/:bookingId — where each asset sits", () => 
       select: { location: { select: { id: true, name: true } } },
       orderBy: ASSET_LOCATIONS_INCLUDE.orderBy,
       take: 1,
+    });
+  });
+});
+
+describe("GET /api/mobile/bookings/:bookingId: an asset's out-of-service state", () => {
+  it("sends the stamp and the reason as stored, and the expected-back date as a bare date", async () => {
+    const row = slice({ id: "ba1", assetId: "a1", location: STORE });
+    const [asset] = await assetsOf([
+      {
+        ...row,
+        asset: {
+          ...row.asset,
+          // A calendar date, which Prisma hands over as UTC midnight.
+          outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+          outOfServiceReason: "Cracked housing",
+          outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+        },
+      } as ReturnType<typeof slice>,
+    ]);
+
+    expect(asset).toMatchObject({
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: "2026-12-20",
+    });
+  });
+
+  it("asks for the three out-of-service fields on every booking asset", async () => {
+    await assetsOf([slice({ id: "ba1", assetId: "a1", location: STORE })]);
+
+    const select = (
+      findFirstMock.mock.calls[0][0] as {
+        select: {
+          bookingAssets: { select: { asset: { select: unknown } } };
+        };
+      }
+    ).select.bookingAssets.select.asset.select;
+    expect(select).toMatchObject({
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
     });
   });
 });

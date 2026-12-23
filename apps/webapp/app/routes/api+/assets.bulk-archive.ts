@@ -113,24 +113,26 @@ export async function action({ context, request }: ActionFunctionArgs) {
         senderId: userId,
       });
     } else {
-      const { unarchivedCount, skippedCount } = await bulkUnarchiveAssets({
-        organizationId,
-        assetIds,
-        currentSearchParams,
-        settings,
-        lastAuditDateAccess: lastAuditDateAccessFor(
-          access,
-          currentOrganization
-        ),
-        bookableScope: resolveBookableListScope({ access, userId }),
-        actorUserId: userId,
-        timeZone,
-      });
+      const { unarchivedCount, skippedCount, stillOutOfServiceCount } =
+        await bulkUnarchiveAssets({
+          organizationId,
+          assetIds,
+          currentSearchParams,
+          settings,
+          lastAuditDateAccess: lastAuditDateAccessFor(
+            access,
+            currentOrganization
+          ),
+          bookableScope: resolveBookableListScope({ access, userId }),
+          actorUserId: userId,
+          timeZone,
+        });
 
       const result = bulkArchiveResultMessage({
         action: "reinstate",
         changed: unarchivedCount,
         skipped: skippedCount,
+        stillOutOfService: stillOutOfServiceCount,
       });
       sendNotification({
         title: result.title,

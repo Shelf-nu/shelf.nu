@@ -62,6 +62,13 @@ vi.mock("~/modules/asset-reminder/service.server", () => ({
   getRemindersForOverviewPage: vi.fn().mockResolvedValue([]),
 }));
 
+// why: the asset's open problem reports are a database read unrelated to custom fields.
+vi.mock("~/modules/problem-report/list.server", () => ({
+  getOpenProblemReportsForAsset: vi
+    .fn()
+    .mockResolvedValue({ reports: [], total: 0 }),
+}));
+
 const { mockGetActiveCustomFields } = vi.hoisted(() => ({
   mockGetActiveCustomFields: vi.fn(),
 }));

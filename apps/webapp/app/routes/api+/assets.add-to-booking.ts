@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { data, type ActionFunctionArgs } from "react-router";
 import { addAssetsToExistingBookingSchema } from "~/components/assets/assets-index/add-assets-to-existing-booking-dialog";
+import { BOOK_UNDER_SELECT_ALL_REASON } from "~/components/assets/assets-index/book-selected-disabled-reason";
 import {
   processBooking,
   updateBookingAssets,
@@ -11,6 +12,7 @@ import { getClientHint } from "~/utils/client-hints";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertIsPost, payload, error, parseData } from "~/utils/http.server";
+import { isSelectingAllItems } from "~/utils/list";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import {
   PermissionAction,
@@ -45,6 +47,20 @@ export async function action({ request, context }: ActionFunctionArgs) {
         additionalData: { userId },
       }
     );
+
+    // This action takes the posted ids as they are and never expands "select
+    // all" into the filtered list. The lookup behind `processBooking` drops
+    // the marker, which would add only the loaded page, so refuse it.
+    if (isSelectingAllItems(assetsIds.map((assetId) => ({ id: assetId })))) {
+      throw new ShelfError({
+        cause: null,
+        message: BOOK_UNDER_SELECT_ALL_REASON,
+        additionalData: { bookingId: id },
+        label: "Booking",
+        status: 400,
+        shouldBeCaptured: false,
+      });
+    }
 
     let { finalAssetIds, bookingInfo } = await processBooking(
       id,
@@ -84,9 +100,17 @@ export async function action({ request, context }: ActionFunctionArgs) {
         finalAssetIds
       )
     ) {
-      const alreadyAddedAssets = bookingInfo.bookingAssets.filter((ba) =>
-        finalAssetIds.includes(ba.assetId)
-      );
+      // The selected assets the booking already holds, as assets (`id`,
+      // `title`): the dialog lists them by title and matches them to the
+      // selection by id. One entry per asset, because a quantity-tracked
+      // asset can sit on the booking as several slices.
+      const alreadyAddedAssets = [
+        ...new Map(
+          bookingInfo.bookingAssets
+            .filter((ba) => finalAssetIds.includes(ba.assetId))
+            .map((ba) => [ba.asset.id, ba.asset])
+        ).values(),
+      ];
       const allAssetsInBooking =
         alreadyAddedAssets.length === finalAssetIds.length;
 
@@ -96,6 +120,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
           ? ALL_ASSETS_ALREADY_IN_BOOKING
           : "The booking you have selected already contains the asset you are trying to add. Please select a different booking.",
         additionalData: {
+          // The booking this answer is about: the dialog keeps the answer
+          // on screen while the user picks another booking.
+          bookingId: id,
           alreadyAddedAssets,
           allAssetsInBooking,
         },
@@ -119,6 +146,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
       assetIds: finalAssetIds,
       // Re-checks the add rule against the locked booking status.
       access,
+      // Re-checks the draft rule under the lock, and names the actor on the
+      // booking note.
+      userId,
       hints: getClientHint(request),
     });
 

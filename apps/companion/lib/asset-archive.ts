@@ -1,7 +1,8 @@
 /**
  * Archiving an asset from the phone: when the action is offered, why it is
- * blocked before the tap, the order of the More menu, and the request flow
- * with the model-reservation "Archive anyway" step.
+ * blocked before the tap, and the request flow with the model-reservation
+ * "Archive anyway" step. The More menu that carries the entry is
+ * `assetMoreMenu` in `./out-of-service.ts`.
  *
  * Parity with the web asset page's Archive item
  * (`apps/webapp/app/components/assets/actions-dropdown.tsx`): offered to
@@ -20,12 +21,14 @@
  * Node's test runner.
  *
  * @see ./asset-archive.test.ts
- * @see {@link file://./../app/(tabs)/assets/[id].tsx} the asset detail screen
+ * @see {@link file://./../hooks/use-archive-actions.ts} the asset screen's hook
  */
 
 import { archiveAssetBlockedReason } from "@shelf/labels";
 import type { ApiErrorDetails } from "./api/error-details";
 import { markAssetChanged } from "./asset-refresh";
+import { markKitChanged } from "./kit-refresh";
+import type { ReloadResult } from "./refresh-on-refusal";
 
 /**
  * The error `reason` the server sends with the model-reservation warning: the
@@ -100,29 +103,6 @@ export function archiveBlockedReason(
       (asset.status !== "AVAILABLE" && !isInUnavailableKit),
     isInUnavailableKit,
   });
-}
-
-/** An entry of the asset detail's More menu. */
-export type MoreMenuAction = "archive" | "delete";
-
-/**
- * The More menu's entries, in order. Archive comes first and Delete last, so
- * the permanent action never sits where the reversible one is expected.
- *
- * @param options.offerArchive - from {@link canOfferArchive}
- * @param options.canDelete - holds `asset: delete`
- */
-export function moreMenuActions({
-  offerArchive,
-  canDelete,
-}: {
-  offerArchive: boolean;
-  canDelete: boolean;
-}): MoreMenuAction[] {
-  const actions: MoreMenuAction[] = [];
-  if (offerArchive) actions.push("archive");
-  if (canDelete) actions.push("delete");
-  return actions;
 }
 
 /** What `apiFetch` answers for one archive request. */
@@ -357,15 +337,16 @@ export type ArchiveChangeResult =
  *   usually changed elsewhere;
  * - a change applies the answer's `archivedAt` before the quiet reload, so a
  *   failed reload still shows the new state, then calls `onChanged` (the
- *   success haptic and any note).
+ *   success haptic and any note) with what the reload resolved to.
  *
- * The list marker is set for the changed asset whatever the screen shows: it
- * is keyed by that asset, so the assets list refetches its row on next focus.
- * An uncertain failure sets it too, since the change may have landed; the
- * asset detail also refetches on its next focus until a reload succeeds.
+ * Once a request was sent, the asset and the kit it belongs to are marked
+ * changed whatever the screen shows, so the list and the kit read them again
+ * on their next focus: after a change, after a refusal (the asset usually
+ * changed elsewhere), and after no answer (the change may have landed).
  *
  * @param result - how the request ended
  * @param options.assetId - the asset the request was sent for
+ * @param options.kitId - the kit that asset belongs to, if any
  * @param options.isStillHere - from {@link captureRequestScope}
  * @param options.showRefusal - shows a failed request (title from
  *   {@link failureTitle})
@@ -377,6 +358,7 @@ export async function landArchiveChange(
   result: ArchiveChangeResult,
   {
     assetId,
+    kitId,
     isStillHere,
     showRefusal,
     apply,
@@ -384,26 +366,27 @@ export async function landArchiveChange(
     onChanged,
   }: {
     assetId: string;
+    kitId: string | null;
     isStillHere: () => boolean;
     showRefusal: (failure: FailedRequest) => void;
     apply: (archivedAt: string | null) => void;
-    refetch: () => Promise<unknown>;
-    onChanged: () => void;
+    refetch: () => Promise<ReloadResult>;
+    onChanged: (reloaded: ReloadResult) => void;
   }
 ): Promise<void> {
   if (result.kind === "cancelled") return;
 
+  markAssetChanged(assetId);
+  if (kitId) markKitChanged(kitId);
+  if (!isStillHere()) return;
+
   if (result.kind === "failed") {
-    if (result.uncertain) markAssetChanged(assetId);
-    if (!isStillHere()) return;
     showRefusal(result);
     await refetch();
     return;
   }
 
-  markAssetChanged(assetId);
-  if (!isStillHere()) return;
   apply(result.archivedAt);
-  await refetch();
-  if (isStillHere()) onChanged();
+  const reloaded = await refetch();
+  if (isStillHere()) onChanged(reloaded);
 }

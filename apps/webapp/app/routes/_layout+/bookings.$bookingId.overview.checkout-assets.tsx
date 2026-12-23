@@ -21,16 +21,23 @@ import { useFillViewportHeight } from "~/hooks/use-fill-viewport-height";
 import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-location.server";
-import { outranksReservations } from "~/modules/booking/helpers";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import {
+  departureStart,
+  outranksReservations,
+} from "~/modules/booking/helpers";
 import {
   checkoutAssets,
   computeBookingAssetRemainingToCheckOut,
   computeBookingAssetSliceRemainingToCheckOut,
-  findKitsBookedElsewhere,
+  findKitsBookedElsewhereAtCheckout,
   getBooking,
   getDetailedPartialCheckoutData,
   getPartiallyCheckedInAssetIds,
+  assertRequestMayBeCheckedOut,
 } from "~/modules/booking/service.server";
+import { getSliceSourceSummaries } from "~/modules/booking/sources/booking-sources.server";
+import { shortPoolAssetIds } from "~/modules/booking/sources/short-pools";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 
@@ -44,6 +51,8 @@ import {
 import { canPartialCheckInOut } from "~/utils/permissions/role-access";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import { scanSaveError } from "~/utils/scan-save-error.server";
+import { keepScanListOnSubmitFailure } from "~/utils/scan-submit-failure";
 
 export const links: LinksFunction = () => [
   { rel: "stylesheet", href: scannerCss },
@@ -87,15 +96,18 @@ async function assertUserCanCheckoutBooking({
     request,
   });
 
-  const canCheckout = canPartialCheckInOut({
-    access,
-    booking: {
-      status: booking.status,
-      custodianUserId: booking.custodianUserId,
-    },
-    userId,
-    direction: "checkout",
-  });
+  // Someone else's draft is out of reach for every role, as in the lists.
+  const canCheckout =
+    !isOthersDraft({ booking, userId }) &&
+    canPartialCheckInOut({
+      access,
+      booking: {
+        status: booking.status,
+        custodianUserId: booking.custodianUserId,
+      },
+      userId,
+      direction: "checkout",
+    });
 
   if (!canCheckout) {
     throw new ShelfError({
@@ -137,6 +149,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       request,
     });
 
+    // A pending request is approved first, never checked out: the scanner is
+    // not opened for it. Its check-out is refused in the service too.
+    await assertRequestMayBeCheckedOut({
+      bookingId: booking.id,
+      organizationId,
+    });
+
     // Always fetch partial check-out data for scanner validation. We need this
     // to detect blockers for already-checked-out assets/kits and to feed the
     // drawer's asset-scoped "remaining to check out" count.
@@ -145,11 +164,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       organizationId,
     });
 
-    // Assets already returned via partial check-in are AVAILABLE again but are
-    // DONE for this booking — they must be excluded from the "remaining to
-    // check out" count and from checkout eligibility, otherwise the scanner
-    // denominator over-counts (e.g. 16 booked, 2 returned would wrongly show
-    // /16 instead of /14).
+    // Assets fully checked in via partial check-in are DONE for this booking:
+    // they are left out of the "remaining to check out" count and of checkout
+    // eligibility, so 16 booked with 2 returned reads /14. A pool sent out
+    // again after a full return has units to check in, so it is not on this
+    // list and its units can still go out, gated by `remainingToCheckOutByAsset`.
     const checkedInAssetIds = await getPartiallyCheckedInAssetIds(booking.id);
 
     // Per-asset remaining-to-checkout for QUANTITY_TRACKED assets on this
@@ -182,7 +201,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * kit-driven-first, so per-slice and per-asset agree on the pool size.
      *
      * Calling `computeBookingAssetSliceRemainingToCheckOut` (and NOT
-     * `computeBookingAssetSliceRemaining`, which is the check-IN equivalent)
+     * `computeBookingCheckinRemaining`, which is the check-IN equivalent)
      * is load-bearing — using the wrong helper silently shows check-IN
      * remaining counts on the checkout drawer.
      */
@@ -364,6 +383,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const checkoutSourceQuestions = await getCheckoutSourceQuestions({
       organizationId,
       bookingId: booking.id,
+      withPlannedSummary: true,
     });
 
     /**
@@ -373,19 +393,44 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * disagree.
      */
     const kitsBookedElsewhere = (
-      await findKitsBookedElsewhere({
+      await findKitsBookedElsewhereAtCheckout({
         slices: booking.bookingAssets.map((ba) => ({
           assetId: ba.assetId,
           assetKitId: ba.assetKitId,
           sourceKitId: ba.sourceKitId,
         })),
         bookingId: booking.id,
-        from: booking.from,
+        departure: departureStart(booking.from),
+        plannedFrom: booking.from,
         to: booking.to,
+        inFlight: outranksReservations(booking.status),
         organizationId,
-        ignoreReservedConflicts: outranksReservations(booking.status),
       })
     ).map(({ id, assetIds }) => ({ id, assetIds }));
+
+    /**
+     * Pools that cannot send any unit out because every source holding
+     * their pending units is short, so the drawer raises the `short-source`
+     * blocker instead of the check-out refusing at submit. Derived from the
+     * summaries' parts, with no further query. Read only when some
+     * standalone pool slice has planned sources; a booking of LEGACY slices
+     * pays no query.
+     */
+    const hasSourcedPoolSlice = booking.bookingAssets.some(
+      (ba) =>
+        ba.asset?.type === AssetType.QUANTITY_TRACKED &&
+        !ba.assetKitId &&
+        (ba.sourceAllocation === "AUTO" || ba.sourceAllocation === "MANUAL")
+    );
+    const shortSourceAssetIds = hasSourcedPoolSlice
+      ? shortPoolAssetIds(
+          booking.bookingAssets,
+          await getSliceSourceSummaries({
+            organizationId,
+            bookingId: booking.id,
+          })
+        )
+      : [];
 
     return payload({
       title,
@@ -398,6 +443,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       expectedKits,
       checkoutSourceQuestions,
       kitsBookedElsewhere,
+      shortSourceAssetIds,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
@@ -451,14 +497,23 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       authSession,
       provenance: { surface: "web", method: "scanned" },
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
-    return data(error(reason), { status: reason.status });
+    return scanSaveError(reason);
   }
 }
+
+/**
+ * Keeps the scanner, and the list on it, on screen when the save request gets
+ * no answer (a gateway timeout, an unreachable server, a dropped connection).
+ * The drawer then tells the operator to check before confirming again,
+ * because a request cut off in transit may still have been saved.
+ */
+export const clientAction = keepScanListOnSubmitFailure;
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? appendToMetaTitle(data.header.title) : "" },
@@ -484,6 +539,7 @@ export default function CheckoutAssetsFromBooking() {
    * different booking (or to check-in) doesn't see stale data.
    */
   useBookingCheckinSessionInitialization({
+    draftScope: "checkout",
     session: {
       bookingId: booking.id,
       bookingName: booking.name,

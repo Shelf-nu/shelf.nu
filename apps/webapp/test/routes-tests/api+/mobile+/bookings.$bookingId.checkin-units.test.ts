@@ -36,6 +36,7 @@ import {
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
 import type * as BookingServiceServer from "~/modules/booking/service.server";
+import type * as CapacityModule from "~/modules/booking/sources/capacity.server";
 import {
   computeBookingAssetRemaining,
   computeBookingAssetRemainingToCheckOut,
@@ -91,10 +92,42 @@ vi.mock("~/modules/booking/service.server", async () => {
   const actual = await vi.importActual<typeof BookingServiceServer>(
     "~/modules/booking/service.server"
   );
+  const computeBookingAssetRemaining = vi.fn().mockResolvedValue(0);
+  const computeBookingAssetRemainingToCheckOut = vi.fn().mockResolvedValue(0);
+  /** Answers a batched read one asset at a time, from a per-asset mock. */
+  const perAsset =
+    (single: typeof computeBookingAssetRemaining) =>
+    async (client: unknown, bookingId: string, assetIds: string[]) =>
+      new Map(
+        await Promise.all(
+          assetIds.map(
+            async (assetId): Promise<[string, number]> => [
+              assetId,
+              await single(client, bookingId, assetId),
+            ]
+          )
+        )
+      );
   return {
     ...actual,
-    computeBookingAssetRemaining: vi.fn().mockResolvedValue(0),
-    computeBookingAssetRemainingToCheckOut: vi.fn().mockResolvedValue(0),
+    computeBookingAssetRemaining,
+    computeBookingAssetRemainingToCheckOut,
+    // why: the loader reads every asset's remaining units in one batched call
+    // each. These answer from the per-asset mocks above, so a test sets an
+    // asset's remaining the same way whichever helper the loader calls.
+    computeBookingCheckinRemaining: vi.fn(
+      async (client: unknown, bookingId: string, assetIds: string[]) => ({
+        byAsset: await perAsset(computeBookingAssetRemaining)(
+          client,
+          bookingId,
+          assetIds
+        ),
+        bySlice: new Map<string, number>(),
+      })
+    ),
+    computeBookingAssetsRemainingToCheckOut: vi.fn(
+      perAsset(computeBookingAssetRemainingToCheckOut)
+    ),
     getDetailedPartialCheckinData: vi
       .fn()
       .mockResolvedValue({ checkedInAssetIds: [], partialCheckinDetails: {} }),
@@ -104,6 +137,17 @@ vi.mock("~/modules/booking/service.server", async () => {
 // why: fixed booking settings isolate quantity eligibility from the
 // explicit-check-in policy and from kit counting, neither of which is under
 // test here.
+// why: the free-units read behind each check-out option's "N of T
+// available" walks every overlapping booking's holds, a suite of its own
+// (capacity.server). No figures leaves each option bounded by units on hand.
+vi.mock(
+  "~/modules/booking/sources/capacity.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof CapacityModule>()),
+    computeFreeBySourceForPools: vi.fn(() => Promise.resolve(new Map())),
+  })
+);
+
 vi.mock("~/modules/booking-settings/service.server", () => ({
   getBookingSettingsForOrganization: vi.fn().mockResolvedValue({
     requireExplicitCheckinForAdmin: false,

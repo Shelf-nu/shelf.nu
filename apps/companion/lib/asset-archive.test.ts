@@ -1,6 +1,6 @@
 /**
  * Tests for archiving an asset from the phone: who is offered it, why it is
- * blocked before the tap, the More menu order, and the "Archive anyway" flow.
+ * blocked before the tap, and the "Archive anyway" flow.
  *
  * These run under Node's test runner via tsx, so this file and the module it
  * tests must not import React Native, Expo, or `@/`-aliased paths.
@@ -15,7 +15,6 @@ import {
   archiveBlockedReason,
   archiveFailureMessage,
   canOfferArchive,
-  moreMenuActions,
   runArchive,
   runReinstate,
   UNCONFIRMED_NOTE,
@@ -27,6 +26,7 @@ import {
   type ArchiveAnswer,
 } from "./asset-archive";
 import { assetChangeVersion } from "./asset-refresh";
+import { kitChangeVersion } from "./kit-refresh";
 
 // ── Who is offered Archive ───────────────────────────────
 
@@ -131,28 +131,6 @@ test("a member of a kit in use is refused; one of an available kit is not", () =
   assert.equal(
     archiveBlockedReason({ ...available, kit: { status: "AVAILABLE" } }, false),
     null
-  );
-});
-
-// ── The More menu ────────────────────────────────────────
-
-test("Archive comes first and Delete last", () => {
-  assert.deepEqual(moreMenuActions({ offerArchive: true, canDelete: true }), [
-    "archive",
-    "delete",
-  ]);
-});
-
-test("each entry shows only with its own grant", () => {
-  assert.deepEqual(moreMenuActions({ offerArchive: false, canDelete: true }), [
-    "delete",
-  ]);
-  assert.deepEqual(moreMenuActions({ offerArchive: true, canDelete: false }), [
-    "archive",
-  ]);
-  assert.deepEqual(
-    moreMenuActions({ offerArchive: false, canDelete: false }),
-    []
   );
 });
 
@@ -521,6 +499,7 @@ async function land(
   let changed = 0;
   await landArchiveChange(result, {
     assetId,
+    kitId: `kit-of-${assetId}`,
     isStillHere: here,
     showRefusal: (failure) => {
       refusals.push(failure.message);
@@ -588,8 +567,10 @@ test("a refusal shows its message and reloads the asset", async () => {
   assert.deepEqual(result.refusals, ["Refused"]);
   assert.deepEqual(result.titles, ["Couldn't archive"]);
   assert.equal(result.refetched, 1);
-  // The server answered "no": nothing changed, so nothing is marked.
-  assert.equal(assetChangeVersion("asset-refused"), before);
+  // A refusal usually means the asset changed elsewhere, so the list and its
+  // kit read it again too.
+  assert.notEqual(assetChangeVersion("asset-refused"), before);
+  assert.notEqual(kitChangeVersion("kit-of-asset-refused"), 0);
 });
 
 test("a request without an answer claims neither failure nor a finished reload", async () => {
@@ -607,6 +588,14 @@ test("a request without an answer claims neither failure nor a finished reload",
   assert.doesNotMatch(UNCONFIRMED_NOTE, /\b(was|has been) reloaded\b/);
   assert.doesNotMatch(UNCONFIRMED_TITLE, /couldn't/i);
   assert.equal(result.refetched, 1);
+});
+
+test("a cancelled attempt marks nothing", async () => {
+  const before = assetChangeVersion("asset-cancelled");
+
+  await land({ kind: "cancelled" }, { assetId: "asset-cancelled" });
+
+  assert.equal(assetChangeVersion("asset-cancelled"), before);
 });
 
 test("an uncertain failure marks the asset changed, here or not", async () => {
@@ -684,6 +673,7 @@ test("a screen that moves during the reload gets no success note", async () => {
     { kind: "changed", archivedAt: ARCHIVED_AT },
     {
       assetId: "asset-moved-late",
+      kitId: null,
       isStillHere: () => here,
       showRefusal: () => {},
       apply: () => {},

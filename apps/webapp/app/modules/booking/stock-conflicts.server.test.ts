@@ -20,6 +20,7 @@ vitest.mock("~/database/db.server", () => ({
   db: {
     asset: { findMany: vitest.fn().mockResolvedValue([]) },
     bookingAsset: { findMany: vitest.fn().mockResolvedValue([]) },
+    bookingAssetSource: { findMany: vitest.fn().mockResolvedValue([]) },
     consumptionLog: {
       findMany: vitest.fn().mockResolvedValue([]),
       groupBy: vitest.fn().mockResolvedValue([]),
@@ -70,6 +71,7 @@ function createMockClient() {
   return {
     asset: { findMany: vitest.fn().mockResolvedValue([]) },
     bookingAsset: { findMany: vitest.fn().mockResolvedValue([]) },
+    bookingAssetSource: { findMany: vitest.fn().mockResolvedValue([]) },
     consumptionLog: {
       findMany: vitest.fn().mockResolvedValue([]),
       groupBy: vitest.fn().mockResolvedValue([]),
@@ -114,6 +116,102 @@ function reservedRow(args: {
 }
 
 describe("flagBookingStockConflicts", () => {
+  it("reads a converted slice from its source rows, not from its booking's logs", async () => {
+    const client = createMockClient();
+    client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
+    client.bookingAsset.findMany.mockResolvedValue([
+      // LEGACY: 6 over Jan 1-10, nothing returned.
+      {
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b1",
+          quantity: 6,
+          from: "2026-01-01T00:00:00Z",
+          to: "2026-01-10T00:00:00Z",
+        }),
+        id: "legacy-row",
+        sourceAllocation: "LEGACY",
+      },
+      // Converted AUTO over Jan 5-15: booked 9, its rows still hold 5.
+      {
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b2",
+          quantity: 9,
+          from: "2026-01-05T00:00:00Z",
+          to: "2026-01-15T00:00:00Z",
+        }),
+        id: "auto-row",
+        sourceAllocation: "AUTO",
+      },
+    ]);
+    // A log on b2 already lives in the rows' released units. Netting it
+    // again (9 - 9 = 0) would hide the conflict.
+    client.consumptionLog.groupBy.mockResolvedValue([
+      { bookingId: "b2", assetId: "a1", _sum: { quantity: 9 } },
+    ]);
+    client.bookingAssetSource.findMany.mockResolvedValue([
+      { bookingAssetId: "auto-row", quantity: 8, releasedQuantity: 3 },
+    ]);
+
+    const result = await flagBookingStockConflicts({
+      organizationId: ORG_ID,
+      db: client,
+      bookings: [
+        booking({
+          id: "b1",
+          from: new Date("2026-01-01T00:00:00Z"),
+          to: new Date("2026-01-10T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+        booking({
+          id: "b2",
+          from: new Date("2026-01-05T00:00:00Z"),
+          to: new Date("2026-01-15T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+      ],
+    });
+
+    // Overlap Jan 5-10: 6 + 5 = 11 > 10.
+    expect(result).toEqual(new Set(["b1", "b2"]));
+    expect(client.consumptionLog.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ bookingId: { in: ["b1"] } }),
+      })
+    );
+  });
+
+  it("issues no source-row read when every reserved row is LEGACY", async () => {
+    const client = createMockClient();
+    client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
+    client.bookingAsset.findMany.mockResolvedValue([
+      reservedRow({
+        assetId: "a1",
+        bookingId: "b1",
+        quantity: 6,
+        from: "2026-01-01T00:00:00Z",
+        to: "2026-01-10T00:00:00Z",
+      }),
+    ]);
+
+    await flagBookingStockConflicts({
+      organizationId: ORG_ID,
+      db: client,
+      bookings: [
+        booking({
+          id: "b1",
+          from: new Date("2026-01-01T00:00:00Z"),
+          to: new Date("2026-01-10T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+      ],
+    });
+
+    expect(client.consumptionLog.groupBy).toHaveBeenCalledTimes(1);
+    expect(client.bookingAssetSource.findMany).not.toHaveBeenCalled();
+  });
+
   it("flags BOTH bookings when their overlapping demand exceeds the asset's total", async () => {
     const client = createMockClient();
     client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
@@ -488,6 +586,129 @@ describe("flagBookingStockConflicts", () => {
     expect(smallClient.assetKit.groupBy.mock.calls.length).toBe(1);
   });
 
+  it("does not let a return on a booking's kit slice free its standalone slice", async () => {
+    const client = createMockClient();
+    client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
+    // b1 holds the pool loose (6, out) and through a kit (6, out). b2 wants 6
+    // over the same days.
+    client.bookingAsset.findMany.mockResolvedValue([
+      {
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b1",
+          quantity: 6,
+          from: "2026-01-01T00:00:00Z",
+          to: "2026-01-10T00:00:00Z",
+          status: "ONGOING",
+        }),
+        id: "ba-loose",
+        assetKitId: null,
+        checkedOutQuantity: 6,
+      },
+      {
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b1",
+          quantity: 6,
+          from: "2026-01-01T00:00:00Z",
+          to: "2026-01-10T00:00:00Z",
+          status: "ONGOING",
+        }),
+        id: "ba-kit",
+        assetKitId: "ak-1",
+        checkedOutQuantity: 6,
+      },
+      reservedRow({
+        assetId: "a1",
+        bookingId: "b2",
+        quantity: 6,
+        from: "2026-01-05T00:00:00Z",
+        to: "2026-01-15T00:00:00Z",
+      }),
+    ]);
+    // The kit came back: 6 units logged on the kit slice. The loose 6 are
+    // still out, so 6 (b1) + 6 (b2) = 12 over a pool of 10.
+    client.consumptionLog.groupBy.mockResolvedValue([
+      {
+        bookingAssetId: "ba-kit",
+        bookingId: "b1",
+        assetId: "a1",
+        _sum: { quantity: 6 },
+      },
+    ]);
+
+    const result = await flagBookingStockConflicts({
+      organizationId: ORG_ID,
+      db: client,
+      bookings: [
+        booking({
+          id: "b1",
+          status: "ONGOING",
+          from: new Date("2026-01-01T00:00:00Z"),
+          to: new Date("2026-01-10T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+        booking({
+          id: "b2",
+          from: new Date("2026-01-05T00:00:00Z"),
+          to: new Date("2026-01-15T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+      ],
+    });
+
+    expect(result).toEqual(new Set(["b1", "b2"]));
+  });
+
+  it("keeps a kit-driven row that is still out away from the sweep", async () => {
+    const client = createMockClient();
+    client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
+    client.assetKit.groupBy.mockResolvedValue([
+      { assetId: "a1", _sum: { quantity: 4 } },
+    ]);
+    // b1 holds 4 units through a kit, still out, and nothing loose. b2 wants
+    // 6 loose over the same days. The kit's 4 are already counted through
+    // `inKits`: 10 - 4 leaves exactly the 6 that b2 asks for.
+    client.bookingAsset.findMany.mockResolvedValue([
+      {
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b1",
+          quantity: 4,
+          from: "2026-01-01T00:00:00Z",
+          to: "2026-01-10T00:00:00Z",
+          status: "ONGOING",
+        }),
+        id: "ba-kit",
+        assetKitId: "ak-1",
+        checkedOutQuantity: 4,
+      },
+      reservedRow({
+        assetId: "a1",
+        bookingId: "b2",
+        quantity: 6,
+        from: "2026-01-05T00:00:00Z",
+        to: "2026-01-15T00:00:00Z",
+      }),
+    ]);
+
+    const result = await flagBookingStockConflicts({
+      organizationId: ORG_ID,
+      db: client,
+      bookings: [
+        booking({
+          id: "b2",
+          from: new Date("2026-01-05T00:00:00Z"),
+          to: new Date("2026-01-15T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+      ],
+    });
+
+    // Summing the kit row too would read 4 + 6 against the 6 left: a conflict.
+    expect(result).toEqual(new Set());
+  });
+
   it("subtracts logged dispositions before sweeping, same as the availability primitives", async () => {
     const client = createMockClient();
     client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
@@ -499,13 +720,17 @@ describe("flagBookingStockConflicts", () => {
         from: "2026-01-01T00:00:00Z",
         to: "2026-01-10T00:00:00Z",
       }),
-      reservedRow({
-        assetId: "a1",
-        bookingId: "b2",
-        quantity: 6,
-        from: "2026-01-05T00:00:00Z",
-        to: "2026-01-15T00:00:00Z",
-      }),
+      {
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b2",
+          quantity: 6,
+          from: "2026-01-05T00:00:00Z",
+          to: "2026-01-15T00:00:00Z",
+        }),
+        // Sent out, so the units it gave back have a slice to count on.
+        checkedOutQuantity: 6,
+      },
     ]);
     // b2 already returned 4 of its 6 units — remaining 2, so the genuine
     // concurrent demand in [Jan5,Jan10) is 6(b1) + 2(b2) = 8 ≤ 10 → no
@@ -534,6 +759,57 @@ describe("flagBookingStockConflicts", () => {
     });
 
     expect(result).toEqual(new Set());
+  });
+
+  it("counts the units of a slice that came back in full and went out again", async () => {
+    const client = createMockClient();
+    client.asset.findMany.mockResolvedValue([{ id: "a1", quantity: 10 }]);
+    client.bookingAsset.findMany.mockResolvedValue([
+      reservedRow({
+        assetId: "a1",
+        bookingId: "b1",
+        quantity: 6,
+        from: "2026-01-01T00:00:00Z",
+        to: "2026-01-10T00:00:00Z",
+      }),
+      {
+        // b2 sent its 6 out, got all 6 back and sent them out again:
+        // `checkedOutQuantity` is cumulative, so 6 are out.
+        ...reservedRow({
+          assetId: "a1",
+          bookingId: "b2",
+          quantity: 6,
+          from: "2026-01-05T00:00:00Z",
+          to: "2026-01-15T00:00:00Z",
+        }),
+        checkedOutQuantity: 12,
+      },
+    ]);
+    client.consumptionLog.groupBy.mockResolvedValue([
+      { bookingId: "b2", assetId: "a1", _sum: { quantity: 6 } },
+    ]);
+
+    const result = await flagBookingStockConflicts({
+      organizationId: ORG_ID,
+      db: client,
+      bookings: [
+        booking({
+          id: "b1",
+          from: new Date("2026-01-01T00:00:00Z"),
+          to: new Date("2026-01-10T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+        booking({
+          id: "b2",
+          from: new Date("2026-01-05T00:00:00Z"),
+          to: new Date("2026-01-15T00:00:00Z"),
+          qtyAssetIds: ["a1"],
+        }),
+      ],
+    });
+
+    // 6 (b1) + 6 (b2, out again) = 12 over a pool of 10 in [Jan 5, Jan 10).
+    expect(result).toEqual(new Set(["b1", "b2"]));
   });
 
   it("treats an OVERDUE booking as occupying every future window (sentinel-extended)", async () => {

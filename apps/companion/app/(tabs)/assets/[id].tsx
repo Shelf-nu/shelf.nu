@@ -3,8 +3,10 @@ import {
   ASSET_QTY_STATUS_LABELS,
   ASSET_QUANTITY_FIGURE_LABELS,
   DELETE_CONSEQUENCE_LABELS,
+  isOutOfService,
+  outOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -34,7 +36,6 @@ import {
   fontSize,
   spacing,
   borderRadius,
-  formatStatus,
   getQuantityStatusLabel,
   formatCurrency,
 } from "@/lib/constants";
@@ -69,32 +70,42 @@ import { AssetDetailSkeleton } from "@/components/skeleton-loader";
 import { AssetHeader } from "@/components/asset-detail/asset-header";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { QuickActions } from "@/components/asset-detail/quick-actions";
+import { ReportProblemButton } from "@/components/asset-detail/report-problem-button";
+import { ReportProblemSheet } from "@/components/asset-detail/report-problem-sheet";
+import {
+  reportProblemEntry,
+  shouldReloadAfterReport,
+} from "@/lib/problem-report";
 import { NotesSection } from "@/components/asset-detail/notes-section";
 import { CodeSection } from "@/components/shared/code-section";
+import { addCodeAccess } from "@/lib/add-barcode";
 import { CustomFieldsSection } from "@/components/asset-detail/custom-fields-section";
 import { AssetBookingsSection } from "@/components/asset-detail/asset-bookings-section";
 import { InfoRow } from "@/components/shared/info-row";
 import { ImageZoomModal } from "@/components/shared/image-zoom-modal";
 import { ArchivedNotice } from "@/components/shared/archived-notice";
-import { assetBadgeStatus, isArchivedAsset } from "@/lib/archived-assets";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { OutOfServiceCard } from "@/components/asset-detail/out-of-service-card";
+import { TakeOutOfServiceSheet } from "@/components/asset-detail/take-out-of-service-sheet";
+import { isArchivedAsset } from "@/lib/archived-assets";
+import { canOfferArchive } from "@/lib/asset-archive";
 import {
-  archiveBlockedReason,
-  canOfferArchive,
-  moreMenuActions,
-  runArchive,
-  captureRequestScope,
-  runReinstate,
-  landArchiveChange,
-  failureTitle,
-  type RequestScope,
-} from "@/lib/asset-archive";
+  assetMoreMenu,
+  outOfServiceActionFor,
+  outOfServiceCard,
+  type AssetMoreMenuItem,
+} from "@/lib/out-of-service";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { useAssetData } from "@/hooks/use-asset-data";
 import { useCustodyActions } from "@/hooks/use-custody-actions";
+import { useServiceActions } from "@/hooks/use-service-actions";
+import { useArchiveActions } from "@/hooks/use-archive-actions";
 import { useRoleAccess } from "@/hooks/use-role-access";
 import { mayReleaseAssetCustody } from "@/lib/role-access";
 import { useImageUpload } from "@/hooks/use-image-upload";
 import { useSheetSubmit } from "@/hooks/use-sheet-submit";
+import { throwingWhenNotReloaded } from "@/lib/refresh-on-refusal";
+import { reloadAfterChange } from "@/lib/saved-notice";
 
 export default function AssetDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -140,6 +151,26 @@ export default function AssetDetailScreen() {
     entity: "asset",
     action: "archive",
   });
+  // Taking an asset out of service and putting it back: owners, admins and
+  // managers, through the matrix grant the web asset page reads too.
+  const canManageService = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "asset",
+    action: "out-of-service",
+  });
+  const canReportProblem = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "problemReport",
+    action: "create",
+  });
+  const canReadActivity = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "note",
+    action: "read",
+  });
   // Members whose custody scope is self may only take custody for themselves
   // and release their OWN quantity-custody rows; the server enforces both.
   // The client check only controls affordance visibility. Mirrors scanner.tsx.
@@ -148,10 +179,10 @@ export default function AssetDetailScreen() {
   // Current auth user — used to recognize the caller's own custody row via
   // the server-provided custodian.userId (bearer-auth session user id).
   const { user } = useAuth();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
   // Render dates in the acting user's format preferences + timezone.
-  const { formatDate, formatDateTime } = useDateFormatter();
+  const { prefs, formatDate, formatDateTime } = useDateFormatter();
 
   // Asset data
   const {
@@ -160,21 +191,10 @@ export default function AssetDetailScreen() {
     isLoading,
     isRefreshing,
     error,
-    setError,
-    setIsLoading,
-    fetchAsset,
-    reloadAsset,
+    refetchQuietly,
+    retryLoad,
     onRefresh,
   } = useAssetData(id, currentOrg?.id);
-
-  // What this screen shows now, read after an await: a request's own closure
-  // still holds the workspace and asset it started on. A deep link can reuse
-  // this screen for another asset while a request runs.
-  const shownScopeRef = useRef<RequestScope>({
-    workspaceId: currentOrg?.id,
-    assetId: id,
-  });
-  shownScopeRef.current = { workspaceId: currentOrg?.id, assetId: id };
 
   // Custody actions
   const {
@@ -187,16 +207,24 @@ export default function AssetDetailScreen() {
   } = useCustodyActions({
     asset,
     currentOrg,
-    fetchAsset,
+    reloadAsset: refetchQuietly,
     isSelfService: takesCustodyForSelfOnly,
   });
 
   // The placements and stock sheets submit through this: each stays open,
-  // showing the save in progress, until the server accepts its change.
+  // showing the save in progress, until the server accepts its change. A
+  // failed reload after it keeps the asset and says the change was saved.
   const submitFromSheet = useSheetSubmit({
-    refresh: fetchAsset,
+    refresh: throwingWhenNotReloaded(refetchQuietly),
     setSubmitting: setIsActionLoading,
   });
+
+  /**
+   * Reloads the asset after a change the server accepted. Quiet: a failed
+   * reload keeps the asset on screen and tells the member the change was
+   * saved, rather than swapping in the error view or saying nothing.
+   */
+  const reloadAssetAfterChange = () => reloadAfterChange(refetchQuietly);
 
   /**
    * Assigns units from the quantity sheet. When the server refuses (most
@@ -234,7 +262,7 @@ export default function AssetDetailScreen() {
   const { isUploadingImage, handleImagePress } = useImageUpload({
     assetId: asset?.id,
     orgId: currentOrg?.id,
-    fetchAsset,
+    fetchAsset: reloadAssetAfterChange,
   });
 
   /**
@@ -267,7 +295,7 @@ export default function AssetDetailScreen() {
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [showAdjustSheet, setShowAdjustSheet] = useState(false);
   const [showImageZoom, setShowImageZoom] = useState(false);
-  const [isReinstating, setIsReinstating] = useState(false);
+  const [showReportSheet, setShowReportSheet] = useState(false);
 
   // Quantity-custody steps (QUANTITY_TRACKED assets only). Non-null values
   // double as the "sheet visible" flag AND carry the pending target, so the
@@ -406,7 +434,7 @@ export default function AssetDetailScreen() {
     if (err) Alert.alert("Error", err);
     else {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      await fetchAsset();
+      await reloadAssetAfterChange();
     }
     setIsActionLoading(false);
   };
@@ -470,166 +498,46 @@ export default function AssetDetailScreen() {
       Alert.alert("Error", err);
     } else {
       setNoteText("");
-      await fetchAsset();
+      await reloadAssetAfterChange();
     }
     setIsPostingNote(false);
   };
 
-  // ── Reinstate (archived assets) ───────────────────
+  // ── Archive and reinstate ─────────────────────────
 
-  // Same action as the web asset page's "Reinstate", behind a confirm because
-  // it puts the asset back in service for everyone in the workspace. The
-  // request's scope is the one shown as the confirm opens.
-  const handleReinstate = () => {
-    if (!asset) return;
-    const isStillHere = captureRequestScope(() => shownScopeRef.current);
-    Alert.alert(
-      "Reinstate asset?",
-      `"${asset.title}" becomes active again: it can be booked, moved and put in custody.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Reinstate",
-          onPress: () => void performReinstate(isStillHere),
-        },
-      ]
-    );
-  };
+  // See hooks/use-archive-actions.ts.
+  const { isReinstating, handleArchive, handleReinstate } = useArchiveActions({
+    assetId: id,
+    asset,
+    setAsset,
+    currentOrg,
+    reloadAsset: refetchQuietly,
+    setIsActionLoading,
+  });
 
-  /**
-   * Sends the reinstate for the asset this render shows.
-   *
-   * @param isStillHere - the scope captured as the confirm opened
-   */
-  const performReinstate = async (isStillHere: () => boolean) => {
-    if (!currentOrg || !asset) return;
-    const orgId = currentOrg.id;
-    const assetId = asset.id;
-    setIsReinstating(true);
-    try {
-      const result = await runReinstate({
-        send: () => api.reinstateAsset(orgId, assetId),
-        isStillHere,
-      });
-      // A failed reload keeps the reinstated screen, not the error state.
-      await landArchiveChange(result, {
-        assetId,
-        isStillHere,
-        showRefusal: (failure) =>
-          Alert.alert(
-            failureTitle(failure, "Couldn't reinstate"),
-            failure.message
-          ),
-        apply: (archivedAt) => applyArchivedAt(assetId, archivedAt),
-        refetch: reloadAsset,
-        onChanged: () =>
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
-      });
-    } finally {
-      setIsReinstating(false);
-    }
-  };
+  // ── Out of service ────────────────────────────────
 
-  /** Puts the server's archive state on `assetId`, if that asset is shown. */
-  const applyArchivedAt = (assetId: string, archivedAt: string | null) =>
-    setAsset((current) =>
-      current && current.id === assetId ? { ...current, archivedAt } : current
-    );
+  // Take out of service and put back: see hooks/use-service-actions.ts.
+  const {
+    showTakeOutSheet,
+    setShowTakeOutSheet,
+    isPuttingBack,
+    performTakeOutOfService,
+    handlePutBackInService,
+    isTakeOutSheetClosing,
+    onTakeOutSheetDismissed,
+  } = useServiceActions({
+    asset,
+    currentOrg,
+    reloadAsset: refetchQuietly,
+  });
 
-  // ── Archive (active assets) ───────────────────────
-
-  // One archive at a time. The action row hides while loading, but that waits
-  // for a render; the ref refuses a second send before it lands.
-  const archiveInFlight = useRef(false);
-
-  // Same action as the web asset page's Archive. The web archives on one
-  // click; the phone confirms first, because an action sheet is easy to
-  // mis-tap. A state the server would refuse is explained instead of sent.
-  // The request's scope is the one shown as the confirm opens.
-  const handleArchive = () => {
-    if (!asset || archiveInFlight.current) return;
-    const blocked = archiveBlockedReason(asset, isQuantityTracked(asset));
-    if (blocked) {
-      Alert.alert("Can't archive this asset", blocked);
-      return;
-    }
-    const isStillHere = captureRequestScope(() => shownScopeRef.current);
-    Alert.alert(
-      "Archive asset?",
-      `"${asset.title}" will be hidden from your lists and can't be booked or assigned custody. You can reinstate it any time.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Archive", onPress: () => void performArchive(isStillHere) },
-      ]
-    );
-  };
-
-  /** Shows the server's model-reservation warning; resolves the choice. */
-  const confirmArchiveAnyway = (message: string) =>
-    new Promise<boolean>((resolve) => {
-      Alert.alert(
-        "Model reservations affected",
-        message,
-        [
-          { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-          { text: "Archive anyway", onPress: () => resolve(true) },
-        ],
-        { cancelable: true, onDismiss: () => resolve(false) }
-      );
-    });
-
-  /**
-   * Archives the asset this render shows, asking again on a model shortfall.
-   *
-   * @param isStillHere - the scope captured as the confirm opened
-   */
-  const performArchive = async (isStillHere: () => boolean) => {
-    if (!currentOrg || !asset || archiveInFlight.current) return;
-    archiveInFlight.current = true;
-    setIsActionLoading(true);
-    const orgId = currentOrg.id;
-    const assetId = asset.id;
-    try {
-      const outcome = await runArchive({
-        send: (confirmModelShortfall) =>
-          api.archiveAsset(orgId, assetId, { confirmModelShortfall }),
-        confirmShortfall: confirmArchiveAnyway,
-        isStillHere,
-      });
-      // A refusal often means the asset changed elsewhere (custody, a
-      // booking): it is reloaded so the screen and the pre-tap check catch
-      // up. A success shows from the answer, so a failed reload keeps it.
-      await landArchiveChange(
-        outcome.kind === "archived"
-          ? { kind: "changed", archivedAt: outcome.data.asset.archivedAt }
-          : outcome,
-        {
-          assetId,
-          isStillHere,
-          showRefusal: (failure) =>
-            Alert.alert(
-              failureTitle(failure, "Couldn't archive"),
-              failure.message
-            ),
-          apply: (archivedAt) => applyArchivedAt(assetId, archivedAt),
-          refetch: reloadAsset,
-          onChanged: () => {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            // The archived badge and notice say the rest; a draft still
-            // holding the asset is news the screen does not show.
-            if (
-              outcome.kind === "archived" &&
-              outcome.data.draftBookings.length > 0
-            ) {
-              Alert.alert("Asset archived", outcome.data.message);
-            }
-          },
-        }
-      );
-    } finally {
-      archiveInFlight.current = false;
-      setIsActionLoading(false);
-    }
+  /** Runs the entry picked from the "More" menu (iOS sheet or Android modal). */
+  const handleMoreAction = (key: AssetMoreMenuItem["key"]) => {
+    if (key === "take-out") setShowTakeOutSheet(true);
+    else if (key === "put-back") handlePutBackInService();
+    else if (key === "archive") handleArchive();
+    else handleDeleteAsset();
   };
 
   // ── Delete Asset ──────────────────────────────────
@@ -661,6 +569,28 @@ export default function AssetDetailScreen() {
     }
   };
 
+  // The code section's "Add code" button. Same rule as `canUpdateLiveAsset`
+  // below (update permission on an asset that is not archived), computed
+  // here because a hook cannot follow the early returns. Memoized so the
+  // memoized CodeSection keeps one prop object between renders.
+  const addCodeAssetId = asset?.id;
+  const addCodeAssetName = asset?.title ?? "";
+  const addAccess = addCodeAccess({
+    canUpdate: !!asset && canUpdateAsset && !isArchivedAsset(asset),
+    barcodesEnabled: Boolean(currentOrg?.barcodesEnabled),
+  });
+  const addCode = useMemo(() => {
+    if (addAccess === "hidden" || !addCodeAssetId) return undefined;
+    return {
+      access: addAccess,
+      onPress: () =>
+        assetNavigation.openAddBarcode(
+          { assetId: addCodeAssetId },
+          addCodeAssetName
+        ),
+    };
+  }, [addAccess, addCodeAssetId, addCodeAssetName, assetNavigation]);
+
   // ── Render ──────────────────────────────────────────
 
   if (isLoading) {
@@ -685,11 +615,7 @@ export default function AssetDetailScreen() {
           <Text style={styles.errorText}>{error || "Asset not found"}</Text>
           <TouchableOpacity
             style={styles.retryButton}
-            onPress={() => {
-              setError(null);
-              setIsLoading(true);
-              fetchAsset().finally(() => setIsLoading(false));
-            }}
+            onPress={retryLoad}
             accessibilityLabel="Retry loading asset"
             accessibilityRole="button"
           >
@@ -707,7 +633,21 @@ export default function AssetDetailScreen() {
     ? archivedAssetBlockedReason({ canReinstate: canArchive })
     : undefined;
   const canUpdateLiveAsset = canUpdateAsset && !isArchived;
-  const moreActions = moreMenuActions({
+  // Out of service: a card says why and until when, to every role; custody
+  // is refused with the server's sentence; owners, admins and managers get
+  // the take-out or put-back action (through "More", which they all reach).
+  // An archived asset keeps its out-of-service card, since reinstating leaves
+  // the state as it is, but is offered no action while archived.
+  const serviceCard = outOfServiceCard(asset, {
+    now: new Date(),
+    timeZone: prefs.timeZone,
+  });
+  const serviceAction = outOfServiceActionFor({
+    canManage: canManageService,
+    asset,
+  });
+  const moreActions = assetMoreMenu({
+    serviceAction,
     offerArchive: canOfferArchive({
       canUpdate: canUpdateAsset,
       canArchive,
@@ -715,10 +655,15 @@ export default function AssetDetailScreen() {
     }),
     canDelete: canDeleteAsset,
   });
-  const badge = statusBadge[assetBadgeStatus(asset)] ?? {
-    bg: colors.backgroundTertiary,
-    text: colors.muted,
-  };
+  const outOfServiceReason =
+    !isArchived && isOutOfService(asset)
+      ? outOfServiceAssetsRefusal({
+          titles: [asset.title],
+          action: "custody",
+          fix: "put-back",
+          canPutBack: canManageService,
+        })
+      : undefined;
   const activeCustomFields = asset.customFields.filter(
     (cf) => cf.customField.active !== false
   );
@@ -754,14 +699,12 @@ export default function AssetDetailScreen() {
       available: availableUnits,
       minQuantity: asset.minQuantity ?? null,
     });
-  // Status pill label. For a QUANTITY_TRACKED asset whose units span states
-  // (e.g. some held, some free), the raw enum ("IN_CUSTODY") reads wrong — the
-  // web shows a derived "Partial custody". Use the shared quantity-aware label
-  // (identical precedence to web getQuantityBadgeLabelAndColor); fall back to
-  // the plain enum label for INDIVIDUAL assets or QT assets with no breakdown.
-  const statusLabel = isArchived
-    ? formatStatus(assetBadgeStatus(asset))
-    : getQuantityStatusLabel(breakdown) ?? formatStatus(asset.status);
+  // Status pill words for a QUANTITY_TRACKED asset whose units span states
+  // (some held, some free): the plain status ("In custody") reads wrong, so
+  // the pill shows the web's quantity-aware label ("Partial custody"), with
+  // the precedence of web getQuantityBadgeLabelAndColor. Null for INDIVIDUAL
+  // assets and QT assets with no breakdown, which read their plain status.
+  const quantityStatusLabel = getQuantityStatusLabel(breakdown);
   const unitSuffix = asset.unitOfMeasure?.trim()
     ? ` ${asset.unitOfMeasure.trim()}`
     : "";
@@ -913,18 +856,33 @@ export default function AssetDetailScreen() {
           {/* ── Title + Status ─────────────────────────── */}
           <View style={styles.titleSection}>
             <Text style={styles.title}>{asset.title}</Text>
-            <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-              <View
-                style={[styles.statusDot, { backgroundColor: badge.text }]}
-              />
-              <Text style={[styles.statusText, { color: badge.text }]}>
-                {statusLabel}
-              </Text>
-            </View>
+            <AssetStatusBadge
+              variant="header"
+              asset={{
+                status: asset.status,
+                archivedAt: asset.archivedAt,
+                outOfServiceAt: asset.outOfServiceAt,
+              }}
+              labelOverride={quantityStatusLabel}
+            />
           </View>
 
+          {serviceCard && (
+            <View style={styles.stateNotice}>
+              <OutOfServiceCard
+                card={serviceCard}
+                onPutBack={
+                  serviceAction === "put-back"
+                    ? handlePutBackInService
+                    : undefined
+                }
+                busy={isPuttingBack}
+              />
+            </View>
+          )}
+
           {archivedReason && (
-            <View style={styles.archivedNotice}>
+            <View style={styles.stateNotice}>
               <ArchivedNotice
                 message={archivedReason}
                 actionLabel={canArchive ? "Reinstate" : undefined}
@@ -1033,8 +991,7 @@ export default function AssetDetailScreen() {
                 : setShowLocationPicker(true)
             }
             onEditPress={() => assetNavigation.openEdit(asset.id)}
-            onDeletePress={handleDeleteAsset}
-            onArchivePress={handleArchive}
+            onMoreAction={handleMoreAction}
             isActionLoading={isActionLoading}
             showOverflowMenu={showOverflowMenu}
             setShowOverflowMenu={setShowOverflowMenu}
@@ -1045,6 +1002,16 @@ export default function AssetDetailScreen() {
             isQtyTracked={isQtyTracked}
             custodyAvailable={isQtyTracked ? assignMax : undefined}
             archivedReason={archivedReason}
+            outOfServiceReason={outOfServiceReason}
+          />
+
+          <ReportProblemButton
+            entry={reportProblemEntry({
+              workspaceType: currentOrg?.type,
+              canReport: canReportProblem,
+              archivedReason,
+            })}
+            onPress={() => setShowReportSheet(true)}
           />
 
           {/* ── Details Card ───────────────────────────── */}
@@ -1331,6 +1298,7 @@ export default function AssetDetailScreen() {
             displayCode={asset.displayCode}
             barcodes={asset.barcodes}
             qrCodes={asset.qrCodes}
+            addCode={addCode}
           />
 
           {/* ── Custom Fields ──────────────────────────── */}
@@ -1369,41 +1337,41 @@ export default function AssetDetailScreen() {
           onPress={() => setShowOverflowMenu(false)}
         >
           <View style={styles.overflowMenu} accessibilityViewIsModal={true}>
-            {/* Archive first, Delete last behind a divider, so the permanent
-                action never sits where the reversible one is expected. */}
-            {moreActions.includes("archive") && (
+            {moreActions.map((item) => (
               <TouchableOpacity
+                key={item.key}
                 style={styles.overflowItem}
                 onPress={() => {
                   setShowOverflowMenu(false);
-                  handleArchive();
+                  handleMoreAction(item.key);
                 }}
                 accessibilityRole="button"
+                accessibilityLabel={item.label}
               >
                 <Ionicons
-                  name="archive-outline"
+                  name={
+                    item.key === "delete"
+                      ? "trash-outline"
+                      : item.key === "archive"
+                      ? "archive-outline"
+                      : item.key === "take-out"
+                      ? "construct-outline"
+                      : "checkmark-circle-outline"
+                  }
                   size={20}
-                  color={colors.foreground}
+                  color={item.destructive ? colors.error : colors.foreground}
                 />
-                <Text style={styles.overflowItemText}>Archive Asset</Text>
+                <Text
+                  style={
+                    item.destructive
+                      ? styles.overflowItemTextDanger
+                      : styles.overflowItemText
+                  }
+                >
+                  {item.label}
+                </Text>
               </TouchableOpacity>
-            )}
-            {moreActions.includes("delete") && (
-              <TouchableOpacity
-                style={[
-                  styles.overflowItem,
-                  moreActions.length > 1 && styles.overflowItemDivided,
-                ]}
-                onPress={() => {
-                  setShowOverflowMenu(false);
-                  handleDeleteAsset();
-                }}
-                accessibilityRole="button"
-              >
-                <Ionicons name="trash-outline" size={20} color={colors.error} />
-                <Text style={styles.overflowItemTextDanger}>Delete Asset</Text>
-              </TouchableOpacity>
-            )}
+            ))}
           </View>
         </TouchableOpacity>
       </Modal>
@@ -1447,19 +1415,56 @@ export default function AssetDetailScreen() {
             onSelect={handleLocationSelect}
             onClose={() => setShowLocationPicker(false)}
           />
-          {asset && (
-            <ConfirmDeleteSheet
-              visible={showDeleteSheet}
-              title="Delete asset"
-              message={DELETE_CONSEQUENCE_LABELS.ASSET}
-              expected={asset.title}
-              isDeleting={isActionLoading}
-              onConfirm={(confirmation) =>
-                void performDeleteAsset(confirmation)
-              }
-              onClose={() => setShowDeleteSheet(false)}
+          {/* Stays mounted while open even when the asset no longer offers
+              take-out: a refusal reloads the asset (now out of service), and
+              the sheet must stay up to show the server's sentence. After an
+              accepted take-out it stays mounted until it reports it has
+              closed, which shows the result alert. */}
+          {(serviceAction === "take-out" ||
+            showTakeOutSheet ||
+            isTakeOutSheetClosing) && (
+            <TakeOutOfServiceSheet
+              visible={showTakeOutSheet}
+              orgId={currentOrg.id}
+              assetId={asset.id}
+              assetTitle={asset.title}
+              onSubmit={performTakeOutOfService}
+              onClose={() => setShowTakeOutSheet(false)}
+              onDismissed={onTakeOutSheetDismissed}
             />
           )}
+          <ConfirmDeleteSheet
+            visible={showDeleteSheet}
+            title="Delete asset"
+            message={DELETE_CONSEQUENCE_LABELS.ASSET}
+            expected={asset.title}
+            isDeleting={isActionLoading}
+            onConfirm={(confirmation) => void performDeleteAsset(confirmation)}
+            onClose={() => setShowDeleteSheet(false)}
+          />
+          <ReportProblemSheet
+            visible={showReportSheet}
+            assetTitle={asset.title}
+            onSend={async (content) => {
+              const result = await api.reportProblem(
+                currentOrg.id,
+                asset.id,
+                content
+              );
+              // An unconfirmed send may have saved the report, and the sheet
+              // sends the member to the activity to check: reload it so what
+              // they find there is fresh.
+              if (shouldReloadAfterReport(result)) {
+                void refetchQuietly();
+              }
+              return result;
+            }}
+            canReadActivity={canReadActivity}
+            // Quiet: a failed reload keeps the asset and the confirmation on
+            // screen instead of swapping both for the error state.
+            onSent={() => void refetchQuietly()}
+            onClose={() => setShowReportSheet(false)}
+          />
           {/* Quantity steps — mounted only for QUANTITY_TRACKED assets so
               INDIVIDUAL rendering stays byte-identical. */}
           {isQtyTracked && (
@@ -1699,7 +1704,7 @@ const useStyles = createStyles((colors, shadows) => ({
     paddingTop: spacing.lg,
     gap: spacing.md,
   },
-  archivedNotice: {
+  stateNotice: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,
   },
@@ -1709,16 +1714,6 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.foreground,
     flex: 1,
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  statusText: { fontSize: fontSize.xs, fontWeight: "500" },
   description: {
     fontSize: fontSize.lg,
     color: colors.foregroundSecondary,
@@ -1757,10 +1752,6 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.lg,
     fontWeight: "600",
     color: colors.foreground,
-  },
-  overflowItemDivided: {
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
   },
   overflowItemTextDanger: {
     fontSize: fontSize.lg,

@@ -1,7 +1,13 @@
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
-import type { Asset, Booking, Prisma, User } from "@prisma/client";
+import { AssetStatus, AssetType, BookingStatus, Prisma } from "@prisma/client";
+import type { Asset, Booking, User } from "@prisma/client";
 import { DateTime } from "luxon";
 import { redirect } from "react-router";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import {
+  canWriteBooking,
+  isBookingPendingApproval,
+  restrictedWritableBookingsWhere,
+} from "~/utils/bookings";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
@@ -14,12 +20,11 @@ const label: ErrorLabel = "Booking";
  *
  * Mirrors `validateBookingOwnership`, the gate the singular write paths
  * use: a caller whose access does not write every booking may only act on
- * bookings they created or hold. Read from `access.bookings.writeAll`, not from
- * booking visibility: the workspace see-toggles show a restricted user every
- * booking but never grant writing them, so scoping a destructive bulk action by
+ * bookings they hold through the user custody link, or created and still see.
+ * Read from `access.bookings.writeAll`, not from booking visibility alone: the
+ * workspace see-toggles show a restricted user every booking but never grant
+ * writing one they did not create, so scoping a destructive bulk action by
  * what the user can SEE would hand them org-wide deletion.
- *
- * Team-member custody links are absent, matching `validateBookingOwnership`.
  *
  * @param access - The caller's access
  * @param userId - The caller
@@ -50,7 +55,7 @@ export function getBookingOwnershipScope({
     });
   }
 
-  return { OR: [{ creatorId: userId }, { custodianUserId: userId }] };
+  return restrictedWritableBookingsWhere({ userId, access });
 }
 
 /**
@@ -88,7 +93,7 @@ export function assertBulkSelectionWithinOwnership({
   }
   throw new ShelfError({
     cause: null,
-    message: `You can only ${action} bookings you created or hold.`,
+    message: `You can only ${action} bookings you hold, or created and can still see.`,
     label,
     status: 403,
     shouldBeCaptured: false,
@@ -380,8 +385,38 @@ export type BookingLifecycleProgress = {
   checkinProgressPercentage: number;
   hasPartialCheckouts: boolean;
   hasPartialCheckins: boolean;
+  /**
+   * True while any asset, kit members included, still has to go out. Read
+   * this, not `bookedCount`, to decide whether check-out is still on offer: in
+   * unit mode a kit counts once, so a kit that reads Partial can still hold a
+   * member that never left.
+   */
+  hasItemsToCheckOut: boolean;
   countMode: "assets" | "units";
 };
+
+/**
+ * Says how much a check-in brought back, for its success message.
+ *
+ * Counts each asset once (each individual asset and each pool, however many
+ * slices it returned on) and adds the units when they differ, so a camera and
+ * two battery units read "2 assets (3 units)".
+ *
+ * @param args.assetCount - Distinct assets checked in, each pool once
+ * @param args.unitCount - One per individual asset plus every pool unit
+ * @returns The count phrase, e.g. "1 asset" or "2 assets (3 units)"
+ */
+export function describeCheckedInCount({
+  assetCount,
+  unitCount,
+}: {
+  assetCount: number;
+  unitCount: number;
+}): string {
+  const assets = `${assetCount} asset${assetCount === 1 ? "" : "s"}`;
+  if (unitCount === assetCount) return assets;
+  return `${assets} (${unitCount} unit${unitCount === 1 ? "" : "s"})`;
+}
 
 /**
  * Compute the four lifecycle buckets (Booked / Partial / Checked out /
@@ -397,10 +432,12 @@ export type BookingLifecycleProgress = {
  * 2. **Checked out** (fully out):
  *    - INDIVIDUAL: `status === CHECKED_OUT`.
  *    - QUANTITY_TRACKED: `checkedOutQuantity >= bookedQuantity` AND
- *      `dispositionedQuantity < bookedQuantity` (every unit out, none back).
- * 3. **Partial** (QT only — INDIVIDUAL can never land here):
+ *      `dispositionedQuantity === 0` (every unit out, none back).
+ * 3. **Partial** (QT only, INDIVIDUAL can never land here):
  *    - QUANTITY_TRACKED with `0 < checkedOutQuantity < bookedQuantity` OR
- *      `0 < dispositionedQuantity < bookedQuantity` (mid-flight).
+ *      `0 < dispositionedQuantity < bookedQuantity` (mid-flight: some units
+ *      out but not all, or some back but not all). A pool with every unit out
+ *      and some back is Partial, as its row badge says.
  * 4. **Booked**: anything else (reserved, nothing out yet).
  *
  * In unit mode (`countKitsAsSingleUnit`), each standalone asset is one item
@@ -530,8 +567,9 @@ export function calculateBookingLifecycleProgress({
    *
    * - B = bookedQuantity, C = checkedOutQuantity, D = dispositionedQuantity
    * - Returned:    D >= B (every booked unit accounted for as returned/etc.)
-   * - CheckedOut:  C >= B AND D < B  (every unit out, none returned yet)
-   * - Partial:     0 < C < B  OR  0 < D < B  (mid-flight)
+   * - CheckedOut:  C >= B AND D === 0  (every unit out, none back yet)
+   * - Partial:     0 < C < B  OR  0 < D < B  (mid-flight: some units out, or
+   *                some back, including every unit out with some back)
    * - Booked:      everything else (nothing out, nothing returned)
    *
    * At COMPLETE/ARCHIVED the row is judged against its dispatched units, not
@@ -601,7 +639,7 @@ export function calculateBookingLifecycleProgress({
       return D > 0 ? "partial" : "checkedOut";
     }
     if (B > 0 && D >= B) return "returned";
-    if (B > 0 && C >= B && D < B) return "checkedOut";
+    if (B > 0 && C >= B && D === 0) return "checkedOut";
     if ((C > 0 && C < B) || (D > 0 && D < B)) return "partial";
     return "booked";
   };
@@ -663,6 +701,10 @@ export function calculateBookingLifecycleProgress({
     }
   }
 
+  const hasItemsToCheckOut = bookingAssets.some(
+    (a) => resolveBucket(a) === "booked"
+  );
+
   // `totalUnits` is the number of ITEMS counted (assets in asset mode,
   // standalone assets + distinct kits in unit mode) — NOT a sum of physical
   // unit quantities. Each item contributes exactly one count to one bucket.
@@ -688,6 +730,7 @@ export function calculateBookingLifecycleProgress({
       checkinProgressCount: returned,
       checkinProgressPercentage: pctFinal(returned),
       hasPartialCheckouts: checkoutProgressCount > 0,
+      hasItemsToCheckOut,
       hasPartialCheckins: returned > 0,
       countMode,
     };
@@ -708,6 +751,7 @@ export function calculateBookingLifecycleProgress({
     checkinProgressCount: returned,
     checkinProgressPercentage: pct(returned),
     hasPartialCheckouts: checkoutProgressCount > 0,
+    hasItemsToCheckOut,
     hasPartialCheckins: returned > 0,
     countMode,
   };
@@ -971,6 +1015,46 @@ export function assertBookingIsOpen({
 }
 
 /**
+ * Refuses a checkout of a reservation request that has not been approved.
+ *
+ * Same doctrine as {@link assertBookingIsOpen}: the guard lives in the
+ * SERVICE layer so every entry point (web dialog, the three mobile checkout
+ * routes, a stale tab, a direct POST) hits it, instead of relying on which
+ * buttons a UI chose to render.
+ *
+ * @throws {ShelfError} 400 when the booking is pending approval
+ */
+export function assertBookingIsApproved({
+  status,
+  approvedAt,
+  requireBookingApproval,
+  bookingId,
+}: {
+  status: BookingStatus;
+  approvedAt: Date | null;
+  requireBookingApproval: boolean;
+  bookingId: Booking["id"];
+}): void {
+  if (
+    isBookingPendingApproval({ status, approvedAt, requireBookingApproval })
+  ) {
+    throw new ShelfError({
+      cause: null,
+      title: "Approval required",
+      message:
+        "This booking request has not been approved yet. Approve the request first, then check it out. Only an owner, administrator or manager can approve it.",
+      additionalData: { bookingId, status },
+      label,
+      status: 400,
+      // Business-rule refusal, not a server fault: approving and checking out
+      // are two steps for everyone, and the UI offers Approve instead of
+      // check-out, so this fires on stale tabs and direct calls.
+      shouldBeCaptured: false,
+    });
+  }
+}
+
+/**
  * Refuses a check-in against a booking that was never checked out.
  *
  * `checkinBooking` writes `status: COMPLETE` unconditionally, so without this
@@ -1068,4 +1152,261 @@ export async function lockBookingForStatusCheck(
   }
 
   return rows[0].status;
+}
+
+/** A booking row as the locked write-rule reads return it. */
+type LockedBookingWriteRow = {
+  status: BookingStatus;
+  creatorId: Booking["creatorId"];
+  custodianUserId: Booking["custodianUserId"];
+  /** The user linked to the custodian team member, `null` when none is. */
+  custodianTeamMemberUserId?: string | null;
+};
+
+/**
+ * Shapes a locked row for `canWriteBooking`, which takes the team-member
+ * custody link as a relation.
+ */
+function toWriteRuleBooking(row: LockedBookingWriteRow) {
+  return {
+    status: row.status,
+    creatorId: row.creatorId,
+    custodianUserId: row.custodianUserId,
+    custodianTeamMember: row.custodianTeamMemberUserId
+      ? { userId: row.custodianTeamMemberUserId }
+      : null,
+  };
+}
+
+/**
+ * Takes the same row-level lock as {@link lockBookingForStatusCheck}, then
+ * returns the booking's status together with its live window.
+ *
+ * Use it when a write depends on the window as well as the status (a
+ * check-out that admits or dispatches pool sources over the booking's
+ * dates): read in the same locked statement, the window cannot be moved by a
+ * concurrent extension or check-out between the read and the write. Same
+ * transaction requirement and org scoping as the status-only lock.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param bookingId - Booking to lock
+ * @param organizationId - Caller's validated organization; scopes the lock
+ * @returns The locked booking's current status, `from` and `to`
+ * @throws {ShelfError} 404 when the booking is missing or cross-org
+ */
+export async function lockBookingWithWindow(
+  tx: RawQueryClient,
+  bookingId: Booking["id"],
+  organizationId: Booking["organizationId"]
+): Promise<{ status: BookingStatus; from: Date; to: Date }> {
+  // `status`, `from` and `to` carry no `@map`, so the Prisma field names ARE
+  // the column names; `from` and `to` are quoted because both are SQL keywords.
+  const rows = await tx.$queryRaw<
+    { status: BookingStatus; from: Date; to: Date }[]
+  >`
+    SELECT status, "from", "to" FROM "Booking" WHERE id = ${bookingId} AND "organizationId" = ${organizationId} FOR UPDATE
+  `;
+
+  if (!rows || rows.length === 0) {
+    throw new ShelfError({
+      cause: null,
+      message: "Booking not found",
+      additionalData: { bookingId, organizationId },
+      label,
+      status: 404,
+    });
+  }
+
+  const [row] = rows;
+  return { status: row.status, from: row.from, to: row.to };
+}
+
+/**
+ * Refuses a write the caller may not make, decided under the booking row lock.
+ *
+ * Routes check the write rule (`canWriteBooking`: someone else's draft is out
+ * of reach for every role, and a member without `bookings.writeAll` must hold
+ * the booking through the user custody link, or have created it and still see
+ * it) on a read taken before their write transaction opens. Both halves can
+ * change before the write: `revertBookingToDraft` moves RESERVED back to
+ * DRAFT, and an edit can hand the booking to another custodian. So a service
+ * that writes to a booking a member chose by id re-reads status, creator and
+ * both custody links here, under `FOR UPDATE`, inside its own transaction, and
+ * asks the same rule again. The booking row stays locked until commit, so its
+ * status, creator and custodians cannot change before the write lands. The
+ * team member row is read through the join but not locked: unlinking that
+ * member's user in the same instant is not seen, which only matters for a
+ * creator who holds the booking through the team-member link.
+ *
+ * A missing or cross-org booking is left to the caller's own not-found
+ * handling: this only refuses a booking the caller may not write.
+ *
+ * **Must be called inside a `db.$transaction()` interactive transaction**,
+ * before the writes it protects.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param args.bookingId - The booking about to be written
+ * @param args.organizationId - Caller's validated organization; scopes the lock
+ * @param args.userId - The member making the change
+ * @param args.access - The member's access (`bookings.writeAll` decides
+ *   whether ownership is required)
+ * @throws {ShelfError} 403 when the locked booking is a draft someone else
+ *   created, or one the caller neither created nor holds
+ */
+export async function assertCanWriteBookingUnderLock(
+  tx: RawQueryClient,
+  {
+    bookingId,
+    organizationId,
+    userId,
+    access,
+  }: {
+    bookingId: Booking["id"];
+    organizationId: Booking["organizationId"];
+    userId: User["id"];
+    access: Pick<RoleAccess, "bookings">;
+  }
+): Promise<void> {
+  // None of these columns carries a `@map`, so the Prisma field names ARE the
+  // column names here, checked against the schema per the raw-SQL rule. The
+  // lock covers the booking row only (`FOR UPDATE OF b`): Postgres refuses a
+  // lock on the nullable side of an outer join.
+  const rows = await tx.$queryRaw<LockedBookingWriteRow[]>`
+    SELECT b.status, b."creatorId", b."custodianUserId", tm."userId" AS "custodianTeamMemberUserId"
+    FROM "Booking" b
+    LEFT JOIN "TeamMember" tm ON tm.id = b."custodianTeamMemberId"
+    WHERE b.id = ${bookingId} AND b."organizationId" = ${organizationId}
+    FOR UPDATE OF b
+  `;
+
+  const row = rows?.[0];
+  if (!row) return;
+  const booking = toWriteRuleBooking(row);
+  if (canWriteBooking({ booking, userId, access })) {
+    return;
+  }
+
+  throw new ShelfError({
+    cause: null,
+    title: "Not allowed",
+    message: isOthersDraft({ booking, userId })
+      ? "This booking is a draft someone else created."
+      : "You can only change bookings you hold, or created and can still see.",
+    additionalData: { bookingId, userId },
+    label,
+    status: 403,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Refuses a bulk write when any of its bookings is one the caller may not
+ * write, decided under the bookings' row locks.
+ *
+ * The many-booking twin of {@link assertCanWriteBookingUnderLock}: a bulk
+ * action scopes its selection by ownership on a read taken before its
+ * transaction, and a booking can change hands (or go back to DRAFT) in
+ * between. This re-reads status, creator and both custody links of every booking under
+ * `FOR UPDATE`, in the same byte order as `lockBookingsForUpdate`, and asks
+ * `canWriteBooking` for each. The whole action is refused when one fails, so
+ * a partial bulk write never lands on a booking the caller no longer owns.
+ *
+ * Bookings that are missing or in another workspace are left to the caller.
+ *
+ * **Must be called inside a `db.$transaction()` interactive transaction**,
+ * before the writes it protects.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param args.bookingIds - The bookings about to be written
+ * @param args.organizationId - Caller's validated organization; scopes the lock
+ * @param args.userId - The member making the change
+ * @param args.access - The member's access (`bookings.writeAll` decides
+ *   whether ownership is required)
+ * @throws {ShelfError} 403 when a locked booking is a draft someone else
+ *   created, or one the caller neither created nor holds
+ */
+export async function assertCanWriteBookingsUnderLock(
+  tx: RawQueryClient,
+  {
+    bookingIds,
+    organizationId,
+    userId,
+    access,
+  }: {
+    bookingIds: Booking["id"][];
+    organizationId: Booking["organizationId"];
+    userId: User["id"];
+    access: Pick<RoleAccess, "bookings">;
+  }
+): Promise<void> {
+  const ids = [...new Set(bookingIds)].sort();
+  if (ids.length === 0) return;
+
+  // No `@map` on these columns: the Prisma field names are the column names.
+  // Only the booking rows are locked (`FOR UPDATE OF b`), as in the
+  // single-booking read.
+  const rows = await tx.$queryRaw<
+    (LockedBookingWriteRow & { id: Booking["id"] })[]
+  >`
+    SELECT b.id, b.status, b."creatorId", b."custodianUserId", tm."userId" AS "custodianTeamMemberUserId"
+    FROM "Booking" b
+    LEFT JOIN "TeamMember" tm ON tm.id = b."custodianTeamMemberId"
+    WHERE b.id IN (${Prisma.join(
+      ids
+    )}) AND b."organizationId" = ${organizationId}
+    ORDER BY b.id COLLATE "C"
+    FOR UPDATE OF b
+  `;
+
+  const refused = (rows ?? []).filter(
+    (row) =>
+      !canWriteBooking({ booking: toWriteRuleBooking(row), userId, access })
+  );
+  if (refused.length === 0) return;
+
+  throw new ShelfError({
+    cause: null,
+    title: "Not allowed",
+    message: refused.every((booking) => isOthersDraft({ booking, userId }))
+      ? "One of these bookings is a draft someone else created."
+      : "You can only change bookings you hold, or created and can still see. Refresh the list and try again.",
+    additionalData: { bookingIds: refused.map((b) => b.id), userId },
+    label,
+    status: 403,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Moves a booking's version (`updatedAt`) inside a transaction that changes
+ * what the booking holds: its slices, booked amounts or model reservations.
+ * An approver approves the version they saw (`readBookingRequestVersion`), so
+ * a request that changed since must not match it.
+ *
+ * The write also takes the booking row lock, so call it first in the
+ * transaction: the booking row is then locked before any asset, model or
+ * reservation row, the order a check-out takes them in.
+ *
+ * Org-scoped like {@link lockBookingForStatusCheck}: a foreign booking id
+ * matches no row and moves nothing.
+ *
+ * @param tx - The transaction changing the booking's contents
+ * @param args.bookingId - The booking
+ * @param args.organizationId - Its workspace
+ */
+export async function touchBookingVersion(
+  tx: {
+    booking: {
+      updateMany: (args: {
+        where: { id: string; organizationId: string };
+        data: { updatedAt: Date };
+      }) => Promise<unknown>;
+    };
+  },
+  { bookingId, organizationId }: { bookingId: string; organizationId: string }
+): Promise<void> {
+  await tx.booking.updateMany({
+    where: { id: bookingId, organizationId },
+    data: { updatedAt: new Date() },
+  });
 }

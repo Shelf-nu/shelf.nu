@@ -1044,6 +1044,18 @@ describe("getAssetsWhereInput status filter", () => {
     expect(where.status).toBe("IN_CUSTODY");
   });
 
+  it("selects every out-of-service asset for OUT_OF_SERVICE, never as a status", () => {
+    const where = getAssetsWhereInput({
+      organizationId: "org-1",
+      currentSearchParams: "status=OUT_OF_SERVICE&category=cat-1",
+      allowedTeamMemberIds: "all",
+    });
+
+    expect(where.status).toBeUndefined();
+    expect(where.AND).toEqual([{ outOfServiceAt: { not: null } }]);
+    expect(where.categoryId).toEqual({ in: ["cat-1"] });
+  });
+
   it("ignores advanced-mode syntax instead of handing it to Prisma", () => {
     // A stale advanced-mode URL reaching a simple-mode select-all.
     const where = getAssetsWhereInput({
@@ -1247,6 +1259,7 @@ describe("getAssetsWhereInput: lowStockOnly", () => {
       },
       // The status filter still applies alongside it.
       {
+        outOfServiceAt: null,
         OR: [
           { type: "INDIVIDUAL", status: "AVAILABLE" },
           { type: "QUANTITY_TRACKED" },
@@ -1264,6 +1277,7 @@ describe("getAssetsWhereInput: lowStockOnly", () => {
 
     expect(where.AND).toEqual([
       {
+        outOfServiceAt: null,
         OR: [
           { type: "INDIVIDUAL", status: "AVAILABLE" },
           { type: "QUANTITY_TRACKED" },

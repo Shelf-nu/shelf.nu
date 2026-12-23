@@ -21,6 +21,20 @@ import type { UserNameFields } from "~/utils/user";
 
 const label: ErrorLabel = "Location";
 
+/**
+ * The one capability `createAssetLocationMoveNotes` needs from a transaction:
+ * a `locationNote.createMany`. Typed structurally because the extended
+ * transaction client is not directly assignable to `Prisma.TransactionClient`
+ * (same approach as `NotesTxClient`).
+ */
+export type LocationNotesTxClient = {
+  locationNote: {
+    createMany: (args: {
+      data: Prisma.LocationNoteCreateManyInput[];
+    }) => Promise<{ count: number }>;
+  };
+};
+
 type CreateLocationNoteArgs = Pick<LocationNote, "content" | "locationId"> & {
   type?: LocationNote["type"];
   userId?: User["id"] | null;
@@ -115,6 +129,29 @@ export type AssetLocationMove = {
    */
   quantity?: number | null;
 };
+
+/**
+ * The move for an asset's first placement: from no location to where it was
+ * created or imported. The units are named only for a QUANTITY_TRACKED pool;
+ * an individual asset is just named.
+ *
+ * @param asset - The just-created asset
+ * @param to - The location it was placed at
+ * @param placedUnits - Units on the new placement (`AssetLocation.quantity`)
+ * @returns The move to pass to {@link createAssetLocationMoveNotes}
+ */
+export function firstPlacementMove(
+  asset: AssetLocationMove["asset"],
+  to: Pick<Location, "id" | "name">,
+  placedUnits: number
+): AssetLocationMove {
+  return {
+    asset,
+    from: null,
+    to,
+    quantity: asset.type === "QUANTITY_TRACKED" ? placedUnits : null,
+  };
+}
 
 /** One location's amount of an asset, for {@link placementChangeMoves}. */
 type PlacementAmount = {
@@ -214,19 +251,33 @@ export function placementChangeMoves({
  * A move whose `from` and `to` are the same location is not a move and writes
  * nothing.
  *
- * Callers run this after their transaction commits, so it never throws: a
- * failed write is logged, and the move it describes stays saved.
+ * Two modes, chosen by the caller to match where it writes the rest of its
+ * activity trail:
+ * - **With `tx`**: the lines are written in the caller's transaction and a
+ *   failure throws, so the move rolls back rather than committing without
+ *   its location history. For flows whose asset notes and events are also
+ *   written in that transaction (bulk location update).
+ * - **Without `tx`**: called after the caller's transaction commits. It never
+ *   throws: a failed write is logged, and the move it describes stays saved.
+ *   For flows that write all their notes after the commit, or that commit
+ *   many transactions and write one grouped line at the end.
  *
  * @param params.moves - The moves to describe, one per asset and location pair
  * @param params.actor - The user who made the moves, named on every line
+ * @param tx - The caller's transaction client; omit to write best-effort
+ *   after the commit
+ * @throws {ShelfError} Only with `tx`, when the write fails
  */
-export async function createAssetLocationMoveNotes({
-  moves,
-  actor,
-}: {
-  moves: AssetLocationMove[];
-  actor: UserNameFields & { id: User["id"] };
-}) {
+export async function createAssetLocationMoveNotes(
+  {
+    moves,
+    actor,
+  }: {
+    moves: AssetLocationMove[];
+    actor: UserNameFields & { id: User["id"] };
+  },
+  tx?: LocationNotesTxClient
+) {
   const realMoves = moves.filter(
     (move) => (move.from || move.to) && move.from?.id !== move.to?.id
   );
@@ -302,19 +353,20 @@ export async function createAssetLocationMoveNotes({
   }
 
   try {
-    await db.locationNote.createMany({ data });
+    await (tx ?? db).locationNote.createMany({ data });
   } catch (cause) {
-    Logger.error(
-      new ShelfError({
-        cause,
-        message: "Something went wrong while recording the location activity.",
-        additionalData: {
-          assetIds: realMoves.map((move) => move.asset.id),
-          userId: actor.id,
-        },
-        label,
-      })
-    );
+    const error = new ShelfError({
+      cause,
+      message: "Something went wrong while recording the location activity.",
+      additionalData: {
+        assetIds: realMoves.map((move) => move.asset.id),
+        userId: actor.id,
+      },
+      label,
+    });
+    // Inside a transaction the failure rolls the move back with it.
+    if (tx) throw error;
+    Logger.error(error);
   }
 }
 

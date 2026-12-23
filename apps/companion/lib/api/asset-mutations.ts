@@ -8,11 +8,19 @@
  *
  * @see {@link file://./client.ts} for the underlying transport and how
  *   `options.signal` is plumbed through for cancellation.
+ * @see {@link file://./asset-mutations.test.ts} the out-of-service request
+ *   and response contract
  */
 
 import { apiFetch, apiUpload } from "./client";
 import { mobilePaths } from "./paths";
 import { cachedApiFetch, invalidateResponseCache } from "./cache";
+import { takeOutOfServiceBody } from "../out-of-service";
+import {
+  reportProblemResult,
+  sendReportWithDeadline,
+  type ReportProblemResult,
+} from "./problem-report-payload";
 import type {
   CategoriesResponse,
   TagsResponse,
@@ -25,6 +33,9 @@ import type {
   DeleteAssetResponse,
   ArchiveAssetResponse,
   ReinstateAssetResponse,
+  OutOfServiceImpactResponse,
+  TakeOutOfServiceResponse,
+  PutBackInServiceResponse,
   UpdateImageResponse,
   AdjustQuantityResponse,
   ManagePlacementsResponse,
@@ -193,6 +204,88 @@ export const assetMutationsApi = {
         body: JSON.stringify({ assetId }),
         retry: false,
       }
+    ),
+
+  /**
+   * How many upcoming or ongoing bookings hold the asset, for the take-out
+   * sheet. Owners, admins and managers only (`asset: out-of-service`). A
+   * read, so the default retry stays on.
+   */
+  outOfServiceImpact: (orgId: string, assetId: string) =>
+    apiFetch<OutOfServiceImpactResponse>(
+      `/api/mobile/asset/out-of-service?${new URLSearchParams({
+        orgId,
+        assetId,
+      })}`
+    ),
+
+  /**
+   * Take an individual asset out of service with a reason and an optional
+   * expected-back date (`YYYY-MM-DD`). Owners, admins and managers only
+   * (`asset: out-of-service`). The server refuses an archived or
+   * quantity-tracked asset (400) and one already out of service (409), with
+   * a sentence the caller shows. Not retried: a retry after a slow success
+   * would read "already out of service" and report a failure.
+   */
+  takeOutOfService: (
+    orgId: string,
+    args: { assetId: string; reason: string; until: string | null }
+  ) =>
+    apiFetch<TakeOutOfServiceResponse>(
+      `/api/mobile/asset/out-of-service?${new URLSearchParams({ orgId })}`,
+      {
+        method: "POST",
+        body: JSON.stringify(takeOutOfServiceBody(args)),
+        retry: false,
+      }
+    ),
+
+  /**
+   * Put an out-of-service asset back in service. Same grant as taking it
+   * out. The server refuses an archived asset (400) and one already in
+   * service (409). Not retried, for the same reason as `takeOutOfService`.
+   */
+  putBackInService: (orgId: string, assetId: string) =>
+    apiFetch<PutBackInServiceResponse>(
+      `/api/mobile/asset/back-in-service?${new URLSearchParams({ orgId })}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ assetId }),
+        retry: false,
+      }
+    ),
+
+  /**
+   * Report a problem with an asset ("Report an issue"): the server saves it in
+   * the asset's history and emails the workspace's problem-report audience.
+   * Any member holding `problemReport: create`; the server refuses a Personal
+   * workspace, an archived asset and a member over the hourly cap.
+   *
+   * An answer the app cannot read comes back as an error, never as a saved
+   * report (see `reportProblemResult`).
+   *
+   * @param orgId - The active organization
+   * @param assetId - The asset the report is about
+   * @param content - The text as typed; the server trims and validates it
+   */
+  reportProblem: async (
+    orgId: string,
+    assetId: string,
+    content: string
+  ): Promise<ReportProblemResult> =>
+    reportProblemResult(
+      // why: a bounded wait, session check included, so the sheet always
+      // leaves its sending state; past it the send reads as unconfirmed and
+      // the request is aborted, so it cannot post after the sheet gave up.
+      await sendReportWithDeadline(
+        (options) =>
+          apiFetch<unknown>(
+            `/api/mobile/asset/report-problem?orgId=${orgId}`,
+            options
+          ),
+        assetId,
+        content
+      )
     ),
 
   /**

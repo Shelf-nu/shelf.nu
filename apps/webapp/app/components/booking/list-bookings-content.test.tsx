@@ -66,6 +66,14 @@ vi.mock("~/hooks/use-user-data", () => ({
 vi.mock("~/hooks/use-reservation-is-request", () => ({
   useReservationIsRequest: () => false,
 }));
+// why: the row derives the "Pending approval" badge from the workspace
+// setting; stub it off so these pill/badge tests render outside a router.
+vi.mock("~/hooks/use-booking-settings", () => ({
+  useBookingSettings: () => ({
+    requireApprovalForBase: false,
+    requireApprovalForSelfService: false,
+  }),
+}));
 
 import ListBookingsContent from "./list-bookings-content";
 
@@ -207,5 +215,51 @@ describe("ListBookingsContent — 'Includes unavailable assets' badge", () => {
     renderRow({ hasUnavailableAssets: undefined } as Partial<BookingItem>);
 
     expect(screen.queryByText(BADGE_TEXT)).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * The "Includes out-of-service assets" pill reads the loader's
+ * `hasOutOfServiceAssets` flag (`decorateBookingsForList`), and sits before
+ * the unavailable pill because it refuses Reserve and Check out outright.
+ */
+describe("ListBookingsContent: 'Includes out-of-service assets' badge", () => {
+  const BADGE_TEXT = "Includes out-of-service assets";
+
+  /** Renders one row with the given flags. */
+  function renderRow(overrides: Partial<BookingItem> = {}) {
+    render(
+      <table>
+        <tbody>
+          <tr>
+            <ListBookingsContent item={buildItem(overrides)} />
+          </tr>
+        </tbody>
+      </table>
+    );
+  }
+
+  it("renders the badge when the loader flagged the row", () => {
+    renderRow({ hasOutOfServiceAssets: true } as Partial<BookingItem>);
+
+    expect(screen.getByText(BADGE_TEXT)).toBeInTheDocument();
+  });
+
+  it("does not render the badge when the row is not flagged", () => {
+    renderRow({ hasOutOfServiceAssets: false } as Partial<BookingItem>);
+
+    expect(screen.queryByText(BADGE_TEXT)).not.toBeInTheDocument();
+  });
+
+  it("comes before the unavailable badge when both apply", () => {
+    renderRow({
+      hasOutOfServiceAssets: true,
+      hasUnavailableAssets: true,
+    } as Partial<BookingItem>);
+
+    const badges = Array.from(
+      document.querySelectorAll(".availability-badge")
+    ).map((badge) => badge.textContent);
+    expect(badges).toEqual([BADGE_TEXT, "Includes unavailable assets"]);
   });
 });

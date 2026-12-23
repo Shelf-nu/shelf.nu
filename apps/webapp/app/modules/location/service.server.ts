@@ -19,6 +19,12 @@ import {
   rehomeCustodyForPlacementChanges,
 } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
+import {
+  bookingsChangedDuringDelete,
+  evacuateLocationsForDelete,
+  isLocationSourceFkViolation,
+} from "~/modules/booking/sources/location-delete.server";
 import { lockAssetsForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import {
   readStockStates,
@@ -48,7 +54,7 @@ import { getRedirectUrlFromRequest } from "~/utils/http";
 import { getCurrentSearchParams } from "~/utils/http.server";
 import { id } from "~/utils/id/id.server";
 import { assertUploadedImageContentType } from "~/utils/image-upload.server";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import {
@@ -68,6 +74,7 @@ import {
 import {
   formatLocationLink,
   buildKitListMarkup,
+  getUnitsAtLocation,
   LOCATION_SORTING_OPTIONS,
 } from "./utils";
 import {
@@ -84,6 +91,7 @@ import {
   getKitLocationUpdateNoteContent,
 } from "../asset/utils.server";
 import type { ArchivedFilter } from "../asset/utils.server";
+import { KIT_MEMBER_OUT_OF_SERVICE_SELECT } from "../kit/out-of-service-members";
 import { getKitsWhereInput } from "../kit/utils.server";
 import {
   createAssetLocationMoveNotes,
@@ -185,6 +193,7 @@ export async function getLocation(
     /** Assets to be loaded per page with the location */
     perPage?: number;
     search?: string | null;
+    /** Asset sort column. Must be a key of ASSET_SORTING_OPTIONS; falls back to "createdAt". */
     orderBy?: string;
     orderDirection?: "asc" | "desc";
     userOrganizations?: Pick<UserOrganization, "organizationId">[];
@@ -225,6 +234,13 @@ export async function getLocation(
     teamMemberIds,
     archivedFilter = "all",
   } = params;
+
+  const assetSort = resolveListSort({
+    orderBy,
+    orderDirection,
+    allowed: ASSET_SORTING_OPTIONS,
+    fallback: "createdAt",
+  });
 
   try {
     const otherOrganizationIds = userOrganizations?.map(
@@ -375,7 +391,12 @@ export async function getLocation(
             skip,
             take,
             where: assetsWhereForLocation,
-            orderBy: { [orderBy]: orderDirection },
+            // The sort comes from the URL (see resolveListSort); `id` keeps
+            // assets that share a value in one order across pages.
+            orderBy: [
+              { [assetSort.orderBy]: assetSort.orderDirection },
+              { id: "asc" },
+            ],
             include: {
               // Model cover image for assets with no image of their own
               ...ASSET_MODEL_IMAGE_SELECT,
@@ -713,26 +734,14 @@ export async function getLocations(params: {
      */
     const where = getLocationsWhereInput({ organizationId, search });
 
-    /**
-     * orderBy is user-supplied via the URL. Guard against arbitrary values
-     * reaching Prisma by restricting to known sort keys; otherwise fall back
-     * to "createdAt".
-     */
-    const safeOrderBy = Object.prototype.hasOwnProperty.call(
-      LOCATION_SORTING_OPTIONS,
-      orderBy
-    )
-      ? orderBy
-      : "createdAt";
-
-    /**
-     * orderDirection is also user-supplied via the URL (typed at the boundary
-     * but not validated by getParamsValues). Normalize to a safe Prisma sort
-     * order so a malformed value (e.g. "sideways") can't reach Prisma and 500
-     * the index. Anything other than "asc" falls back to "desc".
-     */
-    const safeOrderDirection: Prisma.SortOrder =
-      orderDirection === "asc" ? "asc" : "desc";
+    // The sort column and direction come from the URL (see resolveListSort).
+    const { orderBy: safeOrderBy, orderDirection: safeOrderDirection } =
+      resolveListSort({
+        orderBy,
+        orderDirection,
+        allowed: LOCATION_SORTING_OPTIONS,
+        fallback: "createdAt",
+      });
 
     /**
      * "Number of assets" sorts on a relation count, which requires the
@@ -777,11 +786,22 @@ export async function getLocations(params: {
  *
  * Each asset is valued at the units it has HERE, not its whole stock: a pool
  * of 14 with 10 here and 4 elsewhere is worth 10 units at this location.
- * Units here follow `getUnitsAtLocation` (`./utils`): every `AssetLocation`
- * row of the asset at this location (manual and kit-driven) is summed, then
- * capped at `Asset.quantity`, because a kit slice and a manual placement
- * describe the same physical units. An INDIVIDUAL asset has one row and
- * counts as 1.
+ *
+ * Units here follow `getUnitsAtLocation` (`./utils`), written in SQL so the
+ * value stays one aggregate query however many assets the location holds.
+ * Keep the two in step; `test/db/location-valuation.db.test.ts` compares
+ * them on a real database. The rule, per asset:
+ *
+ * - `placed`: its hand-placed and kit units at each of its locations.
+ * - The units both kinds claim are `claimed - Asset.quantity`, when positive.
+ *   They are handed out over the asset's locations in location id order
+ *   (`COLLATE "C"`, the order JavaScript compares ids in), each location
+ *   taking at most the smaller of its hand-placed and kit units. The window
+ *   sum `shareable_before` is what earlier locations could take.
+ * - Units here are the rows here minus the shared units this location took,
+ *   never more than the stock. An INDIVIDUAL asset counts 1 whatever its
+ *   row carries, and a pool with no stock recorded has its rows here added
+ *   up as they are.
  *
  * @param locationId - The location to value
  * @param organizationId - The workspace that owns the location; rows outside it are ignored
@@ -801,22 +821,120 @@ export async function getLocationTotalValuation({
   // stored here, matching the dashboard and the inventory reports.
   const rows = await db.$queryRaw<{ total: number | null }[]>(
     Prisma.sql`
-      SELECT COALESCE(SUM(
-        COALESCE(a.value, 0) * LEAST(COALESCE(a.quantity, 1), placed.units)
-      ), 0) AS total
-      FROM (
-        SELECT al."assetId", SUM(al."quantity") AS units
+      WITH placed AS (
+        SELECT
+          al."assetId",
+          al."locationId",
+          COALESCE(SUM(al."quantity") FILTER (WHERE al."assetKitId" IS NULL), 0) AS manual,
+          COALESCE(SUM(al."quantity") FILTER (WHERE al."assetKitId" IS NOT NULL), 0) AS kit
         FROM "AssetLocation" al
-        WHERE al."locationId" = ${locationId}
-        AND al."organizationId" = ${organizationId}
-        GROUP BY al."assetId"
-      ) placed
-      JOIN "Asset" a ON a.id = placed."assetId"
-      WHERE a."archivedAt" IS NULL
+        WHERE al."organizationId" = ${organizationId}
+        AND al."assetId" IN (
+          SELECT here."assetId"
+          FROM "AssetLocation" here
+          WHERE here."locationId" = ${locationId}
+          AND here."organizationId" = ${organizationId}
+        )
+        GROUP BY al."assetId", al."locationId"
+      ),
+      shared AS (
+        SELECT
+          placed."assetId",
+          placed."locationId",
+          placed.manual,
+          placed.kit,
+          SUM(placed.manual + placed.kit) OVER (
+            PARTITION BY placed."assetId"
+          ) AS claimed,
+          COALESCE(SUM(LEAST(placed.manual, placed.kit)) OVER (
+            PARTITION BY placed."assetId"
+            ORDER BY placed."locationId" COLLATE "C"
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+          ), 0) AS shareable_before
+        FROM placed
+      )
+      SELECT COALESCE(SUM(
+        COALESCE(a.value, 0) * CASE
+          WHEN a."type" = 'INDIVIDUAL' THEN LEAST(1, shared.manual + shared.kit)
+          WHEN a.quantity IS NULL THEN shared.manual + shared.kit
+          ELSE LEAST(
+            a.quantity,
+            shared.manual + shared.kit - LEAST(
+              LEAST(shared.manual, shared.kit),
+              GREATEST(shared.claimed - a.quantity - shared.shareable_before, 0)
+            )
+          )
+        END
+      ), 0) AS total
+      FROM shared
+      JOIN "Asset" a ON a.id = shared."assetId"
+      WHERE shared."locationId" = ${locationId}
+      AND a."archivedAt" IS NULL
     `
   );
 
   return Number(rows[0]?.total ?? 0);
+}
+
+/**
+ * Units each quantity-tracked pool holds at one location, for the "N units
+ * at this location" a location's asset list prints.
+ *
+ * The count follows `getUnitsAtLocation` (`./utils`), which needs each
+ * pool's rows at every location, so they are read here in one query and the
+ * list keeps loading only the rows at its own location.
+ *
+ * @param args.pools - The pools on the page, with `Asset.quantity`
+ * @param args.locationId - The location being viewed
+ * @param args.organizationId - The workspace; rows outside it are ignored
+ * @returns Units at the location per asset id; a pool with no row there is 0
+ * @throws {ShelfError} If the placements cannot be read
+ */
+export async function getPoolUnitsAtLocationByAsset({
+  pools,
+  locationId,
+  organizationId,
+}: {
+  pools: Array<{ id: string; quantity: number | null }>;
+  locationId: Location["id"];
+  organizationId: Location["organizationId"];
+}): Promise<Map<string, number>> {
+  if (pools.length === 0) return new Map();
+  try {
+    const rows = await db.assetLocation.findMany({
+      where: { organizationId, assetId: { in: pools.map((pool) => pool.id) } },
+      select: {
+        assetId: true,
+        locationId: true,
+        quantity: true,
+        assetKitId: true,
+      },
+    });
+    const rowsByAssetId = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const assetRows = rowsByAssetId.get(row.assetId) ?? [];
+      assetRows.push(row);
+      rowsByAssetId.set(row.assetId, assetRows);
+    }
+    return new Map(
+      pools.map((pool) => [
+        pool.id,
+        getUnitsAtLocation({
+          tracksQuantity: true,
+          stock: pool.quantity,
+          placements: rowsByAssetId.get(pool.id) ?? [],
+          locationId,
+        }),
+      ])
+    );
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while counting the units at the location",
+      additionalData: { locationId, organizationId },
+      label,
+    });
+  }
 }
 
 /**
@@ -1096,14 +1214,18 @@ export async function assertLocationDeleteConfirmed({
 /**
  * Deletes a location, its legacy `Image` row, and its stored image files.
  *
- * The location and its `Image` row are deleted in one transaction. The image
- * and thumbnail files are removed after it commits, see
- * {@link safeRemoveImageFilesOfLocations}.
+ * Booking source rows at the location are moved away first, in the same
+ * transaction ({@link evacuateLocationsForDelete}): a location with source
+ * rows cannot be deleted. The location and its `Image` row are deleted in
+ * that transaction too. The image and thumbnail files are removed after it
+ * commits, see {@link safeRemoveImageFilesOfLocations}.
  *
  * @param id - ID of the location to delete
  * @param organizationId - Organization the location must belong to
  * @returns The deleted location
- * @throws {ShelfError} When the database delete fails
+ * @throws {ShelfError} 409 when bookings at the location changed mid-delete,
+ *   including a source row added after the evacuation (retry), or when the
+ *   database delete fails
  */
 export async function deleteLocation({
   id,
@@ -1115,6 +1237,11 @@ export async function deleteLocation({
      * location is gone. Its URLs cannot be read back after the row is deleted.
      */
     const location = await db.$transaction(async (tx) => {
+      await evacuateLocationsForDelete(tx, {
+        organizationId,
+        locationIds: [id],
+      });
+
       const deleted = await tx.location.delete({
         where: { id, organizationId },
       });
@@ -1132,6 +1259,17 @@ export async function deleteLocation({
 
     return location;
   } catch (cause) {
+    // A source row added at the location after the evacuation makes the
+    // delete hit its foreign key: the same mid-delete change, so a retry.
+    if (isLocationSourceFkViolation(cause)) {
+      throw bookingsChangedDuringDelete(
+        { organizationId, locationIds: [id] },
+        cause
+      );
+    }
+    // A mid-delete booking change (409) keeps its own message.
+    rethrowIfClientError(cause);
+
     throw new ShelfError({
       cause,
       message: "Something went wrong while deleting the location",
@@ -1441,7 +1579,8 @@ export async function createLocationsIfNotExists({
  * @param locationIds - IDs to delete, or `ALL_SELECTED_KEY` for every location
  *   in the organization
  * @param organizationId - Organization the locations must belong to
- * @throws {ShelfError} When the database delete fails
+ * @throws {ShelfError} 409 when bookings at the locations changed mid-delete
+ *   (retry), or when the database delete fails
  */
 export async function bulkDeleteLocations({
   locationIds,
@@ -1483,6 +1622,16 @@ export async function bulkDeleteLocations({
     });
 
     await db.$transaction(async (tx) => {
+      /**
+       * Booking source rows at these locations move away first: a location
+       * with source rows cannot be deleted. Every row at every location is
+       * planned together, so each target is written once.
+       */
+      await evacuateLocationsForDelete(tx, {
+        organizationId,
+        locationIds: locations.map((location) => location.id),
+      });
+
       /** Deleting all locations */
       await tx.location.deleteMany({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: ids come from `locations` fetched above with `organizationId` in the where clause, so they are already org-proven before this delete
@@ -1513,7 +1662,13 @@ export async function bulkDeleteLocations({
      */
     void safeRemoveImageFilesOfLocations(locations);
   } catch (cause) {
-    // A refused confirmation carries the count to type in its additionalData.
+    // A source row added at a location after the evacuation makes the delete
+    // hit its foreign key: bookings changed mid-delete, so a retry.
+    if (isLocationSourceFkViolation(cause)) {
+      throw bookingsChangedDuringDelete({ organizationId, locationIds }, cause);
+    }
+    // A refused confirmation carries the count to type in its additionalData,
+    // and a mid-delete booking change (409) keeps its own message.
     rethrowIfClientError(cause);
 
     throw new ShelfError({
@@ -1697,8 +1852,6 @@ export async function getLocationKits(
     /** Assets to be loaded per page with the location */
     perPage?: number;
     search?: string | null;
-    orderBy?: string;
-    orderDirection?: "asc" | "desc";
     teamMemberIds?: string[] | null;
   }
 ) {
@@ -1708,8 +1861,6 @@ export async function getLocationKits(
     page = 1,
     perPage = 8,
     search,
-    orderBy = "createdAt",
-    orderDirection,
     teamMemberIds,
   } = params;
 
@@ -1758,10 +1909,19 @@ export async function getLocationKits(
               },
             },
           },
+          // Only the members that are out of service, for the kit badge's
+          // chip that names them. Archived members never mark a kit.
+          assetKits: {
+            where: {
+              asset: { archivedAt: null, outOfServiceAt: { not: null } },
+            },
+            select: { asset: { select: KIT_MEMBER_OUT_OF_SERVICE_SELECT } },
+          },
         },
         skip,
         take,
-        orderBy: { [orderBy]: orderDirection },
+        // Newest first, like the kits index; the tab offers no sort control.
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       }),
       db.kit.count({ where: kitWhere }),
     ]);
@@ -2149,6 +2309,7 @@ export async function updateLocationAssets({
         locationIdsOverride: undefined,
         honorArchivedView: false,
         honorLowStockFilter: false,
+        honorIdFilter: false,
       });
 
       const allAssets = await db.asset.findMany({
@@ -2469,7 +2630,8 @@ export async function updateLocationAssets({
       );
       const custodyBefore = await loadCustodySourcesForAssets(
         tx,
-        lockedPools.map((pool) => ({ id: pool.id, total: pool.quantity ?? 0 }))
+        lockedPools.map((pool) => ({ id: pool.id, total: pool.quantity ?? 0 })),
+        { organizationId }
       );
       /** The pools' stock before the writes, for the ledger's MOVE rows. */
       const stockBefore = await readStockStates(tx, {
@@ -2533,7 +2695,15 @@ export async function updateLocationAssets({
        * `updateKitAssets` pattern.
        */
       if (qtyEditedAssetIds.length > 0) {
+        // An INDIVIDUAL asset is one item: its row stays at 1 whatever
+        // quantity is submitted for it.
+        const quantityTrackedIds = new Set(
+          modifiedAssets
+            .filter((asset) => asset.type === AssetType.QUANTITY_TRACKED)
+            .map((asset) => asset.id)
+        );
         for (const assetId of qtyEditedAssetIds) {
+          if (!quantityTrackedIds.has(assetId)) continue;
           const submitted = assetQuantities[assetId];
           if (submitted == null) continue;
           // Manual-row only. The (assetId, locationId) composite isn't
@@ -2629,6 +2799,7 @@ export async function updateLocationAssets({
        */
       rehomes.push(
         ...(await rehomeCustodyForPlacementChanges(tx, {
+          organizationId,
           before: custodyBefore,
           totals: poolTotals,
           destinationFor: (assetId) =>

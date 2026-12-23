@@ -11,6 +11,7 @@ import {
   HomeIcon,
   MapPinIcon,
   MessageCircleIcon,
+  MessageSquareWarningIcon,
   Package,
   PackageOpenIcon,
   QrCodeIcon,
@@ -43,6 +44,8 @@ type BaseNavItem = {
   badge?: {
     show: boolean;
     variant?: "unread";
+    /** A number to show next to the title, e.g. requests waiting for a decision. */
+    count?: number;
   };
 };
 
@@ -81,8 +84,13 @@ export type NavItem =
  * @returns The top and bottom menu items, hidden entries already removed
  */
 export function useSidebarNavItems() {
-  const { isAdmin, canUseBookings, subscription, unreadUpdatesCount } =
-    useLoaderData<typeof loader>();
+  const {
+    isAdmin,
+    canUseBookings,
+    subscription,
+    unreadUpdatesCount,
+    pendingApprovalCount,
+  } = useLoaderData<typeof loader>();
   const roles = useOrganizationRoles();
   const currentOrganization = useCurrentOrganization();
   // Lists open on their remembered filters, so the loader need not redirect.
@@ -207,6 +215,12 @@ export function useSidebarNavItems() {
           title: "View Bookings",
           to: withListFilters("/bookings"),
           disabled: bookingDisabled,
+          // Requests waiting for this viewer's decision; the layout loader
+          // sends 0 for everyone who cannot approve.
+          badge: {
+            show: (pendingApprovalCount || 0) > 0,
+            count: pendingApprovalCount || 0,
+          },
         },
         {
           title: "Calendar",
@@ -221,6 +235,15 @@ export function useSidebarNavItems() {
       Icon: AlarmClockIcon,
       hidden: !can("reminders"),
       to: "/reminders",
+    },
+    {
+      type: "child",
+      title: "Issues",
+      Icon: MessageSquareWarningIcon,
+      // A Personal workspace has one person and Report an issue is refused
+      // there, so its list could only ever be empty.
+      hidden: !can("problemReports") || isPersonalOrganization,
+      to: "/issues",
     },
     {
       type: "child",

@@ -74,7 +74,12 @@ export type WebOnlyReason =
   /** The page belongs to another workspace than the one the app shows. */
   | "other-workspace"
   /** A tapped QR link names no asset or kit the app can open. */
-  | "qr-unresolved";
+  | "qr-unresolved"
+  /**
+   * A QR link handed to the in-app browser came straight back to the app,
+   * so the phone cannot show its web page in the app.
+   */
+  | "qr-bounced";
 
 /** Where a link opens, and what to open. */
 export type LinkOpening =

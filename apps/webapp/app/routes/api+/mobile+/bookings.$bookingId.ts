@@ -14,9 +14,12 @@
  * @see {@link file://./../../../modules/booking/shape-booking-assets.ts} sortCollapsedBookingAssets
  */
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import { toOutOfServiceDateString } from "@shelf/labels";
+import type { BookingSourcePart } from "@shelf/quantity-control";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
+import { clientHasCapability } from "~/modules/api/capabilities.server";
 import {
   requireMobileAuth,
   requireOrganizationAccess,
@@ -47,28 +50,46 @@ import {
   loadSliceSourceLocations,
 } from "~/modules/booking/checkout-source-location.server";
 import type { SliceSourceLocation } from "~/modules/booking/checkout-source-location.server";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import {
   hasItemsStillOutToExtend,
   isExtendableStatus,
 } from "~/modules/booking/extend-eligibility";
 import { isBookingArchivable } from "~/modules/booking/helpers";
+import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
 import {
   bookingDraftVisibilityClause,
-  computeBookingAssetRemaining,
-  computeBookingAssetRemainingToCheckOut,
+  computeBookingAssetsRemainingToCheckOut,
+  computeBookingCheckinRemaining,
   getBookingFlags,
   getDetailedPartialCheckinData,
+  getOutOfServiceKitMembersStillToGoOut,
 } from "~/modules/booking/service.server";
 import { sortCollapsedBookingAssets } from "~/modules/booking/shape-booking-assets";
+import {
+  getSliceSourceSummaries,
+  type SliceSourceSummary,
+} from "~/modules/booking/sources/booking-sources.server";
+import {
+  isStandalonePoolSlice,
+  selectPoolSourceCell,
+} from "~/modules/booking/sources/pool-source-cell";
+import type { SourceAllocationMode } from "~/modules/booking/sources/types";
 import { calculateBookingLifecycleProgress } from "~/modules/booking/utils.server";
 import { findModelRequestShortfallsForBooking } from "~/modules/booking-model-request/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 import {
   canSeeBooking,
   canWriteBooking,
 } from "~/utils/booking-authorization.server";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
+import {
+  isBookingPendingApproval,
+  isBookingApprovalEnabled,
+  roleReservesAsRequest,
+} from "~/utils/bookings";
 import { makeShelfError } from "~/utils/error";
 import { getParams } from "~/utils/http.server";
 import {
@@ -109,6 +130,30 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       z.object({ bookingId: z.string().min(1) })
     );
 
+    /**
+     * The version an approver approves, read BEFORE the booking and its
+     * contents below, so a change that commits while this loads makes the
+     * version older than what the screen shows, never newer: Approve then
+     * refuses instead of approving what the approver did not see. Read only
+     * for someone who may approve; sent only with `canApprove`.
+     */
+    // Resolved once: it gates both this version read and `canApprove` below.
+    const canApprovePerm = await hasPermission({
+      userId: user.id,
+      organizationId,
+      roles,
+      workspace: access.workspaceGrants,
+      entity: PermissionEntity.booking,
+      action: PermissionAction.approve,
+    });
+    const reviewableVersion = canApprovePerm
+      ? await readBookingRequestVersion(db, {
+          bookingId,
+          organizationId,
+          pendingOnly: true,
+        })
+      : null;
+
     const booking = await db.booking.findFirst({
       where: {
         id: bookingId,
@@ -137,6 +182,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         name: true,
         description: true,
         status: true,
+        // Feeds the derived pending-approval flag exposed in the response.
+        approvedAt: true,
         archivedWithoutCheckin: true,
         from: true,
         to: true,
@@ -184,12 +231,19 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             id: true,
             quantity: true,
             assetKitId: true,
+            // The slice's own record of going out: its units are counted from
+            // these when the Check out button sent it, as that writes no session.
+            checkedOutAt: true,
+            checkedOutQuantity: true,
             // why: kit provenance that survives a member leaving the kit
             // mid-booking; such residue has no manual source to show.
             sourceKitId: true,
             // Where a pool slice's units left from, recorded at check-out.
             // Resolved to `{ id, name }` per slice below.
             sourceLocationId: true,
+            // How the slice plans its sources; AUTO and MANUAL slices send
+            // their source parts (see `sources` below).
+            sourceAllocation: true,
             asset: {
               select: {
                 id: true,
@@ -206,6 +260,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 // Reserve, which the server refuses for it. Reaches the client
                 // through the same `serializeAssetImage(rest)` spread.
                 archivedAt: true,
+                // The out-of-service state: the app badges the row and holds
+                // Reserve and check-out for a row that is still to go out,
+                // which the server refuses. `outOfServiceAt` and the reason
+                // reach the client through the same spread; the expected-back
+                // date is rewritten to a bare date in the row mapper below.
+                ...ASSET_OUT_OF_SERVICE_SELECT,
                 // Quantity-tracked metadata so the app can render the
                 // check-in / check-out quantity + disposition pickers: `type`
                 // gates the picker to QT assets, `consumptionType` decides
@@ -288,7 +348,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * and this same status, so a booking that opens on one platform opens on
      * the other.
      */
-    if (!canSeeBooking({ access, booking, userId: user.id })) {
+    if (
+      !canSeeBooking({
+        access,
+        booking: { ...booking, creatorId: booking.creator?.id ?? null },
+        userId: user.id,
+      })
+    ) {
       return data(
         { error: { message: "You are not authorized to view this booking" } },
         { status: 403 }
@@ -324,7 +390,38 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
        * location, slices not out yet, the unplaced units, a deleted location).
        */
       sourceLocation: SliceSourceLocation | null;
+      /**
+       * Where this slice's units come from, one part per source, the same
+       * parts the web booking page's Location cell shows. Set only for a
+       * standalone pool slice planned by source (`AUTO` or `MANUAL`); empty
+       * otherwise. Additive: older clients ignore it.
+       */
+      sources: BookingSourcePart[];
+      /**
+       * How the slice plans its sources: `LEGACY` (no source rows yet),
+       * `KIT`, `AUTO` (Shelf picks) or `MANUAL` (split set by hand, which
+       * the app can hand back to Shelf with `sources: { mode: "AUTO" }` on
+       * the adjust-quantity request).
+       */
+      sourceAllocation: SourceAllocationMode;
     };
+    /**
+     * Source parts are read only when some standalone pool slice is planned
+     * by source (`AUTO` or `MANUAL`), so a booking of `LEGACY` and kit slices
+     * costs no extra query.
+     */
+    const sourcePlannedPoolIds = [
+      ...new Set(
+        booking.bookingAssets
+          .filter(
+            (ba) =>
+              isStandalonePoolSlice(ba) &&
+              (ba.sourceAllocation === "AUTO" ||
+                ba.sourceAllocation === "MANUAL")
+          )
+          .map((ba) => ba.asset.id)
+      ),
+    ];
     const sourcedPoolSlices = booking.bookingAssets.filter(
       (ba) =>
         ba.asset.type === AssetType.QUANTITY_TRACKED && isManualSourceSlice(ba)
@@ -333,6 +430,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       sourceLocationsById,
       multiPlacedPoolIds,
       modelReservationShortfalls,
+      sliceSourceSummaries,
+      placedPoolIds,
     ] = await Promise.all([
       loadSliceSourceLocations({
         organizationId,
@@ -356,6 +455,24 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             organizationId,
           })
         : [],
+      sourcePlannedPoolIds.length > 0
+        ? getSliceSourceSummaries({ organizationId, bookingId: booking.id })
+        : new Map<string, SliceSourceSummary>(),
+      // Pools with at least one placement, kit-driven included: a pool with
+      // none keeps the plain location while all its units are unplaced (see
+      // `selectPoolSourceCell`).
+      sourcePlannedPoolIds.length > 0
+        ? db.assetLocation
+            .findMany({
+              where: {
+                assetId: { in: sourcePlannedPoolIds },
+                organizationId,
+              },
+              select: { assetId: true },
+              distinct: ["assetId"],
+            })
+            .then((rows) => new Set(rows.map((row) => row.assetId)))
+        : new Set<string>(),
     ]);
     type CollapsedRow = {
       assetId: string;
@@ -385,6 +502,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           multiPlacedPoolIds.has(ba.asset.id)
             ? sourceLocationsById.get(ba.sourceLocationId) ?? null
             : null,
+        sources:
+          selectPoolSourceCell({
+            summary: sliceSourceSummaries.get(ba.id),
+            isStandalonePoolSlice: isStandalonePoolSlice(ba),
+            hasPlacements: placedPoolIds.has(ba.asset.id),
+          })?.parts ?? [],
+        sourceAllocation: ba.sourceAllocation,
       };
       const existing = byAssetId.get(ba.asset.id);
       if (existing) {
@@ -441,6 +565,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         // Resolves the model-image cascade and drops the nested `assetModel`,
         // so the companion keeps one source of truth for the image.
         ...serializeAssetImage(rest),
+        // A calendar date, sent as `YYYY-MM-DD` so no time zone moves it.
+        outOfServiceUntil: toOutOfServiceDateString(rest.outOfServiceUntil),
         // The asset's primary location, for the location line web's booking
         // page shows on every asset row, kit members included. `null` when
         // the asset is unplaced. Additive: older clients ignore it.
@@ -469,6 +595,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       qtyBookingAssetRowsByAsset.set(ba.asset.id, rows);
     }
@@ -501,6 +630,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         qtyBookingAssetRowsByAsset.size > 0
           ? db.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: [...qtyBookingAssetRowsByAsset.keys()] },
                 category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -526,6 +656,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             // WHETHER a slice went out; only this says HOW MANY, which is what
             // sizes a check-in.
             checkedOutQuantity: true,
+            // A converted slice's departures are its counter alone, never
+            // its booked quantity (see `computeDispatchedUnitsByAsset`).
+            sourceAllocation: true,
           },
         }),
         kitIdsOnBooking.length > 0
@@ -627,30 +760,36 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     ];
 
     // Per-QUANTITY_TRACKED-asset remaining, computed up-front so the capability
-    // flags below can reason about UNITS, not the asset's global status.
-    const qtRemaining = await Promise.all(
-      assets
-        .filter((a) => a.type === AssetType.QUANTITY_TRACKED)
-        .map(async (a) => {
-          const [remainingToCheckIn, remainingToCheckOut] = await Promise.all([
-            computeBookingAssetRemaining(db, booking.id, a.id),
-            computeBookingAssetRemainingToCheckOut(db, booking.id, a.id),
-          ]);
-          return { assetId: a.id, remainingToCheckIn, remainingToCheckOut };
-        })
+    // flags below can reason about UNITS, not the asset's global status. One
+    // batched read each way covers every asset on the booking.
+    const qtAssetIds = assets
+      .filter((a) => a.type === AssetType.QUANTITY_TRACKED)
+      .map((a) => a.id);
+    const [checkinRemaining, checkoutRemaining] = await Promise.all([
+      computeBookingCheckinRemaining(db, booking.id, qtAssetIds),
+      computeBookingAssetsRemainingToCheckOut(db, booking.id, qtAssetIds),
+    ]);
+    const remainingByAsset = new Map(
+      qtAssetIds.map((assetId) => [
+        assetId,
+        {
+          assetId,
+          remainingToCheckIn: checkinRemaining.byAsset.get(assetId) ?? 0,
+          remainingToCheckOut: checkoutRemaining.get(assetId) ?? 0,
+        },
+      ])
     );
-    const remainingByAsset = new Map(qtRemaining.map((r) => [r.assetId, r]));
 
     /**
      * Units of a quantity-tracked asset that are out, not yet back, and that
      * `partialCheckinBooking` would accept.
      *
      * Bounded by `remainingToCheckIn` because that is the cap the endpoint
-     * applies to every claim. The two agree on every single-trip booking; they
-     * part on a row that went out, came back and went out again inside one
-     * booking, where the departure count keeps climbing while the endpoint's
-     * cap — booked minus everything dispositioned — has already reached zero.
-     * The app applies the same bound, so the flag and the rows agree.
+     * applies to every claim. The departure count adds up every trip a row
+     * makes, while `remainingToCheckIn` counts only its current trip, so the
+     * bound keeps a row that went out again from reading more units out than
+     * the endpoint accepts. The app applies the same bound, so the flag and
+     * the rows agree.
      */
     const unitsStillOut = (assetId: string): number =>
       Math.min(
@@ -673,6 +812,23 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // play no part in this flag; the app confirms them with the operator
     // before submitting.
     const canCheckoutByState = booking.status === "RESERVED" && totalAssets > 0;
+    /**
+     * The out-of-service kit members the check-out guard would refuse the
+     * booking over: a kit goes out whole, so one holding an out-of-service
+     * member still to go stops the check-out. Read with the helper the web
+     * booking page uses, which resolves the kits from the slices still to go
+     * out the way the guard does, so a kit the booking holds through a
+     * standalone slice of one of its members counts too. A member with no
+     * slice on this booking is not among `assets`, so the app cannot see it;
+     * the out-of-service rows it does hold, the app badges and holds back
+     * itself.
+     */
+    const outOfServiceKitMembers = canCheckoutByState
+      ? await getOutOfServiceKitMembersStillToGoOut({
+          bookingId: booking.id,
+          organizationId,
+        })
+      : [];
     // Checkinable while ONGOING/OVERDUE AND something is still to check in.
     // INDIVIDUAL: global status CHECKED_OUT. QUANTITY_TRACKED: units that went
     // out on this booking and are not back yet. Status cannot answer this for a
@@ -788,18 +944,57 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // this caller may. Both have to hold, or the app draws a button the server
     // then refuses — the endpoints gate on these same permissions regardless,
     // so without this the user meets the rule as a 403 instead of an absence.
+    // Approval gate: a pending reservation request is never checked out, by
+    // anyone; it is approved first. The service refuses the check-out
+    // whatever the app version, and this flag keeps every app version from
+    // drawing a button the server would refuse. Derived with the same shared
+    // helper the web and the service use.
+    const isPendingApproval = isBookingPendingApproval({
+      status: booking.status,
+      approvedAt: booking.approvedAt,
+      requireBookingApproval: isBookingApprovalEnabled(bookingSettings),
+    });
     // Seeing a booking (the workspace see-toggles) never grants writing it:
     // every lifecycle endpoint runs `validateBookingOwnership`, so a booking
     // this caller may only read offers no actions.
     const writesBooking = canWriteBooking({
       booking: {
+        status: booking.status,
         creatorId: booking.creator?.id ?? null,
         custodianUserId: booking.custodianUserId,
+        custodianTeamMember: booking.custodianTeamMember,
       },
       userId: user.id,
       access,
     });
-    const canCheckout = writesBooking && canCheckoutByState && canCheckoutPerm;
+    const canCheckout =
+      writesBooking &&
+      canCheckoutByState &&
+      outOfServiceKitMembers.length === 0 &&
+      canCheckoutPerm &&
+      !isPendingApproval;
+    // Who may decide the request: the same `booking:approve` answer the web
+    // Approve button and the `approve-booking` intent resolve, so the phone
+    // never draws (or withholds) a decision the server would answer otherwise.
+    // Only with the version this screen shows: without it an approval could
+    // not be checked against what the approver saw, so the app offers none
+    // until the booking is reloaded.
+    const canApprove =
+      isPendingApproval && canApprovePerm && reviewableVersion !== null;
+    // Sent back with Approve so a request that changed since this screen
+    // loaded is refused.
+    const requestVersion = canApprove ? reviewableVersion : null;
+    // Told BEFORE the reservation: whether this caller's Reserve would land as
+    // a request waiting for a decision. The same rule `reserveBooking` applies
+    // (workspace requires approval, and the caller's role is one whose
+    // reservations alert the workspace), so the app can word its prompt and
+    // its success message as a request instead of a done reservation.
+    const reservationNeedsApproval =
+      booking.status === BookingStatus.DRAFT &&
+      roleReservesAsRequest({
+        approvalSetting: access.policy.bookings.approvalSetting,
+        settings: bookingSettings,
+      });
     const canCheckin = writesBooking && canCheckinByState && canCheckinPerm;
     /**
      * Whether the quick "check in all" is offered.
@@ -894,18 +1089,30 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // their values: app bundles already in the field read them, and a bundle
     // that does not know the two counters beside them falls back to the older
     // rule rather than losing the picker entirely.
+    //
+    // Every row also says whether this booking has sent it out, from the slice
+    // markers, never `status`: an asset checked out on another booking has
+    // not gone out on this one. The app's out-of-service rule reads it, as the
+    // server's does (`isOutOfServiceAndStillToGoOut`).
+    const checkedOutOnBookingIds = new Set(
+      sliceRows.filter((s) => s.checkedOutAt).map((s) => s.assetId)
+    );
     const assetsForResponse = assets.map((a) => {
       const rem = remainingByAsset.get(a.id);
+      const row = {
+        ...a,
+        checkedOutOnBooking: checkedOutOnBookingIds.has(a.id),
+      };
       return rem
         ? {
-            ...a,
+            ...row,
             remainingToCheckIn: rem.remainingToCheckIn,
             remainingToCheckOut: rem.remainingToCheckOut,
             dispatchedUnitsTotal: dispatchedUnitsTotalByAsset.get(a.id) ?? 0,
             dispositionedUnitsTotal:
               dispositionedUnitsTotalByAsset.get(a.id) ?? 0,
           }
-        : a;
+        : row;
     });
 
     // A kit's `image` is a signed storage URL that stops working once
@@ -942,9 +1149,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       }
       sliceMarkersByAssetId.set(s.assetId, m);
     }
-    const checkedOutAssetIds = [
-      ...new Set(sliceRows.filter((s) => s.checkedOutAt).map((s) => s.assetId)),
-    ];
+    const checkedOutAssetIds = [...checkedOutOnBookingIds];
     // With no stamped slice anywhere, pass `undefined` markers (not `false`)
     // so the calculation's legacy collapse for record-less bookings stays
     // reachable — `false` means "this row was verifiably never dispatched".
@@ -1017,7 +1222,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * gone out yet, with the options a "From location" picker needs. The same
      * data the web check-out dialogs read, so the phone can ask the same
      * question and send the answers as `sourceLocations`. Empty unless the
-     * booking can still check out. Additive: older apps ignore it.
+     * booking can still check out. Additive: older apps ignore it. An app
+     * without the `booking-sources` capability gets no question for a slice
+     * split across sources: it cannot answer one, so the server dispatches
+     * that slice by its allocation.
      */
     const checkoutSourceQuestions = (
       [
@@ -1029,6 +1237,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       ? await getCheckoutSourceQuestions({
           organizationId,
           bookingId: booking.id,
+          clientSupportsSources: clientHasCapability(
+            request,
+            "booking-sources"
+          ),
+          // The phone's "As planned" row names the plan; only a capable
+          // client gets it (the loader checks the capability too).
+          withPlannedSummary: true,
         })
       : [];
 
@@ -1066,6 +1281,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         modelReservationShortfalls,
         lifecycleProgress,
         hasAlreadyBookedAssets,
+        // True while this reservation request awaits a decision: the app
+        // renders a "Pending approval" badge and hides checkout.
+        isPendingApproval,
+        canApprove,
+        requestVersion,
+        reservationNeedsApproval,
       },
       checkedInAssetIds,
       // Which assets this booking actually sent out, from the slice markers.

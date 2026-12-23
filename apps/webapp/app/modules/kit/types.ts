@@ -3,6 +3,7 @@ import { TAG_WITH_COLOR_SELECT } from "~/modules/tag/constants";
 import { KIT_ACTIVE_MEMBER_COUNT } from "./fields";
 import { LOCATION_WITH_HIERARCHY } from "../asset/fields";
 import { ASSET_MODEL_IMAGE_SELECT } from "../asset/image-select";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "../booking/constants";
 
 export type UpdateKitPayload = Partial<
   Pick<
@@ -100,6 +101,8 @@ export const KIT_SELECT_FIELDS_FOR_LIST_ITEMS = {
   // Archived assets keep showing in the kit they belong to, flagged with the
   // "Archived" badge (issue #382).
   archivedAt: true,
+  // The out-of-service state the row's status badge draws and explains.
+  ...ASSET_OUT_OF_SERVICE_SELECT,
   type: true,
   quantity: true,
   unitOfMeasure: true,

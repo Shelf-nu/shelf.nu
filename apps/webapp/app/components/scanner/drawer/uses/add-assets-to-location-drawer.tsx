@@ -20,6 +20,7 @@ import type {
   KitFromQr,
 } from "~/routes/api+/get-scanned-item.$qrId";
 import { tw } from "~/utils/tw";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 import {
   createAvailabilityLabels,
   assetLabelPresets,
@@ -29,11 +30,12 @@ import ConfigurableDrawer from "../configurable-drawer";
 import { GenericItemRow, DefaultLoadingState } from "../generic-item-row";
 import { ScannedAssetQuantityInput } from "../scanned-asset-quantity-input";
 import { buildAddToLocationBlockers } from "./location-scan-blockers";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
 // Export the schema so it can be reused
 export const addScannedAssetsOrKitsToLocationSchema = z.object({
-  assetIds: z.array(z.string()).optional().default([]),
-  kitIds: z.array(z.string()).optional().default([]),
+  assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
+  kitIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
   /**
    * JSON-encoded `Record<assetId, quantity>` mirroring the location
    * picker's wire format. Empty / missing entries fall back to the
@@ -160,6 +162,10 @@ export default function AddAssetsKitsToLocationDrawer({
 
   return (
     <ConfigurableDrawer
+      savedCheck={{
+        to: `/locations/${location.id}`,
+        label: "Open the location",
+      }}
       schema={addScannedAssetsOrKitsToLocationSchema}
       /**
        * Add-only submission: the scanned asset ids, scanned kit ids and
@@ -206,6 +212,8 @@ export function AssetRow({
   // Use a combination of standard presets and custom configurations
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    // Moving stays open: the label informs and blocks nothing.
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset), "moving"),
     // Custom preset for "already in this kit"
     {
       condition: location.assetLocations.some(

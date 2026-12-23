@@ -19,15 +19,18 @@
  * - A Manager edits the asset (Edit, Update location) only while "Managers can
  *   edit assets" is on, and never sees Delete: the switch adds `asset:update`,
  *   not `asset:delete`.
+ * - "Take out of service" / "Put back in service" follow `asset: out-of-service`
+ *   alone: Owner, Admin and Manager (switch off too) see them, Base and Self
+ *   service do not, and only on an individual asset that is not archived.
  *
  * @see {@link file://./actions-dropdown.tsx}
  * @see {@link file://./../../modules/asset/utils.ts} isIndividualKitMember
  */
 import type { ReactNode } from "react";
 import { OrganizationRoles } from "@prisma/client";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withWorkspaceGrants } from "~/utils/permissions/member-roles";
 import ActionsDropdown from "./actions-dropdown";
 
@@ -35,6 +38,7 @@ import ActionsDropdown from "./actions-dropdown";
 const caller = vi.hoisted(() => ({
   roles: [] as string[],
   assign: "anyone" as "anyone" | "self" | "none",
+  workspaceType: "TEAM" as "TEAM" | "PERSONAL",
 }));
 
 /** The asset the route loader returns for the current render. */
@@ -82,6 +86,12 @@ vi.mock("~/hooks/use-organization-roles", () => ({
   useOrganizationRoles: () => caller.roles,
 }));
 
+// why: the workspace type hides "Report an issue" in a Personal workspace;
+// the real hook reads the `_layout` loader, which is not mounted here.
+vi.mock("~/hooks/use-current-organization", () => ({
+  useCurrentOrganization: () => ({ type: caller.workspaceType }),
+}));
+
 // why: drives `assignsSelfOnly`; the real hook reads the `_layout` loader.
 vi.mock("~/hooks/use-role-access", () => ({
   useRoleAccess: () => ({ custody: { assign: caller.assign } }),
@@ -108,8 +118,24 @@ vi.mock("./quantity-custody-dialog", () => ({
 }));
 vi.mock("./quick-adjust-dialog", () => ({ QuickAdjustDialog: () => null }));
 vi.mock("./relink-qr-code-dialog", () => ({ default: () => null }));
+// why: the report dialog brings its own fetcher form; here the question is
+// only whether the menu row opens it
+vi.mock("./report-problem-dialog", () => ({
+  ReportProblemDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="Report an issue dialog" /> : null,
+}));
 vi.mock("../asset-reminder/set-or-edit-reminder-dialog", () => ({
   default: () => null,
+}));
+// why: the two out-of-service dialogs bring their own fetchers and the impact
+// query; here the question is only which row opens which dialog
+vi.mock("./take-out-of-service-dialog", () => ({
+  TakeOutOfServiceDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="Take out of service dialog" /> : null,
+}));
+vi.mock("./put-back-in-service-dialog", () => ({
+  PutBackInServiceDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="Put back in service dialog" /> : null,
 }));
 
 /** A bookable, INDIVIDUAL asset with no custody and no kit membership. */
@@ -168,6 +194,19 @@ describe("ActionsDropdown: custody-only caller (SELF_SERVICE)", () => {
 });
 
 describe("ActionsDropdown: custody of kit members", () => {
+  it("explains the actions a kit in use disables", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+    renderMenu({
+      assetKits: [
+        { kit: { id: "kit-1", name: "Camera Kit", status: "CHECKED_OUT" } },
+      ],
+    });
+
+    expect(
+      screen.getByText(/disabled due to the asset being part of a kit/i)
+    ).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     // An admin sees every item.
     caller.roles = [OrganizationRoles.ADMIN];
@@ -181,6 +220,19 @@ describe("ActionsDropdown: custody of kit members", () => {
     expect(item).toHaveAttribute("aria-disabled", "true");
     expect(item).toHaveAccessibleDescription(
       'This asset is part of kit "Camera Kit". Assign custody to the kit, or remove the asset from the kit first.'
+    );
+  });
+
+  it("disables Assign custody for an out-of-service asset, in the server's sentence", () => {
+    renderMenu({
+      title: "Drill",
+      outOfServiceAt: new Date("2026-11-20T09:00:00.000Z"),
+    } as Partial<typeof baseAsset>);
+
+    const item = screen.getByRole("link", { name: /assign custody/i });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription(
+      '"Drill" is out of service and cannot be put into custody. Put it back in service first.'
     );
   });
 
@@ -296,5 +348,190 @@ describe('ActionsDropdown: a Manager under "Managers can edit assets"', () => {
     renderMenu();
 
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+  });
+});
+
+describe("ActionsDropdown: Base member", () => {
+  beforeEach(() => {
+    caller.roles = [OrganizationRoles.BASE];
+    caller.assign = "none";
+  });
+
+  /** Every row the open menu offers, by its accessible name. */
+  function menuRows() {
+    return [
+      ...screen.queryAllByRole("button"),
+      ...screen.queryAllByRole("link"),
+    ]
+      .map((row) => row.textContent?.trim() ?? "")
+      .filter((name) => name && !/^actions/i.test(name));
+  }
+
+  it("offers only Report an issue, plus the mobile Close button", () => {
+    renderMenu();
+
+    expect(menuRows().sort()).toEqual(["Close", "Report an issue"]);
+  });
+
+  it("opens the report dialog from the row", () => {
+    renderMenu();
+
+    fireEvent.click(screen.getByRole("button", { name: /report an issue/i }));
+
+    expect(
+      screen.getByRole("dialog", { name: "Report an issue dialog" })
+    ).toBeInTheDocument();
+  });
+
+  it("shows no notice about a kit that holds actions it does not have", () => {
+    renderMenu({
+      assetKits: [
+        { kit: { id: "kit-1", name: "Camera Kit", status: "CHECKED_OUT" } },
+      ],
+    });
+
+    expect(
+      screen.queryByText(/disabled due to the asset being part of a kit/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows no notice about disabled actions it does not have", () => {
+    renderMenu({ status: "CHECKED_OUT" });
+
+    expect(
+      screen.queryByText(/some actions are disabled/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables Report an issue on an archived asset, with the reason", () => {
+    renderMenu({ archivedAt: new Date() } as Partial<typeof baseAsset>);
+
+    const item = screen.getByRole("button", { name: /report an issue/i });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+  });
+});
+
+describe("ActionsDropdown: Personal workspace", () => {
+  beforeEach(() => {
+    // The one person in a Personal workspace is its owner.
+    caller.roles = [OrganizationRoles.OWNER];
+    caller.assign = "anyone";
+    caller.workspaceType = "PERSONAL";
+  });
+
+  afterEach(() => {
+    caller.workspaceType = "TEAM";
+  });
+
+  it("does not offer Report an issue, since there is no one else to report to", () => {
+    renderMenu();
+
+    expect(
+      screen.queryByRole("button", { name: /report an issue/i })
+    ).not.toBeInTheDocument();
+    // The owner's own actions are unchanged.
+    expect(screen.getByRole("link", { name: /^edit$/i })).toBeTruthy();
+  });
+});
+
+describe("ActionsDropdown: out of service", () => {
+  beforeEach(() => {
+    caller.assign = "anyone";
+  });
+
+  it.each([
+    ["an Owner", [OrganizationRoles.OWNER]],
+    ["an Administrator", [OrganizationRoles.ADMIN]],
+  ])("offers %s Take out of service", (_who, roles) => {
+    caller.roles = roles;
+
+    renderMenu();
+
+    expect(
+      screen.getByRole("button", { name: "Take out of service" })
+    ).toBeEnabled();
+  });
+
+  it('offers a Manager Take out of service with "Managers can edit assets" off', () => {
+    caller.roles = withWorkspaceGrants([OrganizationRoles.MANAGER], {
+      managersCanEditAssets: false,
+    });
+
+    renderMenu();
+
+    expect(
+      screen.getByRole("button", { name: "Take out of service" })
+    ).toBeEnabled();
+    // The switch is off: the asset edits stay hidden beside it
+    expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+  });
+
+  it.each([
+    ["a Base member", [OrganizationRoles.BASE], "none" as const],
+    [
+      "a Self service member",
+      [OrganizationRoles.SELF_SERVICE],
+      "self" as const,
+    ],
+  ])("offers %s neither action", (_who, roles, assign) => {
+    caller.roles = roles;
+    caller.assign = assign;
+
+    renderMenu({ outOfServiceAt: null } as Partial<typeof baseAsset>);
+    expect(
+      screen.queryByRole("button", { name: "Take out of service" })
+    ).toBeNull();
+
+    renderMenu({ outOfServiceAt: new Date() } as Partial<typeof baseAsset>);
+    expect(
+      screen.queryByRole("button", { name: "Put back in service" })
+    ).toBeNull();
+  });
+
+  it("offers Put back in service for an asset out of service, opening its dialog", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu({ outOfServiceAt: new Date() } as Partial<typeof baseAsset>);
+    expect(
+      screen.queryByRole("button", { name: "Take out of service" })
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Put back in service" })
+    );
+
+    expect(
+      screen.getByRole("dialog", { name: "Put back in service dialog" })
+    ).toBeInTheDocument();
+  });
+
+  it("opens the take-out dialog from the row", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Take out of service" })
+    );
+
+    expect(
+      screen.getByRole("dialog", { name: "Take out of service dialog" })
+    ).toBeInTheDocument();
+  });
+
+  it("offers neither action on a quantity-tracked or an archived asset", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    const { unmount } = renderMenu({ type: "QUANTITY_TRACKED", quantity: 10 });
+    expect(
+      screen.queryByRole("button", { name: "Take out of service" })
+    ).toBeNull();
+    unmount();
+
+    renderMenu({
+      archivedAt: new Date(),
+      outOfServiceAt: new Date(),
+    } as Partial<typeof baseAsset>);
+    expect(
+      screen.queryByRole("button", { name: "Put back in service" })
+    ).toBeNull();
   });
 });

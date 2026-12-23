@@ -97,6 +97,11 @@ vi.mock("~/modules/qr/utils.server", () => ({
 vi.mock("~/modules/asset-reminder/service.server", () => ({
   getRemindersForOverviewPage: vi.fn(async () => []),
 }));
+// why: the asset's open problem reports are a database read with its own
+// service tests; a Manager may read them, so the loader asks for them here.
+vi.mock("~/modules/problem-report/list.server", () => ({
+  getOpenProblemReportsForAsset: vi.fn(async () => ({ reports: [], total: 0 })),
+}));
 
 // why: the kit's member page and its booking impact are database reads with
 // their own service tests.

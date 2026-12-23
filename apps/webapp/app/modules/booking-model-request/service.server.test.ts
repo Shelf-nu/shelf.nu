@@ -11,11 +11,13 @@
  * `toHaveBeenCalledTimes(N)` without an invariant reason.
  */
 import Markdoc from "@markdoc/markdoc";
-import { AssetType, BookingStatus } from "@prisma/client";
+import { AssetType, BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
+import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
+import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
 import { createSystemBookingNote } from "~/modules/booking-note/service.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { ShelfError } from "~/utils/error";
@@ -41,6 +43,12 @@ import {
   upsertBookingModelRequests,
 } from "./service.server";
 import type { ModelPoolClaim } from "./service.server";
+
+// why: whether a grown request clears its approval is decided by the approval
+// helper, which has its own suite; here only when it is asked.
+vitest.mock("~/modules/booking/request-change.server", () => ({
+  applyRequestGrowthRule: vitest.fn().mockResolvedValue(false),
+}));
 
 vitest.mock("~/database/db.server", () => ({
   db: {
@@ -81,6 +89,9 @@ vitest.mock("~/database/db.server", () => ({
     },
     booking: {
       findUnique: vitest.fn().mockResolvedValue(null),
+      // why: a transaction changing a booking's model reservations moves the
+      // booking's version (`updatedAt`) before it takes any lock.
+      updateMany: vitest.fn().mockResolvedValue({ count: 1 }),
       // why: the pool reads the OTHER bookings that touch the window, each
       // with the units it names and the reservations it is owed, so the
       // pool can be measured at the instant demand peaks.
@@ -182,6 +193,52 @@ vitest.mock("~/modules/booking-note/service.server", () => ({
 }));
 
 /**
+ * Answers the booking's draft re-check (the raw read naming `"creatorId"`)
+ * with a draft another member created, and every other raw statement as the
+ * test already staged it.
+ *
+ * why: the draft rule runs for real here; only its row read is staged, on the
+ * same raw-query stub the suite routes by statement.
+ */
+function answerBookingAsOthersDraft() {
+  answerBookingWriteLockWith({ status: "DRAFT", creatorId: "someone-else" });
+}
+
+/**
+ * Answers the write-rule re-check with a reservation another member created
+ * and holds: a restricted member who passed the route's ownership check on an
+ * earlier read no longer owns it.
+ *
+ * why: as {@link answerBookingAsOthersDraft}, only the locked row is staged.
+ */
+function answerBookingAsHeldBySomeoneElse() {
+  answerBookingWriteLockWith({
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "someone-else",
+  });
+}
+
+/**
+ * Routes the raw read naming `"creatorId"` (the write-rule lock) to `row`,
+ * and every other raw statement to what the test already staged.
+ */
+function answerBookingWriteLockWith(row: Record<string, unknown>) {
+  const staged = vitest.mocked(db.$queryRaw).getMockImplementation();
+  vitest
+    .mocked(db.$queryRaw)
+    .mockImplementation(((
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) =>
+      Array.isArray(strings) && strings.join("").includes('"creatorId"')
+        ? Promise.resolve([row])
+        : staged
+        ? (staged as (...args: unknown[]) => unknown)(strings, ...values)
+        : Promise.resolve([])) as never);
+}
+
+/**
  * Simulates the conditional claim statement:
  *
  *   UPDATE ... SET fulfilledQuantity = fulfilledQuantity + 1,
@@ -207,6 +264,12 @@ function installClaimSimulator() {
       const sql = Array.isArray(strings) ? strings.join("") : "";
       if (sql.includes('"AssetModel"')) {
         return [{ id: MODEL_ID }];
+      }
+      // why: the draft re-check under the booking lock reads the booking's
+      // status and creator. No row passes it; falling through would claim a
+      // unit for a statement that only reads.
+      if (sql.includes('"creatorId"')) {
+        return [];
       }
       // why: the reservation-row lock is a third raw statement reaching this
       // stub. It must report whether the row exists and change nothing —
@@ -462,6 +525,11 @@ function stageOtherBookings(
 const BOOKING_ID = "booking-1";
 const ORG_ID = "org-1";
 const USER_ID = "user-1";
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 const MODEL_ID = "model-1";
 
 /** Shape of an `ActivityEvent` row as `recordEvent` writes it. */
@@ -849,6 +917,39 @@ describe("getAssetModelAvailability", () => {
       bookingCall?.[0]?.select?.bookingAssets?.where?.asset?.archivedAt
     ).toBeNull();
   });
+
+  it("leaves out-of-service assets out of the pool, in all three reads", async () => {
+    stageTotal(3);
+    stageInCustody(0);
+    stageReservedConcrete(0);
+    stageReservedViaRequest(0, 0);
+
+    await getAssetModelAvailability({
+      assetModelId: MODEL_ID,
+      organizationId: ORG_ID,
+      bookingId: BOOKING_ID,
+      from,
+      to,
+    });
+
+    // An out-of-service unit can't be booked either. All three reads leave it
+    // out: counted in none, it is deducted from none.
+    type AssetFilter = { outOfServiceAt?: unknown };
+    const firstArgs = (fn: unknown) =>
+      (fn as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0] as {
+        where: AssetFilter & { asset?: AssetFilter };
+        select?: { bookingAssets?: { where?: { asset?: AssetFilter } } };
+      };
+    expect(firstArgs(db.asset.groupBy).where).toMatchObject({
+      outOfServiceAt: null,
+    });
+    expect(firstArgs(db.custody.findMany).where.asset).toMatchObject({
+      outOfServiceAt: null,
+    });
+    expect(
+      firstArgs(db.booking.findMany).select?.bookingAssets?.where?.asset
+    ).toMatchObject({ outOfServiceAt: null });
+  });
 });
 
 describe("measureModelPoolPeak", () => {
@@ -1220,6 +1321,47 @@ describe("upsertBookingModelRequest", () => {
     });
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 1,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: ADMIN_ACCESS,
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "This booking is a draft someone else created.",
+    });
+
+    expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
+  });
+
+  it("stops before writing when a restricted member no longer holds the booking under the lock", async () => {
+    answerBookingAsHeldBySomeoneElse();
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 1,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: accessFor([OrganizationRoles.BASE]),
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message:
+        "You can only change bookings you hold, or created and can still see.",
+    });
+
+    expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
+  });
+
   it("counts the units the booking already holds by name against the pool", async () => {
     expect.assertions(3);
     // Three units exist and nobody else has claimed any, but this booking
@@ -1238,6 +1380,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     }).catch((cause) => cause);
 
     expect(error).toBeInstanceOf(ShelfError);
@@ -1263,6 +1406,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).resolves.toBeDefined();
     expect(db.bookingModelRequest.upsert).toHaveBeenCalled();
@@ -1278,6 +1422,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // Measuring a pool nobody has claimed is the race: two callers read the
@@ -1312,6 +1457,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 9,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // Everything this function decides — the floor, whether the write is a
@@ -1340,6 +1486,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // Assignment takes these two in this order (pool locks first in
@@ -1361,6 +1508,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(lockOn("BookingModelRequest")!.values).toEqual([
@@ -1379,12 +1527,16 @@ describe("upsertBookingModelRequest", () => {
       quantity: 1,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // A foreign-org model id must match zero rows rather than take a real
     // lock on another tenant's row — the same rule the asset lock follows.
-    const [strings, ...values] = (db.$queryRaw as ReturnType<typeof vitest.fn>)
-      .mock.calls[0];
+    const [strings, ...values] = (
+      db.$queryRaw as ReturnType<typeof vitest.fn>
+    ).mock.calls.find(([sql]) =>
+      (sql as TemplateStringsArray).join("").includes('"AssetModel"')
+    )!;
     expect((strings as TemplateStringsArray).join("?")).toContain(
       '"organizationId"'
     );
@@ -1404,6 +1556,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
 
@@ -1412,7 +1565,7 @@ describe("upsertBookingModelRequest", () => {
   });
 
   it("creates the row when quantity is within availability", async () => {
-    expect.assertions(1);
+    expect.assertions(2);
     stageTotal(5);
 
     await upsertBookingModelRequest({
@@ -1421,6 +1574,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith({
@@ -1440,6 +1594,38 @@ describe("upsertBookingModelRequest", () => {
       // row — existing is undefined, so existingFulfilled defaults to 0).
       update: { quantity: 3, fulfilledAt: null },
     });
+    // A new model reservation asks for more than an approval covered.
+    expect(applyRequestGrowthRule).toHaveBeenCalledWith(expect.anything(), {
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      actorUserId: USER_ID,
+    });
+  });
+
+  it("refuses the whole write when the growth rule refuses it", async () => {
+    // why: a requester asking for more on a booking already out is refused
+    // inside the transaction, so no extra reservation exists to check out.
+    stageTotal(5);
+    vitest.mocked(applyRequestGrowthRule).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 400,
+        message:
+          "Ask someone who can approve bookings to add it, or make a new booking request for the extra items.",
+      })
+    );
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 3,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: ADMIN_ACCESS,
+      })
+    ).rejects.toThrow(/make a new booking request/);
   });
 
   it("rejects over-reservation when quantity > available", async () => {
@@ -1453,6 +1639,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1492,6 +1679,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 8,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith(
@@ -1525,6 +1713,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 2,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith(
@@ -1535,7 +1724,7 @@ describe("upsertBookingModelRequest", () => {
   });
 
   it("lets a reservation come down even when the pool no longer covers it", async () => {
-    expect.assertions(1);
+    expect.assertions(2);
     // @ts-expect-error mocked
     db.booking.findUnique.mockResolvedValue({
       id: BOOKING_ID,
@@ -1571,6 +1760,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 8,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith(
@@ -1578,6 +1768,8 @@ describe("upsertBookingModelRequest", () => {
         update: expect.objectContaining({ quantity: 8 }),
       })
     );
+    // Asking for less keeps any approval.
+    expect(applyRequestGrowthRule).not.toHaveBeenCalled();
   });
 
   it("refuses to drop a live booking's reservation below the units already assigned", async () => {
@@ -1607,6 +1799,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1635,6 +1828,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1650,6 +1844,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 0,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1665,6 +1860,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 0,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(/positive integer/i);
 
@@ -1675,6 +1871,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1.5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(/positive integer/i);
 
@@ -1696,6 +1893,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The AssetModel is carried in `meta` — `ActivityEvent` has no
@@ -1745,6 +1943,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // field/fromValue/toValue is what makes "who changed 3 → 5, and when?"
@@ -1788,6 +1987,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The transition is recorded (fromValue unknowable → null), and no
@@ -1827,6 +2027,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const updateData = (
@@ -1868,6 +2069,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // A re-save that changes no field must not pad the audit trail.
@@ -1903,6 +2105,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // Two fields moved, so two events — one umbrella "request updated" row
@@ -1953,6 +2156,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 8,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const changes = eventsOfAction("BOOKING_MODEL_REQUEST_CHANGED");
@@ -1984,6 +2188,7 @@ describe("upsertBookingModelRequest", () => {
           quantity: 5,
           organizationId: ORG_ID,
           userId: USER_ID,
+          access: ADMIN_ACCESS,
         })
       ).rejects.toThrow(ShelfError);
       // The event lives inside the transaction, so a rejected reservation
@@ -2001,6 +2206,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       expect(db.activityEvent.create).toHaveBeenCalled();
@@ -2024,6 +2230,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     const content = (
@@ -2051,6 +2258,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     const content = (
@@ -2175,6 +2383,25 @@ describe("upsertBookingModelRequests", () => {
     );
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    await expect(
+      upsertBookingModelRequests({
+        bookingId: BOOKING_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: ADMIN_ACCESS,
+        additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "This booking is a draft someone else created.",
+    });
+
+    expect(writtenQuantities()).toEqual([]);
+  });
+
   it("adds to an existing reservation instead of replacing it", async () => {
     expect.assertions(1);
     // The write it delegates to takes a NEW TARGET, not a delta. A booking
@@ -2194,6 +2421,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2209,6 +2437,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2238,6 +2467,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: SECOND_MODEL_ID, quantity: 4 }],
     });
 
@@ -2261,6 +2491,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [
         { assetModelId: MODEL_ID, quantity: 3 },
         { assetModelId: MODEL_ID, quantity: 1 },
@@ -2285,6 +2516,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [
         { assetModelId: MODEL_ID, quantity: 1 },
         { assetModelId: SECOND_MODEL_ID, quantity: 99 },
@@ -2320,6 +2552,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [],
       })
     ).rejects.toThrow(/at least one/i);
@@ -2337,6 +2570,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [{ assetModelId: MODEL_ID, quantity: 0 }],
       })
     ).rejects.toThrow(/positive integer/i);
@@ -2346,6 +2580,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [{ assetModelId: MODEL_ID, quantity: 1.5 }],
       })
     ).rejects.toThrow(/positive integer/i);
@@ -2376,6 +2611,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: additionsForModels(MAX_MODELS_PER_RESERVATION_BATCH + 1),
     }).catch((cause) => cause);
 
@@ -2402,6 +2638,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: additionsForModels(MAX_MODELS_PER_RESERVATION_BATCH),
     });
 
@@ -2427,6 +2664,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: Array.from(
         { length: MAX_MODELS_PER_RESERVATION_BATCH + 5 },
         () => ({ assetModelId: MODEL_ID, quantity: 1 })
@@ -2448,6 +2686,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: MODEL_ID, quantity: 1 }],
     });
 
@@ -2555,11 +2794,36 @@ describe("reserveModelsUpToAvailability", () => {
       })) as never);
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    // A refused batch is reported back as unreserved rather than thrown: the
+    // caller (a duplicate) has already committed its copy.
+    const reduced = await reserveModelsUpToAvailability({
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+      access: ADMIN_ACCESS,
+      requested: [{ assetModelId: MODEL_ID, quantity: 3 }],
+    });
+
+    expect(reduced).toEqual([
+      expect.objectContaining({
+        assetModelId: MODEL_ID,
+        reserved: 0,
+        failed: true,
+      }),
+    ]);
+
+    expect(writtenQuantities()).toEqual([]);
+  });
+
   it("reserves in full what fits and reports nothing", async () => {
     const reduced = await reserveModelsUpToAvailability({
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2578,6 +2842,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 10 }],
     });
 
@@ -2601,6 +2866,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 2 }],
     });
 
@@ -2615,6 +2881,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [
         { assetModelId: MODEL_ID, quantity: 2 },
         { assetModelId: MODEL_ID, quantity: 3 },
@@ -2634,6 +2901,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       // Listed in reverse, so the write order shows the sort.
       requested: [...ids]
         .reverse()
@@ -2665,6 +2933,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: ids.map((assetModelId) => ({ assetModelId, quantity: 1 })),
     });
 
@@ -2692,6 +2961,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [
         { assetModelId: MODEL_ID, quantity: 1 },
         { assetModelId: "model-other-org", quantity: 1 },
@@ -2732,8 +3002,27 @@ describe("removeBookingModelRequest", () => {
     db.bookingModelRequest.deleteMany.mockResolvedValue({ count: 1 });
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    await expect(
+      removeBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: ADMIN_ACCESS,
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "This booking is a draft someone else created.",
+    });
+
+    expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("deletes the row on a DRAFT booking", async () => {
-    expect.assertions(1);
+    expect.assertions(2);
     // @ts-expect-error mocked
     db.booking.findUnique.mockResolvedValue({
       id: BOOKING_ID,
@@ -2753,6 +3042,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.deleteMany).toHaveBeenCalledWith({
@@ -2761,6 +3051,12 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         fulfilledQuantity: 0,
       },
+    });
+    // The booking's version moves, so a pending request cannot be approved
+    // from a page that still showed this reservation.
+    expect(db.booking.updateMany).toHaveBeenCalledWith({
+      where: { id: BOOKING_ID, organizationId: ORG_ID },
+      data: { updatedAt: expect.any(Date) },
     });
   });
 
@@ -2789,6 +3085,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // The "nothing assigned yet" guard lives in application code, so it is
@@ -2833,6 +3130,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
   });
@@ -2852,6 +3150,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
@@ -2879,6 +3178,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.deleteMany).toHaveBeenCalled();
@@ -2909,6 +3209,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
@@ -2932,6 +3233,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
@@ -2960,6 +3262,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The row is gone after this, so the event's `meta` is the only record
@@ -3001,6 +3304,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const content = (
@@ -3041,6 +3345,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const content = (
@@ -3075,6 +3380,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const content = (
@@ -3112,6 +3418,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The idempotent no-op path must not report a cancellation.
@@ -3730,7 +4037,15 @@ describe("getBookingModelTabData", () => {
     const expectedWhere = {
       organizationId: ORG_ID,
       OR: [
-        { assets: { some: { type: "INDIVIDUAL", archivedAt: null } } },
+        {
+          assets: {
+            some: {
+              type: "INDIVIDUAL",
+              archivedAt: null,
+              outOfServiceAt: null,
+            },
+          },
+        },
         { id: { in: ["model-reserved"] } },
       ],
     };
@@ -4888,6 +5203,7 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       status = BookingStatus.RESERVED,
       window = { from, to },
       windowChanged = false,
+      departingUnitsOnly = false,
       revealOtherBookings,
       userId,
       hints,
@@ -4895,6 +5211,7 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       status?: BookingStatus;
       window?: { from: Date | null; to: Date | null };
       windowChanged?: boolean;
+      departingUnitsOnly?: boolean;
       revealOtherBookings?: boolean;
       userId?: string;
       hints?: { locale: string; timeZone: string };
@@ -4905,6 +5222,7 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       bookingId: BOOKING_ID,
       bookingStatus: status,
       windowChanged,
+      departingUnitsOnly,
       organizationId: ORG_ID,
       from: window.from,
       to: window.to,
@@ -5241,6 +5559,127 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     ).resolves.toBeUndefined();
   });
 
+  describe("a check-out before the planned start", () => {
+    /** Units of the model, each scanned at the check-out. */
+    const scanned = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `asset-scan-${index}`,
+        title: `Laptop ${index}`,
+        assetModelId: MODEL_ID,
+      }));
+
+    beforeEach(() => {
+      // Five units; another booking reserves three by model for the stretch
+      // before this booking's start. This booking requests three by model.
+      stagePool({ total: 5, requestedElsewhere: 3 });
+      stageOwnRequest(3);
+    });
+
+    it("lets one scanned unit leave although the request's other two are unassigned", async () => {
+      stageHeldUnits(["asset-scan-0"]);
+
+      await expect(
+        guard(scanned(1), { departingUnitsOnly: true })
+      ).resolves.toBeUndefined();
+    });
+
+    it("does not charge units the booking holds by name for later", async () => {
+      // The booking holds three units by name and scans one; the other two
+      // stay on the shelf until the planned start.
+      stageHeldUnits(["asset-scan-0", "asset-later-1", "asset-later-2"]);
+
+      await expect(
+        guard(scanned(1), { departingUnitsOnly: true })
+      ).resolves.toBeUndefined();
+    });
+
+    it("refuses when the scanned units themselves exceed what is free before the start", async () => {
+      expect.assertions(2);
+      stageHeldUnits(["asset-scan-0", "asset-scan-1", "asset-scan-2"]);
+
+      const error = await guard(scanned(3), { departingUnitsOnly: true }).catch(
+        (cause) => cause
+      );
+
+      expect(error).toBeInstanceOf(ShelfError);
+      expect(error.message).toContain(
+        '"Dell Latitude 5550": this booking needs 3 units by name, but'
+      );
+    });
+
+    it("discounts a departing unit a custodian holds, which the pool already left out", async () => {
+      // Of four units, two go to the reservation elsewhere and one to a
+      // custodian, so one is free. The booking has two units off the shelf,
+      // one of them the custodian's, so it takes only that free one.
+      stagePool({ total: 4, inCustody: 1, requestedElsewhere: 2 });
+      stageHeldUnits(["asset-scan-0", "asset-scan-1"], ["asset-scan-0"]);
+
+      await expect(
+        guard(scanned(2), { departingUnitsOnly: true })
+      ).resolves.toBeUndefined();
+    });
+
+    it("charges a departing unit whatever custodian holds another unit kept for later", async () => {
+      expect.assertions(1);
+      // Of four units, three go to the reservation elsewhere and one to a
+      // custodian, so none is free. The custodian's unit stays on this
+      // booking for later; the one scanned now is not discounted by it.
+      stagePool({ total: 4, inCustody: 1, requestedElsewhere: 3 });
+      stageHeldUnits(["asset-scan-0", "asset-later-1"], ["asset-later-1"]);
+
+      await expect(
+        guard(scanned(1), { departingUnitsOnly: true })
+      ).rejects.toMatchObject({ status: 400 });
+    });
+
+    it("still charges the unassigned remainder when the start itself moves to now", async () => {
+      stageHeldUnits(["asset-scan-0"]);
+
+      await expect(
+        guard(scanned(1), { windowChanged: true })
+      ).rejects.toMatchObject({ status: 400 });
+    });
+  });
+
+  it("does not charge an extension for an out-of-service unit the booking has out", async () => {
+    // The model has two units. This ongoing booking has one of them out, and
+    // that unit was taken out of service, so the pool is the other unit
+    // alone, and another booking is owed it over the added days: nothing is
+    // free. The booking's own unit is not in that pool, so extending it takes
+    // nothing a reservation could draw on.
+    stagePool({ total: 1, requestedElsewhere: 1 });
+    // @ts-expect-error mocked
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: NEW_UNIT.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: new Date("2026-03-01T09:00:00.000Z"),
+        custody: [],
+      },
+    ]);
+
+    await expect(
+      guard([NEW_UNIT], {
+        status: BookingStatus.ONGOING,
+        windowChanged: true,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses the same extension when the unit the booking has out is in service", async () => {
+    // The same pool, but the booking's unit is a unit of it: the extension
+    // keeps the one unit the other booking is owed.
+    stagePool({ total: 1, requestedElsewhere: 1 });
+    stageHeldUnits([NEW_UNIT.id]);
+
+    await expect(
+      guard([NEW_UNIT], {
+        status: BookingStatus.ONGOING,
+        windowChanged: true,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
   it("names custody and units booked by name elsewhere when they shrink the pool", async () => {
     expect.assertions(2);
     // Three units: one in custody, one booked by name on another booking,
@@ -5524,6 +5963,72 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     expect(db.custody.findMany).toHaveBeenCalledTimes(1);
     expect(db.booking.findMany).toHaveBeenCalledTimes(1);
   });
+
+  it("reads the units the booking holds again once the model lock is held", async () => {
+    expect.assertions(2);
+    // Contested, so the claim is compared with the pool.
+    stagePool({ total: 3, requestedElsewhere: 1 });
+
+    await guard([NEW_UNIT]);
+
+    // A take-out or put-back takes the same model lock, so only a read under
+    // it sees the booking's units in the state the pool read sees them in.
+    const modelLock = rawStatements().find((statement) =>
+      statement.sql.includes('"AssetModel"')
+    )!.order;
+    const ownUnitReads = (db.asset.findMany as unknown as Mock).mock;
+    expect(Math.max(...ownUnitReads.invocationCallOrder)).toBeGreaterThan(
+      modelLock
+    );
+    expect(ownUnitReads.calls.at(-1)?.[0]).toMatchObject({
+      where: { bookingAssets: { some: { bookingId: BOOKING_ID } } },
+    });
+  });
+
+  it("refuses an extension that fits only because a held unit was put back between the guard's reads", async () => {
+    expect.assertions(1);
+    // The booking holds two units of the model, and one of them was taken out
+    // of service while it was out. Another booking is owed two units. Before
+    // the put-back, 0 of the 2 in-service units are free and the booking
+    // claims 1; after it, 1 of 3 is free and the booking claims 2. Neither
+    // state fits the extension.
+    const brokenUnit = {
+      id: "asset-broken",
+      title: "Broken Pad",
+      assetModelId: MODEL_ID,
+    };
+    const heldUnits = (brokenIsOutOfService: boolean) => [
+      {
+        id: brokenUnit.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: brokenIsOutOfService
+          ? new Date("2026-04-20T09:00:00Z")
+          : null,
+        custody: [],
+      },
+      {
+        id: NEW_UNIT.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: null,
+        custody: [],
+      },
+    ];
+    // The put-back commits after the guard's first read of the booking's
+    // units and before its model lock, so the pool read counts the unit.
+    stagePool({ total: 3, requestedElsewhere: 2 });
+    (db.asset.findMany as unknown as Mock)
+      .mockResolvedValueOnce(heldUnits(true))
+      .mockResolvedValue(heldUnits(false));
+
+    const error = await guard([brokenUnit, NEW_UNIT], {
+      status: BookingStatus.ONGOING,
+      windowChanged: true,
+    }).catch((cause) => cause);
+
+    expect(error?.message).toContain(
+      '"Dell Latitude 5550": this booking needs 2 units by name, but on May 1, 2026 only 1 of 3 are free: 2 units reserved by model for other bookings.'
+    );
+  });
 });
 
 describe("assertOutstandingModelRequestsFit", () => {
@@ -5772,6 +6277,55 @@ describe("assertOutstandingModelRequestsFit", () => {
     expect(error.message).toContain(
       "This booking also holds 2 units of it by name."
     );
+  });
+
+  it("counts a unit once when another booking names it in the same window", async () => {
+    expect.assertions(1);
+    // Two units. Another booking names the first until partway through the
+    // window; this booking names the same unit (the two hold it back to back
+    // and the window has grown over the neighbour) and is owed one more. The
+    // shared unit and the owed one are the whole demand: two of two.
+    stagePool({ total: 2 });
+    stageOtherBookings([
+      {
+        id: "booking-before",
+        name: "Booking before",
+        from: new Date(from.getTime() - 60 * 60 * 1000),
+        to: new Date(from.getTime() + 60 * 60 * 1000),
+        bookingAssets: [
+          { assetId: "asset-shared", asset: { assetModelId: MODEL_ID } },
+        ],
+      },
+    ]);
+    stageOwnRequests([
+      { assetModelId: MODEL_ID, quantity: 1, fulfilledQuantity: 0 },
+    ]);
+    stageHeldUnits(["asset-shared"]);
+
+    await expect(guard()).resolves.toBeUndefined();
+  });
+
+  it("still refuses when a shared unit leaves too few for the units owed", async () => {
+    expect.assertions(1);
+    // Same shared unit, but two more are owed: three units for a pool of two.
+    stagePool({ total: 2 });
+    stageOtherBookings([
+      {
+        id: "booking-before",
+        name: "Booking before",
+        from: new Date(from.getTime() - 60 * 60 * 1000),
+        to: new Date(from.getTime() + 60 * 60 * 1000),
+        bookingAssets: [
+          { assetId: "asset-shared", asset: { assetModelId: MODEL_ID } },
+        ],
+      },
+    ]);
+    stageOwnRequests([
+      { assetModelId: MODEL_ID, quantity: 2, fulfilledQuantity: 0 },
+    ]);
+    stageHeldUnits(["asset-shared"]);
+
+    await expect(guard()).rejects.toBeInstanceOf(ShelfError);
   });
 
   it("does not charge a named unit that a custodian holds", async () => {
