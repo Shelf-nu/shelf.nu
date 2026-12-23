@@ -101,6 +101,7 @@ describe("bookingScannerCanTakeScan", () => {
     sending: false,
     refreshPending: false,
     bookingLoading: false,
+    refusalShown: false,
   };
 
   it("holds the next code while anything is running", () => {
@@ -112,6 +113,7 @@ describe("bookingScannerCanTakeScan", () => {
       sending: true,
       refreshPending: true,
       bookingLoading: true,
+      refusalShown: true,
     });
   });
 
@@ -179,13 +181,15 @@ describe("auditCanTakeScan", () => {
     processing: false,
     recoveryPending: false,
     completing: false,
+    refusalShown: false,
   };
 
-  it("holds the next code during a lookup, the Resume prompt and completion", () => {
+  it("holds the next code during a lookup, the Resume prompt, completion and a fresh error", () => {
     eachBlocks(auditCanTakeScan, clear, {
       processing: true,
       recoveryPending: true,
       completing: true,
+      refusalShown: true,
     });
   });
 });
@@ -195,6 +199,7 @@ describe("bookingSubmitRefusal", () => {
     refreshPending: false,
     processing: false,
     qtyLookups: 0,
+    unitsSheetOpen: false,
     backlog: 0,
     listChanged: false,
   };
@@ -218,6 +223,14 @@ describe("bookingSubmitRefusal", () => {
     assert.equal(bookingSubmitRefusal({ ...clear, qtyLookups: 1 }), "scanning");
   });
 
+  it("waits for the units sheet a scan opened", () => {
+    // Its row is not in the list yet: the request would leave it out.
+    assert.equal(
+      bookingSubmitRefusal({ ...clear, unitsSheetOpen: true }),
+      "scanning"
+    );
+  });
+
   it("waits for a scanner code that is not looked up yet", () => {
     assert.equal(bookingSubmitRefusal({ ...clear, backlog: 1 }), "scanning");
   });
@@ -235,6 +248,7 @@ describe("bookingSubmitRefusal", () => {
         refreshPending: true,
         processing: true,
         qtyLookups: 1,
+        unitsSheetOpen: true,
         backlog: 1,
         listChanged: true,
       }),

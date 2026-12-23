@@ -27,6 +27,7 @@
  */
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -150,18 +151,20 @@ export function useHardwareScanQueue({
     })
   );
 
-  useEffect(() => {
-    if (active) queue.wake();
-  }, [active, queue]);
-
   // A waiting code belongs to the workspace and action it was typed in, and
   // to the visit to this screen: it never runs after a switch or a return.
   useEffect(() => {
     queue.clear();
   }, [scope, queue]);
+  // On leaving and on coming back: a code can still arrive just after leaving.
   useEffect(() => {
-    if (!screenFocused) queue.clear();
+    queue.clear();
   }, [screenFocused, queue]);
+
+  // After the clears above, so a return never starts an old code.
+  useEffect(() => {
+    if (active) queue.wake();
+  }, [active, queue]);
 
   // React can run this cleanup and the effect again while the screen stays
   // (Strict Mode, a development reload): the queue starts again with it.
@@ -171,6 +174,26 @@ export function useHardwareScanQueue({
   }, [queue]);
 
   return queue;
+}
+
+/** How long an error stays up before a waiting code may replace it. */
+export const REFUSAL_READ_MS = 1_200;
+
+/**
+ * Tells when a scan's error has just come up. The next scan replaces the
+ * message, and a waiting code would do so at once, before the operator could
+ * read which item was refused.
+ *
+ * @param refusal - The error on screen, a new object for each one, or null.
+ * @returns Reads whether the error came up less than `REFUSAL_READ_MS` ago.
+ */
+export function useRefusalHold(refusal: object | null): () => boolean {
+  const heldUntil = useRef(0);
+  // A layout effect: it runs before the queue considers the next code.
+  useLayoutEffect(() => {
+    heldUntil.current = refusal ? Date.now() + REFUSAL_READ_MS : 0;
+  }, [refusal]);
+  return useCallback(() => Date.now() < heldUntil.current, []);
 }
 
 type CatcherProps = {
@@ -203,9 +226,11 @@ type CatcherProps = {
  * Renders the hidden field that catches hardware scans.
  *
  * While `active` and the app is in front, it keeps focus: on mount, after a
- * blur, when the app comes back to the foreground, when another field's
- * keyboard closes and when `reclaimKey` changes. It never takes focus from a
- * field the user is typing in. When `active` turns false it lets go of focus,
+ * blur that follows a touch, when the app comes back to the foreground, when
+ * another field's keyboard closes and when `reclaimKey` changes. A blur with
+ * no touch is keyboard or D-pad navigation: the field leaves focus alone
+ * until the next touch. It never takes focus from a field the user is typing
+ * in. When `active` turns false it lets go of focus,
  * so a key typed while another screen or sheet is in front does not land
  * here.
  *
@@ -232,9 +257,9 @@ export function HardwareScanCatcher({
       clearField: () => inputRef.current?.clear(),
     })
   );
-  // The queue can ask for a code still settling after Enter before it
-  // decides (leaving after a send, completing an audit).
-  useEffect(() => queue.registerSource(collector.flush), [queue, collector]);
+  // A code still settling after Enter counts as waiting, so a submit or a
+  // completed audit waits for it.
+  useEffect(() => queue.registerSource(collector.settling), [queue, collector]);
   const [keeper] = useState(() =>
     createFocusKeeper({
       // React Native focuses or blurs only when that changes something.

@@ -81,6 +81,8 @@ export type KeystrokeCollector = {
   change: (fieldText: string) => void;
   /** Enter was pressed (`onSubmitEditing`). */
   submit: () => void;
+  /** True while a code whose Enter has arrived waits out the settle time. */
+  settling: () => boolean;
   /**
    * Hands over a code whose Enter has arrived without waiting for the
    * settle time: the field is about to stop receiving keys (a sheet closes,
@@ -117,7 +119,8 @@ export type KeystrokeCollector = {
  * @param settleMs - The quiet time after Enter.
  * @param staleMs - How long text may wait for an Enter.
  * @param now - Clock, for tests.
- * @returns The field's handlers: `change`, `submit`, `flush` and `reset`.
+ * @returns The field's handlers `change`, `submit`, `flush` and `reset`, and
+ *   `settling`.
  */
 export function createKeystrokeCollector({
   onCode,
@@ -237,6 +240,9 @@ export function createKeystrokeCollector({
       marks.push({ pos: (carry + field).length, at: now() });
       restartTimer();
     },
+    settling() {
+      return marks.length > 0 && (carry + field).trim() !== "";
+    },
     flush() {
       if (timer) finish();
     },
@@ -261,15 +267,12 @@ export type HardwareScanQueue = {
    */
   push: (raw: string, at?: number) => void;
   /**
-   * Registers something that may still hold a finished code, such as a
+   * Registers something that may hold a code it has not pushed yet, such as a
    * catcher's collector settling after Enter. Returns its unregister.
+   *
+   * @param holdsCode - True while it holds one; `backlog` then counts it.
    */
-  registerSource: (flush: () => void) => () => void;
-  /**
-   * Asks every registered source to hand over a finished code now. Call it
-   * before deciding on `backlog()`, so a code still settling is counted.
-   */
-  flushSources: () => void;
+  registerSource: (holdsCode: () => boolean) => () => void;
   /** Tries to send waiting codes now, e.g. when a sheet has closed. */
   wake: () => void;
   /** Drops waiting codes and the double-send memory (workspace or action switch). */
@@ -281,7 +284,10 @@ export type HardwareScanQueue = {
    * over afterwards, e.g. one a catcher flushes as it unmounts, is ignored.
    */
   dispose: () => void;
-  /** Codes waiting or being looked up right now. */
+  /**
+   * Codes waiting, being looked up or still settling in a source. A settling
+   * code is counted, never cut short: late characters may still arrive.
+   */
   backlog: () => number;
 };
 
@@ -310,8 +316,8 @@ export const HARDWARE_RETRY_MS = 200;
  * @param now - Clock, for tests.
  * @param settleMs - The pause after each scan.
  * @param retryMs - The interval between checks while the screen is busy.
- * @returns The queue: `push` codes in, `backlog` to count them, sources to
- *   flush, `wake`, `clear`, `start` and `dispose`.
+ * @returns The queue: `push` codes in, `backlog` to count them, sources that
+ *   may hold one, `wake`, `clear`, `start` and `dispose`.
  */
 export function createHardwareScanQueue({
   submit,
@@ -329,7 +335,7 @@ export function createHardwareScanQueue({
   retryMs?: number;
 }): HardwareScanQueue {
   const pending: string[] = [];
-  const sources = new Set<() => void>();
+  const sources = new Set<() => boolean>();
   let draining = false;
   let submitting = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -384,14 +390,11 @@ export function createHardwareScanQueue({
     wake() {
       void drain();
     },
-    registerSource(flush) {
-      sources.add(flush);
+    registerSource(holdsCode) {
+      sources.add(holdsCode);
       return () => {
-        sources.delete(flush);
+        sources.delete(holdsCode);
       };
-    },
-    flushSources() {
-      for (const flush of sources) flush();
     },
     clear() {
       pending.length = 0;
@@ -409,7 +412,8 @@ export function createHardwareScanQueue({
       pending.length = 0;
     },
     backlog() {
-      return pending.length + (submitting ? 1 : 0);
+      const settling = [...sources].filter((holdsCode) => holdsCode()).length;
+      return pending.length + (submitting ? 1 : 0) + settling;
     },
   };
 }

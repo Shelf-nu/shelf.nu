@@ -110,6 +110,23 @@ describe("createKeystrokeCollector", () => {
     assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
   });
 
+  it("tells when a code whose Enter arrived is still settling", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const collector = hw.createKeystrokeCollector({
+      onCode: () => {},
+      clearField: () => {},
+    });
+    collector.submit();
+    assert.equal(collector.settling(), false, "a bare Enter is no code");
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    collector.change("ABC-1");
+    assert.equal(collector.settling(), false, "no Enter yet");
+    collector.submit();
+    assert.equal(collector.settling(), true);
+    t.mock.timers.tick(hw.KEYSTROKE_SETTLE_MS);
+    assert.equal(collector.settling(), false, "handed over");
+  });
+
   it("hands over a code on flush without waiting for the settle time", () => {
     const codes: string[] = [];
     const rig = hw.createKeystrokeCollector({
@@ -804,22 +821,19 @@ describe("createHardwareScanQueue", () => {
     assert.deepEqual(calls, ["A"]);
   });
 
-  it("collects finished codes from its sources before a decision", () => {
+  it("counts a code still settling in a source, until it unregisters", () => {
     const queue = queueFor(
       () => new Promise(() => {}),
       () => false
     );
-    let held: string | null = "SETTLING";
-    const unregister = queue.registerSource(() => {
-      if (held) queue.push(held);
-      held = null;
-    });
+    let settling = false;
+    const unregister = queue.registerSource(() => settling);
     assert.equal(queue.backlog(), 0);
-    queue.flushSources();
+    settling = true;
     assert.equal(queue.backlog(), 1);
+    queue.push("WAITS");
+    assert.equal(queue.backlog(), 2);
     unregister();
-    held = "LATER";
-    queue.flushSources();
     assert.equal(queue.backlog(), 1);
     queue.dispose();
   });

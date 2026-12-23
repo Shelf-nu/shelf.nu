@@ -169,6 +169,7 @@ import {
   HardwareScanCatcher,
   ScanScreenRoot,
   useHardwareScanQueue,
+  useRefusalHold,
 } from "@/components/scanner/hardware-scan-catcher";
 import {
   createTouchSignal,
@@ -542,12 +543,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
-    // A code still settling after its Enter is handed over first, so it is
-    // counted below instead of being dropped with the screen. The hold is on
-    // before that: the queue starts a code it may take at once, and that code
-    // must wait for the refreshed booking like the ones already waiting.
+    // On before the check: a code still settling after its Enter counts below,
+    // and must wait for the refreshed booking like the ones already waiting.
     bookingRefreshPendingRef.current = true;
-    queue?.flushSources();
     if (queue && queue.backlog() > 0) {
       refreshAfterSend();
       return;
@@ -879,6 +877,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     isProcessingRef,
     scanResult,
     setScanResult,
+    clearResultAfter,
     frameHighlight,
     flashFrame,
     isPaused,
@@ -1541,7 +1540,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 } (${bookingCheckinItems.length + eligible.length} items)`,
               });
 
-              setTimeout(() => setScanResult(null), 1200);
+              clearResultAfter(1200);
               finalizeScan();
               return;
             }
@@ -1619,7 +1618,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } (${bookingCheckinItems.length + eligible.length} items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            clearResultAfter(1200);
             finalizeScan();
             return;
           }
@@ -1685,7 +1684,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            clearResultAfter(1200);
             finalizeScan();
             return;
           }
@@ -1757,7 +1756,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             message: `Added to list (${scannedItems.length + 1} items)`,
           });
 
-          setTimeout(() => setScanResult(null), 1200);
+          clearResultAfter(1200);
           finalizeScan();
           return;
         }
@@ -1995,7 +1994,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   ? archivedScanNote(listAction)
                   : outOfServiceScanNote(listAction),
               });
-              setTimeout(() => setScanResult(null), 1800);
+              clearResultAfter(1800);
               finalizeScan();
               return;
             }
@@ -2010,7 +2009,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            clearResultAfter(1200);
             finalizeScan();
             return;
           }
@@ -2085,7 +2084,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)${unitSuffix}`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            clearResultAfter(1200);
             finalizeScan();
             return;
           }
@@ -2140,7 +2139,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             } items)`,
           });
 
-          setTimeout(() => setScanResult(null), 1200);
+          clearResultAfter(1200);
           finalizeScan();
           return;
         }
@@ -2245,7 +2244,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               ? archivedScanNote(action as BatchScanAction)
               : outOfServiceScanNote(action as OutOfServiceScanAction),
           });
-          setTimeout(() => setScanResult(null), 1800);
+          clearResultAfter(1800);
           finalizeScan();
           return;
         }
@@ -2258,9 +2257,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           message: `Added to list (${scannedItems.length + 1} items)`,
         });
 
-        setTimeout(() => {
-          setScanResult(null);
-        }, 1200);
+        clearResultAfter(1200);
 
         finalizeScan();
       } catch (err) {
@@ -2330,8 +2327,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * screen does not yet know a sheet is opening.
    */
   const qtyPromptOpeningRef = useRef(false);
+  /** True while a scanned quantity asset's units sheet is on screen. */
+  const qtyPromptShownRef = useRef(false);
   useLayoutEffect(() => {
     qtyPromptOpeningRef.current = false;
+    qtyPromptShownRef.current = qtyPrompt !== null;
   }, [qtyPrompt]);
 
   /**
@@ -2356,6 +2356,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       isBookingMode && !isBookingAddMode && bookingCtx === null;
   }, [isBookingMode, isBookingAddMode, bookingCtx]);
 
+  /** True just after a scan was refused, so its card can be read. */
+  const refusalShown = useRefusalHold(
+    scanResult?.type === "error" || scanResult?.type === "not_found"
+      ? scanResult
+      : null
+  );
+
   /** Whether a hardware scan may start now (see useHardwareScanQueue). */
   const canTakeHardwareScan = useCallback(
     () =>
@@ -2367,8 +2374,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         sending: sendingRef.current,
         refreshPending: bookingRefreshPendingRef.current,
         bookingLoading: bookingMissingRef.current && bookingLoad.onItsWay(),
+        refusalShown: refusalShown(),
       }),
-    [isProcessingRef, bookingLoad]
+    [isProcessingRef, bookingLoad, refusalShown]
   );
 
   /** A hardware scan goes through the same handler as the camera. */
@@ -2431,19 +2439,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   }, [bookingCheckinItems]);
 
   /**
-   * Refuses a booking submit while a scan is still being looked up or a
-   * scanner code is waiting, and at confirm time when the list changed after
-   * the submit was tapped. The request is built from the list the confirm
-   * named; a row added behind the dialog would be left out, and the success
-   * OK clears the list, so that row would be dropped unsent. Checked when the
+   * Refuses a booking submit while a scan is still being looked up, its units
+   * sheet is open or a scanner code is waiting, and at confirm time when the
+   * list changed after the submit was tapped. The request is built from the
+   * list the confirm named; a row added behind the dialog would be left out,
+   * and the success OK clears the list, so that row would be dropped unsent. Checked when the
    * drawer's submit is tapped (no `shown`) and again when it is confirmed.
    *
    * @param shown - The list the confirm dialog was built from.
    * @returns True when the submit must not start.
    */
   const refuseWhileScanning = (shown?: readonly ScannedItem[]) => {
-    // A code whose Enter already arrived counts now, not after its settle.
-    hardwareScans.flushSources();
     // Waiting codes stay held while "Enter code" is open: close it, or the
     // submit would be refused until the operator did.
     if (hardwareScans.backlog() > 0) setDevScanVisible(false);
@@ -2451,6 +2457,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       refreshPending: bookingRefreshPendingRef.current,
       processing: isProcessingRef.current,
       qtyLookups: qtyPromptLookupsRef.current,
+      unitsSheetOpen: qtyPromptOpeningRef.current || qtyPromptShownRef.current,
       backlog: hardwareScans.backlog(),
       listChanged:
         shown !== undefined &&
@@ -2862,7 +2869,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         ? `Booking will hold ${quantity} ${item.unitOfMeasure || "units"}`
         : `Added ${quantity} ${item.unitOfMeasure || "units"} to list`,
     });
-    setTimeout(() => setScanResult(null), 1200);
+    clearResultAfter(1200);
   };
 
   /** Drawer chip tap: reopen the sheet for a row already in the list. */

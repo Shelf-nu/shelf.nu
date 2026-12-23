@@ -126,6 +126,14 @@ mock.module("react-native", {
   },
 });
 
+// why: haptics are a native module; the scan result hook only calls them.
+mock.module("expo-haptics", {
+  namedExports: {
+    impactAsync: () => {},
+    ImpactFeedbackStyle: { Light: "light" },
+  },
+});
+
 let catcherModule: typeof import("../components/scanner/hardware-scan-catcher");
 
 before(async () => {
@@ -206,14 +214,13 @@ function type(field: FakeField, text: string, enter = true) {
 /** A queue that records what reaches it. */
 function recordingQueue() {
   const pushed: Array<{ code: string; at: number | undefined }> = [];
-  const sources: Array<() => void> = [];
+  const sources: Array<() => boolean> = [];
   const queue: HardwareScanQueue = {
     push: (code, at) => pushed.push({ code, at }),
-    registerSource: (flush) => {
-      sources.push(flush);
-      return () => sources.splice(sources.indexOf(flush), 1);
+    registerSource: (holdsCode) => {
+      sources.push(holdsCode);
+      return () => sources.splice(sources.indexOf(holdsCode), 1);
     },
-    flushSources: () => sources.forEach((flush) => flush()),
     wake: () => {},
     clear: () => {},
     start: () => {},
@@ -333,16 +340,21 @@ describe("HardwareScanCatcher", () => {
     assert.deepEqual(pushed, [{ code: "ABC123", at: enterAt }]);
   });
 
-  it("lets the queue flush a code that is still settling", async () => {
-    const { queue, pushed } = recordingQueue();
+  it("tells the queue about a settling code without cutting it short", async () => {
+    const { queue, pushed, sources } = recordingQueue();
     renderCatcher({ active: true, queue });
     await advance(200);
-    type(catcherField(), "FLUSHED");
-    act(() => queue.flushSources());
+    const field = catcherField();
+    type(field, "ABC1");
+    assert.equal(sources[0](), true);
+    // Android can commit characters after the Enter.
+    type(field, "23", false);
+    await advance(250);
     assert.deepEqual(
       pushed.map((p) => p.code),
-      ["FLUSHED"]
+      ["ABC123"]
     );
+    assert.equal(sources[0](), false);
   });
 
   it("drops text typed before a reset key change", async () => {
@@ -785,17 +797,17 @@ describe("useHardwareScanQueue", () => {
     assert.deepEqual(scanned, []);
   });
 
-  it("keeps waiting codes when the screen comes into focus", async () => {
+  it("drops a code that arrived while the screen was away", async () => {
     const scanned: string[] = [];
-    const hook = renderQueue({
-      ...baseProps(scanned),
-      screenFocused: false,
-      active: false,
-    });
-    act(() => hook.queue().push("KEPT"));
+    const hook = renderQueue(baseProps(scanned));
+    hook.update({ screenFocused: false, active: false });
+    act(() => hook.queue().push("LATE"));
     hook.update({ screenFocused: true, active: true });
     await advance(100);
-    assert.deepEqual(scanned, ["KEPT"]);
+    assert.deepEqual(scanned, []);
+    act(() => hook.queue().push("NEW"));
+    await advance(100);
+    assert.deepEqual(scanned, ["NEW"]);
   });
 
   it("drops waiting codes when the screen loses focus", async () => {
@@ -819,6 +831,79 @@ describe("useHardwareScanQueue", () => {
     await advance(500);
     assert.deepEqual(scanned, []);
     assert.equal(queue.backlog(), 0);
+  });
+});
+
+describe("useRefusalHold", () => {
+  it("holds for the reading time of each error, not once it is gone", async () => {
+    let held = () => false;
+    function Harness({ refusal }: { refusal: object | null }) {
+      held = catcherModule.useRefusalHold(refusal);
+      return null;
+    }
+    const first = createElement(Harness, { refusal: null });
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = create(first);
+    });
+    mounted.push(tree);
+    const show = (refusal: object | null) =>
+      act(() => tree.update(createElement(Harness, { refusal })));
+    assert.equal(held(), false);
+    show({ title: "Not in This Booking" });
+    await advance(catcherModule.REFUSAL_READ_MS - 10);
+    assert.equal(held(), true);
+    show({ title: "Not Found" });
+    await advance(catcherModule.REFUSAL_READ_MS - 10);
+    assert.equal(held(), true, "a new error has its own time");
+    await advance(10);
+    assert.equal(held(), false);
+    show({ title: "Not Found" });
+    show(null);
+    assert.equal(held(), false, "dismissed");
+  });
+});
+
+describe("useScanProcessing results", () => {
+  type Processing = ReturnType<
+    typeof import("../hooks/use-scan-processing").useScanProcessing
+  >;
+
+  it("never clears a later result with an earlier one's timer", async () => {
+    const { useScanProcessing } = await import("../hooks/use-scan-processing");
+    let screen!: Processing;
+    function Harness() {
+      screen = useScanProcessing({ resetTimer: () => {} });
+      return null;
+    }
+    act(() => {
+      mounted.push(create(createElement(Harness)));
+    });
+    const shown = () => screen.scanResult?.title ?? null;
+    const result = (title: string) => ({
+      type: "error" as const,
+      title,
+      message: "",
+    });
+    act(() => {
+      screen.setScanResult(result("A"));
+      screen.clearResultAfter(1_200);
+    });
+    await advance(400);
+    act(() => screen.setScanResult(result("B")));
+    await advance(2_000);
+    assert.equal(shown(), "B", "A's timer left B alone");
+    act(() => {
+      screen.clearResultAfter(1_800);
+      screen.clearResultAfter(1_200);
+    });
+    await advance(1_190);
+    assert.equal(shown(), "B");
+    await advance(20);
+    assert.equal(shown(), null);
+    act(() => screen.setScanResult(result("C")));
+    await advance(1_000);
+    assert.equal(shown(), "C", "one timer, not two");
   });
 });
 

@@ -107,6 +107,8 @@ export type BookingScannerBusyState = {
   refreshPending: boolean;
   /** The booking a scan is judged against is not on screen yet. */
   bookingLoading: boolean;
+  /** The last scan's error has just come up (`useRefusalHold`). */
+  refusalShown: boolean;
 };
 
 /**
@@ -124,7 +126,8 @@ export function bookingScannerCanTakeScan(s: BookingScannerBusyState): boolean {
     !s.ackPending &&
     !s.sending &&
     !s.refreshPending &&
-    !s.bookingLoading
+    !s.bookingLoading &&
+    !s.refusalShown
   );
 }
 
@@ -136,6 +139,8 @@ export type AuditScannerBusyState = {
   recoveryPending: boolean;
   /** The audit is being completed. */
   completing: boolean;
+  /** The last scan's error has just come up (`useRefusalHold`). */
+  refusalShown: boolean;
 };
 
 /**
@@ -145,7 +150,9 @@ export type AuditScannerBusyState = {
  * @returns True when the next code may start.
  */
 export function auditCanTakeScan(s: AuditScannerBusyState): boolean {
-  return !s.processing && !s.recoveryPending && !s.completing;
+  return (
+    !s.processing && !s.recoveryPending && !s.completing && !s.refusalShown
+  );
 }
 
 /** Why a booking submit must wait, if it must. */
@@ -196,15 +203,15 @@ export function submitListChanged(
  *
  * - "refreshing": the booking is being read again after a send, and the one
  *   in hand is from before it.
- * - "scanning": a scan is still being looked up, or a scanner code is
- *   waiting to be; the request takes the list as it is now, and the success
+ * - "scanning": a scan is still being looked up, its units sheet waits for
+ *   an answer, or a scanner code is waiting to be looked up; the request takes the list as it is now, and the success
  *   OK clears the list, so that scan's row would be dropped unsent.
  * - "list-changed": the list changed after the submit was tapped (a code
  *   was looked up behind the confirm dialog); the request would leave the
  *   new row out.
  *
- * @param s - The refresh hold, the processing lock, units-sheet lookups,
- *   scanner codes not looked up yet, and whether the list changed since the
+ * @param s - The refresh hold, the processing lock, units-sheet lookups, an
+ *   open (or opening) units sheet, scanner codes not looked up yet, and whether the list changed since the
  *   submit was tapped.
  * @returns The reason to wait, or null when the submit may go.
  */
@@ -212,11 +219,14 @@ export function bookingSubmitRefusal(s: {
   refreshPending: boolean;
   processing: boolean;
   qtyLookups: number;
+  unitsSheetOpen: boolean;
   backlog: number;
   listChanged: boolean;
 }): BookingSubmitRefusal {
   if (s.refreshPending) return "refreshing";
-  if (s.processing || s.qtyLookups > 0 || s.backlog > 0) return "scanning";
+  if (s.processing || s.qtyLookups > 0 || s.unitsSheetOpen || s.backlog > 0) {
+    return "scanning";
+  }
   if (s.listChanged) return "list-changed";
   return null;
 }

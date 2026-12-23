@@ -62,6 +62,7 @@ import {
   HardwareScanCatcher,
   ScanScreenRoot,
   useHardwareScanQueue,
+  useRefusalHold,
 } from "@/components/scanner/hardware-scan-catcher";
 import { createTouchSignal, type ScanSource } from "@/lib/hardware-scanner";
 import {
@@ -1264,9 +1265,13 @@ function AuditScannerContent() {
   /** The camera's frame callback; the handler's processing lock drops frames during a lookup. */
   const handleCameraScan = useCameraScanHandler(handleBarCodeScanned, false);
 
+  /** True just after an error came up, so its message can be read. */
+  const refusalShown = useRefusalHold(toast?.type === "error" ? toast : null);
+
   /**
    * Whether a hardware scan may start now: no lookup holds the lock (a count
-   * sheet keeps it until it closes) and the Resume prompt is answered.
+   * sheet keeps it until it closes), the Resume prompt is answered and the
+   * last scan's error could be read.
    */
   const canTakeHardwareScan = useCallback(
     () =>
@@ -1274,8 +1279,9 @@ function AuditScannerContent() {
         processing: isProcessingRef.current,
         recoveryPending: recoveryPendingRef.current,
         completing: isCompletingRef.current,
+        refusalShown: refusalShown(),
       }),
-    [recoveryPendingRef]
+    [recoveryPendingRef, refusalShown]
   );
 
   /** A hardware scan goes through the same handler as the camera. */
@@ -1328,8 +1334,6 @@ function AuditScannerContent() {
       // and the queue-clear below would destroy it. Re-gate on the pending queue
       // (this is the freshly-scanned path; the failed queue is what "Complete
       // anyway" intentionally accepts, and is unaffected here).
-      // A code still settling after its Enter is handed over first.
-      hardwareScans.flushSources();
       const hardwarePending = hardwareScans.backlog();
       if (scanQueueRef.current.length > 0 || hardwarePending > 0) {
         processQueue();
@@ -1451,8 +1455,6 @@ function AuditScannerContent() {
     // worker to wait while syncing continues.
     // Codes the hardware scanner typed but has not looked up yet count too:
     // completing now would mark those assets MISSING.
-    // A code still settling after its Enter is handed over first.
-    hardwareScans.flushSources();
     const pendingCount = scanQueueRef.current.length + hardwareScans.backlog();
     // Waiting codes stay held while "Enter code" is open: close it, or the
     // audit could not be completed until the worker did.

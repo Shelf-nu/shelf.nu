@@ -488,7 +488,7 @@ describe("booking scanner wiring", () => {
   it("decides when a code may start by the shared decision", () => {
     assertSame(
       constNamed(source, "canTakeHardwareScan"),
-      "useCallback(() => bookingScannerCanTakeScan({ processing: isProcessingRef.current, qtyLookups: qtyPromptLookupsRef.current, qtyPromptOpening: qtyPromptOpeningRef.current, ackPending: ackPendingRef.current, sending: sendingRef.current, refreshPending: bookingRefreshPendingRef.current, bookingLoading: bookingMissingRef.current && bookingLoad.onItsWay() }), [isProcessingRef, bookingLoad])"
+      "useCallback(() => bookingScannerCanTakeScan({ processing: isProcessingRef.current, qtyLookups: qtyPromptLookupsRef.current, qtyPromptOpening: qtyPromptOpeningRef.current, ackPending: ackPendingRef.current, sending: sendingRef.current, refreshPending: bookingRefreshPendingRef.current, bookingLoading: bookingMissingRef.current && bookingLoad.onItsWay(), refusalShown: refusalShown() }), [isProcessingRef, bookingLoad, refusalShown])"
     );
     assertCallArgs(source, "bookingScannerCanTakeScan", {
       processing: "isProcessingRef.current",
@@ -498,6 +498,7 @@ describe("booking scanner wiring", () => {
       sending: "sendingRef.current",
       refreshPending: "bookingRefreshPendingRef.current",
       bookingLoading: "bookingMissingRef.current && bookingLoad.onItsWay()",
+      refusalShown: "refusalShown()",
     });
     // The booking a check-in or check-out judges scans against: every read is
     // tracked, and the hold lifts in the commit that shows it.
@@ -624,30 +625,33 @@ describe("booking scanner wiring", () => {
   it("clears the opening flag in the commit that shows the sheet", () => {
     assertStatements(
       statementsOf(effectWithDeps(source, "useLayoutEffect", "[qtyPrompt]")),
-      ["qtyPromptOpeningRef.current = false;"]
+      [
+        "qtyPromptOpeningRef.current = false;",
+        "qtyPromptShownRef.current = qtyPrompt !== null;",
+      ]
     );
   });
 
   it("refuses each booking submit by the shared decision", () => {
     const refuse = constNamed(source, "refuseWhileScanning");
     const statements = statementsOf(refuse);
-    // A code still settling after Enter counts as waiting.
-    assertSame(statements[0], "hardwareScans.flushSources();");
     // "Enter code" holds waiting codes: it closes, so they can run.
     assertSame(
-      statements[1],
+      statements[0],
       "if (hardwareScans.backlog() > 0) setDevScanVisible(false);"
     );
     assertCallArgs(refuse, "bookingSubmitRefusal", {
       refreshPending: "bookingRefreshPendingRef.current",
       processing: "isProcessingRef.current",
       qtyLookups: "qtyPromptLookupsRef.current",
+      unitsSheetOpen:
+        "qtyPromptOpeningRef.current || qtyPromptShownRef.current",
       backlog: "hardwareScans.backlog()",
       listChanged:
         "shown !== undefined && submitListChanged(shown, bookingItemsRef.current)",
     });
-    assertSame(statements[3], "if (refusal === null) return false;");
-    assertStatements(statements.slice(4), [
+    assertSame(statements[2], "if (refusal === null) return false;");
+    assertStatements(statements.slice(3), [
       "Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);",
       "const { title, message } = submitRefusalAlert(refusal);",
       "Alert.alert(title, message);",
@@ -732,6 +736,23 @@ describe("booking scanner wiring", () => {
     }
   });
 
+  it("gives each result its time on screen", () => {
+    // A refusal holds the next scanner code; an earlier scan's timer never
+    // clears a later result (`clearResultAfter`, behaviour-tested).
+    assertSame(
+      constNamed(source, "refusalShown"),
+      'useRefusalHold(scanResult?.type === "error" || scanResult?.type === "not_found" ? scanResult : null)'
+    );
+    const ownTimers = findAll(
+      source,
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText() === "setTimeout" &&
+        same(n.arguments[0], "() => setScanResult(null)")
+    );
+    assert.equal(ownTimers.length, 0);
+  });
+
   it("keeps a typed code in its field while the booking refreshes", () => {
     assertSame(
       statementsOf(constNamed(source, "submitManualCode"))[0],
@@ -786,14 +807,12 @@ describe("booking scanner wiring", () => {
       statements,
       "bookingRefreshPendingRef.current = true;"
     );
-    const flush = indexOfStatement(statements, "queue?.flushSources();");
     const check = indexOfStatement(
       statements,
       "if (queue && queue.backlog() > 0) { refreshAfterSend(); return; }"
     );
-    // A flushed code the queue starts at once must already see the hold.
-    assert.ok(hold !== -1 && hold < flush, "hold before the flush");
-    assert.ok(flush < check, "flush before the backlog check");
+    // A code that settles during the check must already see the hold.
+    assert.ok(hold !== -1 && hold < check, "hold before the backlog check");
     // A departure with nothing waiting lifts it again.
     assertSame(
       statements[check + 1],
@@ -882,7 +901,7 @@ describe("audit scanner wiring", () => {
   it("switches the catcher off and holds codes by the shared decisions", () => {
     assertSame(
       constNamed(source, "canTakeHardwareScan"),
-      "useCallback(() => auditCanTakeScan({ processing: isProcessingRef.current, recoveryPending: recoveryPendingRef.current, completing: isCompletingRef.current }), [recoveryPendingRef])"
+      "useCallback(() => auditCanTakeScan({ processing: isProcessingRef.current, recoveryPending: recoveryPendingRef.current, completing: isCompletingRef.current, refusalShown: refusalShown() }), [recoveryPendingRef, refusalShown])"
     );
     assertHas(source, "const [hardwareTouches] = useState(createTouchSignal);");
     assertHas(
@@ -901,7 +920,15 @@ describe("audit scanner wiring", () => {
       processing: "isProcessingRef.current",
       recoveryPending: "recoveryPendingRef.current",
       completing: "isCompletingRef.current",
+      refusalShown: "refusalShown()",
     });
+  });
+
+  it("lets an error be read before the next scanner code", () => {
+    assertSame(
+      constNamed(source, "refusalShown"),
+      'useRefusalHold(toast?.type === "error" ? toast : null)'
+    );
   });
 
   it("leaves the count field unfocused when a hardware scan opened it", () => {
@@ -935,14 +962,7 @@ describe("audit scanner wiring", () => {
         "const pendingCount = scanQueueRef.current.length + hardwareScans.backlog();",
       ],
     ] as const) {
-      const statements = findAll(fn, (n): n is ts.Statement =>
-        ts.isStatement(n)
-      );
-      const flush = statements.findIndex((s) =>
-        same(s, "hardwareScans.flushSources();")
-      );
-      const count = statements.findIndex((s) => same(s, pending));
-      assert.ok(flush !== -1 && flush < count, pending);
+      assertHas(fn, pending);
     }
     // "Enter code" holds waiting codes: it closes, so they can run.
     assertHas(
