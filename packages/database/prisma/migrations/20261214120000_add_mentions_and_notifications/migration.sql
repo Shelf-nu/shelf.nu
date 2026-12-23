@@ -3,6 +3,15 @@
 -- Additive: three new tables, one enum and two preference columns with a
 -- default, no change to existing rows. Apply this migration BEFORE the build
 -- that reads "Mention", "RoleMention" and "Notification" serves traffic.
+--
+-- Locks: the ADD COLUMN on "NotificationPreference" takes an ACCESS EXCLUSIVE
+-- lock on it, which blocks every read and write of the table while it waits
+-- and runs (the defaults are constants, so the table is not rewritten). Each
+-- foreign key takes a brief SHARE ROW EXCLUSIVE lock on the table it
+-- references ("User", "BookingNote", "Note", "AuditNote", "LocationNote"),
+-- which blocks writes to that table until the key is added. Run it by hand,
+-- off-peak, after `SET lock_timeout = '5s';` in the same session, and run it
+-- again when it times out.
 
 -- CreateEnum
 CREATE TYPE "NotificationKind" AS ENUM ('MENTION');

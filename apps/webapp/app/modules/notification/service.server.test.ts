@@ -27,7 +27,6 @@ import {
   getMentionedPeople,
   getUnreadNotificationCount,
   getUnreadNotificationIdsForNotes,
-  getUnreadRecordNotificationCount,
   loadBookingMentionContext,
   markNotificationsRead,
   markRecordNotificationsRead,
@@ -66,7 +65,10 @@ vi.mock("~/database/db.server", () => {
 
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { mentionQueue: "mention-queue" },
+  QueueNames: {
+    mentionQueue: "mention-queue",
+    mentionEmailQueue: "mention-email-queue",
+  },
   scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 
@@ -424,8 +426,10 @@ describe("the mention queue jobs", () => {
       commentedAt
     );
 
+    // Its own queue: emails never wait behind fan-out jobs, nor go through
+    // the shared email queue.
     expect(job).toMatchObject({
-      name: QueueNames.mentionQueue,
+      name: QueueNames.mentionEmailQueue,
       data: { kind: "email", organizationId: ORG, bookingNoteId: "note-1" },
       singletonKey: "mention-email:note-1",
       retryLimit: 3,
@@ -445,10 +449,19 @@ describe("the mention queue jobs", () => {
 
   it("keys a fan-out job by its role mention", () => {
     expect(
-      mentionFanOutJob({ roleMentionId: "rm-1", organizationId: ORG })
+      mentionFanOutJob({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).toMatchObject({
       name: QueueNames.mentionQueue,
-      data: { kind: "fanOut", roleMentionId: "rm-1", organizationId: ORG },
+      data: {
+        kind: "fanOut",
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      },
       singletonKey: "mention-fanout:rm-1",
     });
   });
@@ -459,7 +472,11 @@ describe("the mention queue jobs", () => {
         { organizationId: ORG, bookingNoteId: "note-1" },
         new Date()
       ),
-      mentionFanOutJob({ roleMentionId: "rm-1", organizationId: ORG }),
+      mentionFanOutJob({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      }),
     ];
 
     expect(await queueMentionJobs(jobs)).toBe(true);
@@ -472,7 +489,11 @@ describe("the mention queue jobs", () => {
 
     expect(
       await queueMentionJobs([
-        mentionFanOutJob({ roleMentionId: "rm-1", organizationId: ORG }),
+        mentionFanOutJob({
+          roleMentionId: "rm-1",
+          organizationId: ORG,
+          bookingNoteId: "note-1",
+        }),
       ])
     ).toBe(false);
     const [logged] = vi.mocked(Logger.error).mock.calls[0];
@@ -775,26 +796,6 @@ describe("read state", () => {
       })
     ).toEqual([]);
     expect(db.notification.findMany).not.toHaveBeenCalled();
-  });
-
-  it("counts the caller's unread rows about one record", async () => {
-    vi.mocked(db.notification.count).mockResolvedValue(2);
-
-    expect(
-      await getUnreadRecordNotificationCount({
-        userId: "user-1",
-        organizationId: ORG,
-        record: { bookingId: "booking-1" },
-      })
-    ).toBe(2);
-    expect(db.notification.count).toHaveBeenCalledWith({
-      where: {
-        recipientUserId: "user-1",
-        organizationId: ORG,
-        readAt: null,
-        mention: { bookingId: "booking-1" },
-      },
-    });
   });
 
   it("counts unread rows per person and workspace", async () => {
@@ -1111,7 +1112,11 @@ describe("getBookingMentionPicker", () => {
       custodianTeamMember: null,
     } as never);
     vi.mocked(db.bookingNote.findMany).mockResolvedValue([]);
+    // The author's own membership, then the members offered, then their names.
     vi.mocked(db.userOrganization.findMany)
+      .mockResolvedValueOnce(
+        members.filter(({ userId }) => userId === AUTHOR) as never
+      )
       .mockResolvedValueOnce(members as never)
       .mockResolvedValueOnce(namesRead as never);
   }
@@ -1149,7 +1154,7 @@ describe("getBookingMentionPicker", () => {
     ]);
     // The name read is scoped to the workspace's own team member names.
     expect(
-      vi.mocked(db.userOrganization.findMany).mock.calls[1][0]
+      vi.mocked(db.userOrganization.findMany).mock.calls[2][0]
     ).toMatchObject({
       select: {
         user: {
@@ -1189,6 +1194,42 @@ describe("getBookingMentionPicker", () => {
       { id: "user-sam", name: "Sam", terms: ["Sam"] },
       { id: "user-zoe", name: "Zoe Example", terms: ["Zoe Example"] },
     ]);
+  });
+
+  it("reads only the commenters' memberships for an author who may not see the member list", async () => {
+    arrange([
+      { userId: AUTHOR, roles: [OrganizationRoles.BASE] },
+      { userId: "user-zoe", roles: [OrganizationRoles.ADMIN] },
+    ]);
+    // A Base author, the member list closed to them, on a booking they hold.
+    vi.mocked(db.organization.findUnique).mockResolvedValue(
+      ALL_TOGGLES_OFF as never
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status: "RESERVED",
+      creatorId: AUTHOR,
+      custodianUserId: AUTHOR,
+      custodianTeamMember: null,
+    } as never);
+    vi.mocked(db.bookingNote.findMany).mockResolvedValue([
+      { userId: "user-zoe" },
+    ] as never);
+
+    await getBookingMentionPicker({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+    });
+
+    const reads = vi.mocked(db.userOrganization.findMany).mock.calls;
+    // First the author alone, then the commenters (and the author): never
+    // the whole workspace.
+    expect(reads[0][0]).toMatchObject({
+      where: { organizationId: ORG, userId: { in: [AUTHOR] } },
+    });
+    expect(reads[1][0]).toMatchObject({
+      where: { organizationId: ORG, userId: { in: ["user-zoe", AUTHOR] } },
+    });
   });
 
   it("offers an admin the roles that reach someone here, never the owner", async () => {

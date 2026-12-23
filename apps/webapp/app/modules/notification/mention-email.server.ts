@@ -1,7 +1,7 @@
 /**
  * Mention emails
  *
- * The `email` job on the mention queue. One job per comment (and one per
+ * The `email` job on the mention email queue. One job per comment (and one per
  * role mention, queued by its fan-out job) runs
  * {@link MENTION_EMAIL_DELAY_SECONDS} after the comment. For each person the
  * comment mentions who has not read it yet, it sends ONE email listing every
@@ -13,19 +13,27 @@
  * Each recipient is checked again first: still a member, may still read the
  * booking's activity (`canBeMentioned`), and has the mention email switch on.
  *
- * "Send" means: render the email and hand it to `email-queue`
- * ({@link queueEmail}), which delivers it with its own retries. This job never
- * talks to the mail server. The rows are claimed by stamping `emailQueuedAt`
- * before the email is queued, in one update that only matches rows still
- * unread and not yet emailed, so two jobs running at once never list the same
- * row. If rendering or queueing fails, the claim is released and the job
- * throws at the end, so its retry emails them.
+ * "Send" means: this job renders the email and hands it to the mail server
+ * itself ({@link triggerEmail}), right after that person's checks, so the
+ * checks hold at the moment the email leaves. It never goes through the
+ * shared `email-queue`, where booking and invite emails wait for their
+ * retries. Emails go one after another with a pause between them
+ * ({@link MENTION_EMAIL_SEND_INTERVAL_MS}), and the worker runs one email job
+ * at a time per machine. 300 people take 300 times (the mail server's reply
+ * time + the pause): about a minute and a half when the server answers at
+ * once, about six minutes when it takes a second per email.
+ *
+ * The rows are claimed by stamping `emailQueuedAt` (the moment the email was
+ * sent) before sending, in one update that only matches rows still unread
+ * and not yet emailed, so two jobs running at once never list the same row.
+ * If rendering or sending fails, the claim is released and the job throws at
+ * the end, so its retry emails them.
  *
  * @see {@link file://./service.server.ts} where the job is queued
  * @see {@link file://../../emails/mention-digest.tsx} the email
  */
 import { db } from "~/database/db.server";
-import { queueEmail } from "~/emails/mail.server";
+import { triggerEmail } from "~/emails/email.worker.server";
 import {
   mentionEmailHtml,
   mentionEmailSubject,
@@ -51,10 +59,16 @@ import { USER_NAME_SELECT } from "../user/fields";
 
 /**
  * The most people one run of an email job handles. Each takes a handful of
- * reads and one queue insert, so a run stays well inside the job's expiry;
- * the rest go to a follow-on job.
+ * reads, one send and a pause, so a run takes about a minute, well inside the
+ * job's expiry; the rest go to a follow-on job.
  */
-export const MAX_RECIPIENTS_PER_EMAIL_JOB = 200;
+export const MAX_RECIPIENTS_PER_EMAIL_JOB = 50;
+
+/**
+ * The pause after each mention email, so a job sends at most four a second
+ * and a large role mention reaches the mail server at a steady rate.
+ */
+export const MENTION_EMAIL_SEND_INTERVAL_MS = 250;
 
 /** One unread, not yet emailed mention, as the job reads it. */
 type PendingMention = {
@@ -73,8 +87,8 @@ type PendingMention = {
  *
  * @param job - The comment, its workspace, and the role mention if any
  * @param now - The time of the run
- * @returns How many emails were queued
- * @throws {ShelfError} When an email could not be rendered or queued, or the
+ * @returns How many emails were sent
+ * @throws {ShelfError} When an email could not be rendered or sent, or the
  *   next run could not be queued, after
  *   the other recipients were handled, so pg-boss retries
  */
@@ -132,7 +146,7 @@ export async function deliverMentionEmail(
     if (!queuedNext) failure = new Error("The next email run was not queued.");
   }
 
-  let queued = 0;
+  let sent = 0;
   for (const [recipientUserId, authorUserId] of recipients) {
     try {
       if (
@@ -144,7 +158,8 @@ export async function deliverMentionEmail(
           now,
         })
       ) {
-        queued += 1;
+        sent += 1;
+        await pause(MENTION_EMAIL_SEND_INTERVAL_MS);
       }
     } catch (cause) {
       failure ??= cause;
@@ -154,7 +169,7 @@ export async function deliverMentionEmail(
   if (failure) {
     throw new ShelfError({
       cause: failure,
-      message: "A mention email could not be queued.",
+      message: "A mention email could not be sent.",
       additionalData: { organizationId, bookingNoteId, bookingId },
       label: "Notification",
     });
@@ -163,17 +178,22 @@ export async function deliverMentionEmail(
     organizationId,
     bookingNoteId,
     recipients: recipients.size,
-    queued,
+    sent,
   });
-  return queued;
+  return sent;
+}
+
+/** Waits `ms` milliseconds. */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
  * Emails one person every unread, not yet emailed mention of theirs on one
  * booking, after checking they may still be told.
  *
- * @returns Whether an email was queued
- * @throws When rendering or queueing fails; the claimed rows are released
+ * @returns Whether an email was sent
+ * @throws When rendering or sending fails; the claimed rows are released
  *   first
  */
 async function emailRecipient({
@@ -248,17 +268,10 @@ async function emailRecipient({
       rows,
     });
     if (!email) return false;
-    if (!(await queueEmail(email))) {
-      throw new ShelfError({
-        cause: null,
-        message: "The mention email could not be added to the email queue.",
-        additionalData: { organizationId, bookingId },
-        label: "Notification",
-      });
-    }
+    await triggerEmail(email);
     return true;
   } catch (cause) {
-    // Not queued: release the rows so the job's retry emails them.
+    // Not sent: release the rows so the job's retry emails them.
     await db.notification.updateMany({
       where: {
         id: { in: rows.map(({ id }) => id) },

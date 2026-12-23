@@ -26,7 +26,10 @@ vi.mock("~/database/db.server", () => ({
 
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { mentionQueue: "mention-queue" },
+  QueueNames: {
+    mentionQueue: "mention-queue",
+    mentionEmailQueue: "mention-email-queue",
+  },
   scheduler: { work: vi.fn(), insert: vi.fn() },
 }));
 
@@ -53,6 +56,7 @@ const FAN_OUT: MentionJob = {
   kind: "fanOut",
   roleMentionId: "rm-1",
   organizationId: "org-1",
+  bookingNoteId: "note-1",
 };
 
 const EMAIL: MentionJob = {
@@ -80,6 +84,8 @@ describe("handleMentionJob", () => {
       additionalData: {
         kind: "fanOut",
         roleMentionId: "rm-1",
+        // The comment the role mention is in, so the failure can be traced.
+        bookingNoteId: "note-1",
         organizationId: "org-1",
         retryCount: 3,
         retryLimit: 3,
@@ -131,6 +137,20 @@ describe("registerMentionWorkers", () => {
       QueueNames.mentionQueue,
       expect.objectContaining({
         newJobCheckIntervalSeconds: 5,
+        includeMetadata: true,
+      }),
+      handleMentionJob
+    );
+  });
+
+  it("runs the email jobs on their own queue, one at a time", async () => {
+    await registerMentionWorkers();
+
+    expect(scheduler.work).toHaveBeenCalledWith(
+      QueueNames.mentionEmailQueue,
+      expect.objectContaining({
+        teamSize: 1,
+        teamConcurrency: 1,
         includeMetadata: true,
       }),
       handleMentionJob

@@ -420,29 +420,3 @@ export function listOfferedRoleGroups({
       }).length > 0
   );
 }
-
-/**
- * Keeps the submitted ids the author's picker would have offered. An id typed
- * by hand passes only if it is in that set; anything else is dropped and
- * mentions nobody.
- *
- * @param args.submittedUserIds - The ids a request named, untrusted
- * @param args.pickerUserIds - What {@link listMentionableUserIds} returned
- *   for this author and record
- * @returns The distinct submitted ids that are in the picker set, in
- *   submitted order
- */
-export function filterSubmittedMentions({
-  submittedUserIds,
-  pickerUserIds,
-}: {
-  submittedUserIds: readonly unknown[];
-  pickerUserIds: Iterable<string>;
-}): string[] {
-  const offered = new Set(pickerUserIds);
-  const kept = new Set<string>();
-  for (const id of submittedUserIds) {
-    if (typeof id === "string" && offered.has(id)) kept.add(id);
-  }
-  return [...kept];
-}

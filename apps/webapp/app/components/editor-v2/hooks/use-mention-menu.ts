@@ -50,7 +50,12 @@ import {
   MENTION_NODE_NAME,
 } from "~/modules/editor-v2/markdoc-utils";
 import {
+  MAX_MENTIONS_PER_NOTE,
+  MENTION_ROLE_PICK_PREFIX,
+} from "~/utils/mention-markdoc";
+import {
   describeMentionMenu,
+  mentionMenuEmptyText,
   filterMentionCandidates,
   LEAF_PLACEHOLDER,
   readMentionCandidates,
@@ -81,7 +86,8 @@ const candidateListeners = new Map<string, Set<() => void>>();
  *
  * @param api - The picker route
  * @param now - The current time; for tests
- * @returns The people and groups, or none when the route refused or failed
+ * @returns The people and groups, or {@link MENTION_CANDIDATES_FAILED} when
+ *   the route refused or failed
  */
 export function loadMentionCandidates(
   api: string,
@@ -102,15 +108,23 @@ export function loadMentionCandidates(
     .then(async (response) => {
       if (response.ok) return readMentionCandidates(await response.json());
       forget();
-      return [];
+      return MENTION_CANDIDATES_FAILED;
     })
     .catch(() => {
       forget();
-      return [];
+      return MENTION_CANDIDATES_FAILED;
     });
   candidateCache.set(api, { loadedAt: now, request });
   return request;
 }
+
+/**
+ * The empty list a failed load answers with: the one array, so the menu can
+ * tell "could not load" from "no one to mention".
+ */
+export const MENTION_CANDIDATES_FAILED: MentionCandidate[] = Object.freeze(
+  []
+) as unknown as MentionCandidate[];
 
 /**
  * Drops a picker route's loaded list and has every open editor using it load
@@ -183,6 +197,10 @@ export function useMentionMenu(
     };
   }, [api, reloads]);
   const isLoading = Boolean(api) && loaded?.api !== api;
+  const loadFailed =
+    loaded !== null &&
+    loaded.api === api &&
+    loaded.candidates === MENTION_CANDIDATES_FAILED;
   const candidates = useMemo(
     () => (loaded && loaded.api === api ? loaded.candidates : []),
     [loaded, api]
@@ -421,9 +439,17 @@ export function useMentionMenu(
     }
   }, [activeOptionId, enabled, menuId, open, viewRef]);
 
+  const emptyText = mentionMenuEmptyText({
+    loading: isLoading,
+    failed: loadFailed,
+    offered: candidates.length,
+    atLimit:
+      mentionedUserIds.filter((id) => !id.startsWith(MENTION_ROLE_PICK_PREFIX))
+        .length >= MAX_MENTIONS_PER_NOTE,
+  });
   const announcement = describeMentionMenu({
     open,
-    loading: isLoading,
+    emptyText,
     options,
     index: mentionIndex,
   });
@@ -433,7 +459,7 @@ export function useMentionMenu(
     mentionState,
     mentionIndex,
     mentionOptions: options,
-    mentionLoading: isLoading,
+    mentionEmptyText: emptyText,
     mentionAnnouncement: announcement,
     updateMention,
     applyMention,

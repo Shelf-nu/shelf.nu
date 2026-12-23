@@ -74,8 +74,6 @@ export type NotificationInboxItem = {
 /** One page of the inbox. */
 export type NotificationInboxPage = {
   items: NotificationInboxItem[];
-  /** Every row the recipient has in the workspace. */
-  totalItems: number;
   perPage: number;
   /** Where the next, older page starts; `null` on the last page. */
   nextCursor: string | null;
@@ -190,7 +188,6 @@ export async function getNotificationInbox({
   const cursor = decodeInboxCursor(cursorParam);
   const empty: NotificationInboxPage = {
     items: [],
-    totalItems: 0,
     perPage,
     nextCursor: null,
     isFirstPage: !cursor,
@@ -211,42 +208,39 @@ export async function getNotificationInbox({
       organizationId,
       ...(listedAt && { createdAt: { lte: listedAt } }),
     };
-    const [found, totalItems] = await Promise.all([
-      db.notification.findMany({
-        where: cursor
-          ? {
-              ...own,
-              OR: [
-                { createdAt: { lt: cursor.createdAt } },
-                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
-              ],
-            }
-          : own,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        // One more than a page, to know whether an older page exists.
-        take: perPage + 1,
-        select: {
-          id: true,
-          readAt: true,
-          createdAt: true,
-          actorUserId: true,
-          mention: {
-            select: {
-              authorUserId: true,
-              bookingId: true,
-              bookingNoteId: true,
-              viaRole: true,
-            },
+    const found = await db.notification.findMany({
+      where: cursor
+        ? {
+            ...own,
+            OR: [
+              { createdAt: { lt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+            ],
+          }
+        : own,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      // One more than a page, to know whether an older page exists.
+      take: perPage + 1,
+      select: {
+        id: true,
+        readAt: true,
+        createdAt: true,
+        actorUserId: true,
+        mention: {
+          select: {
+            authorUserId: true,
+            bookingId: true,
+            bookingNoteId: true,
+            viaRole: true,
           },
         },
-      }),
-      db.notification.count({ where: own }),
-    ]);
+      },
+    });
     const rows = found.slice(0, perPage);
     const last = rows[rows.length - 1];
     const nextCursor =
       found.length > perPage && last ? encodeInboxCursor(last) : null;
-    if (rows.length === 0) return { ...empty, totalItems };
+    if (rows.length === 0) return empty;
 
     const bookingIds = unique(rows.map((row) => row.mention?.bookingId));
     const noteIds = unique(rows.map((row) => row.mention?.bookingNoteId));
@@ -348,7 +342,6 @@ export async function getNotificationInbox({
 
     return {
       items,
-      totalItems,
       perPage,
       nextCursor,
       isFirstPage: !cursor,
@@ -374,15 +367,18 @@ export const NOTIFICATION_WRITE_MAX_MS = 5_000;
 
 /**
  * Marks read every unread notification the person has in a workspace that
- * was committed when they last read their list. A row created after
- * `listedAt`, or within {@link NOTIFICATION_WRITE_MAX_MS} before it, may not
- * have been shown, so it stays unread (and keeps its email): leaving a seen
- * row unread costs one more click, marking an unseen one read loses it. When
- * any row changes, their open tabs are told to fetch their count.
+ * was committed when they last read their list, and every row that list
+ * showed them. A row created after `listedAt`, or within
+ * {@link NOTIFICATION_WRITE_MAX_MS} before it, may not have been shown, so it
+ * stays unread (and keeps its email) unless its id is among `shownIds`:
+ * marking an unseen row read loses it. When any row changes, their open tabs
+ * are told to fetch their count.
  *
  * @param args.userId - The signed-in person; only their own rows change
  * @param args.organizationId - Their current workspace
  * @param args.listedAt - When the list they acted on was read (server time)
+ * @param args.shownIds - The unread rows that list showed; any id that is
+ *   not theirs in this workspace matches nothing
  * @returns How many rows became read
  * @throws {ShelfError} If the database write fails
  */
@@ -390,10 +386,12 @@ export async function markAllNotificationsRead({
   userId,
   organizationId,
   listedAt,
+  shownIds = [],
 }: {
   userId: string;
   organizationId: string;
   listedAt: Date;
+  shownIds?: readonly string[];
 }): Promise<number> {
   try {
     const { count } = await db.notification.updateMany({
@@ -401,9 +399,16 @@ export async function markAllNotificationsRead({
         recipientUserId: userId,
         organizationId,
         readAt: null,
-        createdAt: {
-          lte: new Date(listedAt.getTime() - NOTIFICATION_WRITE_MAX_MS),
-        },
+        OR: [
+          {
+            createdAt: {
+              lte: new Date(listedAt.getTime() - NOTIFICATION_WRITE_MAX_MS),
+            },
+          },
+          ...(shownIds.length > 0
+            ? [{ id: { in: [...shownIds] }, createdAt: { lte: listedAt } }]
+            : []),
+        ],
       },
       data: { readAt: new Date() },
     });

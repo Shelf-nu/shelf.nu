@@ -362,21 +362,3 @@ export function buildNoteContentWithMentions({
 export function extractMentionedUserIds(content: string): string[] {
   return [...new Set(parsedMentionTagIds(content))];
 }
-
-/**
- * Reads which roles a stored note mentions, from the parsed tree.
- *
- * @param content - Stored note content
- * @returns The distinct mentioned roles, in the order they first appear
- */
-export function extractMentionedRoles(content: string): MentionRole[] {
-  return [
-    ...new Set(
-      parsedMentionTags(content).flatMap((tag) =>
-        tag.startsWith("role:")
-          ? [tag.slice("role:".length) as MentionRole]
-          : []
-      )
-    ),
-  ];
-}

@@ -326,7 +326,7 @@ export async function createBookingComment({
     throw mentionFieldError(
       `${joinNames(
         refusedRoles.map(mentionRoleLabel)
-      )} can no longer be mentioned here. Reload to update the list.`,
+      )} can no longer be mentioned here. Remove the mention and send again.`,
       { userId, bookingId, organizationId, refusedRoles }
     );
   }
@@ -420,7 +420,11 @@ export async function createBookingComment({
           ]
         : []),
       ...roleMentions.map(({ id }) =>
-        mentionFanOutJob({ roleMentionId: id, organizationId })
+        mentionFanOutJob({
+          roleMentionId: id,
+          organizationId,
+          bookingNoteId: note.id,
+        })
       ),
     ]);
     return note;
@@ -594,8 +598,8 @@ async function staleChipError({
     message: names
       ? `${joinNames(
           refusedUserIds.map((id) => names[id])
-        )} can no longer be mentioned here. Reload to update the list.`
-      : "Someone in this comment can no longer be mentioned here. Reload to update the list.",
+        )} can no longer be mentioned here. Remove the mention and send again.`
+      : "Someone in this comment can no longer be mentioned here. Remove the mention and send again.",
     additionalData: { userId, bookingId, organizationId, refusedUserIds },
     label,
     status: 400,

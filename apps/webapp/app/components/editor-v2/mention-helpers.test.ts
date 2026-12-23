@@ -15,6 +15,7 @@ import {
   LEAF_PLACEHOLDER,
   MENTION_MENU_SIZE,
   describeMentionMenu,
+  mentionMenuEmptyText,
   filterMentionCandidates,
   readMentionCandidates,
   readMentionQuery,
@@ -123,6 +124,32 @@ describe("filterMentionCandidates", () => {
         mentionedUserIds: [],
       })
     ).toHaveLength(MENTION_MENU_SIZE);
+  });
+
+  it("keeps a row for every role group on a bare @, however many people match", () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      id: `u-${i}`,
+      name: `Person ${i}`,
+    }));
+    const roles = [
+      { id: "role:ADMIN", name: "Administrators" },
+      { id: "role:BASE", name: "Base users" },
+    ];
+
+    const listed = filterMentionCandidates({
+      candidates: [...many, ...roles],
+      query: "",
+      mentionedUserIds: [],
+    });
+
+    expect(listed).toHaveLength(MENTION_MENU_SIZE);
+    expect(listed.slice(-2).map(({ id }) => id)).toEqual([
+      "role:ADMIN",
+      "role:BASE",
+    ]);
+    expect(listed.slice(0, -2).map(({ id }) => id)).toEqual(
+      many.slice(0, MENTION_MENU_SIZE - 2).map(({ id }) => id)
+    );
   });
 
   it("offers only the people already mentioned once a comment mentions the most it can", () => {
@@ -245,7 +272,12 @@ describe("matching on every name a person goes by", () => {
 });
 
 describe("describeMentionMenu", () => {
-  const base = { open: true, loading: false, options: PEOPLE, index: 1 };
+  const base = {
+    open: true,
+    emptyText: "No one to mention matches.",
+    options: PEOPLE,
+    index: 1,
+  };
 
   it("says nothing while the menu is closed", () => {
     expect(describeMentionMenu({ ...base, open: false })).toBe("");
@@ -260,12 +292,29 @@ describe("describeMentionMenu", () => {
     ).toBe("1 suggestion. Alex Stone, 1 of 1.");
   });
 
-  it("says when the list is loading or empty", () => {
-    expect(describeMentionMenu({ ...base, loading: true })).toBe(
-      "Loading people."
-    );
+  it("says why the list is empty", () => {
     expect(describeMentionMenu({ ...base, options: [] })).toBe(
       "No one to mention matches."
     );
+  });
+});
+
+describe("mentionMenuEmptyText", () => {
+  const base = { loading: false, failed: false, offered: 3, atLimit: false };
+
+  it("tells loading, a failed load, nobody to mention, the limit and no match apart", () => {
+    expect(mentionMenuEmptyText({ ...base, loading: true })).toBe(
+      "Loading who you can mention."
+    );
+    expect(mentionMenuEmptyText({ ...base, failed: true, offered: 0 })).toBe(
+      "Who you can mention could not be loaded. Try again."
+    );
+    expect(mentionMenuEmptyText({ ...base, offered: 0 })).toBe(
+      "There is no one you can mention here."
+    );
+    expect(mentionMenuEmptyText({ ...base, atLimit: true })).toBe(
+      `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people.`
+    );
+    expect(mentionMenuEmptyText(base)).toBe("No one to mention matches.");
   });
 });

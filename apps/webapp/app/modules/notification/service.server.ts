@@ -55,7 +55,10 @@ import {
   PermissionEntity,
   roleHasPermission,
 } from "~/utils/permissions/permission.data";
-import { ROLE_LABELS } from "~/utils/permissions/role-access";
+import {
+  resolveRoleAccess,
+  ROLE_LABELS,
+} from "~/utils/permissions/role-access";
 import type { OrganizationRole } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
@@ -68,6 +71,7 @@ import {
   hasMentionRule,
   listMentionableUserIds,
   listOfferedRoleGroups,
+  mentionPickerScope,
 } from "./mention-eligibility.server";
 import type {
   MentionMember,
@@ -99,11 +103,11 @@ export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
  * doubling. Each job is safe to run again (see the job modules), and on its
  * last attempt the worker logs it with its ids before it fails.
  *
- * Expiry: a fan-out job writes a few batches of 500 rows; an email job renders
- * and queues one email per recipient, which takes well under a second each,
- * so a few hundred recipients fit easily in five minutes. Neither job waits
- * for an email to be delivered: the email queue does that, with its own
- * retries.
+ * Expiry: a fan-out job writes a few batches of 500 rows; an email job sends
+ * at most `MAX_RECIPIENTS_PER_EMAIL_JOB` emails, one after another, which
+ * takes about a minute, well inside five. An email that fails releases its
+ * rows, so the job's retry sends it again; the ones already sent are not
+ * sent twice.
  */
 const MENTION_JOB_OPTIONS = {
   retryLimit: 3,
@@ -408,7 +412,7 @@ export function mentionEmailJob(
   commentedAt: Date
 ): PgBoss.JobInsert<MentionEmailJob> {
   return {
-    name: QueueNames.mentionQueue,
+    name: QueueNames.mentionEmailQueue,
     data: { kind: "email", ...job },
     startAfter: new Date(
       commentedAt.getTime() + MENTION_EMAIL_DELAY_SECONDS * 1000
@@ -440,7 +444,7 @@ export function mentionFanOutJob(
 }
 
 /**
- * Queues jobs on the mention queue in one write. Call it after the
+ * Queues mention jobs (each on its own queue) in one write. Call it after the
  * transaction that wrote their rows has committed.
  *
  * Never rejects: a failure to queue is logged with every job's ids so it can
@@ -763,44 +767,6 @@ export async function getUnreadNotificationIdsForNotes({
       cause,
       message: "Something went wrong while reading unread notifications.",
       additionalData: { userId, organizationId },
-      label,
-    });
-  }
-}
-
-/**
- * Counts the caller's unread notifications about one record, so the record's
- * page knows whether there is anything to mark read.
- *
- * @param args.userId - The signed-in person
- * @param args.organizationId - Their current workspace
- * @param args.record - The record whose activity they are opening
- * @returns The number of unread notifications about that record
- * @throws {ShelfError} If the database read fails
- */
-export async function getUnreadRecordNotificationCount({
-  userId,
-  organizationId,
-  record,
-}: {
-  userId: string;
-  organizationId: string;
-  record: NotificationRecordRef;
-}): Promise<number> {
-  try {
-    return await db.notification.count({
-      where: {
-        recipientUserId: userId,
-        organizationId,
-        readAt: null,
-        mention: record,
-      },
-    });
-  } catch (cause) {
-    throw new ShelfError({
-      cause,
-      message: "Something went wrong while counting unread notifications.",
-      additionalData: { userId, organizationId, record },
       label,
     });
   }
@@ -1168,8 +1134,27 @@ export async function getBookingMentionPicker(args: {
   bookingId: string;
   authorUserId: string;
 }): Promise<BookingMentionPicker> {
+  // First the author's own membership and the booking's commenters only:
+  // an author who may not see the member list is offered commenters alone,
+  // so the workspace's other members are never read for them. Such an
+  // author may not mention role groups either, so no role offer depends on
+  // the members left out.
+  const scoped = await loadBookingMentionContext({
+    ...args,
+    candidateUserIds: [],
+    withCommentAuthors: true,
+  });
+  if (!scoped) return { users: [], roles: [] };
+  const seesEveryone =
+    mentionPickerScope(
+      resolveRoleAccess({
+        roles: scoped.author.roles,
+        workspace: scoped.workspace,
+      })
+    ) === "everyone";
   const context = await loadBookingMentionContext({
     ...args,
+    candidateUserIds: seesEveryone ? undefined : scoped.commentAuthorIds,
     withCommentAuthors: true,
   });
   if (!context) return { users: [], roles: [] };

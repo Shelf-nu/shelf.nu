@@ -5,19 +5,14 @@
  * made up (`ZZ ... Test`, `example.com`), and {@link NotificationTestWorld.cleanUp}
  * deletes all of it.
  *
- * The tests that use it are skipped unless `NOTIFICATION_TEST_DATABASE_URL`
- * points at a database with every migration applied, such as the local
- * Supabase stack (see `apps/docs/mentions.md`).
+ * The `notification-*` suites in this folder use it; they run in the
+ * database tests job (`pnpm webapp:test:db`).
  *
- * @see {@link file://../../app/modules/notification/service.server.db.test.ts}
- * @see {@link file://../../app/modules/notification/fan-out.server.db.test.ts}
- * @see {@link file://../../app/modules/notification/mention-email.server.db.test.ts}
+ * @see {@link file://./notification-service.db.test.ts}
+ * @see {@link file://./notification-fan-out.db.test.ts}
+ * @see {@link file://./notification-mention-email.db.test.ts}
  */
 import type * as DbModule from "~/database/db.server";
-
-/** The database URL the real-database tests run against, when set. */
-export const NOTIFICATION_TEST_DATABASE_URL =
-  process.env.NOTIFICATION_TEST_DATABASE_URL;
 
 /** The people in the world, by part. */
 export type NotificationTestUsers = {
@@ -54,9 +49,6 @@ export type NotificationTestWorld = {
 export async function setUpNotificationTestWorld(
   name: string
 ): Promise<NotificationTestWorld> {
-  process.env.DATABASE_URL = NOTIFICATION_TEST_DATABASE_URL ?? "";
-  process.env.DIRECT_URL = NOTIFICATION_TEST_DATABASE_URL ?? "";
-  delete (globalThis as { __db__?: unknown }).__db__;
   const { db } = await import("~/database/db.server");
 
   const stamp = `${name}-${Date.now().toString(36)}`;

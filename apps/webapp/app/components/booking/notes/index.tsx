@@ -31,7 +31,7 @@ import { NewBookingNote } from "./new";
  * @param formData - The submission in flight
  * @returns The content to show, or an empty string when there is none
  */
-function optimisticNoteContent(formData: FormData): string {
+export function optimisticNoteContent(formData: FormData): string {
   const content = formData.get("content");
   if (typeof content !== "string" || !content) return "";
 

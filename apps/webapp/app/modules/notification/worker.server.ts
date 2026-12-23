@@ -1,10 +1,13 @@
 /**
- * Mention queue worker
+ * Mention queue workers
  *
- * Runs the two jobs on `QueueNames.mentionQueue`:
- * - `fanOut`: writes a role mention's members' mentions
- *   ({@link fanOutRoleMention}).
- * - `email`: the delayed mention email ({@link deliverMentionEmail}).
+ * Runs the two mention jobs, each on its own queue:
+ * - `fanOut` on `QueueNames.mentionQueue`: writes a role mention's members'
+ *   mentions ({@link fanOutRoleMention}).
+ * - `email` on `QueueNames.mentionEmailQueue`: the delayed mention email
+ *   ({@link deliverMentionEmail}). It sends its emails itself, never through
+ *   the shared email queue, so a large role mention never delays a booking or
+ *   invite email that is waiting there for a retry.
  *
  * A failing job is rethrown so pg-boss retries it within the `retryLimit` set
  * when it was queued. On its last attempt it is first logged to Sentry with
@@ -35,6 +38,19 @@ const MENTION_WORKER_OPTIONS = {
   newJobCheckIntervalSeconds: 5,
   teamSize: 10,
   teamConcurrency: 5,
+  includeMetadata: true,
+} as const;
+
+/**
+ * The email worker runs one job at a time per machine, and each job sends its
+ * emails one after another with a pause between them
+ * (`MENTION_EMAIL_SEND_INTERVAL_MS`), so mention emails reach the mail server
+ * at a steady, bounded rate however many people a comment names.
+ */
+const MENTION_EMAIL_WORKER_OPTIONS = {
+  newJobCheckIntervalSeconds: 5,
+  teamSize: 1,
+  teamConcurrency: 1,
   includeMetadata: true,
 } as const;
 
@@ -75,6 +91,7 @@ function jobIds(job: MentionJob): Record<string, string | undefined> {
     ? {
         kind: job.kind,
         roleMentionId: job.roleMentionId,
+        bookingNoteId: job.bookingNoteId,
         organizationId: job.organizationId,
       }
     : {
@@ -116,11 +133,16 @@ export async function handleMentionJob(
   }
 }
 
-/** Registers the mention queue worker. Call once at boot. */
+/** Registers the mention queue workers. Call once at boot. */
 export async function registerMentionWorkers() {
   await scheduler.work<MentionJob>(
     QueueNames.mentionQueue,
     MENTION_WORKER_OPTIONS,
+    handleMentionJob
+  );
+  await scheduler.work<MentionJob>(
+    QueueNames.mentionEmailQueue,
+    MENTION_EMAIL_WORKER_OPTIONS,
     handleMentionJob
   );
 }

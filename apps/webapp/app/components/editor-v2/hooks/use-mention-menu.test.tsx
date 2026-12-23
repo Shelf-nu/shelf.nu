@@ -26,6 +26,7 @@ import {
   clearMentionCandidateCache,
   forgetMentionCandidates,
   loadMentionCandidates,
+  MENTION_CANDIDATES_FAILED,
   mentionOptionId,
   useMentionMenu,
 } from "./use-mention-menu";
@@ -150,7 +151,9 @@ describe("useMentionMenu", () => {
     const { hook } = await setup("@");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(hook.result.current.mentionLoading).toBe(false);
+    expect(hook.result.current.mentionEmptyText).toBe(
+      "No one to mention matches."
+    );
     expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, BASE_USERS]);
   });
 
@@ -204,7 +207,10 @@ describe("useMentionMenu", () => {
   it("asks again next time when the request failed", async () => {
     fetchMock.mockRejectedValueOnce(new TypeError("offline"));
 
-    expect(await loadMentionCandidates(CONFIG.api, 0)).toEqual([]);
+    // The failed answer is the one marker list, so the menu can say so.
+    expect(await loadMentionCandidates(CONFIG.api, 0)).toBe(
+      MENTION_CANDIDATES_FAILED
+    );
     expect(await loadMentionCandidates(CONFIG.api, 1)).toEqual([
       SAM,
       ZOE,
@@ -465,7 +471,9 @@ describe("useMentionMenu", () => {
   it("announces that people are loading", async () => {
     const { hook } = await setup("hi @", { loading: true });
 
-    expect(hook.result.current.mentionAnnouncement).toBe("Loading people.");
+    expect(hook.result.current.mentionAnnouncement).toBe(
+      "Loading who you can mention."
+    );
   });
 });
 
@@ -486,7 +494,7 @@ describe("MentionMenu", () => {
         id="menu"
         state={state}
         options={[SAM, ZOE]}
-        loading={false}
+        emptyText="No one to mention matches."
         selectedIndex={1}
         onSelect={vi.fn()}
         onPick={vi.fn()}
@@ -494,7 +502,7 @@ describe("MentionMenu", () => {
     );
 
     const list = screen.getByRole("listbox", {
-      name: "People you can mention",
+      name: "People and groups you can mention",
     });
     expect(list.id).toBe("menu");
     const options = screen.getAllByRole("option");
@@ -519,7 +527,7 @@ describe("MentionMenu", () => {
       id: "menu",
       state,
       options: [SAM, ZOE],
-      loading: false,
+      emptyText: "No one to mention matches.",
       onSelect: vi.fn(),
       onPick: vi.fn(),
     };
@@ -537,7 +545,7 @@ describe("MentionMenu", () => {
         id="menu"
         state={state}
         options={[SAM, ZOE]}
-        loading={false}
+        emptyText="No one to mention matches."
         selectedIndex={0}
         onSelect={vi.fn()}
         onPick={onPick}
@@ -555,7 +563,7 @@ describe("MentionMenu", () => {
         id="menu"
         state={state}
         options={[]}
-        loading={false}
+        emptyText="No one to mention matches."
         selectedIndex={0}
         onSelect={vi.fn()}
         onPick={vi.fn()}
@@ -568,7 +576,7 @@ describe("MentionMenu", () => {
         id="menu"
         state={null}
         options={[SAM]}
-        loading={false}
+        emptyText="No one to mention matches."
         selectedIndex={0}
         onSelect={vi.fn()}
         onPick={vi.fn()}

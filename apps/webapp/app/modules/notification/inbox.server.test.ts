@@ -90,7 +90,6 @@ function given({
   roles = [OrganizationRoles.ADMIN],
   member = true,
   rows = [row("n-1")],
-  total = rows.length,
   bookings = [RESERVED_BOOKING],
   notes = rows.map((r) => ({
     id: r.mention.bookingNoteId ?? "",
@@ -101,7 +100,6 @@ function given({
   roles?: OrganizationRoles[];
   member?: boolean;
   rows?: ReturnType<typeof row>[];
-  total?: number;
   bookings?: (typeof RESERVED_BOOKING)[];
   notes?: { id: string; content: string; type: string }[];
 } = {}) {
@@ -109,7 +107,6 @@ function given({
     (member ? { roles, organization: ALL_TOGGLES_OFF } : null) as never
   );
   vi.mocked(db.notification.findMany).mockResolvedValue(rows as never);
-  vi.mocked(db.notification.count).mockResolvedValue(total);
   vi.mocked(db.booking.findMany).mockResolvedValue(bookings as never);
   vi.mocked(db.bookingNote.findMany).mockResolvedValue(notes as never);
   vi.mocked(db.userOrganization.findMany).mockResolvedValue([
@@ -160,9 +157,8 @@ describe("getNotificationInbox", () => {
     expect(db.notification.findMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ skip: expect.anything() })
     );
-    expect(db.notification.count).toHaveBeenCalledWith({
-      where: { recipientUserId: READER, organizationId: ORG },
-    });
+    // The page needs no total: nothing reads one.
+    expect(db.notification.count).not.toHaveBeenCalled();
     expect(db.booking.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: { in: ["booking-1"] }, organizationId: ORG },
@@ -176,19 +172,16 @@ describe("getNotificationInbox", () => {
     const result = await inbox();
 
     expect(result.items).toEqual([]);
-    expect(result.totalItems).toBe(0);
     expect(db.notification.findMany).not.toHaveBeenCalled();
   });
 
   it("shows who mentioned them, on which booking, the read state and a plain-text excerpt", async () => {
     given({
       rows: [row("n-2"), row("n-1", { readAt: new Date() })],
-      total: 2,
     });
 
-    const { items, totalItems, nextCursor } = await inbox();
+    const { items, nextCursor } = await inbox();
 
-    expect(totalItems).toBe(2);
     expect(nextCursor).toBeNull();
     expect(items).toEqual([
       expect.objectContaining({
@@ -311,7 +304,7 @@ describe("getNotificationInbox", () => {
 
   it("starts the next page strictly after the last row shown, and hands back its cursor", async () => {
     const rows = [row("n-3"), row("n-2"), row("n-1")];
-    given({ rows, total: 3 });
+    given({ rows });
 
     const first = await inbox(null, 2);
 
@@ -390,7 +383,7 @@ describe("markAllNotificationsRead", () => {
         readAt: null,
         // A row stamped in the last few seconds before the list was read
         // may have committed after it, unseen: it stays unread.
-        createdAt: { lte: new Date("2026-12-01T09:59:55.000Z") },
+        OR: [{ createdAt: { lte: new Date("2026-12-01T09:59:55.000Z") } }],
       },
       data: { readAt: expect.any(Date) },
     });
@@ -398,6 +391,33 @@ describe("markAllNotificationsRead", () => {
       userId: READER,
       organizationId: ORG,
       reason: "read",
+    });
+  });
+
+  it("also marks the unread rows the list showed, even the newest ones", async () => {
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 2 });
+    const listedAt = new Date("2026-12-01T10:00:00.000Z");
+
+    await markAllNotificationsRead({
+      userId: READER,
+      organizationId: ORG,
+      listedAt,
+      shownIds: ["n-new", "n-old"],
+    });
+
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: {
+        recipientUserId: READER,
+        organizationId: ORG,
+        readAt: null,
+        OR: [
+          { createdAt: { lte: new Date("2026-12-01T09:59:55.000Z") } },
+          // Rows the reader saw, within the list's time: never a row that
+          // arrived after it.
+          { id: { in: ["n-new", "n-old"] }, createdAt: { lte: listedAt } },
+        ],
+      },
+      data: { readAt: expect.any(Date) },
     });
   });
 

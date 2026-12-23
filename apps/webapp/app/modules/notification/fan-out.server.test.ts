@@ -123,6 +123,7 @@ describe("fanOutRoleMention", () => {
     const written = await fanOutRoleMention({
       roleMentionId: "rm-1",
       organizationId: ORG,
+      bookingNoteId: "note-1",
     });
 
     expect(written).toBe(3);
@@ -166,6 +167,7 @@ describe("fanOutRoleMention", () => {
     const written = await fanOutRoleMention({
       roleMentionId: "rm-1",
       organizationId: ORG,
+      bookingNoteId: "note-1",
     });
 
     expect(written).toBe(FAN_OUT_BATCH_SIZE + 100);
@@ -178,7 +180,11 @@ describe("fanOutRoleMention", () => {
   });
 
   it("queues the role mention's email job ten minutes after the comment", async () => {
-    await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG });
+    await fanOutRoleMention({
+      roleMentionId: "rm-1",
+      organizationId: ORG,
+      bookingNoteId: "note-1",
+    });
 
     expect(queueMentionJobs).toHaveBeenCalledTimes(1);
     const [[job]] = vi.mocked(queueMentionJobs).mock.calls[0];
@@ -195,6 +201,7 @@ describe("fanOutRoleMention", () => {
     const written = await fanOutRoleMention({
       roleMentionId: "rm-1",
       organizationId: ORG,
+      bookingNoteId: "note-1",
     });
 
     expect(written).toBe(0);
@@ -208,7 +215,11 @@ describe("fanOutRoleMention", () => {
     vi.mocked(queueMentionJobs).mockResolvedValue(false);
 
     await expect(
-      fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+      fanOutRoleMention({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).rejects.toThrow("The email for a role mention could not be queued.");
   });
 
@@ -216,7 +227,11 @@ describe("fanOutRoleMention", () => {
     vi.mocked(db.roleMention.findFirst).mockResolvedValue(null);
 
     expect(
-      await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+      await fanOutRoleMention({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).toBe(0);
     expect(db.roleMention.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "rm-1", organizationId: ORG } })
@@ -232,7 +247,11 @@ describe("fanOutRoleMention", () => {
     );
 
     expect(
-      await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+      await fanOutRoleMention({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).toBe(0);
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(queueMentionJobs).not.toHaveBeenCalled();
@@ -242,7 +261,11 @@ describe("fanOutRoleMention", () => {
     vi.mocked(db.booking.findFirst).mockResolvedValue(null);
 
     expect(
-      await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+      await fanOutRoleMention({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).toBe(0);
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(queueMentionJobs).not.toHaveBeenCalled();
@@ -257,7 +280,11 @@ describe("fanOutRoleMention", () => {
     } as never);
 
     expect(
-      await fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+      await fanOutRoleMention({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).toBe(0);
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(queueMentionJobs).not.toHaveBeenCalled();
@@ -267,7 +294,11 @@ describe("fanOutRoleMention", () => {
     tx.mention.createManyAndReturn.mockRejectedValue(new Error("FK violation"));
 
     await expect(
-      fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+      fanOutRoleMention({
+        roleMentionId: "rm-1",
+        organizationId: ORG,
+        bookingNoteId: "note-1",
+      })
     ).rejects.toThrow("Something went wrong while saving the mentions.");
   });
 });

@@ -17,6 +17,8 @@ export type MentionFanOutJob = {
   kind: "fanOut";
   /** The `RoleMention` row to fan out. */
   roleMentionId: string;
+  /** The comment the role mention is in, for the logs. */
+  bookingNoteId: string;
   /** The workspace it is in, for scoping every read and for the logs. */
   organizationId: string;
 };

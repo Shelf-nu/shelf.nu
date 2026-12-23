@@ -8,14 +8,11 @@
  * once the reader may no longer read the booking's activity; pages never
  * repeat or skip a row, even when rows share a timestamp.
  *
- * Needs a database with every migration applied, so it is skipped unless
- * `NOTIFICATION_TEST_DATABASE_URL` is set. It creates its own users,
- * workspaces and bookings and deletes them at the end:
+ * Runs in the database tests job with the other `test/db` suites
+ * (`pnpm webapp:test:db`, `TEST_DATABASE_URL` naming a `_test` database). It
+ * creates its own users, workspaces and bookings and deletes them at the end.
  *
- *   NOTIFICATION_TEST_DATABASE_URL="$DIRECT_URL" \
- *     pnpm webapp:test -- --run app/modules/notification/inbox.server.db.test.ts
- *
- * @see {@link file://./inbox.server.ts}
+ * @see {@link file://../../app/modules/notification/inbox.server.ts}
  */
 import {
   afterAll,
@@ -29,25 +26,26 @@ import {
 // Types only: the modules are imported inside `beforeAll`, once the database
 // URL points at the real database.
 import type * as DbModule from "~/database/db.server";
-import type * as Inbox from "./inbox.server";
-import type * as Service from "./service.server";
+import type * as Inbox from "~/modules/notification/inbox.server";
+import type * as Service from "~/modules/notification/service.server";
 
 // why: pg-boss is not started in tests
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { mentionQueue: "mention-queue" },
+  QueueNames: {
+    mentionQueue: "mention-queue",
+    mentionEmailQueue: "mention-email-queue",
+  },
   scheduler: { send: vi.fn() },
 }));
 
 // why: the publish goes to the cross-machine bus; which person and workspace
 // are told is asserted here
-vi.mock("./live-update.server", () => ({
+vi.mock("~/modules/notification/live-update.server", () => ({
   publishNotificationsChanged: vi.fn(),
   publishNotificationsChangedToMany: vi.fn(),
 }));
 
-const DATABASE_URL = process.env.NOTIFICATION_TEST_DATABASE_URL;
-
-describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
+describe("notification inbox (real database)", () => {
   let db: typeof DbModule.db;
   let inbox: typeof Inbox;
   let service: typeof Service;
@@ -167,13 +165,9 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     service.getUnreadNotificationCount({ userId, organizationId });
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = DATABASE_URL ?? "";
-    process.env.DIRECT_URL = DATABASE_URL ?? "";
-    delete (globalThis as { __db__?: unknown }).__db__;
-
     ({ db } = await import("~/database/db.server"));
-    inbox = await import("./inbox.server");
-    service = await import("./service.server");
+    inbox = await import("~/modules/notification/inbox.server");
+    service = await import("~/modules/notification/service.server");
 
     await createUser("author");
     await createUser("reader");
@@ -232,7 +226,7 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
   it("lists only the reader's own rows in the current workspace, newest first, with excerpts", async () => {
     const page = await read(orgs.main);
 
-    expect(page.totalItems).toBe(3);
+    expect(page.items).toHaveLength(3);
     expect(page.items.map((item) => item.excerpt)).toEqual([
       "ZZ third",
       "ZZ second",
@@ -380,7 +374,7 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     expect(page.items.map((item) => item.excerpt)).not.toContain(
       "ZZ arrives after the list"
     );
-    expect(page.totalItems).toBe(3);
+    expect(page.items).toHaveLength(3);
     expect(marked).toBe(0);
     expect(await unread(orgs.main)).toBe(1);
   });
@@ -393,7 +387,6 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     const page = await read(orgs.second);
 
     expect(page.items).toEqual([]);
-    expect(page.totalItems).toBe(0);
     expect(await unread(orgs.second)).toBe(0);
   });
 });

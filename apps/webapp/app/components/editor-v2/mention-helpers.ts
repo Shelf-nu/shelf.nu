@@ -74,9 +74,10 @@ export const ROLE_MENTION_DESCRIPTION =
 /**
  * The people and role groups the menu lists for a query.
  *
- * Each entry is matched on its name and its other terms by the shared
- * `matchMentionTerms` (`@shelf/labels`), so the phone picker offers the same
- * entries; word-start matches come first. Once a comment names
+ * Each entry is matched on its name and its other terms by
+ * `matchMentionTerms` (`@shelf/labels`); word-start matches come first.
+ * Every matching role group keeps a row, so a bare "@" shows the roles even
+ * when more people match than the menu holds. Once a comment names
  * {@link MAX_MENTIONS_PER_NOTE} different people, no further person is
  * offered, because the server refuses an eleventh. A role already in the
  * comment is not offered again: a comment mentions each role once.
@@ -85,7 +86,8 @@ export const ROLE_MENTION_DESCRIPTION =
  * @param args.query - The text typed after "@", spaces included
  * @param args.mentionedUserIds - What the comment already mentions (user ids
  *   and `role:<role>`)
- * @returns At most {@link MENTION_MENU_SIZE} entries, best match first
+ * @returns At most {@link MENTION_MENU_SIZE} entries: the best matching
+ *   people, then the matching role groups
  */
 export function filterMentionCandidates({
   candidates,
@@ -115,7 +117,17 @@ export function filterMentionCandidates({
     if (match === "wordStart") wordStart.push(candidate);
     else if (match === "anywhere") anywhere.push(candidate);
   }
-  return [...wordStart, ...anywhere].slice(0, MENTION_MENU_SIZE);
+  // Every matching role group keeps its row: there are only a handful, and
+  // in a workspace with more people than the menu shows they would otherwise
+  // never appear on a bare "@". People fill the rows left, best match first.
+  const ranked = [...wordStart, ...anywhere];
+  const roles = ranked
+    .filter(({ id }) => id.startsWith(MENTION_ROLE_PICK_PREFIX))
+    .slice(0, MENTION_MENU_SIZE);
+  const peopleRows = ranked
+    .filter(({ id }) => !id.startsWith(MENTION_ROLE_PICK_PREFIX))
+    .slice(0, MENTION_MENU_SIZE - roles.length);
+  return [...peopleRows, ...roles];
 }
 
 /**
@@ -171,28 +183,61 @@ function readEntries(
 }
 
 /**
+ * The line the menu shows when it lists nobody, and what a screen reader is
+ * told then. Each says why, so an author never reads "no match" for a list
+ * that failed to load, for a comment at its limit, or for a booking where
+ * they may mention no one.
+ *
+ * @param args.loading - The list is still loading
+ * @param args.failed - The list could not be loaded
+ * @param args.offered - How many people and groups the author may mention
+ *   here at all
+ * @param args.atLimit - The comment already names the most people it can
+ * @returns One sentence
+ */
+export function mentionMenuEmptyText({
+  loading,
+  failed,
+  offered,
+  atLimit,
+}: {
+  loading: boolean;
+  failed: boolean;
+  offered: number;
+  atLimit: boolean;
+}): string {
+  if (loading) return "Loading who you can mention.";
+  if (failed) return "Who you can mention could not be loaded. Try again.";
+  if (offered === 0) return "There is no one you can mention here.";
+  if (atLimit) {
+    return `A comment can mention up to ${MAX_MENTIONS_PER_NOTE} people.`;
+  }
+  return "No one to mention matches.";
+}
+
+/**
  * What a screen reader is told about the open menu.
  *
  * @param args.open - Whether the menu is open
- * @param args.loading - Whether the list of people is still loading
- * @param args.options - The people listed
+ * @param args.emptyText - What to say when it lists nobody
+ *   ({@link mentionMenuEmptyText})
+ * @param args.options - The people and groups listed
  * @param args.index - The highlighted option
  * @returns One sentence, or an empty string when the menu is closed
  */
 export function describeMentionMenu({
   open,
-  loading,
+  emptyText,
   options,
   index,
 }: {
   open: boolean;
-  loading: boolean;
+  emptyText: string;
   options: readonly MentionCandidate[];
   index: number;
 }): string {
   if (!open) return "";
-  if (loading) return "Loading people.";
-  if (options.length === 0) return "No one to mention matches.";
+  if (options.length === 0) return emptyText;
   const current = options[index] ?? options[0];
   // "Suggestions": the list holds people and role groups.
   const count =

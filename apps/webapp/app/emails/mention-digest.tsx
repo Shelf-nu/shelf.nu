@@ -160,14 +160,18 @@ function MentionEmailTemplate(props: MentionEmailProps) {
               <Text style={{ ...styles.p, margin: 0, whiteSpace: "pre-wrap" }}>
                 {comment.text}
               </Text>
-              <Text style={{ ...styles.p, margin: "8px 0 0" }}>
-                <a
-                  href={mentionEmailCommentUrl(props, comment.noteId)}
-                  style={{ color: config.emailPrimaryColor }}
-                >
-                  Open this comment
-                </a>
-              </Text>
+              {/* One comment: the button below opens it, so a link here
+                  would be a second link to the same place. */}
+              {props.comments.length > 1 ? (
+                <Text style={{ ...styles.p, margin: "8px 0 0" }}>
+                  <a
+                    href={mentionEmailCommentUrl(props, comment.noteId)}
+                    style={{ color: config.emailPrimaryColor }}
+                  >
+                    Open this comment
+                  </a>
+                </Text>
+              ) : null}
             </div>
           ))}
 

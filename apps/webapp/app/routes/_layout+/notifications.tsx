@@ -12,7 +12,8 @@
  * Opening an unread row is one POST to the action, which marks it read and
  * redirects to the comment on the booking's activity; a read row is a plain
  * link to the same place. "Mark all as read" marks every row the reader's
- * list held when it was read, not one that arrived after.
+ * list held when it was read, the rows on screen included, never one that
+ * arrived after.
  *
  * The loader never writes, so loading or prefetching the page changes
  * nothing. Every write matches only the caller's own rows in the workspace,
@@ -80,6 +81,12 @@ import { timeAgo } from "~/utils/time-ago";
 import { tw } from "~/utils/tw";
 import { requiredNumberFromString } from "~/utils/zod-numeric";
 
+/**
+ * The longest `shownIds` the action reads: a full page of ids and commas,
+ * with room to spare.
+ */
+const MAX_SHOWN_IDS_LENGTH = 100 * 65;
+
 /** The writes the page makes. */
 export const NotificationsActionSchema = z.discriminatedUnion("intent", [
   // Opening a row: mark it read, then go to its comment.
@@ -92,12 +99,18 @@ export const NotificationsActionSchema = z.discriminatedUnion("intent", [
     notificationId: z.string().min(1).max(64),
   }),
   // `listedAt`: when the list the reader acted on was read; only rows that
-  // existed then are marked.
+  // existed then are marked. `shownIds`: the unread rows that list showed,
+  // comma separated, so the newest ones on screen are marked too.
   z.object({
     intent: z.literal("markAll"),
     listedAt: requiredNumberFromString({ fieldName: "List time" }).pipe(
       z.number().int().nonnegative()
     ),
+    shownIds: z
+      .string()
+      .max(MAX_SHOWN_IDS_LENGTH)
+      .optional()
+      .transform((ids) => (ids ? ids.split(",").filter(Boolean) : [])),
   }),
 ]);
 
@@ -205,6 +218,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
             userId,
             organizationId,
             listedAt: new Date(parsed.listedAt),
+            shownIds: parsed.shownIds,
           })
         : await markNotificationsRead({
             userId,
@@ -338,17 +352,25 @@ function InboxPagination() {
   );
 }
 
-/** Marks every notification in the workspace read. */
+/**
+ * Marks read every notification the list held when it was read, the unread
+ * rows on screen included.
+ */
 function MarkAllReadButton() {
   const fetcher = useFetcher({ key: "mark-all-notifications-read" });
   const disabled = useDisabled(fetcher);
   const unread = useUnreadNotificationCount();
-  const { listedAt } = useLoaderData<typeof loader>();
+  const { listedAt, items } = useLoaderData<typeof loader>();
+  const shownIds = items
+    .filter((item) => item.unread)
+    .map((item) => item.id)
+    .join(",");
 
   return (
     <fetcher.Form method="post" action={NOTIFICATIONS_PAGE_PATH}>
       <input type="hidden" name="intent" value="markAll" />
       <input type="hidden" name="listedAt" value={listedAt} />
+      <input type="hidden" name="shownIds" value={shownIds} />
       <Button
         type="submit"
         variant="secondary"

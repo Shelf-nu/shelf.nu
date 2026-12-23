@@ -35,7 +35,10 @@ vi.mock("~/database/db.server", () => ({
 
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { mentionQueue: "mention-queue" },
+  QueueNames: {
+    mentionQueue: "mention-queue",
+    mentionEmailQueue: "mention-email-queue",
+  },
   scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 

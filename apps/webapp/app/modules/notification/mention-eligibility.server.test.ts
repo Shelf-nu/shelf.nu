@@ -17,7 +17,6 @@ import {
   canMention,
   canMentionRoles,
   canReadBookingActivity,
-  filterSubmittedMentions,
   hasMentionRule,
   listMentionableUserIds,
   mentionPickerScope,
@@ -526,31 +525,6 @@ describe("listMentionableUserIds for an author who may not comment", () => {
         commentAuthorIds: [],
       })
     ).toEqual(["owner", "base-custodian"]);
-  });
-});
-
-describe("filterSubmittedMentions", () => {
-  it("keeps only ids the picker offers, once each, in submitted order", () => {
-    expect(
-      filterSubmittedMentions({
-        submittedUserIds: [
-          "b",
-          "typed-by-hand",
-          "a",
-          "b",
-          7,
-          null,
-          { id: "a" },
-        ],
-        pickerUserIds: ["a", "b", "c"],
-      })
-    ).toEqual(["b", "a"]);
-  });
-
-  it("keeps nothing when the picker offers nobody", () => {
-    expect(
-      filterSubmittedMentions({ submittedUserIds: ["a"], pickerUserIds: [] })
-    ).toEqual([]);
   });
 });
 

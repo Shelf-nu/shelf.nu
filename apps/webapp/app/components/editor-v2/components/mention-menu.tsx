@@ -56,8 +56,8 @@ interface MentionMenuProps {
   id: string;
   state: MentionState | null;
   options: MentionCandidate[];
-  /** Whether the list of people is still loading. */
-  loading: boolean;
+  /** What to show when it lists nobody (`mentionMenuEmptyText`). */
+  emptyText: string;
   selectedIndex: number;
   onSelect: (index: number) => void;
   onPick: (candidate: MentionCandidate) => void;
@@ -74,7 +74,7 @@ export function MentionMenu({
   id,
   state,
   options,
-  loading,
+  emptyText,
   selectedIndex,
   onSelect,
   onPick,
@@ -114,7 +114,7 @@ export function MentionMenu({
           ref={listRef}
           id={id}
           role="listbox"
-          aria-label="People you can mention"
+          aria-label="People and groups you can mention"
           className="overflow-y-auto"
           style={{ maxHeight: `${vertical.maxHeight}px` }}
         >
@@ -147,7 +147,7 @@ export function MentionMenu({
         </ul>
       ) : (
         <p id={id} className="px-3 py-2 text-sm text-gray-600">
-          {loading ? "Loading people..." : "No one to mention matches."}
+          {emptyText}
         </p>
       )}
     </div>

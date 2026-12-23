@@ -13,7 +13,9 @@ import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { useDisabled } from "~/hooks/use-disabled";
 import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open";
 import { NOTE_MAX_CONTENT_LENGTH } from "~/utils/constants";
+import { isFormProcessing } from "~/utils/form";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
+import { tw } from "~/utils/tw";
 
 /**
  * Schema for a user-written note or comment.
@@ -131,6 +133,11 @@ export function MarkdownNoteForm({
   // Follows the request, never the click: a submit the client-side check
   // refuses sends no request, so nothing would ever re-enable the controls.
   const disabled = useDisabled(fetcher);
+  // While the note is on its way the page already shows it (each notes list
+  // renders the note being sent), so the editor steps aside instead of
+  // showing the same text a second time. It stays mounted: a refusal brings
+  // it back with the text and chips as they were.
+  const sending = isFormProcessing(fetcher.state);
 
   /**
    * Smart blur handler that only collapses the editor when appropriate.
@@ -208,8 +215,24 @@ export function MarkdownNoteForm({
   return (
     <div>
       <fetcher.Form action={action} method="post" ref={combinedFormRef}>
+        {isEditing && sending ? (
+          <Input
+            icon="write"
+            className="text-gray-700"
+            label={`Sending your ${editorLabel}`}
+            hideLabel
+            placeholder="Sending..."
+            disabled
+          />
+        ) : null}
         {isEditing ? (
-          <div className="relative flex flex-col pb-12 xl:pb-0">
+          <div
+            data-testid="note-editor-box"
+            className={tw(
+              "relative flex flex-col pb-12 xl:pb-0",
+              sending && "hidden"
+            )}
+          >
             <MarkdownEditor
               label={editorLabel}
               defaultValue=""

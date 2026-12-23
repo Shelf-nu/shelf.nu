@@ -146,7 +146,7 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
         fetcherIn("idle", {
           error: {
             message:
-              "Sam Example can no longer be mentioned here. Reload to update the list.",
+              "Sam Example can no longer be mentioned here. Remove the mention and send again.",
           },
         })
       );
@@ -158,6 +158,26 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
       "Sam Example can no longer be mentioned here."
     );
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  });
+
+  it("steps the editor aside while the comment is sending, then brings it back on a refusal", async () => {
+    const { answer } = renderOpenForm();
+    const view = await typeInEditor("Ask Sam about the lens");
+    /** The editor's box: hidden by class while sending, still mounted. */
+    const editorBox = () => screen.getByTestId("note-editor-box");
+
+    answer(fetcherIn("submitting"));
+    // The notes list shows the comment being sent; the form must not show
+    // the same text a second time.
+    expect(editorBox()).toHaveClass("hidden");
+    expect(screen.getByLabelText("Sending your note")).toBeDisabled();
+    await act(async () => {
+      answer(fetcherIn("idle", { error: { message: "Too long." } }));
+    });
+
+    expect(editorBox()).not.toHaveClass("hidden");
+    expect(screen.queryByLabelText("Sending your note")).toBeNull();
+    await expectDraftKept(view, "Ask Sam about the lens");
   });
 
   it("enables the controls again once the refusal arrives", async () => {

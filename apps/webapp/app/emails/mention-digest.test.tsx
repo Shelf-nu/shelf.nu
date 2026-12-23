@@ -63,6 +63,27 @@ describe("mention email", () => {
     );
   });
 
+  it("links a single comment once, from the button, and each of several on its own", async () => {
+    const url =
+      "http://localhost:3000/bookings/booking-1/activity?comment=note-1&orgId=org-1";
+    const href = `href="${url.replace("&", "&amp;")}"`;
+    const single = await mentionEmailHtml({
+      ...props,
+      comments: props.comments.slice(0, 1),
+    });
+    expect(single.split(href)).toHaveLength(2);
+    expect(single).not.toContain("Open this comment");
+
+    const several = await mentionEmailHtml({
+      ...props,
+      comments: [
+        props.comments[0],
+        { ...props.comments[0], noteId: "note-2", text: "And this one" },
+      ],
+    });
+    expect(several.match(/Open this comment/g)).toHaveLength(2);
+  });
+
   it("greets by name and names the booking in the subject", () => {
     expect(mentionEmailText(props).startsWith("Hey Sam,")).toBe(true);
     expect(mentionEmailText({ ...props, greetingName: null })).toMatch(/^Hey,/);

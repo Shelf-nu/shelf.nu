@@ -59,7 +59,10 @@ vi.mock("~/modules/notification/service.server", async (importOriginal) => ({
 
 // why: the job builders name the queue; pg-boss itself is never reached
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { mentionQueue: "mention-queue" },
+  QueueNames: {
+    mentionQueue: "mention-queue",
+    mentionEmailQueue: "mention-email-queue",
+  },
   scheduler: { insert: vi.fn() },
 }));
 
@@ -183,7 +186,7 @@ describe("createBookingComment", () => {
     ).rejects.toMatchObject({
       status: 400,
       message:
-        "Alice Example can no longer be mentioned here. Reload to update the list.",
+        "Alice Example can no longer be mentioned here. Remove the mention and send again.",
     });
 
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -206,7 +209,7 @@ describe("createBookingComment", () => {
     ).rejects.toMatchObject({
       status: 400,
       message:
-        "Someone in this comment can no longer be mentioned here. Reload to update the list.",
+        "Someone in this comment can no longer be mentioned here. Remove the mention and send again.",
     });
     expect(getMentionNames).not.toHaveBeenCalled();
   });
@@ -351,7 +354,7 @@ describe("createBookingComment", () => {
     ).rejects.toMatchObject({
       status: 400,
       message:
-        "Bob Example can no longer be mentioned here. Reload to update the list.",
+        "Bob Example can no longer be mentioned here. Remove the mention and send again.",
     });
     expect(announceMentions).not.toHaveBeenCalled();
     expect(queueMentionJobs).not.toHaveBeenCalled();
@@ -468,6 +471,7 @@ describe("createBookingComment with a role", () => {
           kind: "fanOut",
           roleMentionId: "rm-1",
           organizationId: "org-1",
+          bookingNoteId: "note-1",
         },
         singletonKey: "mention-fanout:rm-1",
       }),
@@ -507,7 +511,7 @@ describe("createBookingComment with a role", () => {
     ).rejects.toMatchObject({
       status: 400,
       message:
-        "Managers can no longer be mentioned here. Reload to update the list.",
+        "Managers can no longer be mentioned here. Remove the mention and send again.",
       additionalData: { [VALIDATION_ERROR]: { content: expect.anything() } },
     });
     expect(db.$transaction).not.toHaveBeenCalled();

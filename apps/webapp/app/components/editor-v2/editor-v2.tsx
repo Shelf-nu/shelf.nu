@@ -129,7 +129,7 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
       mentionState,
       mentionIndex,
       mentionOptions,
-      mentionLoading,
+      mentionEmptyText,
       mentionAnnouncement,
       updateMention,
       applyMention,
@@ -303,7 +303,7 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
                   id={mentionMenuId}
                   state={mentionState}
                   options={mentionOptions}
-                  loading={mentionLoading}
+                  emptyText={mentionEmptyText}
                   selectedIndex={mentionIndex}
                   onSelect={setMentionIndex}
                   onPick={applyMention}

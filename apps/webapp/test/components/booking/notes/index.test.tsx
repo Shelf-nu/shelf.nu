@@ -2,7 +2,12 @@ import { StrictMode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BookingNotes, mergeMentionNames } from "~/components/booking/notes";
+import {
+  BookingNotes,
+  mergeMentionNames,
+  optimisticNoteContent,
+} from "~/components/booking/notes";
+import { buildMentionRoleTag, buildMentionTag } from "~/utils/mention-markdoc";
 import { useFetcher, useLoaderData } from "react-router";
 
 // why: supplying deterministic Remix hooks for BookingNotes component rendering
@@ -250,5 +255,44 @@ describe("mergeMentionNames", () => {
       names: { "user-left": "Former member", "user-sam": "Sam" },
       memberIds: ["user-sam"],
     });
+  });
+});
+
+describe("optimisticNoteContent", () => {
+  const SAM = "5f0c8a52-3d0e-4a53-9a4e-1f6c2f1f8a01";
+
+  /** A comment submission as the editor sends it. */
+  const submission = (content: string, mentions: string[]) => {
+    const formData = new FormData();
+    formData.set("content", content);
+    mentions.forEach((value, index) =>
+      formData.set(`mentions[${index}]`, value)
+    );
+    return formData;
+  };
+
+  it("shows the comment being sent with its people and role groups as chips", () => {
+    expect(
+      optimisticNoteContent(
+        submission("Ask @[0] and @[1] about the lens", [SAM, "role:BASE"])
+      )
+    ).toBe(
+      `Ask ${buildMentionTag(SAM)} and ${buildMentionRoleTag(
+        "BASE"
+      )} about the lens`
+    );
+  });
+
+  it("shows nothing for a comment the server would refuse", () => {
+    // The same role twice in one comment is refused.
+    expect(
+      optimisticNoteContent(
+        submission("@[0] and @[1]", ["role:BASE", "role:BASE"])
+      )
+    ).toBe("");
+  });
+
+  it("shows nothing for an empty submission", () => {
+    expect(optimisticNoteContent(new FormData())).toBe("");
   });
 });

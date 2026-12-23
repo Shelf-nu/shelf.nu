@@ -175,15 +175,25 @@ describe("notifications page action", () => {
     const response = (await submit("POST", {
       intent: "markAll",
       listedAt: String(listedAt),
+      shownIds: "n-1,n-2",
     })) as unknown as RouteAnswer;
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
       where: {
         ...own,
         readAt: null,
-        // Rows stamped just before the list was read may have committed
-        // after it, unseen, and stay unread.
-        createdAt: { lte: new Date(listedAt - NOTIFICATION_WRITE_MAX_MS) },
+        OR: [
+          // Rows stamped just before the list was read may have committed
+          // after it, unseen, and stay unread...
+          {
+            createdAt: { lte: new Date(listedAt - NOTIFICATION_WRITE_MAX_MS) },
+          },
+          // ...unless the list showed them.
+          {
+            id: { in: ["n-1", "n-2"] },
+            createdAt: { lte: new Date(listedAt) },
+          },
+        ],
       },
       data: { readAt: expect.any(Date) },
     });
@@ -245,6 +255,7 @@ describe("notifications page action", () => {
       // Mark all must say which list it acts on.
       { intent: "markAll" },
       { intent: "markAll", listedAt: "yesterday" },
+      { intent: "markAll", listedAt: "1", shownIds: "x".repeat(6501) },
     ];
     for (const fields of invalid) {
       const response = (await submit("POST", fields)) as unknown as RouteAnswer;

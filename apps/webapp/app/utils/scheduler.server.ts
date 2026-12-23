@@ -17,6 +17,7 @@ export enum QueueNames {
   pushQueue = "push-queue",
   linkPreviewQueue = "link-preview-queue",
   mentionQueue = "mention-queue",
+  mentionEmailQueue = "mention-email-queue",
 }
 
 let pgBossInstance!: PgBoss;

@@ -18,7 +18,6 @@ import {
   extractMentionedUserIds,
   isMentionUserId,
   buildMentionRoleTag,
-  extractMentionedRoles,
   ROLE_MENTIONED_TWICE_MESSAGE,
   TOO_MANY_MENTION_TAGS_MESSAGE,
   TOO_MANY_MENTIONS_MESSAGE,
@@ -407,11 +406,10 @@ describe("extractMentionedUserIds", () => {
 });
 
 describe("role mention tags", () => {
-  it("reads roles and people apart", () => {
+  it("never reads a role tag as a person", () => {
     const stored = `${buildMentionTag(ALICE)} ${buildMentionRoleTag("ADMIN")}`;
 
     expect(extractMentionedUserIds(stored)).toEqual([ALICE]);
-    expect(extractMentionedRoles(stored)).toEqual(["ADMIN"]);
   });
 });
 
