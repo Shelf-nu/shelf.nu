@@ -127,6 +127,9 @@ export const RDP_STYLE = `
   }
 
   .rdp-outside .rdp-day_button { color: rgb(var(--color-gray-400)); }
+  /* Outside days can be picked, so on the dark popup they take the next
+     shade up to reach 4.5:1; Light keeps gray-400. */
+  .dark .rdp-outside .rdp-day_button { color: rgb(var(--color-gray-500)); }
   .rdp-disabled .rdp-day_button {
     color: rgb(var(--color-gray-300));
     opacity: 0.5;
