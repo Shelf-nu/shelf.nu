@@ -11,7 +11,8 @@
  *   shared phone, a new sign-in) and a disabled one is revived. Repeating it
  *   refreshes `lastSeenAt`.
  * - `DELETE { token }` forgets the device on sign-out. Answers 404 when the
- *   caller has no such token, including when it belongs to someone else.
+ *   caller has no such token, including when it belongs to someone else. It
+ *   accepts a session still owing its second step (see the action).
  *
  * Both answer `{ ok: true }` on success.
  *
@@ -63,8 +64,13 @@ const UnregisterSchema = z.object({ token: ExpoPushTokenSchema });
 /** Registers (POST) or forgets (DELETE) this device for the caller. */
 export async function action({ request }: ActionFunctionArgs) {
   try {
-    const { user } = await requireMobileAuth(request);
     const method = getActionMethod(request);
+    // Removing a device's push token is allowed with a password-only session,
+    // so a user who backs out at the code step stops receiving notifications.
+    // Registering one still needs the completed second step.
+    const { user } = await requireMobileAuth(request, {
+      allowPendingSecondFactor: method === "DELETE",
+    });
 
     if (method === "POST") {
       const registration = await parseMobileBody(

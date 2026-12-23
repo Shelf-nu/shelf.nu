@@ -17,7 +17,7 @@ import {
   type WeekStartPreference,
 } from "@shelf/datetime";
 import { useAuth } from "./auth-context";
-import { api, onForbidden, type Organization } from "./api";
+import { api, onWorkspaceRefusal, type Organization } from "./api";
 import { setSentryUser } from "./sentry";
 import { createReadTracker } from "./read-tracker";
 import { createRecheckThrottle } from "./recheck-throttle";
@@ -230,7 +230,7 @@ export function OrgProvider({ children }: { children: ReactNode }) {
       gapMs: FORBIDDEN_RECHECK_GAP_MS,
       run: () => void fetchOrgs({ silent: true }),
     });
-    const unsubscribe = onForbidden(recheck.request);
+    const unsubscribe = onWorkspaceRefusal(recheck.request);
     return () => {
       unsubscribe();
       recheck.cancel();

@@ -525,6 +525,8 @@ export async function createUserNote(args: CreateUserNoteArgs) { ... }
 - **Booking System**: Calendar integration, conflict detection, PDF generation
 - **Multi-tenancy**: Organization-based data isolation
 - **Authentication**: Supabase Auth with SSO support
+  - Optional authenticator-app two-factor sign-in (TOTP, backup codes, staff reset).
+    📖 Full documentation: [apps/docs/multi-factor-authentication.md](./apps/docs/multi-factor-authentication.md).
 
 ### Bulk Operations & Select All Pattern
 

@@ -8,7 +8,7 @@
  *
  * @see {@link file://../components/booking/forms/edit-booking-form.tsx}
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * The longest delay `setTimeout` honours. A larger one overflows and fires at
@@ -20,7 +20,7 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1;
  * Re-renders the component just after `at`.
  *
  * @param at - The instant to re-render after. `null`, an invalid date or one
- *   already past schedules nothing.
+ *   that had already passed when the component rendered schedules nothing.
  * @returns A counter that changes on each fire. A render alone does not
  *   recompute a `useMemo`, so a memo over a clock-dependent value lists it
  *   as a dependency.
@@ -29,11 +29,20 @@ export function useRerenderAt(at: Date | null) {
   /** Bumped on each fire, which also reschedules a capped wait. */
   const [tick, setTick] = useState(0);
   const atMs = at?.getTime() ?? null;
+  /** When the latest render read the clock. */
+  const renderedAtMs = useRef(0);
+  renderedAtMs.current = Date.now();
 
   useEffect(() => {
     if (atMs === null || Number.isNaN(atMs)) return;
     const delay = atMs - Date.now();
-    if (delay < 0) return;
+    if (delay < 0) {
+      // The instant passed between the render and this effect, so the render
+      // still shows the value from before it: render once more. That render
+      // reads the clock after the instant, so this cannot repeat.
+      if (atMs >= renderedAtMs.current) setTick((tick) => tick + 1);
+      return;
+    }
     // +1 so the re-render lands strictly after the instant, where a `<=`
     // comparison against it has already flipped
     const id = setTimeout(

@@ -11,7 +11,7 @@
  * @see {@link file://./email.worker.server.ts}
  * @see {@link file://./../utils/redact.ts} the key-based redaction it adds to
  */
-import { REDACTED_URL_PART } from "~/utils/redact";
+import { REDACTED, REDACTED_URL_PART } from "~/utils/redact";
 import type { EmailPayloadType } from "./types";
 
 /** A `token` query parameter's value, in a plain or HTML-escaped URL. */
@@ -34,7 +34,8 @@ export function redactEmailTokens(value: string): string {
 
 /**
  * A copy of an email payload that is safe to log: the body keeps its wording,
- * so a failed send can still be told apart, but carries no token.
+ * so a failed send can still be told apart, but carries no token. A payload
+ * marked `secretBody` keeps no body at all; its subject tells it apart.
  *
  * @param payload - The email as it was queued or sent
  * @returns The payload with tokens stripped from `text` and `html`
@@ -42,6 +43,13 @@ export function redactEmailTokens(value: string): string {
 export function redactEmailPayloadForLog(
   payload: EmailPayloadType
 ): EmailPayloadType {
+  if (payload.secretBody) {
+    return {
+      ...payload,
+      text: REDACTED,
+      ...(payload.html !== undefined && { html: REDACTED }),
+    };
+  }
   return {
     ...payload,
     text: redactEmailTokens(payload.text),

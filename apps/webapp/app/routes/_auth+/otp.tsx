@@ -18,6 +18,7 @@ import { ShelfOTP } from "~/components/forms/otp-input";
 import { Button } from "~/components/shared/button";
 import { useSearchParams } from "~/hooks/search-params";
 import { useDisabled } from "~/hooks/use-disabled";
+import { completeSignIn } from "~/modules/auth/mfa/complete-sign-in.server";
 import {
   endSessionByRefreshToken,
   verifyOtpAndSignin,
@@ -170,9 +171,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
           }
         }
 
-        // Setting the auth session and redirecting to the role's landing page
-        context.setSession(authSession);
-
         const { organizationId } = await getSelectedOrganization({
           userId: authSession.userId,
           request,
@@ -187,7 +185,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
           ? safeRedirect(signupIntent?.redirectTo, "/")
           : "/";
 
-        return redirect(landing, {
+        // A full session, or a pending sign-in when the account still owes
+        // its authenticator code. Either way the cookies below go on this
+        // response: the code page does not set them.
+        const { destination } = await completeSignIn({
+          context,
+          authSession,
+          redirectTo: landing,
+        });
+
+        return redirect(destination, {
           headers: [
             ...(await expireListPreferenceCookies(request, {
               event: "sign-in",

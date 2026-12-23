@@ -107,6 +107,62 @@ vi.mock("~/modules/auth/service.server", async (importOriginal) => ({
   refreshAccessToken: vi.fn(),
 }));
 
+// why: the factor lookup calls the Supabase admin API. The member in the
+// email-change case has an authenticator, so a refresh that were ever treated
+// as a new sign-in would show up as a pending sign-in.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn().mockResolvedValue(true),
+}));
+
+// why: emailed confirmation codes live in the database; their rules (one a
+// minute, once each, bound to the new address) have their own tests in
+// confirmation-code.server.test.ts. Here the fake accepts EMAILED_CODE only.
+vi.mock("~/modules/auth/confirmation-code.server", () => ({
+  issueConfirmationCode: vi.fn(),
+  withdrawConfirmationCode: vi.fn(),
+  consumeConfirmationCode: vi.fn(),
+  restoreConfirmationCode: vi.fn(),
+}));
+
+// why: these send mail; the tests check who they are sent to and with what.
+vi.mock("~/modules/auth/email-change-emails.server", () => ({
+  sendEmailChangeCodeEmail: vi.fn(),
+  sendEmailChangedNotice: vi.fn(),
+}));
+
+// why: the lock guarding authenticator codes lives in the database; the
+// tests only check that an email change never touches it.
+vi.mock("~/modules/auth/mfa/attempts.server", () => ({
+  reserveCodeAttempt: vi.fn(),
+  releaseCodeAttempt: vi.fn(),
+  clearFailedCodeAttempts: vi.fn(),
+}));
+
+/** The code the fake confirmation-code table issues and accepts. */
+const EMAILED_CODE = "482913";
+
+/** What spending EMAILED_CODE returns: the moment it was spent. */
+const SPENT = { spentAt: new Date("2026-12-23T12:01:00.000Z") };
+
+beforeEach(async () => {
+  const codes = await import("~/modules/auth/confirmation-code.server");
+  vi.mocked(codes.issueConfirmationCode).mockResolvedValue({
+    issued: true,
+    code: EMAILED_CODE,
+  });
+  vi.mocked(codes.consumeConfirmationCode).mockImplementation((_s, typed) =>
+    Promise.resolve(typed === EMAILED_CODE ? SPENT : null)
+  );
+});
+
+/** Asserts the lock guarding authenticator codes was never touched. */
+async function expectAuthenticatorLockUntouched() {
+  const attempts = await import("~/modules/auth/mfa/attempts.server");
+  expect(attempts.reserveCodeAttempt).not.toHaveBeenCalled();
+  expect(attempts.releaseCodeAttempt).not.toHaveBeenCalled();
+  expect(attempts.clearFailedCodeAttempts).not.toHaveBeenCalled();
+}
+
 describe("account-details.general action — updateFormatPrefs", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -340,6 +396,7 @@ describe("account-details.general action: verifyEmailChange visitor address", ()
       type: "verifyEmailChange",
       email: "member@personal.com",
       otp: "123456",
+      currentCode: EMAILED_CODE,
     });
 
     await action(
@@ -374,6 +431,330 @@ describe("account-details.general action: verifyEmailChange visitor address", ()
     });
     expect(refreshAccessToken).toHaveBeenCalledWith("refresh-token", {
       clientIp: VISITOR_IP,
+    });
+  });
+});
+
+describe("account-details.general action: verifyEmailChange with two-factor authentication", () => {
+  it("keeps the member signed in with the refreshed session, without asking for a code", async () => {
+    const { sessionContext, unsignedToken } = await import(
+      "@helpers/session-context"
+    );
+    const { authSessionKey, pendingAuthSessionKey } = await import(
+      "@server/session"
+    );
+    const { hasVerifiedFactor } = await import(
+      "~/modules/auth/mfa/factors.server"
+    );
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({} as never);
+    vi.mocked(assertEmailChangeAllowed).mockResolvedValue(undefined);
+    vi.mocked(userService.getUserByID).mockResolvedValue({
+      id: "user-1",
+    } as never);
+    mockVerifyOtp.mockResolvedValue({ data: {}, error: null });
+    mockSignOut.mockResolvedValue({ error: null });
+    const aal2Token = unsignedToken({
+      aal: "aal2",
+      amr: [
+        { method: "totp", timestamp: 2 },
+        { method: "password", timestamp: 1 },
+      ],
+    });
+    const signedIn = {
+      accessToken: aal2Token,
+      refreshToken: "refresh-token",
+      userId: "user-1",
+      email: "member@example.com",
+      expiresIn: 3600,
+      expiresAt: 9999999999,
+    };
+    // Refreshing the same Supabase session keeps its assurance level.
+    const refreshed = {
+      ...signedIn,
+      refreshToken: "refreshed-token",
+      email: "member@personal.com",
+    };
+    vi.mocked(refreshAccessToken).mockResolvedValue(refreshed);
+    const { store, context } = sessionContext({ signedIn });
+
+    await action(
+      createActionArgs({
+        request: new Request("http://localhost/account-details/general", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            intent: "verifyEmailChange",
+            type: "verifyEmailChange",
+            email: "member@personal.com",
+            otp: "123456",
+            currentCode: EMAILED_CODE,
+          }).toString(),
+        }),
+        context,
+      })
+    );
+
+    expect(store.get(authSessionKey)).toEqual(refreshed);
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expect(hasVerifiedFactor).not.toHaveBeenCalled();
+    // The new address is written through the admin API, which Supabase's
+    // "aal2 required" rule does not apply to.
+    expect(userService.updateUserEmail).toHaveBeenCalledWith({
+      userId: "user-1",
+      currentEmail: "member@example.com",
+      newEmail: "member@personal.com",
+    });
+  });
+});
+
+describe("account-details.general action: an email change needs the current address", () => {
+  const CURRENT = "member@example.com";
+  const NEW = "member@personal.com";
+  const CODE_SCOPE = {
+    userId: "user-1",
+    purpose: "EMAIL_CHANGE",
+    binding: NEW,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({} as never);
+    vi.mocked(assertEmailChangeAllowed).mockResolvedValue(undefined);
+    vi.mocked(userService.getUserByID).mockResolvedValue({
+      id: "user-1",
+      firstName: "Sam",
+      displayName: null,
+    } as never);
+    mockGenerateLink.mockResolvedValue({
+      data: { properties: { email_otp: "654321" } },
+      error: null,
+    });
+    mockVerifyOtp.mockResolvedValue({ data: {}, error: null });
+    mockSignOut.mockResolvedValue({ error: null });
+    vi.mocked(refreshAccessToken).mockResolvedValue({
+      accessToken: "new-access-token",
+    } as never);
+  });
+
+  /** POSTs the form for the signed-in member. */
+  async function post(fields: Record<string, string>) {
+    return (await action(
+      createActionArgs({
+        request: new Request("http://localhost/account-details/general", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams(fields).toString(),
+        }),
+        context: {
+          getSession: () => ({
+            userId: "user-1",
+            email: CURRENT,
+            refreshToken: "refresh-token",
+          }),
+          setSession: vi.fn(),
+        } as never,
+      })
+    )) as unknown as {
+      data: {
+        error?: {
+          message: string;
+          additionalData?: {
+            validationErrors?: Record<string, { message: string }>;
+          };
+        };
+      };
+      init?: { status?: number };
+    };
+  }
+
+  /** Starts a change to the new address. */
+  const initiate = () =>
+    post({
+      intent: "initiateEmailChange",
+      type: "initiateEmailChange",
+      email: NEW,
+      confirmEmail: NEW,
+    });
+
+  /** Confirms the change with both codes. */
+  const verify = (currentCode: string) =>
+    post({
+      intent: "verifyEmailChange",
+      type: "verifyEmailChange",
+      email: NEW,
+      otp: "654321",
+      currentCode,
+    });
+
+  it("emails a code bound to the new address to the CURRENT address", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    const { sendEmailChangeCodeEmail } = await import(
+      "~/modules/auth/email-change-emails.server"
+    );
+
+    await initiate();
+
+    expect(codes.issueConfirmationCode).toHaveBeenCalledWith(CODE_SCOPE);
+    expect(sendEmailChangeCodeEmail).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: "user-1", email: CURRENT }),
+      code: EMAILED_CODE,
+      newEmail: NEW,
+    });
+    // The new address still gets Supabase's own code.
+    expect(vi.mocked(sendEmail).mock.calls.map(([a]) => a.to)).toEqual([NEW]);
+  });
+
+  it("sends nothing to either address within a minute of the last request", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    const { sendEmailChangeCodeEmail } = await import(
+      "~/modules/auth/email-change-emails.server"
+    );
+    vi.mocked(codes.issueConfirmationCode).mockResolvedValue({
+      issued: false,
+      waitSeconds: 30,
+      locked: false,
+    });
+
+    const result = await initiate();
+
+    expect(result.init?.status).toBe(429);
+    expect(result.data.error?.message).toMatch(/in 30 seconds/);
+    expect(mockGenerateLink).not.toHaveBeenCalled();
+    expect(sendEmailChangeCodeEmail).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing while too many wrong codes hold back new ones, and says so", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    vi.mocked(codes.issueConfirmationCode).mockResolvedValue({
+      issued: false,
+      waitSeconds: 600,
+      locked: true,
+    });
+
+    const result = await initiate();
+
+    expect(result.init?.status).toBe(429);
+    expect(result.data.error?.message).toBe(
+      "Too many wrong codes. You can ask for new codes in 10 minutes."
+    );
+    expect(mockGenerateLink).not.toHaveBeenCalled();
+  });
+
+  it("takes the code back when Supabase refuses the new address", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    mockGenerateLink.mockResolvedValue({
+      data: null,
+      error: { code: "email_exists", message: "taken" },
+    });
+
+    await initiate();
+
+    expect(codes.withdrawConfirmationCode).toHaveBeenCalledWith(
+      CODE_SCOPE,
+      EMAILED_CODE
+    );
+  });
+
+  it("changes nothing without the right code for the current address", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+
+    const result = await verify("000000");
+
+    expect(result.init?.status).toBe(400);
+    expect(
+      result.data.error?.additionalData?.validationErrors?.currentCode?.message
+    ).toMatch(/current address/);
+    // The wrong entry counts against the emailed code itself.
+    expect(codes.consumeConfirmationCode).toHaveBeenCalledWith(
+      CODE_SCOPE,
+      "000000"
+    );
+    await expectAuthenticatorLockUntouched();
+    expect(mockVerifyOtp).not.toHaveBeenCalled();
+    expect(userService.updateUserEmail).not.toHaveBeenCalled();
+  });
+
+  it("refuses without the current-address code at all", async () => {
+    const result = await post({
+      intent: "verifyEmailChange",
+      type: "verifyEmailChange",
+      email: NEW,
+      otp: "654321",
+    });
+
+    expect(result.init?.status).toBe(400);
+    expect(mockVerifyOtp).not.toHaveBeenCalled();
+    expect(userService.updateUserEmail).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing, and locks nothing, when the code cannot be read", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    vi.mocked(codes.consumeConfirmationCode).mockRejectedValue(
+      new Error("db down")
+    );
+
+    const result = await verify(EMAILED_CODE);
+
+    expect(result.init?.status).toBe(500);
+    await expectAuthenticatorLockUntouched();
+    expect(mockVerifyOtp).not.toHaveBeenCalled();
+    expect(userService.updateUserEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "refuses",
+      () =>
+        mockVerifyOtp.mockResolvedValue({
+          data: null,
+          error: { message: "Token has expired or is invalid" },
+        }),
+    ],
+    [
+      "cannot be reached",
+      () => mockVerifyOtp.mockRejectedValue(new Error("network down")),
+    ],
+  ])(
+    "puts the current-address code back when Supabase %s the new address's code",
+    async (_label, arrange) => {
+      const codes = await import("~/modules/auth/confirmation-code.server");
+      arrange();
+
+      await verify(EMAILED_CODE);
+
+      expect(codes.restoreConfirmationCode).toHaveBeenCalledWith(
+        CODE_SCOPE,
+        EMAILED_CODE,
+        SPENT
+      );
+      expect(userService.updateUserEmail).not.toHaveBeenCalled();
+    }
+  );
+
+  it("with both codes, spends the code, changes the email and tells the old address", async () => {
+    const codes = await import("~/modules/auth/confirmation-code.server");
+    const { sendEmailChangedNotice } = await import(
+      "~/modules/auth/email-change-emails.server"
+    );
+
+    await verify(EMAILED_CODE);
+
+    expect(codes.consumeConfirmationCode).toHaveBeenCalledWith(
+      CODE_SCOPE,
+      EMAILED_CODE
+    );
+    expect(codes.restoreConfirmationCode).not.toHaveBeenCalled();
+    // A right emailed code leaves the authenticator lock as it was.
+    await expectAuthenticatorLockUntouched();
+    expect(userService.updateUserEmail).toHaveBeenCalledWith({
+      userId: "user-1",
+      currentEmail: CURRENT,
+      newEmail: NEW,
+    });
+    expect(sendEmailChangedNotice).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: "user-1", email: CURRENT }),
+      newEmail: NEW,
     });
   });
 });

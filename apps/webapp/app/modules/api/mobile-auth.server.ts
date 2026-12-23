@@ -17,6 +17,11 @@ import {
   ASSET_IMAGE_RESIGN_LIMITS,
   refreshExpiredAssetImages,
 } from "~/modules/asset/service.server";
+import {
+  createMfaRequiredError,
+  isSignInStrongEnough,
+} from "~/modules/auth/mfa/assurance.server";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import { revokeAllSessions } from "~/modules/auth/service.server";
 import {
   createSsoRequiredError,
@@ -40,14 +45,105 @@ import {
 import { scopeMobileAssetCustodyToViewer } from "./mobile-custody-visibility.server";
 import { recordMobileActivity } from "./mobile-usage.server";
 
+/** How long a "has a verified authenticator" answer of yes is reused. */
+const VERIFIED_FACTOR_CACHE_TTL_MS = 60_000;
+
+/**
+ * How long an answer of no is reused. Kept to a few seconds: it only has to
+ * cover the burst of requests one screen sends, and it is the longest a
+ * session without the second step keeps working after its user turns
+ * two-factor authentication on.
+ */
+const NO_VERIFIED_FACTOR_CACHE_TTL_MS = 5_000;
+
+/** Past this many entries the cache drops expired ones, then everything. */
+const VERIFIED_FACTOR_CACHE_MAX_ENTRIES = 5000;
+
+/**
+ * Per-process cache of `hasVerifiedFactor` answers, keyed by user id, so the
+ * mobile API does not ask Supabase on every request.
+ *
+ * Answers are cached per user on each server instance: a yes for 60 seconds, a
+ * no for 5 seconds. The two differ because they fail in different directions.
+ * A stale yes asks a user who just removed their authenticator for a code a
+ * little longer, which is safe. A stale no lets a session without the second
+ * step through after its user turned two-factor authentication on, so it is
+ * kept as short as a burst of requests needs. Lookups that fail are never
+ * cached and fail the request.
+ */
+const verifiedFactorCache = new Map<
+  string,
+  { value: boolean; expiresAt: number }
+>();
+
+/**
+ * Whether the user has a verified authenticator, reusing a recent answer.
+ *
+ * @param userId - the authenticated user (from the token `auth.getUser` accepted)
+ * @returns `true` when a verified authenticator exists
+ * @throws {ShelfError} If the Supabase lookup fails (never cached)
+ */
+async function hasVerifiedFactorCached(userId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = verifiedFactorCache.get(userId);
+  if (cached && cached.expiresAt > now) return cached.value;
+
+  const value = await hasVerifiedFactor(userId);
+
+  if (verifiedFactorCache.size >= VERIFIED_FACTOR_CACHE_MAX_ENTRIES) {
+    for (const [key, entry] of verifiedFactorCache) {
+      if (entry.expiresAt <= now) verifiedFactorCache.delete(key);
+    }
+    if (verifiedFactorCache.size >= VERIFIED_FACTOR_CACHE_MAX_ENTRIES) {
+      verifiedFactorCache.clear();
+    }
+  }
+  verifiedFactorCache.set(userId, {
+    value,
+    expiresAt:
+      now +
+      (value ? VERIFIED_FACTOR_CACHE_TTL_MS : NO_VERIFIED_FACTOR_CACHE_TTL_MS),
+  });
+  return value;
+}
+
+/**
+ * Test-only: empties the verified-authenticator cache between tests. Not for
+ * production use.
+ */
+export function __resetVerifiedFactorCacheForTests(): void {
+  verifiedFactorCache.clear();
+}
+
+/** Options for {@link requireMobileAuth}. */
+export type RequireMobileAuthOptions = {
+  /**
+   * Accept a session of a user with an authenticator that has not completed
+   * the second step (`aal1`). Skips only that check: every other check still
+   * runs. For the few requests a person must be able to make while backing
+   * out at the code step; default `false`.
+   */
+  allowPendingSecondFactor?: boolean;
+};
+
 /**
  * Validates a Supabase JWT from the Authorization header and returns the
  * authenticated user's database record.
  *
  * Used exclusively by mobile API routes. The webapp's cookie-based session
  * middleware doesn't apply to mobile clients, so we validate the JWT directly.
+ *
+ * @param request - the incoming mobile API request
+ * @param options - see {@link RequireMobileAuthOptions}
+ * @returns the safe Shelf user and the Supabase auth user
+ * @throws {ShelfError} 401 for a missing, invalid or foreign token; 404 for a
+ *   deleted account; 403 when the address must use SSO or the session still
+ *   owes its second step; 5xx when a lookup fails
  */
-export async function requireMobileAuth(request: Request) {
+export async function requireMobileAuth(
+  request: Request,
+  { allowPendingSecondFactor = false }: RequireMobileAuthOptions = {}
+) {
   const authHeader = request.headers.get("Authorization");
 
   if (!authHeader?.startsWith("Bearer ")) {
@@ -148,6 +244,26 @@ export async function requireMobileAuth(request: Request) {
     if (!decision.allowed) {
       await revokeAllSessions(token);
       throw createSsoRequiredError(decision.reason);
+    }
+  }
+
+  // A user with an authenticator must have completed the second step on this
+  // session (`aal2`). The companion signs in with a password straight against
+  // Supabase, so this is the only place Shelf can hold it to that. SSO users
+  // are never asked for a second factor and skip the lookup. Reading the
+  // token's claims unverified is safe only because `auth.getUser` accepted
+  // this exact token above. A failed factor lookup throws (a 5xx) instead of
+  // passing as "no authenticator". A caller that allows a pending second step
+  // skips this check only.
+  if (!user.sso && !allowPendingSecondFactor) {
+    const hasFactor = await hasVerifiedFactorCached(user.id);
+    if (
+      !isSignInStrongEnough({
+        accessToken: token,
+        hasVerifiedFactor: hasFactor,
+      })
+    ) {
+      throw createMfaRequiredError();
     }
   }
 

@@ -1,8 +1,17 @@
-import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import {
+  __resetVerifiedFactorCacheForTests,
   getMobileAssetForViewer,
   MOBILE_ASSET_SELECT,
   MOBILE_KIT_SELECT,
@@ -11,9 +20,15 @@ import {
   shapeMobileAssetResponse,
   shapeMobileKitResponse,
 } from "~/modules/api/mobile-auth.server";
+import {
+  MFA_REQUIRED_MESSAGE,
+  MFA_REQUIRED_REASON,
+} from "~/modules/auth/mfa/assurance.server";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import { revokeAllSessions } from "~/modules/auth/service.server";
 import type * as SsoEnforcementModule from "~/modules/auth/sso-enforcement.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
+import { ShelfError } from "~/utils/error";
 import type * as StorageServer from "~/utils/storage.server";
 import { createSignedUrl } from "~/utils/storage.server";
 import { recordMobileActivity } from "./mobile-usage.server";
@@ -64,6 +79,13 @@ vi.mock("~/modules/auth/sso-enforcement.server", async (importOriginal) => {
     getLegacyLoginDecisionForUser: vi.fn(),
   };
 });
+
+// why: whether a user has a verified authenticator is a Supabase Auth admin
+// MFA call with no service available here. The assurance check that reads the
+// token stays real, so the tests below pass real (unsigned) JWT payloads.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn(),
+}));
 
 // why: revoking a refused account's sessions is a Supabase Auth admin call;
 // the spy records whether `requireMobileAuth` made it.
@@ -524,6 +546,8 @@ describe("requireMobileAuth", () => {
     vi.mocked(getLegacyLoginDecisionForUser).mockResolvedValue({
       allowed: true,
     });
+    vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
+    __resetVerifiedFactorCacheForTests();
   });
 
   /**
@@ -535,7 +559,8 @@ describe("requireMobileAuth", () => {
     authUser: { id: unknown; email: unknown } = {
       id: dbRow?.id,
       email: dbRow?.email,
-    }
+    },
+    token = "valid-token"
   ) {
     // why: stub the Supabase JWT validation to yield a valid auth user.
     const getUser = vi.fn().mockResolvedValue({
@@ -548,9 +573,27 @@ describe("requireMobileAuth", () => {
     (db.user.findUnique as unknown as Mock).mockResolvedValue(dbRow);
 
     return new Request("https://shelf.test/api/mobile/me", {
-      headers: { Authorization: "Bearer valid-token" },
+      headers: { Authorization: `Bearer ${token}` },
     });
   }
+
+  /**
+   * Builds an access token carrying the given claims. The signature is a
+   * placeholder: `auth.getUser` (stubbed) is what accepts the token.
+   */
+  function tokenWith(claims: Record<string, unknown>) {
+    const encode = (value: unknown) =>
+      Buffer.from(JSON.stringify(value)).toString("base64url");
+    return `${encode({ alg: "HS256", typ: "JWT" })}.${encode({
+      sub: "user-1",
+      ...claims,
+    })}.signature`;
+  }
+
+  const PASSWORD_ONLY_TOKEN = tokenWith({
+    aal: "aal1",
+    amr: [{ method: "password", timestamp: 1 }],
+  });
 
   const BASE_ROW = {
     id: "user-1",
@@ -640,6 +683,278 @@ describe("requireMobileAuth", () => {
     expect(user.id).toBe("user-1");
     // `sso` is read for the guard only and stays out of the returned user.
     expect(user).not.toHaveProperty("sso");
+  });
+
+  describe("two-factor authentication", () => {
+    it("refuses a password-only session of a user with an authenticator", async () => {
+      vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      await expect(requireMobileAuth(request)).rejects.toMatchObject({
+        status: 403,
+        message: MFA_REQUIRED_MESSAGE,
+        additionalData: { reason: MFA_REQUIRED_REASON },
+        shouldBeCaptured: false,
+      });
+      expect(hasVerifiedFactor).toHaveBeenCalledWith("user-1");
+      // The person is legitimate and only owes a code: nothing is revoked,
+      // and the refused request is not counted as app usage.
+      expect(revokeAllSessions).not.toHaveBeenCalled();
+      expect(recordMobileActivity).not.toHaveBeenCalled();
+    });
+
+    it("says to update the app, with the reason the companion branches on", () => {
+      expect(MFA_REQUIRED_MESSAGE).toBe(
+        "Update the Shelf app to sign in with two-factor authentication."
+      );
+      expect(MFA_REQUIRED_REASON).toBe("mfa_required");
+    });
+
+    it("lets a session that completed the second step through", async () => {
+      vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        tokenWith({
+          aal: "aal2",
+          amr: [
+            { method: "totp", timestamp: 2 },
+            { method: "password", timestamp: 1 },
+          ],
+        })
+      );
+
+      const { user } = await requireMobileAuth(request);
+
+      expect(user.id).toBe("user-1");
+      expect(recordMobileActivity).toHaveBeenCalled();
+    });
+
+    it("lets a SAML session through even when a factor exists", async () => {
+      vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        tokenWith({ aal: "aal1", amr: [{ method: "sso/saml", timestamp: 1 }] })
+      );
+
+      const { user } = await requireMobileAuth(request);
+
+      expect(user.id).toBe("user-1");
+    });
+
+    it("lets a password-only session through when the user has no authenticator", async () => {
+      vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      const { user } = await requireMobileAuth(request);
+
+      expect(hasVerifiedFactor).toHaveBeenCalledWith("user-1");
+      expect(user.id).toBe("user-1");
+    });
+
+    it("does not look up factors for an SSO user", async () => {
+      const request = signedInAs(
+        { ...BASE_ROW, sso: true },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      await requireMobileAuth(request);
+
+      expect(hasVerifiedFactor).not.toHaveBeenCalled();
+    });
+
+    it("fails closed when the factor lookup fails", async () => {
+      vi.mocked(hasVerifiedFactor).mockRejectedValue(
+        new ShelfError({
+          cause: null,
+          message: "Supabase unavailable",
+          label: "Auth",
+        })
+      );
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      const refusal = await requireMobileAuth(request).catch(
+        (cause: unknown) => cause
+      );
+
+      expect(refusal).toBeInstanceOf(ShelfError);
+      expect((refusal as ShelfError).status).toBeGreaterThanOrEqual(500);
+      expect(recordMobileActivity).not.toHaveBeenCalled();
+    });
+
+    it("lets a password-only session through when the caller allows a pending second step", async () => {
+      vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      const { user } = await requireMobileAuth(request, {
+        allowPendingSecondFactor: true,
+      });
+
+      expect(user.id).toBe("user-1");
+    });
+
+    it("still applies the SSO decision when a pending second step is allowed", async () => {
+      vi.mocked(getLegacyLoginDecisionForUser).mockResolvedValue({
+        allowed: false,
+        reason: "sso_domain",
+      });
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      await expect(
+        requireMobileAuth(request, { allowPendingSecondFactor: true })
+      ).rejects.toMatchObject({ title: "Single sign-on required" });
+    });
+
+    it("still refuses a deleted account when a pending second step is allowed", async () => {
+      const request = signedInAs(
+        { ...BASE_ROW, sso: false, deletedAt: new Date() },
+        undefined,
+        PASSWORD_ONLY_TOKEN
+      );
+
+      await expect(
+        requireMobileAuth(request, { allowPendingSecondFactor: true })
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    describe("factor lookup cache", () => {
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("looks a user's factors up once for a burst of requests", async () => {
+        vi.useFakeTimers();
+        vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
+
+        await requireMobileAuth(
+          signedInAs(
+            { ...BASE_ROW, sso: false },
+            undefined,
+            PASSWORD_ONLY_TOKEN
+          )
+        );
+        vi.advanceTimersByTime(4_000);
+        await requireMobileAuth(
+          signedInAs(
+            { ...BASE_ROW, sso: false },
+            undefined,
+            PASSWORD_ONLY_TOKEN
+          )
+        );
+
+        expect(hasVerifiedFactor).toHaveBeenCalledTimes(1);
+      });
+
+      it("asks again within seconds for a user without an authenticator, so one added on the web is seen quickly", async () => {
+        vi.useFakeTimers();
+        vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
+
+        await requireMobileAuth(
+          signedInAs(
+            { ...BASE_ROW, sso: false },
+            undefined,
+            PASSWORD_ONLY_TOKEN
+          )
+        );
+        vi.advanceTimersByTime(5_001);
+        await requireMobileAuth(
+          signedInAs(
+            { ...BASE_ROW, sso: false },
+            undefined,
+            PASSWORD_ONLY_TOKEN
+          )
+        );
+
+        expect(hasVerifiedFactor).toHaveBeenCalledTimes(2);
+      });
+
+      it("remembers a user with an authenticator for a minute", async () => {
+        vi.useFakeTimers();
+        vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+        const request = () =>
+          requireMobileAuth(
+            signedInAs(
+              { ...BASE_ROW, sso: false },
+              undefined,
+              PASSWORD_ONLY_TOKEN
+            )
+          ).catch(() => "refused");
+
+        expect(await request()).toBe("refused");
+        vi.advanceTimersByTime(59_000);
+        expect(await request()).toBe("refused");
+
+        expect(hasVerifiedFactor).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not remember a failed lookup", async () => {
+        vi.mocked(hasVerifiedFactor)
+          .mockRejectedValueOnce(
+            new ShelfError({
+              cause: null,
+              message: "Supabase unavailable",
+              label: "Auth",
+            })
+          )
+          .mockResolvedValueOnce(true);
+
+        await expect(
+          requireMobileAuth(
+            signedInAs(
+              { ...BASE_ROW, sso: false },
+              undefined,
+              PASSWORD_ONLY_TOKEN
+            )
+          )
+        ).rejects.toMatchObject({ status: 500 });
+        await expect(
+          requireMobileAuth(
+            signedInAs(
+              { ...BASE_ROW, sso: false },
+              undefined,
+              PASSWORD_ONLY_TOKEN
+            )
+          )
+        ).rejects.toMatchObject({ message: MFA_REQUIRED_MESSAGE });
+
+        expect(hasVerifiedFactor).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("does not look up factors for an address refused for SSO", async () => {
+      vi.mocked(getLegacyLoginDecisionForUser).mockResolvedValue({
+        allowed: false,
+        reason: "sso_domain",
+      });
+      const request = signedInAs({ ...BASE_ROW, sso: false });
+
+      await expect(requireMobileAuth(request)).rejects.toMatchObject({
+        title: "Single sign-on required",
+      });
+      expect(hasVerifiedFactor).not.toHaveBeenCalled();
+    });
   });
 
   it("selects and returns the user's date/time format prefs, stripping internal-only fields", async () => {

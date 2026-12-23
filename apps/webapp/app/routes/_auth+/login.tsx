@@ -22,6 +22,7 @@ import { config } from "~/config/shelf.config";
 import { useSearchParams } from "~/hooks/search-params";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { ContinueWithEmailForm } from "~/modules/auth/components/continue-with-email-form";
+import { completeSignIn } from "~/modules/auth/mfa/complete-sign-in.server";
 import {
   INVALID_CREDENTIALS_MESSAGE,
   signInWithEmail,
@@ -164,10 +165,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
           request,
         });
 
-        // Set the auth session and redirect to the role's landing page
-        context.setSession(authSession);
+        // A full session, or a pending sign-in when the account still owes
+        // its authenticator code. Either way the cookies below go on this
+        // response: the code page does not set them.
+        const { destination } = await completeSignIn({
+          context,
+          authSession,
+          redirectTo: safeRedirect(redirectTo || "/"),
+        });
 
-        return redirect(safeRedirect(redirectTo || "/"), {
+        return redirect(destination, {
           headers: [
             ...(await expireListPreferenceCookies(request, {
               event: "sign-in",
@@ -209,6 +216,12 @@ export default function IndexLoginForm() {
    * logged them out, or the session expired or was revoked.
    */
   const loggedOut = searchParams.get("logged_out");
+  /** Set by `/mfa-challenge` when the pending sign-in is missing or older than 10 minutes. */
+  const mfaExpired = searchParams.get("mfa_expired");
+  /** Set by `/mfa-challenge` after a backup code turned two-factor authentication off. */
+  const mfaReset = searchParams.get("mfa_reset");
+  /** Set by `/mfa-challenge` when a backup code was right but two-factor authentication could not be turned off completely. */
+  const mfaResetFailed = searchParams.get("mfa_reset_failed");
   const data = useActionData<typeof action>();
   const ssoDomainHint = Boolean(
     data && "ssoDomainHint" in data && data.ssoDomainHint
@@ -246,6 +259,26 @@ export default function IndexLoginForm() {
       {loggedOut && !ssoRequired ? (
         <div role="status" className="mb-8 text-center text-warning-700">
           You have been logged out. Please log back in again.
+        </div>
+      ) : null}
+
+      {mfaExpired ? (
+        <div role="status" className="mb-8 text-center text-warning-700">
+          Your sign-in timed out. Sign in again to continue.
+        </div>
+      ) : null}
+
+      {mfaResetFailed ? (
+        <div role="alert" className="mb-8 text-center text-warning-700">
+          We could not finish turning off two-factor authentication. Sign in
+          again. If you are still asked for a code, contact support.
+        </div>
+      ) : null}
+
+      {mfaReset ? (
+        <div role="status" className="mb-8 text-center text-success-600">
+          Two-factor authentication was turned off with a backup code. Sign in
+          and set it up again.
         </div>
       ) : null}
       <Form ref={zo.ref} method="post" replace className="flex flex-col gap-5">

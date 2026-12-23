@@ -11,7 +11,7 @@
 export {
   api,
   onAuthError,
-  onForbidden,
+  onWorkspaceRefusal,
   invalidateResponseCache,
 } from "./api/index";
 export * from "./api/types";

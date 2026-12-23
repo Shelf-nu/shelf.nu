@@ -1,3 +1,16 @@
+/**
+ * Auth state for the whole app: the Supabase session, sign-in, sign-out, and
+ * the second sign-in step (the code from an authenticator app).
+ *
+ * A session that still owes that code is held here but never handed out:
+ * `session` and `user` stay null and `mfaPending` is true, so nothing keyed on
+ * a signed-in person (workspaces, push registration, the tabs) runs, and the
+ * root layout shows the code screen. The server refuses such a session on
+ * every mobile route except the push-token delete a sign-out sends.
+ *
+ * @see {@link file://./mfa.ts} when a code is owed, and checking it
+ * @see {@link file://../app/_layout.tsx} the navigation guard
+ */
 import {
   createContext,
   useCallback,
@@ -26,29 +39,130 @@ import {
   prepareStoredSessionForSignIn,
 } from "./supabase";
 import { signInWithPreparedSession } from "./session-storage";
+import { onForbidden } from "./api/forbidden";
+import {
+  createSecondStepRecheck,
+  SECOND_STEP_RECHECK_GAP_MS,
+  secondStepOwed,
+} from "./mfa";
+
+/**
+ * Where the signed-in session stands on the second sign-in step: being
+ * checked, still owing the code, or through (also the value for a session
+ * that needs no code, and for no session at all).
+ */
+type SecondStep = "checking" | "owed" | "done";
+
+/** What `signIn` resolves with. */
+type SignInResult = {
+  error: string | null;
+  /** True when the password was right and the code is still owed. */
+  mfaRequired: boolean;
+};
 
 type AuthState = {
+  /**
+   * The session of a fully signed-in person. Null while signed out, and also
+   * while the session still owes the code from an authenticator app or is
+   * being checked for it.
+   */
   session: Session | null;
+  /** The user of {@link AuthState.session}, under the same rule. */
   user: User | null;
+  /**
+   * True while the session is restored on launch, and while a newly signed-in
+   * session is checked for the second step.
+   */
   isLoading: boolean;
+  /**
+   * Signed in with a password, but the code from an authenticator app is still
+   * owed. The root layout shows the code screen and nothing else.
+   */
+  mfaPending: boolean;
   /**
    * Signs in with a password against the ACTIVE server.
    *
    * Which server that is was decided earlier and explicitly, through the
    * connect flow; nothing here inspects the email to choose one.
    */
-  signIn: (
-    email: string,
-    password: string
-  ) => Promise<{ error: string | null }>;
+  signIn: (email: string, password: string) => Promise<SignInResult>;
+  /**
+   * Signs out on this device. Completes for a session that still owes the
+   * code too: the server allows the one call it makes for such a session.
+   */
   signOut: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | undefined>(undefined);
 
+/**
+ * Provides {@link useAuth} to the app.
+ *
+ * @param props.children - The app below the provider
+ */
 export function AuthProvider({ children }: { children: ReactNode }) {
+  /** The Supabase session, whatever its second step. Never handed out raw. */
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [secondStep, setSecondStepState] = useState<SecondStep>("done");
+  /** The second step as last set, readable inside a running check. */
+  const secondStepRef = useRef<SecondStep>("done");
+  const setSecondStep = useCallback((next: SecondStep) => {
+    secondStepRef.current = next;
+    setSecondStepState(next);
+  }, []);
+  /** Numbers each second-step check, so only the latest one lands. */
+  const secondStepChecksRef = useRef(0);
+  /** The user the second step was last decided for. */
+  const secondStepUserRef = useRef<string | null>(null);
+  /** The live session, readable from listeners registered once. */
+  const sessionRef = useRef<Session | null>(null);
+  sessionRef.current = session;
+
+  /**
+   * Decides the second step for a session and stores the answer.
+   *
+   * A session for a different user than last time starts as "checking", so
+   * it is not handed out before the answer. A session for the same user (a
+   * token refresh, the code just verified) keeps its current state while the
+   * check runs, so the app does not flicker. The answer of a check that a
+   * newer one overtook is dropped.
+   *
+   * A lookup that cannot tell lets a person's first session through (the
+   * server still refuses it if a code is owed), but never lifts a code that
+   * is already owed for the same person.
+   *
+   * @param next - The session to decide for, or null when signed out
+   * @param options.fresh - Ask the server for the person's authenticators
+   * @returns Whether the code is owed
+   */
+  const decideSecondStep = useCallback(
+    async (
+      next: Session | null,
+      options: { fresh?: boolean } = {}
+    ): Promise<boolean> => {
+      const check = ++secondStepChecksRef.current;
+      const userId = next?.user.id ?? null;
+      if (!next) {
+        secondStepUserRef.current = null;
+        setSecondStep("done");
+        return false;
+      }
+      if (secondStepUserRef.current !== userId) {
+        secondStepUserRef.current = userId;
+        setSecondStep("checking");
+      }
+      const answer = await secondStepOwed(next, options);
+      const owed =
+        answer === "owed" ||
+        (answer === "unknown" && secondStepRef.current === "owed");
+      if (check === secondStepChecksRef.current) {
+        setSecondStep(owed ? "owed" : "done");
+      }
+      return owed;
+    },
+    [setSecondStep]
+  );
   /** Counts sign-ins, so a sign-out can tell whether one happened meanwhile. */
   const signInsRef = useRef(0);
 
@@ -71,11 +185,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (client !== sessionClientRef.current) {
           sessionClientRef.current = client;
           setSession(null);
+          void decideSecondStep(null);
           setIsLoading(true);
         }
         setServerVersion(getServerVersion());
       }),
-    []
+    [decideSecondStep]
   );
 
   useEffect(() => {
@@ -91,8 +206,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     client.auth
       .getSession()
-      .then(({ data: { session } }) => {
-        if (isCurrentServer) setSession(session);
+      .then(async ({ data: { session } }) => {
+        if (!isCurrentServer) return;
+        setSession(session);
+        // Read from the stored session: no network on launch. A code added
+        // on the web since it was stored shows up through a refused request
+        // (see the refusal listener below).
+        await decideSecondStep(session);
       })
       .catch((err) => {
         if (__DEV__) console.error("Failed to restore session:", err);
@@ -111,35 +231,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void client.auth.startAutoRefresh();
       }
       setSession(session);
+      // Every event can move the second step: a sign-in, the code verified
+      // (`MFA_CHALLENGE_VERIFIED`), a refresh that brings a newer user.
+      void decideSecondStep(session);
     });
 
     return () => {
       isCurrentServer = false;
       subscription.unsubscribe();
     };
-  }, [serverVersion]);
+  }, [serverVersion, decideSecondStep]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    // Authenticates against the ACTIVE server, whichever that is. Choosing the
-    // server is a separate, explicit act (`resolveServerForDomain`), so nothing
-    // here inspects the email — a login is only ever sent where the user
-    // already connected the app.
-    //
-    // A session a past sign-out could not delete stays refused until it is
-    // verifiably removed (`prepareStoredSessionForSignIn`).
-    const serverAtStart = getServerVersion();
-    return signInWithPreparedSession({
-      prepare: prepareStoredSessionForSignIn,
-      serverUnchanged: () => getServerVersion() === serverAtStart,
-      signIn: async () => {
-        const { error } = await getSupabase().auth.signInWithPassword({
-          email,
-          password,
-        });
-        return { error: error?.message ?? null };
+  // A refused request can mean the session owes the code: an authenticator
+  // added on the web after this session was stored. Ask the server, since the
+  // stored copy of the user does not know yet. A burst of refusals costs one
+  // lookup, plus one more after the gap when refusals kept coming.
+  useEffect(() => {
+    const recheck = createSecondStepRecheck({
+      gapMs: SECOND_STEP_RECHECK_GAP_MS,
+      run: async () => {
+        const current = sessionRef.current;
+        if (!current) return;
+        await decideSecondStep(current, { fresh: true });
       },
     });
-  }, []);
+    const unsubscribe = onForbidden(recheck.request);
+    return () => {
+      unsubscribe();
+      recheck.cancel();
+    };
+  }, [decideSecondStep]);
+
+  const signIn = useCallback(
+    async (email: string, password: string): Promise<SignInResult> => {
+      // Authenticates against the ACTIVE server, whichever that is. Choosing
+      // the server is a separate, explicit act (`resolveServerForDomain`), so
+      // nothing here inspects the email: a login is only ever sent where the
+      // user already connected the app.
+      //
+      // A session a past sign-out could not delete stays refused until it is
+      // verifiably removed (`prepareStoredSessionForSignIn`).
+      const serverAtStart = getServerVersion();
+      const result = await signInWithPreparedSession({
+        prepare: prepareStoredSessionForSignIn,
+        serverUnchanged: () => getServerVersion() === serverAtStart,
+        signIn: async (): Promise<SignInResult> => {
+          const { data, error } = await getSupabase().auth.signInWithPassword({
+            email,
+            password,
+          });
+          if (error) return { error: error.message, mfaRequired: false };
+          // Decided before resolving, so the caller's spinner covers the
+          // check and the session is never handed out before the answer.
+          const mfaRequired = await decideSecondStep(data.session);
+          return { error: null, mfaRequired };
+        },
+      });
+      return {
+        error: result.error,
+        mfaRequired: "mfaRequired" in result ? result.mfaRequired : false,
+      };
+    },
+    [decideSecondStep]
+  );
 
   // Signing out deliberately KEEPS the active server: the user almost always
   // signs back into the same instance, and re-entering the domain every time
@@ -191,24 +345,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       )
     ) {
       setSession(null);
+      void decideSecondStep(null);
     }
-  }, []);
+  }, [decideSecondStep]);
 
-  const value = useMemo(
-    () => ({
-      session,
-      user: session?.user ?? null,
-      isLoading,
+  const value = useMemo(() => {
+    const fullySignedIn = session && secondStep === "done" ? session : null;
+    return {
+      session: fullySignedIn,
+      user: fullySignedIn?.user ?? null,
+      isLoading: isLoading || (session !== null && secondStep === "checking"),
+      mfaPending: session !== null && secondStep === "owed",
       signIn,
       signOut,
-    }),
-    [session, isLoading, signIn, signOut]
-  );
+    };
+  }, [session, secondStep, isLoading, signIn, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-export function useAuth() {
+/**
+ * Reads the auth state.
+ *
+ * @returns The state of the nearest {@link AuthProvider}
+ * @throws {Error} When called outside an `AuthProvider`
+ */
+export function useAuth(): AuthState {
   const context = useContext(AuthContext);
   if (!context) {
     throw new Error("useAuth must be used within AuthProvider");

@@ -22,9 +22,17 @@ import { Spinner } from "~/components/shared/spinner";
 import { SubscriptionsOverview } from "~/components/subscription/subscriptions-overview";
 import { Table, Td, Th, Tr } from "~/components/table";
 import { DeleteUser } from "~/components/user/delete-user";
+import { ResetMfa } from "~/components/user/reset-mfa";
 import { config } from "~/config/shelf.config";
 import { db } from "~/database/db.server";
 import { useDisabled } from "~/hooks/use-disabled";
+import { clearFailedCodeAttempts } from "~/modules/auth/mfa/attempts.server";
+import { clearBackupCodes } from "~/modules/auth/mfa/backup-codes.server";
+import {
+  listVerifiedFactors,
+  removeAllFactors,
+} from "~/modules/auth/mfa/factors.server";
+import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
 import { resetPersonalWorkspaceBranding } from "~/modules/organization/service.server";
 import { linkSubscriptionToWorkspaceAsAdmin } from "~/modules/stripe-webhook/helpers.server";
 import { updateUserTierId } from "~/modules/tier/service.server";
@@ -42,6 +50,7 @@ import {
   isDelete,
   parseData,
 } from "~/utils/http.server";
+import { Logger } from "~/utils/logger";
 import { isWorkspaceOwner } from "~/utils/permissions/role-access";
 import { requireAdmin } from "~/utils/roles.server";
 import type { CustomerWithSubscriptions } from "~/utils/stripe.server";
@@ -217,8 +226,26 @@ export const loader = async ({ context, params }: LoaderFunctionArgs) => {
       customerId ? getCustomerSubscriptionsWithProducts(customerId) : [],
     ]);
 
+    // `shelfUserId` is the profile being viewed. A failing Supabase admin
+    // lookup must not take the whole admin page down, so the count is null
+    // and the page shows the status as unavailable.
+    const mfaFactorCount = await listVerifiedFactors(shelfUserId)
+      .then((factors) => factors.length)
+      .catch((cause) => {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Failed to load two-factor status for the admin page",
+            additionalData: { userId, shelfUserId },
+            label: "Auth",
+          })
+        );
+        return null;
+      });
+
     return payload({
       user,
+      mfaFactorCount,
       organizations: userOrganizations.map((uo) => uo.organization),
       ssoUsersByDomain,
       customer,
@@ -263,6 +290,7 @@ export const action = async ({
           "toggleSubscriptionCheck",
           "toggleBooleanField",
           "linkSubscriptionToWorkspace",
+          "resetMfa",
         ]),
       })
     );
@@ -445,6 +473,30 @@ export const action = async ({
         });
         break;
       }
+      case "resetMfa": {
+        // `shelfUserId` is the viewed profile, never the signed-in admin
+        // (`userId`): staff reset the other person's second factor.
+        // Removing the factors also ends every session of that user. Each
+        // step is safe to repeat and the reset control stays available with
+        // no authenticator left, so a reset that failed part-way (factors
+        // removed, sessions not ended) can be run again.
+        await clearBackupCodes(shelfUserId);
+        await clearFailedCodeAttempts(shelfUserId);
+        await removeAllFactors(shelfUserId);
+        void sendMfaChangedEmail({
+          userId: shelfUserId,
+          change: "reset-by-support",
+        });
+
+        sendNotification({
+          title: "Two-factor reset",
+          message:
+            "The user's authenticators and backup codes were removed and their sessions ended.",
+          icon: { name: "check", variant: "success" },
+          senderId: userId,
+        });
+        break;
+      }
     }
 
     return payload(null);
@@ -563,6 +615,7 @@ function BusinessIntelValue({
 export default function Area51UserPage() {
   const {
     user,
+    mfaFactorCount,
     organizations,
     ssoUsersByDomain,
     customer,
@@ -602,6 +655,22 @@ export default function Area51UserPage() {
                   </li>
                 ))}
             </ul>
+            <div className="mt-6">
+              <h4 className="font-semibold">Two-factor authentication</h4>
+              <p className="mt-2 text-sm">
+                {mfaFactorCount === null
+                  ? "Two-factor status unavailable"
+                  : mfaFactorCount === 0
+                  ? "Not set up"
+                  : `${mfaFactorCount} authenticator ${
+                      mfaFactorCount === 1 ? "app" : "apps"
+                    }`}
+              </p>
+              {/* Shown with no authenticator left too: a reset that removed
+                  the factors but failed to end the sessions must be
+                  repeatable. */}
+              {mfaFactorCount !== null ? <ResetMfa email={user.email} /> : null}
+            </div>
             {user.businessIntel ? (
               <div className="mt-6">
                 <h4 className="font-semibold">Business intel</h4>

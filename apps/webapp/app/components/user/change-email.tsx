@@ -6,6 +6,7 @@ import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { useDisabled } from "~/hooks/use-disabled";
 import { useUserData } from "~/hooks/use-user-data";
 import type { action } from "~/routes/_layout+/account-details.general";
+import { getValidationErrors } from "~/utils/http";
 import Input from "../forms/input";
 import { PenIcon } from "../icons/library";
 import { Dialog, DialogPortal } from "../layout/dialog";
@@ -46,13 +47,29 @@ export const createChangeEmailSchema = (
       }
     });
 
-// OTP verification schema
+/** Shown when the code sent to the current address is missing or malformed. */
+export const CURRENT_CODE_REQUIRED_MESSAGE =
+  "Enter the 6-digit code we sent to your current address.";
+
+/** Shown when the code sent to the current address is wrong or expired. */
+export const CURRENT_CODE_REJECTED_MESSAGE =
+  "The code for your current address is not valid, has expired, or was entered wrong too many times. Check the email, or resend the codes.";
+
+/**
+ * Verification step: the code Supabase sent to the new address (`otp`) and
+ * the code Shelf sent to the current address (`currentCode`). The change
+ * needs both, so it proves the user holds both inboxes.
+ */
 const OTPVerificationSchema = z.object({
   type: z.literal("verifyEmailChange"),
   otp: z
     .string()
     .min(6, "Code must be 6 digits")
     .max(6, "Code must be 6 digits"),
+  currentCode: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, CURRENT_CODE_REQUIRED_MESSAGE),
 });
 
 interface FormState {
@@ -114,6 +131,11 @@ export const ChangeEmailForm = ({ currentEmail }: { currentEmail: string }) => {
     ? `${actionData.error.title || ""} ${actionData.error.message}`
     : null;
 
+  /** Server-side field errors of the verification step, such as a wrong current-address code. */
+  const verifyErrors = getValidationErrors<typeof OTPVerificationSchema>(
+    actionData?.error
+  );
+
   const isOtpInvalidError =
     actionData?.error?.message === "Invalid or expired verification code";
 
@@ -156,7 +178,7 @@ export const ChangeEmailForm = ({ currentEmail }: { currentEmail: string }) => {
               </h4>
               <p className="text-sm text-gray-500">
                 {formState.isAwaitingOtp
-                  ? `Enter the verification code sent to ${formState.newEmail}`
+                  ? `We sent one code to ${formState.newEmail} and one to ${currentEmail}. Enter both.`
                   : `Current email: ${currentEmail}`}
               </p>
             </div>
@@ -242,11 +264,31 @@ export const ChangeEmailForm = ({ currentEmail }: { currentEmail: string }) => {
                   placeholder="Enter 6-digit code"
                   disabled={disabled}
                   className="w-full"
-                  label="Verification code"
+                  label={`Code sent to ${formState.newEmail}`}
                   maxLength={6}
                   defaultValue=""
                   error={
-                    otpZo.errors.otp()?.message || actionData?.error?.message
+                    otpZo.errors.otp()?.message ||
+                    (verifyErrors?.currentCode
+                      ? undefined
+                      : actionData?.error?.message)
+                  }
+                />
+
+                <Input
+                  name={otpZo.fields.currentCode()}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="Enter 6-digit code"
+                  disabled={disabled}
+                  className="w-full"
+                  label={`Code sent to ${currentEmail}`}
+                  maxLength={6}
+                  defaultValue=""
+                  error={
+                    verifyErrors?.currentCode?.message ||
+                    otpZo.errors.currentCode()?.message
                   }
                 />
 
@@ -290,10 +332,14 @@ function ResendCodeForm({
   const localDisabled = useDisabled(fetcher);
   return formState.newEmail ? (
     <div className="flex items-center justify-center gap-2">
-      {/* @ts-expect-error */}
-      {fetcher?.data?.success ? (
-        <div className="text-success-500">Code has been resent.</div>
-      ) : null}
+      <div role="status">
+        {/* @ts-expect-error */}
+        {fetcher?.data?.success ? (
+          <span className="text-success-500">Codes have been resent.</span>
+        ) : fetcher?.data?.error?.message ? (
+          <span className="text-error-500">{fetcher.data.error.message}</span>
+        ) : null}
+      </div>
       <Button
         variant="block-link-gray"
         type="button"
@@ -311,7 +357,7 @@ function ResendCodeForm({
           });
         }}
       >
-        {localDisabled ? "Sending code..." : "Resend code"}
+        {localDisabled ? "Sending codes..." : "Resend codes"}
       </Button>
     </div>
   ) : null;

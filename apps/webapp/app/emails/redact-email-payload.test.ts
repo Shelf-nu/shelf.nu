@@ -67,3 +67,20 @@ describe("redactEmailPayloadForLog", () => {
     expect(logged).not.toHaveProperty("html");
   });
 });
+
+describe("redactEmailPayloadForLog", () => {
+  it("leaves out the whole body of an email whose body is a credential", () => {
+    const logged = redactEmailPayloadForLog({
+      to: "test@example.com",
+      subject: "Your code",
+      text: "Your code is 482913",
+      html: "<p>Your code is <b>482913</b></p>",
+      secretBody: true,
+    });
+
+    expect(logged.text).toBe("[REDACTED]");
+    expect(logged.html).toBe("[REDACTED]");
+    expect(logged.subject).toBe("Your code");
+    expect(JSON.stringify(logged)).not.toContain("482913");
+  });
+});

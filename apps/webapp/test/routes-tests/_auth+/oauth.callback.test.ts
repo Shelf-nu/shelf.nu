@@ -75,6 +75,13 @@ vi.mock("~/utils/sso.server", async () => ({
   getSsoClaimsForAuthUser: vi.fn(),
 }));
 
+// why: the factor lookup calls the Supabase admin API. Every SSO user in
+// these tests has an authenticator, so a sign-in that ever asked for the code
+// would show up as a pending sign-in.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn().mockResolvedValue(true),
+}));
+
 const { action } = await import("~/routes/_auth+/oauth.callback");
 const { refreshAccessToken, revokeSession } = await import(
   "~/modules/auth/service.server"
@@ -483,5 +490,56 @@ describe("POST /oauth/callback, outcomes", () => {
         contactInfo: identityClaims.contactInfo,
       })
     );
+  });
+});
+
+describe("POST /oauth/callback, two-factor authentication", () => {
+  it("signs an SSO user with an authenticator straight in, without the code page", async () => {
+    const { sessionContext } = await import("@helpers/session-context");
+    const { authSessionKey, pendingAuthSessionKey } = await import(
+      "@server/session"
+    );
+    const { store, context } = sessionContext();
+    const request = new Request("http://localhost/oauth/callback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: await verifierCookie(),
+      },
+      body: new URLSearchParams({
+        intent: "code",
+        code: "auth-code",
+        redirectTo: "/assets",
+      }),
+    });
+
+    const result = await action(createActionArgs({ request, context }));
+
+    expect((result as Response).headers.get("Location")).toBe("/assets");
+    expect(store.get(authSessionKey)).toEqual(callbackSession);
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+  });
+
+  it("parks nothing for a session that SSO did not issue", async () => {
+    const { sessionContext } = await import("@helpers/session-context");
+    const { store, context } = sessionContext();
+    vi.mocked(exchangeSsoCode).mockResolvedValue({
+      ...callbackSession,
+      accessToken: accessTokenSignedInBy("password"),
+    });
+    const request = new Request("http://localhost/oauth/callback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: await verifierCookie(),
+      },
+      body: new URLSearchParams({ intent: "code", code: "auth-code" }),
+    });
+
+    const result = await action(createActionArgs({ request, context }));
+
+    assertIsDataWithResponseInit(result);
+    expect(result.init?.status).toBe(403);
+    expect(store.size).toBe(0);
   });
 });

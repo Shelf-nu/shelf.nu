@@ -14,7 +14,7 @@ import { CLIENT_USER_AGENT } from "./user-agent";
 import { clientCapabilityHeaders } from "./client-capabilities";
 import { chainAbort } from "../latest-request";
 import { extractErrorDetails, type ApiErrorDetails } from "./error-details";
-import { notifyForbidden, recheckAfterRefusal } from "./forbidden";
+import { notifyForbidden } from "./forbidden";
 
 export type { ApiErrorDetails };
 
@@ -381,9 +381,11 @@ export async function apiFetch<T>(
         };
       }
       const errorDetails = extractErrorDetails(json);
-      // 403 = forbidden → user lacks permission, but session is valid
+      // 403 = forbidden: the user lacks permission, the workspace became
+      // inactive, or the session still owes the code from an authenticator.
+      // The listeners (`./forbidden.ts`) tell those apart.
       if (response.status === 403) {
-        if (recheckAfterRefusal(path)) notifyForbidden();
+        notifyForbidden(path);
         return {
           data: null,
           error:
@@ -490,7 +492,7 @@ export async function apiUpload<T>(
         return { data: null, error: "Session expired. Please sign in again." };
       }
       if (response.status === 403) {
-        if (recheckAfterRefusal(path)) notifyForbidden();
+        notifyForbidden(path);
         return {
           data: null,
           error:

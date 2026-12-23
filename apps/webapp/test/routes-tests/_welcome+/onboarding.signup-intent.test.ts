@@ -85,6 +85,13 @@ vi.mock("~/modules/auth/service.server", () => ({
   signInWithEmail: vi.fn(),
   getAuthUserById: vi.fn(),
 }));
+// why: the factor lookup calls the Supabase admin API. These tests are about
+// the destination, so the user counts as already protected and the optional
+// "Protect your account" step does not sit in front of it (that step is
+// covered in onboarding.mfa.test.ts).
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn().mockResolvedValue(true),
+}));
 // why: only the workspace cookie's presence matters, not its encoding
 vi.mock("~/modules/organization/context.server", () => ({
   setSelectedOrganizationIdCookie: vi
