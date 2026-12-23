@@ -638,6 +638,25 @@ describe("createConsumptionLogs", () => {
     expect(createMany).not.toHaveBeenCalled();
   });
 
+  it("reports a failed insert as a ShelfError naming the entries", async () => {
+    const { createMany, tx } = fakeTx();
+    createMany.mockRejectedValueOnce(new Error("connection lost"));
+
+    const error = await createConsumptionLogs(
+      [{ assetId: "pens", category: "RETURN", quantity: 3, userId: "u" }],
+      tx
+    ).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error).toMatchObject({
+      additionalData: {
+        entries: [
+          { assetId: "pens", category: "RETURN", quantity: 3, userId: "u" },
+        ],
+      },
+    });
+  });
+
   it("refuses the whole batch when any quantity is not positive", async () => {
     const { createMany, tx } = fakeTx();
 

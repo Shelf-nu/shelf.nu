@@ -192,7 +192,7 @@ export type ConsumptionLogEntry = Omit<CreateConsumptionLogArgs, "tx">;
  * @param tx - Optional Prisma interactive transaction client
  * @returns The number of entries written
  * @throws {ShelfError} 400 if any quantity is not positive (nothing is
- *   written), or if the database operation fails
+ *   written); 500 if the database write fails
  */
 export async function createConsumptionLogs(
   entries: readonly ConsumptionLogEntry[],

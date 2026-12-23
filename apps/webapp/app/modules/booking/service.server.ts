@@ -11227,8 +11227,9 @@ export async function partialCheckinBooking({
 
       /**
        * Every RETURN log of the request, written in one insert after the loop.
-       * Nothing in the loop reads them back: earlier entries are tracked in
-       * `sessionLogsByAssetId`.
+       * No step in the loop reads logs from the database: what this request
+       * has already claimed is counted down in memory (`checkinRemaining`,
+       * the settlement, and `sessionLogsByAssetId` for kit-holding assets).
        */
       const returnLogs: ConsumptionLogEntry[] = [];
       for (const disp of dispositions) {
@@ -11671,7 +11672,7 @@ export async function partialCheckinBooking({
           remainingInSettlement(settlement, disp.assetId) ??
           remaining - claimed;
         // Count the claim off what is left for the asset: this disposition
-        // just wrote logs for exactly these units. A slice's remaining needs
+        // queued logs for exactly these units. A slice's remaining needs
         // no count-down: a session names each slice at most once (repeated
         // asset and slice pairs collapse above), and an entry that names no
         // slice runs after the named ones and sizes its shares from the logs

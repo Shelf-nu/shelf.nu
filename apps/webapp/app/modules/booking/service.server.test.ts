@@ -20937,7 +20937,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     // why: every query runs in turn on the transaction's one connection, so a
     // per-asset read multiplies the transaction's time by the batch size and
     // a large return outruns the 5s interactive-transaction limit.
-    expect.assertions(7);
+    expect.assertions(9);
 
     setupQtyMocks();
     const booking = makeQtyBooking();
@@ -20973,6 +20973,13 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     // never read or counted per asset.
     expect(db.custody.aggregate).not.toHaveBeenCalled();
     expect(db.bookingAsset.count).not.toHaveBeenCalled();
+    // Every asset's RETURN log goes in one insert, not one per asset.
+    expect(consumptionLogService.createConsumptionLogs).toHaveBeenCalledTimes(
+      1
+    );
+    expect(
+      [...new Set(returnLogsWritten().map((log) => log.assetId))].sort()
+    ).toEqual(assetIds);
   });
 
   it("writes a single RETURN log for TWO_WAY when returned equals remaining", async () => {

@@ -2,7 +2,8 @@
  * Inventory of every caller of the two disposition log writers.
  *
  * `createConsumptionLog` (and its batched form `createConsumptionLogs`) takes
- * no lock and `recordStockChanges` relies on its caller, yet every disposition log (RETURN, CONSUME, LOSS, DAMAGE) written
+ * no lock and `recordStockChanges` relies on its caller, yet every
+ * disposition log (RETURN, CONSUME, LOSS, DAMAGE) written
  * for a quantity-tracked asset on a booking must be written under that asset's
  * lock, and in a converted group must get shares in the same transaction (the
  * commit check fails otherwise). The asset lock is also the boundary a group's
