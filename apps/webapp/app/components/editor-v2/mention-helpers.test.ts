@@ -307,7 +307,7 @@ describe("mentionMenuEmptyText", () => {
       "Loading who you can mention."
     );
     expect(mentionMenuEmptyText({ ...base, failed: true, offered: 0 })).toBe(
-      "Who you can mention could not be loaded. Type @ again to retry."
+      "Who you can mention could not be loaded. Close this list and type @ again."
     );
     expect(mentionMenuEmptyText({ ...base, offered: 0 })).toBe(
       "There is no one you can mention here."

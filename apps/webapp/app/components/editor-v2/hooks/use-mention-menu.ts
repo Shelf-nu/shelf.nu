@@ -418,7 +418,7 @@ export function useMentionMenu(
   const open = Boolean(mentionState?.active);
 
   // A list that failed to load is asked for again each time the menu opens,
-  // so typing "@" again is the way to retry.
+  // once per opening, so closing the list and typing "@" again retries.
   useEffect(() => {
     if (open && loadFailed) setReloads((count) => count + 1);
   }, [open, loadFailed]);

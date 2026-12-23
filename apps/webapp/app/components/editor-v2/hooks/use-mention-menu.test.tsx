@@ -130,9 +130,11 @@ describe("useMentionMenu", () => {
     const { hook } = await setup("hi @");
     await act(async () => {});
 
+    // The load, then one retry as the menu opened: never a loop.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(hook.result.current.mentionOptions).toEqual([]);
     expect(hook.result.current.mentionEmptyText).toBe(
-      "Who you can mention could not be loaded. Type @ again to retry."
+      "Who you can mention could not be loaded. Close this list and type @ again."
     );
   });
 

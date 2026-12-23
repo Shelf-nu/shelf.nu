@@ -49,6 +49,9 @@ const MENTION_WORKER_OPTIONS = {
  * up to five jobs per poll: pg-boss waits out the poll interval after each
  * fetch, and most email jobs send nothing (the person already read the
  * comment), so one job per poll would cap the queue at twelve jobs a minute.
+ * A machine stopped mid-batch leaves the jobs it fetched but did not start
+ * active until their expiry (30 minutes from the fetch); pg-boss then retries
+ * them, so those emails go out late, never twice.
  */
 const MENTION_EMAIL_WORKER_OPTIONS = {
   newJobCheckIntervalSeconds: 5,

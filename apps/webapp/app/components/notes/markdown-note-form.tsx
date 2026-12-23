@@ -203,9 +203,22 @@ export function MarkdownNoteForm({
     // The editor stepped aside while the note was sending, which took focus
     // from it: give it back, once it shows again, so the author can fix the
     // text straight away.
-    const frame = requestAnimationFrame(() => editorRef.current?.focus());
+    const frame = requestAnimationFrame(() => {
+      // Unless the author has moved on to another field meanwhile.
+      const active = document.activeElement;
+      if (active && active !== document.body && !formElement?.contains(active))
+        return;
+      editorRef.current?.focus();
+    });
     return () => cancelAnimationFrame(frame);
-  }, [editorRef, mentionsApi, outcome.status, setIsEditing, fetcher.data]);
+  }, [
+    editorRef,
+    formElement,
+    mentionsApi,
+    outcome.status,
+    setIsEditing,
+    fetcher.data,
+  ]);
 
   // Combine refs for both Zorm and our form state
   const combinedFormRef = useCallback(

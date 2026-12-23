@@ -208,7 +208,7 @@ export function mentionMenuEmptyText({
 }): string {
   if (loading) return "Loading who you can mention.";
   if (failed) {
-    return "Who you can mention could not be loaded. Type @ again to retry.";
+    return "Who you can mention could not be loaded. Close this list and type @ again.";
   }
   if (offered === 0) return "There is no one you can mention here.";
   if (atLimit) {
