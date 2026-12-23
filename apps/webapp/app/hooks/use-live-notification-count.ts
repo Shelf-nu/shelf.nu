@@ -8,8 +8,7 @@
  * a sync event each time it (re)connects.
  * On either, this tab fetches the count with a plain `fetch`, after a random
  * wait of 1 to 2 seconds ({@link countFetchDelayMs}); events inside that wait
- * share the one fetch. A sync skips the fetch only when the count was read
- * after the stream (re)opened. The count is fetched only on these events, no page loader re-runs,
+ * share the one fetch. The count is fetched only on these events, no page loader re-runs,
  * and a failed fetch is ignored: the last good count stays, and no error can
  * reach an error boundary.
  *
@@ -79,7 +78,7 @@ export async function fetchUnreadNotificationCount(
     if (!response.ok) return null;
     const body: unknown = await response.json();
     if (typeof body !== "object" || body === null) return null;
-    const { count, organizationId, countedAt } = body as Record<
+    const { count, organizationId, countedAt, newestUnreadAt } = body as Record<
       string,
       unknown
     >;
@@ -90,7 +89,14 @@ export async function fetchUnreadNotificationCount(
     ) {
       return null;
     }
-    return { count, organizationId, countedAt };
+    return {
+      count,
+      organizationId,
+      countedAt,
+      // An answer from a server that does not send it yet counts as none.
+      newestUnreadAt:
+        typeof newestUnreadAt === "number" ? newestUnreadAt : null,
+    };
   } catch {
     return null;
   }
@@ -149,27 +155,14 @@ export function useNotificationCountListener() {
       // The newest answer wins: a slow, older one never replaces a newer one.
       if (current && current.countedAt >= answer.countedAt) return;
       if (onSync) {
-        // Arrivals while the stream was down sent no change event, so the
-        // count is the only sign of them. A rise offers the same "New
-        // notifications" button a live `created` event would.
-        const { organizationId: orgId, loader } = latest.current;
-        const shown = pickUnreadNotificationCount({
-          loader,
-          live: current,
-          organizationId: orgId ?? "",
-        });
-        // A rise is only measured from a count the server really read. A
-        // failed layout read sends 0 with time 0; with no live count for
-        // this workspace either, the answer is the first real count, not a
-        // rise. It is still stored below, so the sidebar shows it.
-        const hasBaseline =
-          loader.countedAt > 0 || current?.organizationId === orgId;
-        if (
-          hasBaseline &&
-          answer.organizationId === orgId &&
-          answer.count > shown
-        ) {
-          setLatestCreatedAt((newest) => Math.max(newest, answer.countedAt));
+        // Arrivals while the stream was down sent no change event. The
+        // newest unread notification's time stands in for one: the inbox
+        // offers "New notifications" when it is newer than its list, even
+        // when reads meanwhile left the count where it was.
+        const { organizationId: orgId } = latest.current;
+        const { newestUnreadAt } = answer;
+        if (answer.organizationId === orgId && newestUnreadAt !== null) {
+          setLatestCreatedAt((newest) => Math.max(newest, newestUnreadAt));
         }
       }
       setLive(answer);
@@ -233,21 +226,10 @@ export function useNotificationCountListener() {
   }, [changed, setLatestCreatedAt, refreshSoon]);
 
   useEffect(() => {
-    if (!synced) return;
-    // Both times are the server's, so the browser's clock plays no part.
-    const serverNow = Number(synced);
-    const { organizationId: orgId, loader: loaded } = latest.current;
-    const live = store.get(liveUnreadNotificationCountAtom);
-    const newest = Math.max(
-      loaded.countedAt,
-      live && live.organizationId === orgId ? live.countedAt : 0
-    );
-    // A count read after the stream opened is current: every change since
-    // then reached this tab as an event. One read before it may have missed
-    // changes made while the stream was down, so it is fetched again.
-    if (Number.isFinite(serverNow) && newest >= serverNow) return;
-    refreshSoon(true);
-  }, [synced, refreshSoon, store]);
+    // Every (re)connect catches up: changes made while the stream was down
+    // sent no event. The wait before the fetch spreads the tabs out.
+    if (synced) refreshSoon(true);
+  }, [synced, refreshSoon]);
 
   useEffect(
     () => () => {

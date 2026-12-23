@@ -776,6 +776,40 @@ export async function getUnreadNotificationCount({
   }
 }
 
+/**
+ * When the caller's newest unread notification in one workspace was created,
+ * so a tab that was disconnected can tell whether anything arrived after the
+ * list it shows, whatever happened to the count meanwhile.
+ *
+ * @param args.userId - The signed-in person
+ * @param args.organizationId - The workspace to look in
+ * @returns Its creation time in ms, or `null` when nothing is unread
+ * @throws {ShelfError} If the database read fails
+ */
+export async function getNewestUnreadNotificationAt({
+  userId,
+  organizationId,
+}: {
+  userId: string;
+  organizationId: string;
+}): Promise<number | null> {
+  try {
+    const newest = await db.notification.findFirst({
+      where: { recipientUserId: userId, organizationId, readAt: null },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    return newest ? newest.createdAt.getTime() : null;
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while reading unread notifications.",
+      additionalData: { userId, organizationId },
+      label,
+    });
+  }
+}
+
 /** Who a set of mentions names: the names to show, and who is a member. */
 export type MentionedPeople = {
   /** A name for every given id. */

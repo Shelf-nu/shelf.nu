@@ -244,18 +244,27 @@ describe("new notifications while the inbox is open", () => {
 
 describe("the count fetched when the stream connects", () => {
   /** Makes the count request answer 3 unread, read after the list (1000). */
-  const answerThreeUnread = () =>
+  /**
+   * The count route's answer: `count` unread, the newest created at
+   * `newestUnreadAt` (server time). The list on screen was read at 1000.
+   */
+  const answerUnread = (count: number, newestUnreadAt: number | null) =>
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
         Promise.resolve(
-          Response.json({ count: 3, organizationId: ORG, countedAt: 5_000 })
+          Response.json({
+            count,
+            organizationId: ORG,
+            countedAt: 5_000,
+            newestUnreadAt,
+          })
         )
       )
     );
 
-  it("offers the button when the count rose above the one the layout read", async () => {
-    answerThreeUnread();
+  it("offers the button when a notification newer than the list arrived while the stream was down", async () => {
+    answerUnread(3, 4_000);
     renderInbox();
     await screen.findByText("Comment n-1");
 
@@ -266,8 +275,21 @@ describe("the count fetched when the stream connects", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers no button when the layout's count read failed, and still shows the count", async () => {
-    answerThreeUnread();
+  it("offers the button when a read meanwhile left the count where it was", async () => {
+    // One arrived and one was read: still one unread, as the layout read.
+    answerUnread(1, 4_000);
+    renderInbox({ layoutCount: { count: 1, countedAt: 1 } });
+    await screen.findByText("Comment n-1");
+
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
+
+    expect(
+      await screen.findByRole("link", { name: "New notifications" })
+    ).toBeInTheDocument();
+  });
+
+  it("offers no button when every unread notification is in the list already, and still shows the count", async () => {
+    answerUnread(3, 900);
     const store = createStore();
     renderInbox({ layoutCount: { count: 0, countedAt: 0 }, store });
     await screen.findByText("Comment n-1");

@@ -11,7 +11,10 @@
  */
 import { data, type LoaderFunctionArgs } from "react-router";
 import type { UnreadNotificationCount } from "~/modules/notification/live-update";
-import { getUnreadNotificationCount } from "~/modules/notification/service.server";
+import {
+  getNewestUnreadNotificationAt,
+  getUnreadNotificationCount,
+} from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { makeShelfError } from "~/utils/error";
 import { error, payload } from "~/utils/http.server";
@@ -36,11 +39,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // Server time just before the count is read. Of this count and the
     // layout loader's, the tab shows the one read last.
     const countedAt = Date.now();
-    const count = await getUnreadNotificationCount({ userId, organizationId });
+    const [count, newestUnreadAt] = await Promise.all([
+      getUnreadNotificationCount({ userId, organizationId }),
+      getNewestUnreadNotificationAt({ userId, organizationId }),
+    ]);
     const answer: UnreadNotificationCount = {
       count,
       organizationId,
       countedAt,
+      // Nothing is unread for someone who is no longer a member.
+      newestUnreadAt: count > 0 ? newestUnreadAt : null,
     };
     return data(payload(answer));
   } catch (cause) {

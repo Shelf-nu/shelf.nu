@@ -17,7 +17,7 @@ import * as route from "~/routes/api+/notifications.unread-count";
 vi.mock("~/database/db.server", () => ({
   db: {
     userOrganization: { findFirst: vi.fn() },
-    notification: { count: vi.fn() },
+    notification: { count: vi.fn(), findFirst: vi.fn() },
   },
 }));
 
@@ -50,6 +50,9 @@ beforeEach(() => {
     id: "membership",
   } as never);
   vi.mocked(db.notification.count).mockResolvedValue(3);
+  vi.mocked(db.notification.findFirst).mockResolvedValue({
+    createdAt: new Date(4_000),
+  } as never);
 });
 
 describe("unread notification count", () => {
@@ -70,8 +73,19 @@ describe("unread notification count", () => {
       count: 3,
       organizationId: "org-current",
       countedAt: expect.any(Number),
+      newestUnreadAt: 4_000,
     });
     expect(response.data.countedAt as number).toBeGreaterThanOrEqual(before);
+    // The newest unread row, so a reconnecting tab can tell what is new.
+    expect(db.notification.findFirst).toHaveBeenCalledWith({
+      where: {
+        recipientUserId: "user-reader",
+        organizationId: "org-current",
+        readAt: null,
+      },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
   });
 
   it("counts zero for a workspace the person left", async () => {
@@ -79,7 +93,7 @@ describe("unread notification count", () => {
 
     const response = await load();
 
-    expect(response.data).toMatchObject({ count: 0 });
+    expect(response.data).toMatchObject({ count: 0, newestUnreadAt: null });
   });
 
   it("is read only: the route has no action", () => {

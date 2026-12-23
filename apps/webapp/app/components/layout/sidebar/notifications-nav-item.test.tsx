@@ -257,22 +257,9 @@ describe("Notifications sidebar item", () => {
     fetchCount.mockResolvedValue(countAnswer(4));
     await renderItem(2);
 
-    // Server time: a moment after the layout read its count, so anything
-    // that changed in between was missed.
     act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, String(LOADER_AT + 1)));
 
     await waitFor(() => expect(shownCount()).toBe("4"));
-  });
-
-  it("fetches nothing when the count was read after the stream opened", async () => {
-    fetchCount.mockResolvedValue(countAnswer(4));
-    await renderItem(2);
-
-    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, String(LOADER_AT - 1)));
-    await settle();
-
-    expect(fetchCount).not.toHaveBeenCalled();
-    expect(shownCount()).toBe("2");
   });
 
   it("fetches once for changes that arrive together", async () => {
@@ -361,7 +348,12 @@ describe("pickUnreadNotificationCount", () => {
     expect(
       pickUnreadNotificationCount({
         loader,
-        live: { count: 5, organizationId: ORG, countedAt: LOADER_AT + 1 },
+        live: {
+          count: 5,
+          organizationId: ORG,
+          countedAt: LOADER_AT + 1,
+          newestUnreadAt: null,
+        },
         organizationId: ORG,
       })
     ).toBe(5);
@@ -371,7 +363,12 @@ describe("pickUnreadNotificationCount", () => {
     expect(
       pickUnreadNotificationCount({
         loader,
-        live: { count: 5, organizationId: ORG, countedAt: LOADER_AT - 1 },
+        live: {
+          count: 5,
+          organizationId: ORG,
+          countedAt: LOADER_AT - 1,
+          newestUnreadAt: null,
+        },
         organizationId: ORG,
       })
     ).toBe(2);
@@ -381,7 +378,12 @@ describe("pickUnreadNotificationCount", () => {
     expect(
       pickUnreadNotificationCount({
         loader,
-        live: { count: 5, organizationId: "org-other", countedAt: 9_999 },
+        live: {
+          count: 5,
+          organizationId: "org-other",
+          countedAt: 9_999,
+          newestUnreadAt: null,
+        },
         organizationId: ORG,
       })
     ).toBe(2);

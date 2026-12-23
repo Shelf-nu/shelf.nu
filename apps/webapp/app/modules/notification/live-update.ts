@@ -93,6 +93,12 @@ export type UnreadNotificationCount = {
    * read later wins, whichever arrived first.
    */
   countedAt: number;
+  /**
+   * Server time, in ms, when the newest unread notification was created;
+   * `null` when nothing is unread. A tab that reconnects offers "New
+   * notifications" when this is newer than the list it shows.
+   */
+  newestUnreadAt: number | null;
 };
 
 /**
