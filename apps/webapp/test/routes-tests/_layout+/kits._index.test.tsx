@@ -5,6 +5,7 @@
  *   the badge's words, and puts the chosen value in the URL.
  * - A row's status badge carries a tooltip that opens on focus, so it sits
  *   beside the row's link, never inside it.
+ * - The row's link hands the kit page the list it came from.
  * - Its rows carry each member's `type`, which the bulk "Assign custody" check
  *   reads through an untyped selection.
  *
@@ -99,6 +100,18 @@ function CurrentSearch() {
   return <output>{useLocation().search}</output>;
 }
 
+/** Stands in for the kit page: shows the list context the link handed it. */
+function OpenedKit() {
+  const state = useLocation().state as {
+    listContext?: { entity: string; search: string };
+  } | null;
+  return (
+    <p>
+      Opened from {state?.listContext?.entity} {state?.listContext?.search}
+    </p>
+  );
+}
+
 /** Renders the page for an administrator, listing {@link CAMERA_KIT}. */
 async function renderPage() {
   const Stub = createRoutesStub([
@@ -133,6 +146,7 @@ async function renderPage() {
                 totalTeamMembers: 0,
               }),
             },
+            { path: "/kits/:kitId/assets", Component: OpenedKit },
           ],
         },
       ],
@@ -172,6 +186,19 @@ describe("kits list", () => {
       "href",
       "/kits/kit-camera/assets"
     );
+  });
+});
+
+describe("kits list row link", () => {
+  it("hands the kit page this list, which previous and next step through", async () => {
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(screen.getByRole("link", { name: "ZZ Camera Kit" }));
+
+    expect(
+      await screen.findByText("Opened from kit ?per_page=20")
+    ).toBeInTheDocument();
   });
 });
 

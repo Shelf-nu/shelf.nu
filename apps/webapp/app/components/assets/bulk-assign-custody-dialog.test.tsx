@@ -17,7 +17,7 @@ import { selectedBulkItemsAtom } from "~/atoms/list";
 import type { ListItemData } from "~/components/list/list-item";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import BulkAssignCustodyDialog, {
-  selectionKnownInService,
+  selectionKnownAvailable,
 } from "./bulk-assign-custody-dialog";
 
 // why: the dialog's text is under test, not a submission; a plain form keeps
@@ -82,9 +82,14 @@ async function openDialog(selection: ListItemData[]) {
   });
 }
 
-/** An index row, in service unless given an out-of-service date. */
+/** An available index row, in service unless given an out-of-service date. */
 function row(id: string, outOfServiceAt: string | null = null): ListItemData {
-  return { id, type: "INDIVIDUAL", outOfServiceAt } as ListItemData;
+  return {
+    id,
+    type: "INDIVIDUAL",
+    status: "AVAILABLE",
+    outOfServiceAt,
+  } as ListItemData;
 }
 
 describe("BulkAssignCustodyDialog", () => {
@@ -124,42 +129,60 @@ describe("BulkAssignCustodyDialog", () => {
   });
 });
 
-describe("selectionKnownInService", () => {
+describe("selectionKnownAvailable", () => {
   const BROKEN_SINCE = "2026-11-30T09:00:00.000Z";
 
-  it("knows a selection of in-service assets is in service", () => {
+  it("knows a selection of available, in-service assets is available", () => {
     expect(
-      selectionKnownInService([
-        { id: "a1", outOfServiceAt: null },
-        { id: "a2", outOfServiceAt: null },
+      selectionKnownAvailable([
+        { id: "a1", status: "AVAILABLE", outOfServiceAt: null },
+        { id: "a2", status: "AVAILABLE", outOfServiceAt: null },
       ])
     ).toBe(true);
   });
 
   it("does not, once one selected asset is out of service", () => {
     expect(
-      selectionKnownInService([
-        { id: "a1", outOfServiceAt: null },
-        { id: "a2", outOfServiceAt: BROKEN_SINCE },
+      selectionKnownAvailable([
+        { id: "a1", status: "AVAILABLE", outOfServiceAt: null },
+        { id: "a2", status: "AVAILABLE", outOfServiceAt: BROKEN_SINCE },
       ])
     ).toBe(false);
   });
 
   it("does not for a row that carries no out-of-service state", () => {
-    expect(selectionKnownInService([{ id: "a1" }])).toBe(false);
+    expect(selectionKnownAvailable([{ id: "a1", status: "AVAILABLE" }])).toBe(
+      false
+    );
+  });
+
+  it("does not, once one selected asset is in use, also under select all", () => {
+    expect(
+      selectionKnownAvailable([
+        { id: ALL_SELECTED_KEY },
+        { id: "a1", status: "AVAILABLE", outOfServiceAt: null },
+        { id: "a2", status: "CHECKED_OUT", outOfServiceAt: null },
+      ])
+    ).toBe(false);
+  });
+
+  it("does not for a row that carries no status", () => {
+    expect(selectionKnownAvailable([{ id: "a1", outOfServiceAt: null }])).toBe(
+      false
+    );
   });
 
   it("skips the select-all marker, which is not an asset", () => {
     expect(
-      selectionKnownInService([
+      selectionKnownAvailable([
         { id: ALL_SELECTED_KEY },
-        { id: "a1", outOfServiceAt: null },
+        { id: "a1", status: "AVAILABLE", outOfServiceAt: null },
       ])
     ).toBe(true);
     expect(
-      selectionKnownInService([
+      selectionKnownAvailable([
         { id: ALL_SELECTED_KEY },
-        { id: "a2", outOfServiceAt: BROKEN_SINCE },
+        { id: "a2", status: "AVAILABLE", outOfServiceAt: BROKEN_SINCE },
       ])
     ).toBe(false);
   });

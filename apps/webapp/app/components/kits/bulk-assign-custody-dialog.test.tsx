@@ -1,7 +1,7 @@
 /**
  * The kits index's bulk custody dialog calls the selected kits available only
- * when they are: a kit holding an out-of-service asset is not, and the server
- * refuses it by name.
+ * when they are: a kit holding an out-of-service asset, or one with units in
+ * use, is not, and the server may refuse it.
  *
  * @see {@link file://./bulk-assign-custody-dialog.tsx}
  */
@@ -79,10 +79,18 @@ async function openDialog(selection: ListItemData[]) {
   });
 }
 
-/** A kits index row holding one member, in service unless given a date. */
-function kit(id: string, outOfServiceAt: string | null = null): ListItemData {
+/**
+ * An available kits index row holding one member, in service unless given a
+ * date and available unless given a status.
+ */
+function kit(
+  id: string,
+  outOfServiceAt: string | null = null,
+  memberStatus = "AVAILABLE"
+): ListItemData {
   return {
     id,
+    status: "AVAILABLE",
     assetKits: [
       {
         asset: {
@@ -91,7 +99,7 @@ function kit(id: string, outOfServiceAt: string | null = null): ListItemData {
           archivedAt: null,
           outOfServiceAt,
           availableToBook: true,
-          status: "AVAILABLE",
+          status: memberStatus,
         },
       },
     ],
@@ -111,6 +119,17 @@ describe("BulkAssignCustodyDialog (kits)", () => {
 
   it("does not call kits available when one holds an out-of-service asset", async () => {
     await openDialog([kit("k-1"), kit("k-2", "2026-11-30T09:00:00.000Z")]);
+
+    expect(
+      screen.getByText(
+        "You're about to assign custody to one of your team members."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/currently available/)).not.toBeInTheDocument();
+  });
+
+  it("does not call a kit available when units of a member are in use", async () => {
+    await openDialog([kit("k-1"), kit("k-2", null, "CHECKED_OUT")]);
 
     expect(
       screen.getByText(

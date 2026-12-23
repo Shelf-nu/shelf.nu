@@ -11,7 +11,7 @@
 
 import type { AssetStatus, AssetType } from "@prisma/client";
 import {
-  selectedKitsKnownInService,
+  selectedKitsKnownAvailable,
   someKitMemberBlocksCustodyAssignment,
 } from "./kits";
 import { ALL_SELECTED_KEY } from "./list";
@@ -95,22 +95,29 @@ describe("someKitMemberBlocksCustodyAssignment", () => {
   });
 });
 
-describe("selectedKitsKnownInService", () => {
+describe("selectedKitsKnownAvailable", () => {
   const BROKEN_SINCE = "2026-11-30T09:00:00.000Z";
 
-  /** A kit row whose members are given as `[title, outOfServiceAt, archivedAt]`. */
+  /** An available kit row whose members are given as `[title, outOfServiceAt, archivedAt]`. */
   const kitWithMembers = (
     ...members: [string, string | null, string | null][]
   ) => ({
     id: `kit-${(nextKitId += 1)}`,
+    status: "AVAILABLE",
     assetKits: members.map(([title, outOfServiceAt, archivedAt]) => ({
-      asset: { id: `asset-${title}`, title, outOfServiceAt, archivedAt },
+      asset: {
+        id: `asset-${title}`,
+        title,
+        status: "AVAILABLE" as AssetStatus,
+        outOfServiceAt,
+        archivedAt,
+      },
     })),
   });
 
-  it("knows kits whose members are all in service are in service", () => {
+  it("knows kits are available when all their members are, and are in service", () => {
     expect(
-      selectedKitsKnownInService([
+      selectedKitsKnownAvailable([
         kitWithMembers(["Lens", null, null], ["Body", null, null]),
       ])
     ).toBe(true);
@@ -118,7 +125,7 @@ describe("selectedKitsKnownInService", () => {
 
   it("does not, once a kit holds an out-of-service member", () => {
     expect(
-      selectedKitsKnownInService([
+      selectedKitsKnownAvailable([
         kitWithMembers(["Lens", null, null]),
         kitWithMembers(["Body", BROKEN_SINCE, null]),
       ])
@@ -127,19 +134,37 @@ describe("selectedKitsKnownInService", () => {
 
   it("leaves out an archived member, as the kit's custody does", () => {
     expect(
-      selectedKitsKnownInService([
+      selectedKitsKnownAvailable([
         kitWithMembers(["Lens", BROKEN_SINCE, "2026-11-01T09:00:00.000Z"]),
       ])
     ).toBe(true);
   });
 
   it("does not for a kit row that carries no members", () => {
-    expect(selectedKitsKnownInService([{ id: "kit-unloaded" }])).toBe(false);
+    expect(
+      selectedKitsKnownAvailable([{ id: "kit-unloaded", status: "AVAILABLE" }])
+    ).toBe(false);
+  });
+
+  it("does not, once a member has units in use, which can be the kit's own", () => {
+    const kit = kitWithMembers(["Batteries", null, null]);
+    kit.assetKits[0].asset.status = "CHECKED_OUT";
+
+    expect(selectedKitsKnownAvailable([kit])).toBe(false);
+  });
+
+  it("does not, once a kit itself is in use, also under select all", () => {
+    expect(
+      selectedKitsKnownAvailable([
+        { id: ALL_SELECTED_KEY },
+        { ...kitWithMembers(["Lens", null, null]), status: "IN_CUSTODY" },
+      ])
+    ).toBe(false);
   });
 
   it("skips the select-all marker, which is not a kit", () => {
     expect(
-      selectedKitsKnownInService([
+      selectedKitsKnownAvailable([
         { id: ALL_SELECTED_KEY },
         kitWithMembers(["Lens", null, null]),
       ])

@@ -47,10 +47,12 @@ export type KitRowWithMemberStatuses = {
  * UI uses this to disable "Assign custody" with an explanation instead of
  * letting the request fail server-side.
  *
- * A quantity-tracked member never blocks: its status can read in custody or
- * checked out because some of its units are, and the kit takes the units still
- * free. The kit page's menu and the server (`bulkAssignKitCustody`) leave it
- * out the same way.
+ * A quantity-tracked member never blocks by its status, which can read in
+ * custody or checked out because some of its units are while the kit takes the
+ * units still free. The kit page's menu and the server
+ * (`bulkAssignKitCustody`) leave its status out the same way. The server still
+ * refuses a kit whose own units are out on a booking, which these rows do not
+ * carry.
  *
  * A row with no `assetKits` contributes `false`. That is correct only because
  * the server re-validates: under "select all", the client holds rows it never
@@ -73,33 +75,38 @@ export function someKitMemberBlocksCustodyAssignment(
 }
 
 /**
- * A kit list row, narrowed to the members the custody dialog's wording reads.
+ * A kit list row, narrowed to what the custody dialog's wording reads.
  * `assetKits` is optional for the same reason as on
  * {@link KitRowWithMemberStatuses}.
  */
-export type KitRowWithMemberServiceState = {
+export type KitRowWithAvailability = {
   id: string;
-  assetKits?: { asset: KitMemberOutOfServiceRow }[];
+  status?: string;
+  assetKits?: { asset: KitMemberOutOfServiceRow & { status: AssetStatus } }[];
 };
 
 /**
  * Whether the custody dialog may call the selected kits available: every
- * selected kit carries its members and none of them is out of service. A kit
- * row that carries no `assetKits` is unknown, never available. The select-all
- * marker is not a kit and is skipped; the server names any kit of the full
- * selection that holds an out-of-service member.
+ * selected kit and every one of its members has the status Available, and no
+ * member is out of service. A member with units in use counts as not
+ * available, because those can be the kit's own units, out on a booking, and
+ * the server then refuses the kit. A kit row that carries no `assetKits` is
+ * unknown, never available. The select-all marker is not a kit and is skipped;
+ * the server judges the rest of the full selection.
  *
  * @param kits - The selected kit rows, the select-all marker included
- * @returns True when every selected kit is known to be in service
+ * @returns True when every selected kit is known to be available
  */
-export function selectedKitsKnownInService(
-  kits: KitRowWithMemberServiceState[]
+export function selectedKitsKnownAvailable(
+  kits: KitRowWithAvailability[]
 ): boolean {
-  return kits.every(
-    (kit) =>
-      kit.id === ALL_SELECTED_KEY ||
-      (kit.assetKits !== undefined &&
-        outOfServiceKitMembers(kit.assetKits.map((assetKit) => assetKit.asset))
-          .length === 0)
-  );
+  return kits.every((kit) => {
+    if (kit.id === ALL_SELECTED_KEY) return true;
+    if (kit.status !== "AVAILABLE" || !kit.assetKits) return false;
+    const members = kit.assetKits.map((assetKit) => assetKit.asset);
+    return (
+      members.every((member) => member.status === "AVAILABLE") &&
+      outOfServiceKitMembers(members).length === 0
+    );
+  });
 }

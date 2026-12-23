@@ -5,7 +5,6 @@ import { useZorm } from "react-zorm";
 import { z } from "zod";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useRoleAccess } from "~/hooks/use-role-access";
-import { isQuantityTracked } from "~/modules/asset/utils";
 import { createCustodianSchema } from "~/modules/custody/schema";
 import { type loader } from "~/routes/_layout+/assets._index";
 import {
@@ -39,27 +38,31 @@ export const BulkAssignCustodySchema = z.object({
   sourceLocations: AssetSourceLocationsSchema,
 });
 
-/** A selected assets index row, narrowed to the column this dialog reads. */
-type SelectedAssetServiceRow = {
+/** A selected assets index row, narrowed to the columns this dialog reads. */
+type SelectedAssetAvailabilityRow = {
   id: string;
+  status?: string;
   outOfServiceAt?: Asset["outOfServiceAt"] | string;
 };
 
 /**
  * Whether the dialog may call the selection available: every selected asset
- * is known to be in service. A row that carries no `outOfServiceAt` is
+ * has the status Available and is known to be in service. The menu lets a
+ * quantity-tracked asset with units in use through, to be skipped, and that
+ * one is not available. A row that carries no `status` or `outOfServiceAt` is
  * unknown, never available. The select-all marker is not an asset and is
- * skipped; the server names any out-of-service asset the full selection
- * holds.
+ * skipped; the server judges the rest of the full selection.
  *
  * @param rows - The selected index rows, the select-all marker included
- * @returns True when every selected asset is known to be in service
+ * @returns True when every selected asset is known to be available
  */
-export function selectionKnownInService(
-  rows: SelectedAssetServiceRow[]
+export function selectionKnownAvailable(
+  rows: SelectedAssetAvailabilityRow[]
 ): boolean {
   return rows.every(
-    (row) => row.id === ALL_SELECTED_KEY || row.outOfServiceAt === null
+    (row) =>
+      row.id === ALL_SELECTED_KEY ||
+      (row.status === "AVAILABLE" && row.outOfServiceAt === null)
   );
 }
 
@@ -70,14 +73,7 @@ export default function BulkAssignCustodyDialog() {
   const { currentUserTeamMember } = useLoaderData<typeof loader>();
 
   const selectedItems = useAtomValue(selectedBulkItemsAtom);
-  // A selection holding an out-of-service asset is not available: the server
-  // refuses it and names the asset. Nor is a quantity-tracked asset with units
-  // in custody or checked out, which the menu lets through to be skipped.
-  const knownAvailable =
-    selectionKnownInService(selectedItems) &&
-    !selectedItems.some(
-      (item) => isQuantityTracked(item) && item.status !== "AVAILABLE"
-    );
+  const knownAvailable = selectionKnownAvailable(selectedItems);
 
   return (
     <BulkUpdateDialogContent
