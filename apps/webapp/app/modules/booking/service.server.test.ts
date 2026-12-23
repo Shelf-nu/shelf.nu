@@ -686,9 +686,19 @@ vitest.mock(
     return {
       ...actual,
       createConsumptionLog: vitest.fn().mockResolvedValue({}),
+      createConsumptionLogs: vitest.fn((entries: readonly unknown[]) =>
+        Promise.resolve(entries.length)
+      ),
     };
   }
 );
+
+/** Every CHECKOUT / RETURN entry the batched consumption-log write was given. */
+function returnLogsWritten() {
+  return vitest
+    .mocked(consumptionLogService.createConsumptionLogs)
+    .mock.calls.flatMap(([logs]) => logs);
+}
 
 // why: the ledger rows are derived from real placement reads, covered by
 // `consumption-log/stock-ledger.test.ts` and the in-memory
@@ -20918,11 +20928,8 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         .invocationCallOrder[0]
     ).toBeLessThan(bulkLockOrder);
     expect(bulkLockOrder).toBeLessThan(
-      (
-        consumptionLogService.createConsumptionLog as ReturnType<
-          typeof vitest.fn
-        >
-      ).mock.invocationCallOrder[0]
+      vitest.mocked(consumptionLogService.createConsumptionLogs).mock
+        .invocationCallOrder[0]
     );
   });
 
@@ -20979,7 +20986,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     });
 
     // One RETURN log for the full remaining quantity.
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({
         assetId: mockQtyAssetId,
         category: "RETURN",
@@ -21003,7 +21010,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
 
   /** Asserts the batch wrote nothing: no log, no status, no stamp. */
   function expectNothingWritten() {
-    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(returnLogsWritten()).toEqual([]);
     expect(db.booking.update).not.toHaveBeenCalled();
     expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
     expect(db.asset.update).not.toHaveBeenCalled();
@@ -21053,7 +21060,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
     });
 
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({ category: "RETURN", quantity: 5 })
     );
   });
@@ -21092,7 +21099,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
     });
 
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({ category: "RETURN", quantity: 5 })
     );
   });
@@ -21337,7 +21344,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
 
     // Resolved to "all remaining" (10) → one RETURN log for the full amount
     // (default lock stub has no consumptionType → treated as returnable).
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({
         assetId: mockQtyAssetId,
         category: "RETURN",
@@ -21754,9 +21761,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
           data: expect.objectContaining({ assetIds: ["asset-camera"] }),
         })
       );
-      expect(
-        consumptionLogService.createConsumptionLog
-      ).not.toHaveBeenCalledWith(
+      expect(returnLogsWritten()).not.toContainEqual(
         expect.objectContaining({ assetId: mockQtyAssetId })
       );
     });
@@ -21835,7 +21840,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       checkins: [{ assetId: mockQtyAssetId, returned: 5, lost: 3, damaged: 2 }],
     });
 
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({ category: "RETURN", quantity: 5 })
     );
     expect(recordedStockEvents()).toContainEqual(
@@ -22202,7 +22207,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     expect(recordedStockEvents()).toContainEqual(
       expect.objectContaining({ category: "CONSUME", locationId: "loc-studio" })
     );
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({ category: "RETURN", locationId: "loc-studio" })
     );
     expect(db.asset.update).toHaveBeenCalledWith({
@@ -22321,8 +22326,8 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     /** The slice and units of every RETURN log the check-in wrote. */
     const returnLogs = () =>
       vitest
-        .mocked(consumptionLogService.createConsumptionLog)
-        .mock.calls.map(([log]) => log)
+        .mocked(consumptionLogService.createConsumptionLogs)
+        .mock.calls.flatMap(([logs]) => logs)
         .filter((log) => log.category === "RETURN")
         .map((log) => [log.bookingAssetId, log.quantity]);
 
@@ -22355,6 +22360,26 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         ["ba-loose", 4],
         ["ba-kit", 2],
       ]);
+    });
+
+    it("writes the RETURN logs of a split return in one insert", async () => {
+      arrangeLooseAndKitSlices();
+
+      await partialCheckinBooking({
+        ...baseParams,
+        checkins: [{ assetId: mockQtyAssetId, returned: 6 }],
+      });
+
+      // why: each query runs in turn on the transaction's one connection, so a
+      // write per slice lengthens the check-in transaction with every slice.
+      expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+      expect(consumptionLogService.createConsumptionLogs).toHaveBeenCalledTimes(
+        1
+      );
+      expect(
+        vitest.mocked(consumptionLogService.createConsumptionLogs).mock
+          .calls[0][0]
+      ).toHaveLength(2);
     });
 
     it("fills around a slice-named entry of the same asset in one request", async () => {
@@ -22647,7 +22672,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       );
 
       // why: settling reads the booking's logs back after writing them. With
-      // `createConsumptionLog` mocked nothing reaches the database, so this
+      // `createConsumptionLogs` mocked nothing reaches the database, so this
       // answers the log reads with the RETURN logs written so far.
       (
         db.consumptionLog.findMany as ReturnType<typeof vitest.fn>
@@ -22881,7 +22906,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       checkins: [{ assetId: mockQtyAssetId, returned: 10 }],
     });
 
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({
         category: "RETURN",
         bookingAssetId: "ba-pens",
@@ -22986,7 +23011,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     ).rejects.toThrow(ShelfError);
 
     // No log writes and no pool decrement on rejection.
-    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(returnLogsWritten()).toEqual([]);
     expect(db.asset.update).not.toHaveBeenCalled();
   });
 
@@ -23004,7 +23029,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       })
     ).rejects.toThrow(ShelfError);
 
-    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(returnLogsWritten()).toEqual([]);
     expect(db.asset.update).not.toHaveBeenCalled();
   });
 
@@ -23064,14 +23089,14 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
 
     // Each slice's RETURN log carries its OWN bookingAssetId — they must
     // NOT collapse into a single asset-level entry.
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({
         category: "RETURN",
         quantity: 5,
         bookingAssetId: "ba-A",
       })
     );
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({
         category: "RETURN",
         quantity: 3,
@@ -23180,7 +23205,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       })
     ).rejects.toThrow(ShelfError);
 
-    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(returnLogsWritten()).toEqual([]);
   });
 
   it("leaves bookingAssetId null and skips the per-slice cap for legacy callers", async () => {
@@ -23197,7 +23222,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     // The per-slice helper (bookingAsset.findUnique) is never consulted
     // when no bookingAssetId is supplied — pure asset-level handling.
     expect(db.bookingAsset.findUnique).not.toHaveBeenCalled();
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({
         category: "RETURN",
         quantity: 10,
@@ -31412,8 +31437,9 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
 
     expect(
       vitest
-        .mocked(consumptionLogService.createConsumptionLog)
-        .mock.calls.map(([log]) => [log.category, log.quantity])
+        .mocked(consumptionLogService.createConsumptionLogs)
+        .mock.calls.flatMap(([logs]) => logs)
+        .map((log) => [log.category, log.quantity])
     ).toEqual([["RETURN", 4]]);
   });
 
@@ -31452,7 +31478,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
         assetIds: ["asset-pool"],
       })
     ).rejects.toThrow("none of its units are out on this booking");
-    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(returnLogsWritten()).toEqual([]);
   });
 
   it("leaves the kit alone when the units come back", async () => {
@@ -31701,7 +31727,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
         data: expect.objectContaining({ assetIds: ["asset-pool"] }),
       })
     );
-    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+    expect(returnLogsWritten()).toContainEqual(
       expect.objectContaining({ category: "RETURN", quantity: 5 })
     );
     expect(slicesStampedCheckedIn()).toEqual(["ba-loose"]);

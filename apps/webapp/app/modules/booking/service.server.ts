@@ -138,7 +138,11 @@ import {
   lockAssetRowsForQuantityUpdate,
   lockEveryAssetForQuantityUpdate,
 } from "~/modules/consumption-log/quantity-lock.server";
-import { createConsumptionLog } from "~/modules/consumption-log/service.server";
+import {
+  createConsumptionLog,
+  createConsumptionLogs,
+  type ConsumptionLogEntry,
+} from "~/modules/consumption-log/service.server";
 import {
   readStockState,
   recordStockChanges,
@@ -11221,6 +11225,12 @@ export async function partialCheckinBooking({
         }
       }
 
+      /**
+       * Every RETURN log of the request, written in one insert after the loop.
+       * Nothing in the loop reads them back: earlier entries are tracked in
+       * `sessionLogsByAssetId`.
+       */
+      const returnLogs: ConsumptionLogEntry[] = [];
       for (const disp of dispositions) {
         if (assetTypeById.get(disp.assetId) !== AssetType.QUANTITY_TRACKED) {
           continue;
@@ -11533,11 +11543,11 @@ export async function partialCheckinBooking({
           });
         }
 
-        // One RETURN log per share. CONSUME / LOSS / DAMAGE are written with
-        // the stock ledger below.
+        // One RETURN log per share, queued for the single insert after the
+        // loop. CONSUME / LOSS / DAMAGE are written with the stock ledger below.
         for (const share of shares) {
           if (share.returned <= 0) continue;
-          await createConsumptionLog({
+          returnLogs.push({
             assetId: disp.assetId,
             category: "RETURN",
             quantity: share.returned,
@@ -11550,7 +11560,6 @@ export async function partialCheckinBooking({
                 ? convertedShares.get(share.bookingAssetId ?? "")
                     ?.returnLocationId ?? null
                 : share.slice?.sourceLocationId ?? null,
-            tx,
           });
         }
 
@@ -11687,6 +11696,8 @@ export async function partialCheckinBooking({
           pendingAfter,
         });
       }
+
+      await createConsumptionLogs(returnLogs, tx);
 
       /**
        * One reconcile per pool over every disposition's drop, then its ledger

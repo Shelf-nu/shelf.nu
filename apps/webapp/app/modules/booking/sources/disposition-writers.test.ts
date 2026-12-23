@@ -1,8 +1,8 @@
 /**
  * Inventory of every caller of the two disposition log writers.
  *
- * `createConsumptionLog` takes no lock and `recordStockChanges` relies on its
- * caller, yet every disposition log (RETURN, CONSUME, LOSS, DAMAGE) written
+ * `createConsumptionLog` (and its batched form `createConsumptionLogs`) takes
+ * no lock and `recordStockChanges` relies on its caller, yet every disposition log (RETURN, CONSUME, LOSS, DAMAGE) written
  * for a quantity-tracked asset on a booking must be written under that asset's
  * lock, and in a converted group must get shares in the same transaction (the
  * commit check fails otherwise). The asset lock is also the boundary a group's
@@ -75,8 +75,8 @@ const BOOKING_WRITER_CALLS = [
 ];
 
 /**
- * Every function that calls `createConsumptionLog(` or `recordStockChanges(`,
- * keyed `path#function` (path relative to `app/`).
+ * Every function that calls `createConsumptionLog(`, `createConsumptionLogs(`
+ * or `recordStockChanges(`, keyed `path#function` (path relative to `app/`).
  */
 const CALLERS: Record<string, CallerEntry> = {
   "modules/booking/service.server.ts#checkinBookingAndCountUnits": {
@@ -219,11 +219,11 @@ function scannedSources(): Array<[string, string]> {
  * A call of one of the writers, whitespace before the parenthesis allowed.
  * Also matches their declarations, which {@link WRITER_DECLARATION} excludes.
  */
-const WRITER_CALL = /\b(createConsumptionLog|recordStockChanges)\s*\(/;
+const WRITER_CALL = /\b(createConsumptionLogs?|recordStockChanges)\s*\(/;
 
 /** The declaration of a writer, as a function or a `const`. */
 const WRITER_DECLARATION =
-  /\b(?:function|const)\s+(createConsumptionLog|recordStockChanges)\b/;
+  /\b(?:function|const)\s+(createConsumptionLogs?|recordStockChanges)\b/;
 
 /**
  * The top-level functions of every scanned file that call a writer, with
@@ -305,10 +305,11 @@ describe("disposition log writers", () => {
       expect(at(assetLock), key).toBeGreaterThan(-1);
       expect(at(bookingLock), key).toBeLessThan(at(assetLock));
       expect(at(assetLock), key).toBeLessThan(at("openSettlement"));
+      // The single or the batched CHECKOUT / RETURN writer.
       expect(at("openSettlement"), key).toBeLessThan(
-        at("createConsumptionLog")
+        at("createConsumptionLogs?")
       );
-      expect(at("createConsumptionLog"), key).toBeLessThan(
+      expect(at("createConsumptionLogs?"), key).toBeLessThan(
         at("commitSettlement")
       );
     }
