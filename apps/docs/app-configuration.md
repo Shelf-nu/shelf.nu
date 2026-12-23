@@ -156,11 +156,13 @@ Defines the paths to your application logos. These are used throughout the appli
 - `fullLogoOnDark`: `"/static/images/logo-full-color-on-dark(x2).png"` (optional)
 - `symbol`: `"/static/images/shelf-symbol.png"`
 
-`fullLogoOnDark` is the full logo shown when someone uses dark mode. Leave it
-out and dark pages show `fullLogo`. Shelf's own dark copy is only used with
-Shelf's own `fullLogo`, so if you replace `fullLogo` and keep the shipped
-`fullLogoOnDark`, dark pages show your logo. To show a different file on dark
-pages, set both:
+`fullLogoOnDark` is the full logo shown when someone uses dark mode. Shelf's
+own dark copy is only used with Shelf's own `fullLogo`. Without a dark version
+of your own (left out, or the shipped one kept next to your `fullLogo`), dark
+pages show your `fullLogo` on a white rounded plate, so dark lettering stays
+readable. To show it without the plate, set `fullLogoOnDark` to the same file
+as `fullLogo`. A custom `symbol` also sits on a white plate on dark pages. To
+show a different file on dark pages, set both:
 
 ```ts
 // Custom logo paths

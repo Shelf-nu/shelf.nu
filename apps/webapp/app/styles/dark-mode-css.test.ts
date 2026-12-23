@@ -69,6 +69,14 @@ function selectorList(list: string): string[] {
   return parts;
 }
 
+/** Stock pictures that are pale on their own and are inverted on dark pages. */
+const PALE_PICTURES = [
+  "asset-placeholder.jpg",
+  "default_pfp.jpg",
+  "empty-state.svg",
+  "no-notes.svg",
+];
+
 describe("a light page on screen", () => {
   it("gives user-colour chips their dark text, multiplied into the page", () => {
     const rules = screenRules(".user-color-chip");
@@ -78,6 +86,14 @@ describe("a light page on screen", () => {
 });
 
 describe("a dark page on screen", () => {
+  it("inverts the pale stock pictures", () => {
+    for (const image of PALE_PICTURES) {
+      expect(
+        screenRules(`.dark img[src$="/static/images/${image}"]`)
+      ).toContain("filter: invert(0.9) hue-rotate(180deg)");
+    }
+  });
+
   it("gives user-colour chips their dark text", () => {
     expect(screenRules(".dark .user-color-chip")).toContain(
       "color: var(--user-color-text-dark)"
@@ -108,7 +124,7 @@ describe("a light preview inside a dark page", () => {
     expect(screenRules(`${preview} .user-color-chip`)).toContain(
       "color: var(--user-color-text-light)"
     );
-    for (const image of ["asset-placeholder.jpg", "default_pfp.jpg"]) {
+    for (const image of PALE_PICTURES) {
       expect(
         screenRules(`${preview} img[src$="/static/images/${image}"]`)
       ).toContain("filter: none");
@@ -149,7 +165,9 @@ describe("a dark page prints light", () => {
   it("prints placeholder images without the dark-theme inversion", () => {
     const reset = block(
       print,
-      '.dark img[src$="/static/images/asset-placeholder.jpg"],\n  .dark img[src$="/static/images/default_pfp.jpg"]'
+      PALE_PICTURES.map(
+        (image) => `.dark img[src$="/static/images/${image}"]`
+      ).join(",\n  ")
     );
     expect(reset).toContain("filter: none");
   });

@@ -42,6 +42,9 @@ export const RDP_STYLE = `
     --rdp-nav-height: 2rem;
     --rdp-months-gap: 1.5rem;
   }
+  /* react-day-picker fades outside days to 0.75; on the dark popup the
+     outside-day colour below is set to reach 4.5:1 at full opacity. */
+  .dark .rdp-root { --rdp-outside-opacity: 1; }
   .rdp-day_button {
     display: inline-flex;
     align-items: center;
@@ -128,8 +131,11 @@ export const RDP_STYLE = `
 
   .rdp-outside .rdp-day_button { color: rgb(var(--color-gray-400)); }
   /* Outside days can be picked, so on the dark popup they take the next
-     shade up to reach 4.5:1; Light keeps gray-400. */
-  .dark .rdp-outside .rdp-day_button { color: rgb(var(--color-gray-500)); }
+     shade up and full opacity (5.6:1 on the surface); disabled ones keep the
+     disabled colour. Light keeps gray-400. */
+  .dark .rdp-outside:not(.rdp-disabled) .rdp-day_button {
+    color: rgb(var(--color-gray-500));
+  }
   .rdp-disabled .rdp-day_button {
     color: rgb(var(--color-gray-300));
     opacity: 0.5;

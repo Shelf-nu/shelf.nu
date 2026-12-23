@@ -1,8 +1,19 @@
 import { ShelfTypography } from "~/components/icons/library";
-import { fullLogoForDarkPages } from "~/config/logo-paths";
+import {
+  fullLogoForDarkPages,
+  SHELF_LOGO_PATHS,
+  symbolNeedsPlateOnDark,
+} from "~/config/logo-paths";
 import { config } from "~/config/shelf.config";
 import { tw } from "~/utils/tw";
 import When from "../when/when";
+
+/**
+ * Sits a logo on a white plate on dark pages. A logo made for light pages
+ * often has dark lettering, which disappears on the dark surface.
+ */
+const LIGHT_LOGO_PLATE_ON_DARK =
+  "dark:rounded-md dark:bg-always-white dark:p-1";
 
 /**
  * Logo shown in the sidebar
@@ -17,7 +28,10 @@ export const ShelfSidebarLogo = ({ minimized }: { minimized: boolean }) => {
       <img
         src={logoPath.symbol}
         alt="Shelf Logo"
-        className="mx-1.5 inline h-[32px] transition duration-150 ease-linear"
+        className={tw(
+          "mx-1.5 inline h-[32px] transition duration-150 ease-linear",
+          symbolNeedsPlateOnDark(logoPath.symbol) && LIGHT_LOGO_PLATE_ON_DARK
+        )}
       />
     ) : (
       <ConfiguredFullLogo
@@ -49,14 +63,9 @@ export const ShelfSidebarLogo = ({ minimized }: { minimized: boolean }) => {
 export const ShelfMobileLogo = () => {
   const { logoPath } = config;
 
-  if (logoPath) {
-    return <ConfiguredFullLogo logoPath={logoPath} className="h-full" />;
-  }
-
   return (
-    <img
-      src="/static/images/logo-full-color(x2).png"
-      alt="logo"
+    <ConfiguredFullLogo
+      logoPath={logoPath ?? SHELF_LOGO_PATHS}
       className="h-full"
     />
   );
@@ -70,7 +79,16 @@ export const ShelfSymbolLogo = ({ className }: { className?: string }) => {
   const classes = tw("mx-auto mb-2 size-12", className);
 
   if (logoPath) {
-    return <img src={logoPath.symbol} alt="Shelf Logo" className={classes} />;
+    return (
+      <img
+        src={logoPath.symbol}
+        alt="Shelf Logo"
+        className={tw(
+          classes,
+          symbolNeedsPlateOnDark(logoPath.symbol) && LIGHT_LOGO_PLATE_ON_DARK
+        )}
+      />
+    );
   }
 
   return (
@@ -85,14 +103,9 @@ export const ShelfFullLogo = ({ className }: { className?: string }) => {
   const { logoPath } = config;
   const classes = tw(className);
 
-  if (logoPath) {
-    return <ConfiguredFullLogo logoPath={logoPath} className={classes} />;
-  }
-
   return (
-    <img
-      src="/static/images/logo-full-color(x2).png"
-      alt="logo"
+    <ConfiguredFullLogo
+      logoPath={logoPath ?? SHELF_LOGO_PATHS}
       className={classes}
     />
   );
@@ -102,7 +115,8 @@ export const ShelfFullLogo = ({ className }: { className?: string }) => {
  * The configured full logo. When the config names a version for dark pages
  * that belongs to it (see {@link fullLogoForDarkPages}), both are rendered and
  * CSS (`only-light-theme` / `only-dark-theme` in global.css) shows the one
- * that matches the theme.
+ * that matches the theme. Without one, dark pages show the light logo on a
+ * white plate.
  *
  * @param props.logoPath - The logo paths from the app config
  * @param props.className - Sizing classes, applied to both images
@@ -117,7 +131,11 @@ function ConfiguredFullLogo({
   const fullLogoOnDark = fullLogoForDarkPages(logoPath);
   if (!fullLogoOnDark) {
     return (
-      <img src={logoPath.fullLogo} alt="Shelf Logo" className={className} />
+      <img
+        src={logoPath.fullLogo}
+        alt="Shelf Logo"
+        className={tw(LIGHT_LOGO_PLATE_ON_DARK, className)}
+      />
     );
   }
   return (

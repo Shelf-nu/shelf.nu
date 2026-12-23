@@ -440,11 +440,14 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
 }
 
 /**
- * The stock "no image" and "no profile picture" pictures are pale JPGs. On dark pages it is inverted so
- * it reads as a dark tile with a light icon instead of a bright square.
+ * The stock "no image" and "no profile picture" pictures and the pale empty-
+ * state illustrations. On dark pages they are inverted so they read as dark
+ * shapes with light details instead of bright discs and squares.
  */
 .dark img[src$="/static/images/asset-placeholder.jpg"],
-.dark img[src$="/static/images/default_pfp.jpg"] {
+.dark img[src$="/static/images/default_pfp.jpg"],
+.dark img[src$="/static/images/empty-state.svg"],
+.dark img[src$="/static/images/no-notes.svg"] {
   filter: invert(0.9) hue-rotate(180deg);
 }
 
@@ -454,7 +457,11 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
   img[src$="/static/images/asset-placeholder.jpg"],
 .dark
   :is(.theme-light, .pdf-wrapper)
-  img[src$="/static/images/default_pfp.jpg"] {
+  img[src$="/static/images/default_pfp.jpg"],
+.dark
+  :is(.theme-light, .pdf-wrapper)
+  img[src$="/static/images/empty-state.svg"],
+.dark :is(.theme-light, .pdf-wrapper) img[src$="/static/images/no-notes.svg"] {
   filter: none;
 }
 
@@ -504,7 +511,9 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
   }
 
   .dark img[src$="/static/images/asset-placeholder.jpg"],
-  .dark img[src$="/static/images/default_pfp.jpg"] {
+  .dark img[src$="/static/images/default_pfp.jpg"],
+  .dark img[src$="/static/images/empty-state.svg"],
+  .dark img[src$="/static/images/no-notes.svg"] {
     filter: none;
   }
 }

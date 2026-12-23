@@ -76,6 +76,16 @@ describe("destructive buttons on hover", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("no button is restyled red by hand instead of using the danger variant", () => {
+    // `bg-error-500 hover:bg-error-600` on a primary button skips the danger
+    // variant's fill, hover and disabled state in both themes.
+    const appDir = join(__dirname, "..", "..");
+    const offenders = sourceFiles(appDir).filter((path) =>
+      /hover:bg-error-600/.test(readFileSync(path, "utf8"))
+    );
+    expect(offenders).toEqual([]);
+  });
+
   it("no class hovers a white-label button to error-800, which turns pale in dark mode", () => {
     const appDir = join(__dirname, "..", "..");
     const offenders = sourceFiles(appDir).filter((path) =>

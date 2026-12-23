@@ -9,7 +9,11 @@ import {
   SEND_ONBOARDING_EMAIL,
   SHOW_HOW_DID_YOU_FIND_US,
 } from "~/utils/env";
-import { SHELF_FULL_LOGO, SHELF_FULL_LOGO_ON_DARK } from "./logo-paths";
+import {
+  SHELF_FULL_LOGO,
+  SHELF_FULL_LOGO_ON_DARK,
+  SHELF_SYMBOL,
+} from "./logo-paths";
 import { Config } from "./types";
 
 export const config: Config = {
@@ -26,7 +30,7 @@ export const config: Config = {
     // colour (#E6EDF3): the symbol pixels are identical to fullLogo's. Shown
     // only while fullLogo is Shelf's (see fullLogoForDarkPages).
     fullLogoOnDark: SHELF_FULL_LOGO_ON_DARK,
-    symbol: "/static/images/shelf-symbol.png",
+    symbol: SHELF_SYMBOL,
   },
   faviconPath: "/static/favicon.ico",
   emailPrimaryColor: "#EF6820",

@@ -17,6 +17,27 @@ export const SHELF_FULL_LOGO = "/static/images/logo-full-color(x2).png";
 export const SHELF_FULL_LOGO_ON_DARK =
   "/static/images/logo-full-color-on-dark(x2).png";
 
+/** Shelf's symbol, as shipped. It reads on light and dark pages alike. */
+export const SHELF_SYMBOL = "/static/images/shelf-symbol.png";
+
+/** Shelf's own logo paths: the ones shipped in the config. */
+export const SHELF_LOGO_PATHS = {
+  fullLogo: SHELF_FULL_LOGO,
+  fullLogoOnDark: SHELF_FULL_LOGO_ON_DARK,
+  symbol: SHELF_SYMBOL,
+};
+
+/**
+ * Whether a symbol needs a white plate on dark pages. Shelf's own symbol
+ * reads on both; any other may have dark parts made for light pages.
+ *
+ * @param symbol - The configured symbol path
+ * @returns True for any symbol other than Shelf's
+ */
+export function symbolNeedsPlateOnDark(symbol: string): boolean {
+  return symbol !== SHELF_SYMBOL;
+}
+
 /**
  * The full logo dark pages show, or none when dark pages show `fullLogo`.
  *
