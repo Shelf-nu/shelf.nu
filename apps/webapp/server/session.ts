@@ -1,6 +1,7 @@
 import { createCookieSessionStorage } from "react-router";
 import { env } from "~/utils/env";
 import { ShelfError } from "~/utils/error";
+import { createEncryptedCookie } from "./session-cookie";
 
 export type AuthSession = {
   accessToken: string;
@@ -127,16 +128,21 @@ export function buildSessionContext(session: SessionSlots) {
 
 export type FlashData = { errorMessage: string };
 
-/** Creates a session storage */
+/**
+ * Creates the session storage. The session lives in one cookie whose value is
+ * encrypted, because it holds the user's Supabase tokens.
+ *
+ * @returns The cookie session storage
+ * @see {@link file://./session-cookie.ts}
+ */
 export function createSessionStorage() {
   return createCookieSessionStorage({
-    cookie: {
-      name: "__authSession",
+    cookie: createEncryptedCookie("__authSession", {
       httpOnly: true,
       path: "/",
       sameSite: "lax",
-      secrets: [env.SESSION_SECRET],
+      secret: env.SESSION_SECRET,
       secure: env.NODE_ENV === "production",
-    },
+    }),
   });
 }

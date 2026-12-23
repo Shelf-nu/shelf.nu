@@ -138,6 +138,7 @@ describe("getCodeLock", () => {
       userId: "u1",
       failedAttempts: 5,
       lockedUntil: minutes(5),
+      updatedAt: START,
     });
     expect(await getCodeLock("u1", START)).toEqual({
       locked: true,
@@ -289,7 +290,12 @@ describe("reserveCodeAttempt", () => {
   });
 
   it("repairs a row at the limit without a lock", async () => {
-    fake.rows.set("u1", { userId: "u1", failedAttempts: 5, lockedUntil: null });
+    fake.rows.set("u1", {
+      userId: "u1",
+      failedAttempts: 5,
+      lockedUntil: null,
+      updatedAt: START,
+    });
     expect(await reserveCodeAttempt("u1")).toMatchObject({
       allowed: true,
       lockedUntil: null,
@@ -302,6 +308,7 @@ describe("reserveCodeAttempt", () => {
       userId: "u1",
       failedAttempts: 5,
       lockedUntil: minutes(15),
+      updatedAt: START,
     });
     dbMocks.mfaCodeLock.findUnique.mockImplementationOnce(() => {
       fake.rows.delete("u1");
