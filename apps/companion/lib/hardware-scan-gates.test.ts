@@ -15,7 +15,6 @@ import {
   bookingScannerCatcherActive,
   bookingSubmitRefusal,
   clearSameCodeMemory,
-  createReadSequence,
   editedRowListed,
   postSendNextStep,
   readBookingForScanner,
@@ -264,54 +263,6 @@ describe("postSendNextStep", () => {
   });
 });
 
-describe("createReadSequence", () => {
-  it("applies only the newest read", () => {
-    const reads = createReadSequence();
-    const first = reads.begin();
-    const second = reads.begin();
-    assert.equal(reads.isLatest(first), false);
-    assert.equal(reads.isLatest(second), true);
-  });
-
-  it("lets an earlier read apply when a later one failed", () => {
-    // A check-out's fresh read fails while the screen's own read is still in
-    // flight: that earlier read must not be discarded when it succeeds.
-    const reads = createReadSequence();
-    const screenRead = reads.begin();
-    const freshRead = reads.begin();
-    reads.abandon(freshRead);
-    assert.equal(reads.isLatest(screenRead), true);
-  });
-
-  it("keeps a later read in charge when an earlier one is abandoned", () => {
-    const reads = createReadSequence();
-    const first = reads.begin();
-    const second = reads.begin();
-    reads.abandon(first);
-    assert.equal(reads.isLatest(second), true);
-    assert.equal(reads.isLatest(first), false);
-  });
-});
-
-describe("createReadSequence after a send the screen applied itself", () => {
-  it("lets no read started before the send replace the result", () => {
-    const reads = createReadSequence();
-    const before = reads.begin();
-    reads.supersedeAll();
-    assert.equal(reads.isLatest(before), false);
-  });
-
-  it("lets a read started after the send apply, and fall back to nothing older", () => {
-    const reads = createReadSequence();
-    const before = reads.begin();
-    reads.supersedeAll();
-    const after = reads.begin();
-    assert.equal(reads.isLatest(after), true);
-    reads.abandon(after);
-    assert.equal(reads.isLatest(before), false);
-  });
-});
-
 describe("clearSameCodeMemory", () => {
   it("lets the same code be scanned again at once", () => {
     const processing = { current: false };
@@ -382,24 +333,22 @@ describe("readBookingForScanner", () => {
   /** Runs one read; returns its result and what was applied. */
   async function run({
     answer,
-    reads = createReadSequence(),
     workspaceChanged = false,
-    before,
+    overtaken = false,
   }: {
     answer: () => Promise<{ data?: string | null }>;
-    reads?: ReturnType<typeof createReadSequence>;
     workspaceChanged?: boolean;
-    before?: () => void;
+    overtaken?: boolean;
   }) {
     const applied: string[] = [];
     const result = await readBookingForScanner({
-      read: () => {
-        before?.();
-        return answer();
-      },
-      reads,
+      read: answer,
       workspaceChanged: () => workspaceChanged,
-      apply: (data) => applied.push(data),
+      apply: (data) => {
+        if (overtaken) return false;
+        applied.push(data);
+        return true;
+      },
     });
     return { result, applied };
   }
@@ -433,21 +382,9 @@ describe("readBookingForScanner", () => {
     );
   });
 
-  it("gives a failed read's number back", async () => {
-    const reads = createReadSequence();
-    const earlier = reads.begin();
-    await run({ answer: async () => ({ data: null }), reads });
-    assert.equal(reads.isLatest(earlier), true);
-  });
-
-  it("does not apply an answer a later read superseded", async () => {
-    const reads = createReadSequence();
+  it("says so when a newer read or a patch overtook the answer", async () => {
     assert.deepEqual(
-      await run({
-        answer: async () => ({ data: "OLD" }),
-        reads,
-        before: () => reads.begin(),
-      }),
+      await run({ answer: async () => ({ data: "OLD" }), overtaken: true }),
       { result: "superseded", applied: [] }
     );
   });

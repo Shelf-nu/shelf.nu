@@ -624,3 +624,83 @@ test("the assign confirm names the custodian", () => {
   assert.equal(confirm.message, 'Assign 25 m of "Cable" to Jane?');
   assert.equal(confirm.confirmLabel, "Assign");
 });
+
+// ── Out-of-service refusals ───────────────────────────
+//
+// The server refuses new custody on an out-of-service asset, or on a kit
+// holding one, with `reason: "out-of-service"` and the refused ids (the shape
+// `mobileOutOfServiceRefusalFrom` sends). Only those rows carry the error, and
+// it is the server's sentence word for word.
+
+test("an out-of-service refusal marks only that row with the server's sentence; the others wait unmarked", () => {
+  const plan = planCustodySubmit("assign_custody", [
+    individualRow("qr-1", "Drone"),
+    individualRow("qr-2", "Tripod"),
+  ]);
+  const sentence =
+    '"Drone" is out of service and cannot be put into custody. Remove it from the list and try again.';
+  const summary = summarizeCustodySubmit(
+    "assign_custody",
+    plan,
+    {
+      assetError: sentence,
+      kitError: null,
+      outOfServiceAssetIds: ["asset-qr-1"],
+    },
+    { custodianName: "Jane", isSelfService: false }
+  );
+
+  assert.equal(summary.title, "Not done");
+  assert.deepEqual(summary.succeededQrIds, []);
+  assert.deepEqual(summary.rowErrors, { "qr-1": sentence });
+  assert.equal(
+    summary.message,
+    "Still in your list:\n" +
+      `• "Drone": ${sentence}\n` +
+      '• "Tripod": not sent with an out-of-service asset in the list. Remove it and submit again.'
+  );
+});
+
+test("a kit refused for an out-of-service member is marked alone; the other kits wait", () => {
+  const plan = planCustodySubmit("assign_custody", [
+    kitRow("qr-1", "Field kit"),
+    kitRow("qr-2", "Studio kit"),
+  ]);
+  const sentence =
+    'Kit "Field kit" cannot be put into custody because "Drone" is out of service. Ask an admin or manager to put it back in service.';
+  const summary = summarizeCustodySubmit(
+    "assign_custody",
+    plan,
+    {
+      assetError: null,
+      kitError: sentence,
+      outOfServiceKitIds: ["kit-qr-1"],
+    },
+    { custodianName: "Jane", isSelfService: false }
+  );
+
+  assert.deepEqual(summary.rowErrors, { "qr-1": sentence });
+  assert.equal(
+    summary.message,
+    "Still in your list:\n" +
+      `• "Field kit": ${sentence}\n` +
+      '• "Studio kit": not sent with a kit holding an out-of-service asset in the list. Remove it and submit again.'
+  );
+});
+
+test("an out-of-service refusal that names no row in the list falls back to marking them all", () => {
+  const plan = planCustodySubmit("assign_custody", [
+    individualRow("qr-1", "Tripod"),
+  ]);
+  const summary = summarizeCustodySubmit(
+    "assign_custody",
+    plan,
+    {
+      assetError: "Out of service.",
+      kitError: null,
+      outOfServiceAssetIds: ["asset-elsewhere"],
+    },
+    { custodianName: "Jane", isSelfService: false }
+  );
+  assert.deepEqual(summary.rowErrors, { "qr-1": "Out of service." });
+});

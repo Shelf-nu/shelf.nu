@@ -32,6 +32,8 @@ import * as Haptics from "expo-haptics";
 import { useRouter, useIsFocused, useNavigation } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Ionicons } from "@expo/vector-icons";
+import { markAssetChanged } from "@/lib/asset-refresh";
+import { markKitChanged } from "@/lib/kit-refresh";
 import { api, getApiBaseUrl } from "@/lib/api";
 import { BOOKING_METHOD } from "@/lib/booking-method";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
@@ -67,7 +69,7 @@ import type {
   QrResolveFailureReason,
   ScannedKit,
 } from "@/lib/api/types";
-import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
+import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { useTabScreenInsets } from "@/lib/use-safe-edges";
 import { createStyles } from "@/lib/create-styles";
@@ -88,14 +90,20 @@ import { announce } from "@/lib/a11y";
 import { playScanSound } from "@/lib/scan-sound";
 import { userHasPermission } from "@/lib/permissions";
 import {
-  ARCHIVED_BADGE_STATUS,
   archivedIdsFromError,
   archivedLeftOutNote,
   archivedScanNote,
-  assetBadgeStatus,
-  isArchivedAsset,
   markArchivedRows,
 } from "@/lib/archived-assets";
+import {
+  assetStateWords,
+  flagOutOfServiceRefusal,
+  markOutOfServiceRows,
+  outOfServiceIdsFromError,
+  outOfServiceScanNote,
+  scanRowStateWords,
+  type OutOfServiceScanAction,
+} from "@/lib/out-of-service";
 import {
   rowsLeftAfterLocationSave,
   savedPartNotice,
@@ -104,6 +112,7 @@ import {
 import {
   computeBlockers,
   blockedQrIds,
+  assetBlockerFacts,
   kitBlockerFacts,
   type BatchScanAction,
   type BlockerGroup,
@@ -132,9 +141,10 @@ import {
   type SelectionCounts,
 } from "@/lib/booking-kit-rows";
 import {
-  checkoutBlocker,
-  eligibleKitMembers,
+  checkoutBlockerAfterReread,
+  eligibleKitMembersAfterReread,
 } from "@/lib/booking-scan-eligibility";
+import { createContextWrites } from "@/lib/context-writes";
 import { canOfferQuickCheckout } from "@/lib/booking-quick-actions";
 import {
   canFulfilCheckOut,
@@ -173,7 +183,6 @@ import {
   scanListTaps,
   submitListChanged,
   submitRefusalAlert,
-  createReadSequence,
   readBookingForScanner,
   refreshFailedMessage,
   runPostSendRefresh,
@@ -259,6 +268,12 @@ type ScannedItem = {
    */
   archived?: boolean;
   /**
+   * Assets only: the asset is out of service. The row says so, and in the
+   * modes that start something (assign, add to a booking, fulfil) raises the
+   * "asset-out-of-service" blocker.
+   */
+  outOfService?: boolean;
+  /**
    * Assets only: the model this asset belongs to, or null. Fulfil mode matches
    * it against the booking's outstanding reservations, so progress counts only
    * units that genuinely fulfil one instead of counting every scan.
@@ -275,6 +290,11 @@ type ScannedItem = {
   archivedAssetCount?: number;
   /** Kits only: true when any contained asset is individually in custody. */
   hasAssetsInCustody?: boolean;
+  /**
+   * Kits only: an active member is out of service, which raises the
+   * "kit-has-out-of-service-assets" blocker when assigning or adding.
+   */
+  hasOutOfServiceAssets?: boolean;
   /** Assets only: the asset's type. Absent on servers that predate it. */
   assetType?: AssetType;
   /**
@@ -390,6 +410,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     workspace: currentOrg,
     entity: "qr",
     action: "update",
+  });
+
+  // Decides how an out-of-service refusal tells the member to move on.
+  const canManageService = userHasPermission({
+    roles: currentOrg?.roles,
+    workspace: currentOrg,
+    entity: "asset",
+    action: "out-of-service",
   });
 
   // Action state
@@ -595,7 +623,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // disables it, and the check-out must not go out twice.
   const bookingSubmitLock = useRef(false);
   // "Where do the units come from?", when open: the pools it asks about and
-  // the send its answers ride on. Stays open until the server accepts.
+  // the send its answers ride on. Stays open until the server accepts, or
+  // refuses rows by name (archived or out of service), which must go first.
   const [sourcePrompt, setSourcePrompt] = useState<{
     questions: CheckoutSourceQuestion[];
     onConfirm: (sourceLocations: Record<string, string | null>) => void;
@@ -652,14 +681,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     checkoutSourceQuestions: CheckoutSourceQuestion[];
   } | null>(null);
   const bookingName = bookingCtx?.name;
+  // Decides which booking read may be stored: one that started after the last
+  // stored read and after the last local patch (what a submit just sent out,
+  // checked in or saw refused). See `applyBookingCtx`.
+  const bookingCtxWrites = useRef(createContextWrites()).current;
+  const patchBookingCtx: typeof setBookingCtx = (update) => {
+    bookingCtxWrites.write();
+    setBookingCtx(update);
+  };
 
-  /**
-   * Numbers every booking read. Only the newest read's answer replaces the
-   * booking context: an older read (the screen's first one, say) resolving
-   * after a newer one would put an older booking back. A failed read gives
-   * its number back, so it never outranks an earlier read that succeeds.
-   */
-  const [bookingReads] = useState(createReadSequence);
   /**
    * Store a booking payload as this screen's scan-time context.
    *
@@ -669,11 +699,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @param data A booking detail response for the booking this screen is on.
    * @param originOrgId The workspace the request was made for: a response that
    *   outlived its workspace must not replace the current context.
+   * @param ticket `bookingCtxWrites.begin()` when the request started: a
+   *   response that a newer stored read or a later patch overtook is not
+   *   stored.
+   * @returns The stored context, or null when it was not stored (another
+   *   workspace, or overtaken): the caller then keeps what it had
    */
   const applyBookingCtx = useCallback(
-    (data: BookingDetailResponse, originOrgId: string) => {
-      if (activeOrgIdRef.current !== originOrgId) return;
-      setBookingCtx({
+    (data: BookingDetailResponse, originOrgId: string, ticket: number) => {
+      if (activeOrgIdRef.current !== originOrgId) return null;
+      const ctx: NonNullable<typeof bookingCtx> = {
         name: data.booking.name,
         bookedAssetIds: new Set(data.booking.assets.map((a) => a.id)),
         bookingStatus: data.booking.status,
@@ -684,9 +719,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         ),
         requireExplicitCheckout: !canOfferQuickCheckout(data),
         checkoutSourceQuestions: data.checkoutSourceQuestions ?? [],
-      });
+      };
+      if (!bookingCtxWrites.accept(ticket)) return null;
+      setBookingCtx(ctx);
+      return ctx;
     },
-    []
+    [bookingCtxWrites]
   );
 
   /**
@@ -699,10 +737,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * this closure and its state setter belong to one booking's mount.
    *
    * @returns "applied" when this read replaced the booking context,
-   *   "superseded" when a read issued after it owns the context, "failed"
+   *   "superseded" when a newer read or a local patch overtook it, "failed"
    *   when not in booking mode, on a failed read, or when the workspace
    *   changed meanwhile.
-   * @param options.onApply - Runs right before an applied answer is set.
+   * @param options.onApply - Runs when the answer is set, before the commit
+   *   that shows it.
    */
   const fetchBookingCtx = useCallback(
     (options?: { onApply?: () => void }): Promise<BookingReadResult> => {
@@ -710,22 +749,59 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         return Promise.resolve("failed");
       }
       const originOrgId = currentOrg.id;
+      const ticket = bookingCtxWrites.begin();
       return readBookingForScanner({
         read: () => api.booking(bookingId, originOrgId),
-        reads: bookingReads,
         workspaceChanged: () => activeOrgIdRef.current !== originOrgId,
         apply: (data) => {
+          if (!applyBookingCtx(data, originOrgId, ticket)) return false;
           options?.onApply?.();
-          applyBookingCtx(data, originOrgId);
+          return true;
         },
       });
     },
-    [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingReads]
+    [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingCtxWrites]
   );
 
   useEffect(() => {
     fetchBookingCtx();
   }, [fetchBookingCtx]);
+
+  // One reread at a time: scans that arrive while it runs share its answer.
+  const bookingCtxReread = useRef<Promise<NonNullable<
+    typeof bookingCtx
+  > | null> | null>(null);
+  /**
+   * Reads the booking context again and stores it, for a check-out scan
+   * refused as out of service (see `checkoutBlockerAfterReread`).
+   *
+   * @returns The stored context, or null when the read failed, answered for a
+   *   workspace left behind, or was overtaken by a newer read or a patch: the
+   *   scan then keeps its refusal
+   */
+  const rereadBookingCtx = useCallback(() => {
+    if (!bookingId || !currentOrg) return Promise.resolve(null);
+    if (bookingCtxReread.current) return bookingCtxReread.current;
+    const originOrgId = currentOrg.id;
+    const ticket = bookingCtxWrites.begin();
+    const reread = api
+      .booking(bookingId, originOrgId)
+      .then(({ data }) =>
+        data ? applyBookingCtx(data, originOrgId, ticket) : null
+      )
+      .catch(() => null)
+      .finally(() => {
+        bookingCtxReread.current = null;
+      });
+    bookingCtxReread.current = reread;
+    return reread;
+  }, [bookingId, currentOrg, applyBookingCtx, bookingCtxWrites]);
+
+  /** {@link rereadBookingCtx} as a check-out scan judges it, with the put-back right. */
+  const rereadCheckoutCtx = useCallback(async () => {
+    const fresh = await rereadBookingCtx();
+    return fresh && { ...fresh, canPutBack: canManageService };
+  }, [rereadBookingCtx, canManageService]);
 
   // Blockers for the add-to-booking list (the check-in flow has its own
   // eligibility rule at scan time and no blockers). Computed before the
@@ -850,6 +926,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCheckinItems([]);
     // The booking belongs to the workspace that was open. Its refetch bails
     // on failure, so without this a stale context would survive the switch.
+    // Not counted as a write: a read made for the workspace left behind is
+    // dropped by `applyBookingCtx`'s workspace check, and after switching back
+    // the new read started later, so it wins over an older one.
     setBookingCtx(null);
     // A quantity sheet open for the previous workspace's asset closes with it.
     setQtyPrompt(null);
@@ -1071,6 +1150,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               availableToBook: boolean;
               /** Set when the asset is archived. Absent on older servers. */
               archivedAt?: string | null;
+              /**
+               * Set when the asset is out of service. Absent from a server
+               * without the state, and then read as in service.
+               */
+              outOfServiceAt?: string | null;
               /**
                * Model this asset belongs to, or null. Fulfil mode matches it
                * against the booking's outstanding reservations so progress counts
@@ -1390,11 +1474,23 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // on this booking and still takeable; the kit itself is never a
             // list row (web parity).
             if (isBookingCheckoutMode) {
-              const { eligible, reason } = eligibleKitMembers(
-                { id: kit.id, name: kit.name, assets: kit.assets },
-                bookingCtx,
-                new Set(bookingCheckinItems.map((item) => item.targetId))
+              // An out-of-service refusal reads the booking once more, as a
+              // single asset's does.
+              const { eligible, reason } = await eligibleKitMembersAfterReread(
+                {
+                  id: kit.id,
+                  name: kit.name,
+                  assets: kit.assets,
+                  outOfServiceAssets: kit.outOfServiceAssets,
+                },
+                { ...bookingCtx, canPutBack: canManageService },
+                new Set(bookingCheckinItems.map((item) => item.targetId)),
+                rereadCheckoutCtx
               );
+              if (isStaleScan()) {
+                finalizeScan();
+                return;
+              }
 
               if (reason) {
                 flashFrame("error");
@@ -1838,7 +1934,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             category: asset.category?.name || null,
             kitId: asset.kitId ?? null,
             availableToBook: asset.availableToBook,
-            archived: isArchivedAsset(asset),
+            ...assetBlockerFacts(asset),
             assetModelId: asset.assetModelId ?? null,
             assetType: asset.type,
             unitOfMeasure: asset.unitOfMeasure ?? null,
@@ -1850,12 +1946,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // Quantity-tracked: ask how many, capped at what this booking's
             // window still has free (web parity: the scan drawer's per-row
             // quantity input, capped at `pickerMeta.maxAllowed`). The row joins
-            // the list only when the sheet is confirmed. An archived one skips
-            // the sheet and joins flagged, like any archived scan.
+            // the list only when the sheet is confirmed. An archived or
+            // out-of-service one skips the sheet and joins flagged.
             if (
               isBookingQuantityMode &&
               newItem.assetType === "QUANTITY_TRACKED" &&
-              !newItem.archived
+              !newItem.archived &&
+              !newItem.outOfService
             ) {
               finalizeScan();
               void promptQuantityForScan(
@@ -1866,9 +1963,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               return;
             }
             setBookingCheckinItems((prev) => [newItem, ...prev]);
-            // An archived asset joins the list flagged, so the card says so
-            // now rather than "added" and leaving the blocker to explain.
-            if (newItem.archived) {
+            // An archived or out-of-service asset joins the list flagged, so
+            // the card says so now rather than "added" and leaving the blocker
+            // to explain. Archived wins, as on the badge.
+            if (newItem.archived || newItem.outOfService) {
+              const listAction = isBookingFulfilMode
+                ? "booking_fulfil"
+                : "booking_add";
               flashFrame("error");
               Haptics.notificationAsync(
                 Haptics.NotificationFeedbackType.Warning
@@ -1876,9 +1977,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               setScanResult({
                 type: "error",
                 title: asset.title,
-                message: archivedScanNote(
-                  isBookingFulfilMode ? "booking_fulfil" : "booking_add"
-                ),
+                message: newItem.archived
+                  ? archivedScanNote(listAction)
+                  : outOfServiceScanNote(listAction),
               });
               setTimeout(() => setScanResult(null), 1800);
               finalizeScan();
@@ -1924,7 +2025,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // the quantity counts a scanned QR does not, so eligibility is
           // decided there rather than on the asset's global status alone.
           if (isBookingCheckoutMode) {
-            const blocker = checkoutBlocker(asset, bookingCtx);
+            // An out-of-service refusal (the asset or a kit sibling) reads the
+            // booking once more: it may be back in service since it loaded.
+            const checked = await checkoutBlockerAfterReread(
+              asset,
+              { ...bookingCtx, canPutBack: canManageService },
+              rereadCheckoutCtx
+            );
+            // The reread may have outlived its workspace.
+            if (isStaleScan()) {
+              finalizeScan();
+              return;
+            }
+            const blocker = checked.blocker;
             if (blocker) {
               flashFrame("error");
               Haptics.notificationAsync(
@@ -1935,7 +2048,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               return;
             }
 
-            const row = bookingCtx.bookedAssets.find((a) => a.id === asset.id);
+            const row = checked.ctx.bookedAssets.find((a) => a.id === asset.id);
             // Submitting a bare id takes every remaining unit, so name the
             // count that implies.
             const unitSuffix =
@@ -1993,9 +2106,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             setScanResult({
               type: "error",
               title: "Not Checked Out",
-              message: `"${asset.title}" is ${formatStatus(
-                asset.status
-              ).toLowerCase()}, not checked out.`,
+              message: `"${asset.title}" is ${assetStateWords(asset)
+                .join(", ")
+                .toLowerCase()}, not checked out.`,
             });
             finalizeScan();
             return;
@@ -2020,13 +2133,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
         // ── VIEW mode: navigate to detail ──
         if (action === "view") {
-          // why: the shared helper, not a local ternary. This hand-typed
-          // "In Custody" and fell back to `status.replace(/_/g, " ")`, which
-          // only swaps underscores — so a CHECKED_OUT asset flashed
-          // "CHECKED OUT" here and then "Checked out" on the detail screen it
-          // navigates to 950ms later.
-          // An archived asset reads "Archived", as on the screen it opens.
-          const statusLabel = formatStatus(assetBadgeStatus(asset));
+          // The state in the words of the screen it opens 950ms later, from
+          // the shared display rule: "Archived", "Out of service", or the
+          // status with "Out of service" beside it. A local spelling would
+          // flash one word here and another there.
+          const statusLabel = assetStateWords(asset).join(" \u2022 ");
 
           flashFrame("success");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -2096,21 +2207,29 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           mainImage: asset.mainImage,
           category: asset.category?.name || null,
           kitId: asset.kitId ?? null,
-          archived: isArchivedAsset(asset),
+          ...assetBlockerFacts(asset),
           assetType: asset.type,
           quantityFacts,
         };
 
         setScannedItems((prev) => [newItem, ...prev]);
-        // An archived asset joins the list flagged by its blocker; the card
-        // says why at once instead of "added".
-        if (newItem.archived && isBatchAction(action)) {
+        // An archived asset joins the list flagged by its blocker, and so does
+        // an out-of-service one when assigning custody (release and moves
+        // take it); the card says why at once instead of "added".
+        const refusedOutOfService =
+          action === "assign_custody" && newItem.outOfService;
+        if (
+          (newItem.archived || refusedOutOfService) &&
+          isBatchAction(action)
+        ) {
           flashFrame("error");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           setScanResult({
             type: "error",
             title: asset.title,
-            message: archivedScanNote(action as BatchScanAction),
+            message: newItem.archived
+              ? archivedScanNote(action as BatchScanAction)
+              : outOfServiceScanNote(action as OutOfServiceScanAction),
           });
           setTimeout(() => setScanResult(null), 1800);
           finalizeScan();
@@ -2157,6 +2276,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       currentOrg,
       organizations,
       canManageQrCodes,
+      canManageService,
       claimQrAndProceed,
       scannedItems,
       isBookingMode,
@@ -2478,12 +2598,29 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     ]);
     setIsSubmitting(false);
 
-    // Assets the server refused because they are archived: only these rows
-    // are marked, and they now read "Archived" and raise their blocker.
-    const archivedAssetIds = archivedIdsFromError(
-      "errorDetails" in assetResult ? assetResult.errorDetails : null
-    );
+    // Assets the server refused because they are archived or out of service,
+    // and kits refused for an out-of-service member: only these rows are
+    // marked, and they now read so and raise their blocker.
+    const assetErrorDetails =
+      "errorDetails" in assetResult ? assetResult.errorDetails : null;
+    const archivedAssetIds = archivedIdsFromError(assetErrorDetails);
     const archivedSet = new Set(archivedAssetIds);
+    const outOfServiceAssets = outOfServiceIdsFromError(assetErrorDetails);
+    const outOfServiceKits = outOfServiceIdsFromError(
+      "errorDetails" in kitResult ? kitResult.errorDetails : null
+    );
+    const outOfServiceAssetSet = new Set(outOfServiceAssets.assetIds);
+    const outOfServiceKitSet = new Set(outOfServiceKits.kitIds);
+    // A refusal means those assets or kits changed elsewhere (taken out of
+    // service): screens that show them reload on return, including the
+    // out-of-service members the kit refusal names.
+    for (const assetId of [
+      ...outOfServiceAssets.assetIds,
+      ...outOfServiceKits.assetIds,
+    ]) {
+      markAssetChanged(assetId);
+    }
+    for (const kitId of outOfServiceKitSet) markKitChanged(kitId);
 
     const summary = summarizeCustodySubmit(
       mode,
@@ -2495,6 +2632,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         refusedQuantities: assetResult.data?.refusedQuantities,
         movedQuantityAssetIds: assetResult.data?.movedQuantityAssetIds,
         archivedAssetIds,
+        outOfServiceAssetIds: outOfServiceAssets.assetIds,
+        outOfServiceKitIds: outOfServiceKits.kitIds,
       },
       audience
     );
@@ -2513,13 +2652,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setScannedItems((prev) =>
       prev
         .filter((item) => !succeeded.has(item.qrId))
-        .map((item) => ({
-          ...item,
-          submitError: summary.rowErrors[item.qrId],
-          archived:
-            item.archived ||
-            (item.type === "asset" && archivedSet.has(item.targetId)),
-        }))
+        .map((item) =>
+          flagOutOfServiceRefusal(
+            {
+              ...item,
+              submitError: summary.rowErrors[item.qrId],
+              archived:
+                item.archived ||
+                (item.type === "asset" && archivedSet.has(item.targetId)),
+            },
+            { assetIds: outOfServiceAssetSet, kitIds: outOfServiceKitSet }
+          )
+        )
     );
     lastScanRef.current = "";
   };
@@ -2767,10 +2911,20 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             setIsBookingSubmitting(false);
 
             if (error) {
+              // An archived or out-of-service refusal names its rows: mark
+              // those (the server's sentence on each out-of-service one), so
+              // the operator removes them and adds the rest.
               const archivedAssetIds = archivedIdsFromError(errorDetails);
+              const outOfService = outOfServiceIdsFromError(errorDetails);
               setBookingCheckinItems((prev) =>
-                markArchivedRows(prev, archivedAssetIds)
+                markOutOfServiceRows(
+                  markArchivedRows(prev, archivedAssetIds),
+                  outOfService,
+                  error
+                )
               );
+              // The booking screen behind reloads on return.
+              markBookingDirty(bookingId);
               Alert.alert("Error", error);
               return;
             }
@@ -2814,7 +2968,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * Run a check-out send, first asking "Where do the units come from?" when
    * `questions` is non-empty. The answers ride on the send; the sheet stays
    * open until the send succeeds (the send closes it), so a refusal keeps
-   * every answer for a retry. No other sheet is open here: both callers run
+   * every answer for a retry. A refusal that names rows (archived or out of
+   * service) closes it too: the same list would be refused again until those
+   * rows are removed. No other sheet is open here: both callers run
    * from the drawer's submit, through an Alert.
    *
    * @param questions The source questions this check-out reaches.
@@ -2885,14 +3041,31 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     if (error) {
       // A refusal after the assignment step leaves the scanned units on the
       // booking. Re-reading the booking lets the add blockers flag them as
-      // already in this booking. The source sheet, if open, keeps its answers.
+      // already in this booking. The source sheet, if open, keeps its answers
+      // for any refusal that names no rows.
       fetchBookingCtx();
-      // An archived refusal names its rows: mark those, so the operator
-      // removes them and checks out the rest.
+      // An archived or out-of-service refusal names its rows: mark those, so
+      // the operator removes them and checks out the rest.
       const archivedAssetIds = archivedIdsFromError(errorDetails);
+      const outOfService = outOfServiceIdsFromError(errorDetails);
       setBookingCheckinItems((prev) =>
-        markArchivedRows(prev, archivedAssetIds)
+        markOutOfServiceRows(
+          markArchivedRows(prev, archivedAssetIds),
+          outOfService,
+          error
+        )
       );
+      // The source sheet would send the same refused list again: it closes.
+      if (
+        archivedAssetIds.length > 0 ||
+        outOfService.assetIds.length > 0 ||
+        outOfService.kitIds.length > 0
+      ) {
+        setSourcePrompt(null);
+      }
+      // The booking screen behind may show rows this refusal just described;
+      // it reloads on return.
+      markBookingDirty(bookingId);
       Alert.alert("Couldn't check out", error);
       return;
     }
@@ -2985,10 +3158,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      * the snapshot, and the response also refreshes what is on screen.
      */
     setIsBookingSubmitting(true);
-    const freshRead = bookingReads.begin();
+    const ticket = bookingCtxWrites.begin();
     const { data: fresh } = await api.booking(bookingId, currentOrg.id);
     setIsBookingSubmitting(false);
-    if (!fresh) bookingReads.abandon(freshRead);
 
     let match = fulfilMatch;
     if (fresh) {
@@ -2996,9 +3168,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         bookingCheckinItems,
         toOutstandingReservations(fresh.booking.modelRequests)
       );
-      if (bookingReads.isLatest(freshRead)) {
-        applyBookingCtx(fresh, currentOrg.id);
-      }
+      applyBookingCtx(fresh, currentOrg.id, ticket);
     }
 
     // The "From location" questions this check-out reaches, mirroring the web
@@ -3165,10 +3335,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             playScanSound();
             // Keep the scan-time gates honest for follow-up scans: the
             // assets just submitted are now checked in, but the fetched
-            // context predates the submit. A read started before the send
-            // carries the old state, so none may replace this patch.
-            bookingReads.supersedeAll();
-            setBookingCtx((prev) =>
+            // context predates the submit.
+            patchBookingCtx((prev) =>
               prev
                 ? {
                     ...prev,
@@ -3237,7 +3405,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // No per-asset quantities: a bare id checks out every remaining unit of a
     // quantity-tracked asset, which is the default the scanner offers. Picking
     // a smaller count is the booking screen's "Select to Check Out" flow.
-    const { data: result, error } = await api
+    const {
+      data: result,
+      error,
+      errorDetails,
+    } = await api
       .partialCheckoutBooking(
         currentOrg.id,
         bookingId,
@@ -3254,7 +3426,40 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
 
     if (error) {
-      // The source sheet, if open, stays up with its answers for a retry.
+      // The source sheet, if open, stays up with its answers for a retry of
+      // any other refusal. An out-of-service refusal names its rows: mark
+      // those, so the operator removes them and checks out the rest, as the
+      // add and fulfil paths do.
+      const refused = outOfServiceIdsFromError(errorDetails);
+      setBookingCheckinItems((prev) =>
+        markOutOfServiceRows(prev, refused, error)
+      );
+      // The source sheet would send the same refused list again: it closes,
+      // and the marked rows must go before the next check-out.
+      if (refused.assetIds.length > 0 || refused.kitIds.length > 0) {
+        setSourcePrompt(null);
+      }
+      // A scan of a refused asset, or of its kit's other members, is refused
+      // at scan time from now on.
+      const refusedIds = new Set(refused.assetIds);
+      const refusedAt = new Date().toISOString();
+      if (refusedIds.size > 0) {
+        patchBookingCtx((prev) =>
+          prev
+            ? {
+                ...prev,
+                bookedAssets: prev.bookedAssets.map((a) =>
+                  refusedIds.has(a.id) && !a.outOfServiceAt
+                    ? { ...a, outOfServiceAt: refusedAt }
+                    : a
+                ),
+              }
+            : prev
+        );
+      }
+      // The booking screen behind may show rows this refusal just described;
+      // it reloads on return.
+      markBookingDirty(bookingId);
       Alert.alert("Error", error);
       return;
     }
@@ -3265,11 +3470,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     playScanSound();
     // Keep the scan-time gates honest for follow-up scans: the assets just
     // submitted are now out, and the booking may have left RESERVED, but the
-    // fetched context predates the submit. A read started before the send
-    // carries the old state, so none may replace this patch.
-    bookingReads.supersedeAll();
+    // fetched context predates the submit.
     const submittedIds = new Set(assetIds);
-    setBookingCtx((prev) =>
+    patchBookingCtx((prev) =>
       prev
         ? {
             ...prev,
@@ -3279,6 +3482,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 ? {
                     ...a,
                     status: "CHECKED_OUT",
+                    checkedOutOnBooking: true,
                     ...(a.type === "QUANTITY_TRACKED"
                       ? { remainingToCheckOut: 0 }
                       : {}),
@@ -3333,6 +3537,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const handleBookingCheckout = async () => {
     if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
+    // Rows the server refused as out of service stay marked until removed:
+    // the same list would be refused again.
+    const refusedRow = bookingCheckinItems.find((item) => item.submitError);
+    if (refusedRow) {
+      Alert.alert("Remove the marked rows", refusedRow.submitError);
+      return;
+    }
 
     // Counted now, from the list: the request carries member asset ids, so the
     // server's reply cannot tell a scanned kit from its assets.
@@ -3351,14 +3562,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     let allQuestions = bookingCtx?.checkoutSourceQuestions ?? [];
     if (bookingCtx?.bookingStatus === "RESERVED") {
       setIsBookingSubmitting(true);
-      const freshRead = bookingReads.begin();
+      const ticket = bookingCtxWrites.begin();
       const { data: fresh } = await api.booking(bookingId, currentOrg.id);
       setIsBookingSubmitting(false);
-      if (!fresh) bookingReads.abandon(freshRead);
       if (fresh) {
-        if (bookingReads.isLatest(freshRead)) {
-          applyBookingCtx(fresh, currentOrg.id);
-        }
+        applyBookingCtx(fresh, currentOrg.id, ticket);
         allQuestions = fresh.checkoutSourceQuestions ?? [];
       }
       unassignedConfirm = unassignedCheckoutConfirm(
@@ -3465,8 +3673,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const cap = custodyMode && facts ? unitsFor(custodyMode, facts) : 0;
     return {
       ...item,
-      // The row reads "Archived", never the status it is frozen in.
-      status: item.archived ? ARCHIVED_BADGE_STATUS : item.status,
+      // The row's state as its badge would say it: "Archived", "Out of
+      // service", or the status. Blockers read the raw `status` on
+      // `scannedItems`, never these words.
+      statusLabel: scanRowStateWords(item).join(" \u2022 "),
       quantity:
         custodyMode && facts && cap > 0
           ? {
@@ -3484,12 +3694,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     ? batchDrawerItems.find((item) => item.qrId === quantityEditQrId) ?? null
     : null;
   const showBookingDrawer = isBookingMode && bookingCheckinItems.length > 0;
-  // The booking list as its drawer shows it: an archived row reads
-  // "Archived", a row the last submit refused carries the reason, and a
+  // The booking list as its drawer shows it: an archived or out-of-service
+  // row says so, a row the last submit refused carries the reason, and a
   // quantity-tracked row being added carries its units and cap.
   const bookingDrawerItems = bookingCheckinItems.map((item) => ({
     ...item,
-    status: item.archived ? ARCHIVED_BADGE_STATUS : item.status,
+    statusLabel: scanRowStateWords(item).join(" \u2022 "),
     quantity:
       isBookingQuantityMode && item.bookingQuantity != null
         ? {
@@ -4135,7 +4345,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
       {/* "Where do the units come from?": asked after the check-out confirm
           for scanned pools kept at two or more locations. Stays open until
-          the server accepts. */}
+          the server accepts, or refuses rows by name. */}
       <CheckoutSourceSheet
         visible={sourcePrompt != null}
         questions={sourcePrompt?.questions ?? []}

@@ -761,21 +761,20 @@ describe("booking scanner wiring", () => {
     );
 
     // The booking read: readBookingForScanner (behaviour-tested) marks the
-    // post-send read applied right before the booking is set.
+    // post-send read applied only when its booking was set.
     const fetch = constNamed(source, "fetchBookingCtx");
     assertCallArgs(fetch, "readBookingForScanner", {
       read: "() => api.booking(bookingId, originOrgId)",
-      reads: "bookingReads",
       workspaceChanged: "() => activeOrgIdRef.current !== originOrgId",
       apply:
-        "(data) => { options?.onApply?.(); applyBookingCtx(data, originOrgId); }",
+        "(data) => { if (!applyBookingCtx(data, originOrgId, ticket)) return false; options?.onApply?.(); return true; }",
     });
     assertHas(
       fetch,
       'if (!isBookingMode || !bookingId || !currentOrg) { return Promise.resolve("failed"); }'
     );
     assertHas(fetch, "const originOrgId = currentOrg.id;");
-    assertHas(source, "const [bookingReads] = useState(createReadSequence);");
+    assertHas(fetch, "const ticket = bookingCtxWrites.begin();");
 
     assertStatements(
       statementsOf(effectWithDeps(source, "useEffect", "[bookingCtx]")),
@@ -811,28 +810,6 @@ describe("booking scanner wiring", () => {
       "setRefreshingBooking(false);",
     ]) {
       assert.ok(indexOfStatement(statements, code) !== -1, code);
-    }
-  });
-
-  it("applies only the newest booking read", () => {
-    // A send whose result the screen patched in itself outranks every read
-    // started before it (check-in and check-out stay on the scanner).
-    for (const handler of ["handleBookingCheckin", "submitBookingCheckout"]) {
-      assertHas(
-        constNamed(source, handler),
-        "bookingReads.supersedeAll();",
-        handler
-      );
-    }
-    for (const handler of ["handleBookingFulfil", "handleBookingCheckout"]) {
-      const fn = constNamed(source, handler);
-      assertHas(fn, "const freshRead = bookingReads.begin();", handler);
-      assertHas(fn, "if (!fresh) bookingReads.abandon(freshRead);", handler);
-      assertHas(
-        fn,
-        "if (bookingReads.isLatest(freshRead)) { applyBookingCtx(fresh, currentOrg.id); }",
-        handler
-      );
     }
   });
 });

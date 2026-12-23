@@ -4954,6 +4954,10 @@ export async function assetActivityReport(
       "CUSTODY_RELEASED",
       "BOOKING_CHECKED_OUT",
       "BOOKING_CHECKED_IN",
+      // A scanned or selected batch records its own departures and returns;
+      // the full check-out and check-in record only the rest.
+      "BOOKING_PARTIAL_CHECKOUT",
+      "BOOKING_PARTIAL_CHECKIN",
       "ASSET_ARCHIVED",
       "ASSET_UNARCHIVED",
       "ASSET_OUT_OF_SERVICE",
@@ -5148,7 +5152,9 @@ export async function assetActivityReport(
       (actionCounts.get("CUSTODY_RELEASED") || 0);
     const bookingActivities =
       (actionCounts.get("BOOKING_CHECKED_OUT") || 0) +
-      (actionCounts.get("BOOKING_CHECKED_IN") || 0);
+      (actionCounts.get("BOOKING_CHECKED_IN") || 0) +
+      (actionCounts.get("BOOKING_PARTIAL_CHECKOUT") || 0) +
+      (actionCounts.get("BOOKING_PARTIAL_CHECKIN") || 0);
 
     let mostActiveName = "—";
     if (mostActive) {
@@ -5489,9 +5495,13 @@ function mapActionToActivityType(action: ActivityAction): AssetActivityType {
       return "CUSTODY_ASSIGNED";
     case "CUSTODY_RELEASED":
       return "CUSTODY_RELEASED";
+    // A batch's departure or return is a check-out or check-in all the same;
+    // its description says it was partial.
     case "BOOKING_CHECKED_OUT":
+    case "BOOKING_PARTIAL_CHECKOUT":
       return "BOOKING_CHECKED_OUT";
     case "BOOKING_CHECKED_IN":
+    case "BOOKING_PARTIAL_CHECKIN":
       return "BOOKING_CHECKED_IN";
     case "ASSET_ARCHIVED":
       return "ARCHIVED";
@@ -5533,6 +5543,8 @@ function buildActivityDescription(
     CUSTODY_RELEASED: "Custody released",
     BOOKING_CHECKED_OUT: "Checked out",
     BOOKING_CHECKED_IN: "Checked in",
+    BOOKING_PARTIAL_CHECKOUT: "Partially checked out",
+    BOOKING_PARTIAL_CHECKIN: "Partially checked in",
     ASSET_ARCHIVED: "Archived",
     ASSET_UNARCHIVED: "Reinstated",
     ASSET_OUT_OF_SERVICE: "Out of service",

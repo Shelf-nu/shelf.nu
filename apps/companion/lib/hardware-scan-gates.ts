@@ -8,7 +8,7 @@
  *   `submitListChanged`).
  * - Whether a units sheet's row is still listed (`editedRowListed`).
  * - What follows a booking read after a send (`postSendNextStep`).
- * - Which booking read may replace the context (`createReadSequence`).
+ * - How a booking read for the scanner ended (`readBookingForScanner`).
  * - The same-code reset a scanner press makes (`clearSameCodeMemory`).
  *
  * Every condition is a named, required field, so a screen that stops passing
@@ -300,28 +300,25 @@ export function postSendNextStep(result: BookingReadResult): PostSendStep {
 /**
  * Reads the booking for the scanner and applies the answer only when it is
  * still wanted: the read succeeded, the workspace is the one it was asked
- * for, and no later read owns the context.
+ * for, and `apply` takes it.
  *
  * @param read - Fetches the booking (a failed fetch resolves without data
  *   or rejects).
- * @param reads - The screen's read sequence.
  * @param workspaceChanged - True when the workspace changed since the read
  *   was asked for.
- * @param apply - Sets the booking on screen.
+ * @param apply - Sets the booking on screen; false when a newer read or a
+ *   local patch overtook this one, which is then not set.
  * @returns How the read ended.
  */
 export async function readBookingForScanner<T>({
   read,
-  reads,
   workspaceChanged,
   apply,
 }: {
   read: () => Promise<{ data?: T | null }>;
-  reads: ReadSequence;
   workspaceChanged: () => boolean;
-  apply: (data: T) => void;
+  apply: (data: T) => boolean;
 }): Promise<BookingReadResult> {
-  const number = reads.begin();
   let data: T | null | undefined;
   try {
     ({ data } = await read());
@@ -330,12 +327,9 @@ export async function readBookingForScanner<T>({
   }
   if (!data || workspaceChanged()) {
     // A failed read leaves the previous booking in place.
-    reads.abandon(number);
     return "failed";
   }
-  if (!reads.isLatest(number)) return "superseded";
-  apply(data);
-  return "applied";
+  return apply(data) ? "applied" : "superseded";
 }
 
 /**
@@ -397,59 +391,6 @@ export function refreshFailedMessage(unsent: number): string {
       ? ` and the ${unsent} item${unsent === 1 ? "" : "s"} scanned since`
       : "";
   return `Scans made during the send are waiting and run once it refreshes. Going back discards them${rows}.`;
-}
-
-/** Numbers booking reads so only the newest answer is applied. */
-export type ReadSequence = {
-  /** Starts a read and returns its number. */
-  begin: () => number;
-  /** True when no read was started after this one (and not abandoned). */
-  isLatest: (read: number) => boolean;
-  /**
-   * Gives the number back after a failed read: a failed read must not make
-   * an earlier read that succeeds look older than it is.
-   */
-  abandon: (read: number) => void;
-  /**
-   * Makes every read in flight older than what the screen now knows, after a
-   * send whose result the screen applied itself: their answers predate it.
-   */
-  supersedeAll: () => void;
-};
-
-/**
- * Creates the read sequence for one screen.
- *
- * `lib/read-tracker.ts` answers the same "newest read applies" question for
- * the workspace context and also owns its loading state; this one has no
- * loading state but lets a failed read give its number back and lets a
- * screen outrank every read in flight after it applied a send itself.
- *
- * @returns The sequence.
- */
-export function createReadSequence(): ReadSequence {
-  let latest = 0;
-  /** Reads started and not abandoned, newest last. */
-  const live: number[] = [];
-  return {
-    begin() {
-      latest += 1;
-      live.push(latest);
-      return latest;
-    },
-    isLatest(read) {
-      return live[live.length - 1] === read;
-    },
-    abandon(read) {
-      const i = live.indexOf(read);
-      if (i !== -1) live.splice(i, 1);
-    },
-    supersedeAll() {
-      // No read in flight can be the newest any more; the next one started
-      // is.
-      live.length = 0;
-    },
-  };
 }
 
 /**
