@@ -1,12 +1,21 @@
 /**
- * Reads an activity note's Markdoc source as one line of plain text for the
- * asset screen's notes list.
+ * Reads an activity note's Markdoc source as plain text, or as text and link
+ * runs, for the asset screen's notes list and a booking's comments.
+ *
+ * A note reads as one line (asset notes), or, with `multiline`, as a person
+ * wrote it (booking comments): its lines stay, and its Markdown escapes,
+ * bracketed URLs (`<https://...>`) and e-mail links read as on the web.
  *
  * Notes come from the webapp as stored, with its Markdoc tags (`link`, `name`,
  * `date`, `booking_status`, lists and badges). Each known tag becomes the words
  * it shows on the web. A tag this build does not know yet shows its `text`,
  * `value` or `name` attribute, so a tag the webapp adds later still reads as
  * its words instead of leaving a gap in the sentence.
+ *
+ * A `mention` tag names a person or a role. A person reads as "@" and the
+ * name the caller's names map holds for their id, or "@former member" when the
+ * map has none (the account is gone); a role reads as "@" and its plural label.
+ * A mention always reads as plain text, never as a link.
  *
  * `markdocToSegments` reads the same note as text and link runs: each `link`
  * tag the app has a screen for (a booking, kit or asset the note names)
@@ -18,11 +27,13 @@
  * Pure (no React Native, Expo or `@/` imports) so it runs under Node's test
  * runner.
  *
- * @see {@link file://./../components/asset-detail/notes-section.tsx}
+ * @see {@link file://./../components/asset-detail/notes-section.tsx} one line
+ * @see {@link file://./../components/bookings/booking-comment-row.tsx} `multiline`
  * @see {@link file://./text-links.ts} `findTextLinks`
  */
 
 import { segmentText, type TextSegment } from "@shelf/links";
+import { isOrganizationRole, ROLE_PLURAL_LABELS } from "@shelf/permissions";
 import { opensInApp, parseWebUrl } from "./open-link";
 import { findTextLinks } from "./text-links";
 
@@ -33,6 +44,15 @@ export interface NoteTextFormatters {
   /** A `booking_status` tag's status, as the app labels it. */
   status: (status: string) => string;
 }
+
+/** The name to show for each user id a mention tag names. */
+export type MentionNames = Readonly<Record<string, string>>;
+
+/** What a mention of a person reads as when the names map has no name for them. */
+export const FORMER_MEMBER_MENTION = "@former member";
+
+/** What a mention of a role this build does not know reads as. */
+export const UNKNOWN_ROLE_MENTION = "@a role";
 
 /** The words an unknown tag carries, in the order they are looked for. */
 const FALLBACK_ATTRIBUTE = /\b(?:text|value|name)="([^"]*)"/;
@@ -66,16 +86,48 @@ const ANY_TAG = new RegExp(
 /** A Markdoc tag left unread, which never links whatever it holds. */
 const UNREAD_TAG = /{%[\s\S]*?%}/g;
 
+/** Whether a self-closing tag is a `mention` tag. */
+const IS_MENTION_TAG = /^{%\s*mention\s/;
+
+/**
+ * The words a mention tag reads as. Never empty: a mention the reader cannot
+ * name still reads as one, so the sentence around it keeps its meaning.
+ *
+ * @param attributes - The tag's attributes
+ * @param names - The name per user id; a missing id reads as a former member
+ * @returns "@" and the person's name or the role's plural label
+ */
+function mentionText(attributes: string, names: MentionNames = {}): string {
+  const id = tagAttribute(attributes, "id");
+  const role = tagAttribute(attributes, "role");
+  if (id === undefined && role !== undefined) {
+    return isOrganizationRole(role)
+      ? `@${ROLE_PLURAL_LABELS[role]}`
+      : UNKNOWN_ROLE_MENTION;
+  }
+  const name =
+    id !== undefined && Object.prototype.hasOwnProperty.call(names, id)
+      ? names[id]?.trim()
+      : "";
+  return name ? `@${name}` : FORMER_MEMBER_MENTION;
+}
+
 /**
  * Converts Markdoc tag syntax in note content to readable plain text.
  *
  * @param content - The note's stored Markdoc source
  * @param format - Date and status formatting from the user's preferences
- * @returns The note as one line of plain text
+ * @param mentionNames - The name per user id for mention tags; an id it does
+ *   not hold reads as a former member
+ * @param layout - `multiline` keeps the note's line breaks and blank lines
+ *   (at most one blank line in a row); otherwise the note reads as one line
+ * @returns The note as plain text, one line unless `multiline` is set
  */
 export function markdocToPlainText(
   content: string,
-  format: NoteTextFormatters
+  format: NoteTextFormatters,
+  mentionNames?: MentionNames,
+  layout: { multiline?: boolean } = {}
 ): string {
   /** Replaces a tag by `read(attributes)`, or keeps it when that is null. */
   const readTag =
@@ -83,68 +135,113 @@ export function markdocToPlainText(
     (tag: string, attributes: string) =>
       read(attributes) ?? tag;
 
-  return (
-    content
-      // {% link to="..." text="Display Text" /%} -> Display Text
-      .replace(
-        tagPattern("link"),
-        readTag((a) => tagAttribute(a, "text"))
-      )
-      // {% name text="Shoot 2" /%} -> Shoot 2 (a value a person typed)
-      .replace(
-        tagPattern("name"),
-        readTag((a) => tagAttribute(a, "text"))
-      )
-      // {% date value="2024-01-01T..." /%} -> date in the user's format + timezone
-      .replace(
-        tagPattern("date"),
-        readTag((a) => {
-          const iso = tagAttribute(a, "value");
-          if (iso === undefined) return null;
-          try {
-            return format.date(iso);
-          } catch {
-            return iso;
-          }
-        })
-      )
-      // {% category_badge name="..." /%} and {% tag name="..." /%} -> name
-      .replace(
-        tagPattern("category_badge|tag"),
-        readTag((a) => tagAttribute(a, "name"))
-      )
-      // {% booking_status status="RESERVED" ... /%} -> Reserved
-      .replace(
-        tagPattern("booking_status"),
-        readTag((a) => {
-          const status = tagAttribute(a, "status");
-          return status === undefined ? null : format.status(status);
-        })
-      )
-      // {% assets_list count=3 ... action="added" /%} -> 3 assets added
-      // {% kits_list count=2 ... action="added" /%} -> 2 kits added
-      .replace(
-        tagPattern("assets_list|kits_list"),
-        (tag, attributes: string) => {
-          const count = /\bcount=(\d+)/.exec(attributes)?.[1];
-          const action = tagAttribute(attributes, "action");
-          if (count === undefined || action === undefined) return tag;
-          const noun = tag.includes("kits_list") ? "kits" : "assets";
-          return `${count} ${noun} ${action}`;
+  const text = content
+    // {% link to="..." text="Display Text" /%} -> Display Text
+    .replace(
+      tagPattern("link"),
+      readTag((a) => tagAttribute(a, "text"))
+    )
+    // {% name text="Shoot 2" /%} -> Shoot 2 (a value a person typed)
+    .replace(
+      tagPattern("name"),
+      readTag((a) => tagAttribute(a, "text"))
+    )
+    // {% date value="2024-01-01T..." /%} -> date in the user's format + timezone
+    .replace(
+      tagPattern("date"),
+      readTag((a) => {
+        const iso = tagAttribute(a, "value");
+        if (iso === undefined) return null;
+        try {
+          return format.date(iso);
+        } catch {
+          return iso;
         }
-      )
-      // {% description newText="..." /%} -> (description updated)
-      .replace(tagPattern("description"), "(description updated)")
-      // Any other tag shows the words it carries, or nothing if it has none
-      .replace(ANY_TAG, (tag) => FALLBACK_ATTRIBUTE.exec(tag)?.[1] ?? "")
-      // Strip **bold** markers
-      .replace(/\*\*/g, "")
-      // Clean up &quot; entities
-      .replace(/&quot;/g, '"')
-      // Clean up extra whitespace
-      .replace(/\s+/g, " ")
-      .trim()
-  );
+      })
+    )
+    // {% category_badge name="..." /%} and {% tag name="..." /%} -> name
+    .replace(
+      tagPattern("category_badge|tag"),
+      readTag((a) => tagAttribute(a, "name"))
+    )
+    // {% booking_status status="RESERVED" ... /%} -> Reserved
+    .replace(
+      tagPattern("booking_status"),
+      readTag((a) => {
+        const status = tagAttribute(a, "status");
+        return status === undefined ? null : format.status(status);
+      })
+    )
+    // {% assets_list count=3 ... action="added" /%} -> 3 assets added
+    // {% kits_list count=2 ... action="added" /%} -> 2 kits added
+    .replace(tagPattern("assets_list|kits_list"), (tag, attributes: string) => {
+      const count = /\bcount=(\d+)/.exec(attributes)?.[1];
+      const action = tagAttribute(attributes, "action");
+      if (count === undefined || action === undefined) return tag;
+      const noun = tag.includes("kits_list") ? "kits" : "assets";
+      return `${count} ${noun} ${action}`;
+    })
+    // {% description newText="..." /%} -> (description updated)
+    .replace(tagPattern("description"), "(description updated)")
+    // {% mention id="..." /%} -> @Name. Read in this last tag pass so a
+    // name is never read as a tag itself. Any other tag shows the words it
+    // carries, or nothing if it has none.
+    .replace(ANY_TAG, (tag, attributes: string) =>
+      IS_MENTION_TAG.test(tag)
+        ? mentionText(attributes, mentionNames)
+        : FALLBACK_ATTRIBUTE.exec(tag)?.[1] ?? ""
+    )
+    // Strip **bold** markers
+    .replace(/\*\*/g, "")
+    // Clean up &quot; entities
+    .replace(/&quot;/g, '"');
+  if (!layout.multiline) return text.replace(/\s+/g, " ").trim();
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * A Markdown backslash escape: a backslash before ASCII punctuation (group 1
+ * is the character), or before a line break, which Markdown reads as a hard
+ * line break.
+ */
+const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~]|\n)/g;
+
+/**
+ * A one-character stand-in for each escaped bracket and parenthesis, so an
+ * escaped one never starts or ends a Markdown link. Private-use characters
+ * no step of `markdocToPlainText` rewrites; the same characters typed into a
+ * note are held as text first, so every stand-in is a generated one.
+ */
+const LINK_PUNCTUATION_STAND_IN: Readonly<Record<string, string>> = {
+  "[": "\uE002",
+  "]": "\uE003",
+  "(": "\uE004",
+  ")": "\uE005",
+};
+
+/** The character each stand-in stands for. */
+const STOOD_IN = Object.fromEntries(
+  Object.entries(LINK_PUNCTUATION_STAND_IN).map(([character, standIn]) => [
+    standIn,
+    character,
+  ])
+);
+
+/**
+ * Removes Markdown backslash escapes, as a Markdown reader shows them: the
+ * escaped character stays, the backslash goes, and an escaped line break is
+ * a line break. Escaped brackets and parentheses already replaced by their
+ * stand-ins read as the characters again.
+ */
+function unescapeMarkdown(text: string): string {
+  return text
+    .replace(MARKDOWN_ESCAPE, (_escape, character: string) => character)
+    .replace(/[\uE002-\uE005]/g, (standIn) => STOOD_IN[standIn] ?? standIn);
 }
 
 /** A Markdoc `link` tag, with its attributes in group 1. */
@@ -159,12 +256,30 @@ const BADGE_TAG = tagPattern("category_badge|tag");
 /** A Markdoc `name` tag, with its attributes in group 1. */
 const NAME_TAG = tagPattern("name");
 
+/** A Markdoc `mention` tag, with its attributes in group 1. */
+const MENTION_TAG = tagPattern("mention");
+
 /**
  * A Markdown link to an http(s) URL: label in group 1, URL in group 2. The
  * URL may hold balanced parentheses (`.../Mercury_(planet)`).
  */
 const MARKDOWN_LINK =
   /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gi;
+
+/**
+ * A Markdown link to an e-mail address or a phone number, the other two kinds
+ * of link the web app's comment editor makes: label in group 1.
+ */
+const MARKDOWN_CONTACT_LINK =
+  /\[([^\]\n]+)\]\((?:mailto|tel):(?:[^\s()]|\([^\s()]*\))+\)/gi;
+
+/**
+ * A URL in angle brackets, which is how the web app's comment editor stores a
+ * link whose text is its own URL: the URL in group 1. The first alternative
+ * takes an escaped character whole, so `\<` never opens one.
+ */
+const BRACKETED_URL =
+  /\\[!-/:-@[-`{-~]|<((?:https?:\/\/|mailto:|tel:)[^\s<>]+)>/gi;
 
 /**
  * Stand-in for a held run while the rest of the note is flattened: a
@@ -212,6 +327,17 @@ export interface NoteLinkOptions {
    * line (`allowExternalLinks` on comments only).
    */
   allowExternalLinks: boolean;
+  /**
+   * True to read the note as a person wrote it: paragraphs, line breaks and
+   * list lines stay on their own lines, and Markdown backslash escapes
+   * (`\[`, `\~`, a backslash at a line end) read as the web shows them. With
+   * `allowExternalLinks`, so do a URL in angle brackets (the URL alone) and a
+   * link to an e-mail address or phone number (its label, as text: the app
+   * opens web links only).
+   * False (the default) reads the note as one line, as the asset notes list
+   * shows it.
+   */
+  multiline?: boolean;
 }
 
 /**
@@ -226,7 +352,10 @@ export interface NoteLinkOptions {
  * - A `name` tag (a value someone typed) is plain text, unless the note's
  *   writer marked it `chips=true` (a custom field value), whose http(s)
  *   URLs link as typed, as on the web.
+ * - A `mention` tag reads as "@" and a name, plain text.
  * - A Markdown link reads as its label and links, in comments only.
+ * - In a multi-line comment, a URL in angle brackets reads as the URL and
+ *   links, and an e-mail or phone link reads as its label, plain text.
  * - Every other URL or bare domain in the text links as typed.
  *
  * @param content - The note's stored Markdoc source
@@ -234,6 +363,8 @@ export interface NoteLinkOptions {
  * @param shelfBaseUrl - Base URL of the connected Shelf server; a `link`
  *   tag's relative `to` resolves against it
  * @param options - Whether the note may link outside Shelf
+ * @param mentionNames - The name per user id for mention tags; an id it does
+ *   not hold reads as a former member
  * @returns The runs in order; their `text` joined reads exactly as
  *   `markdocToPlainText` does, except that a Markdown link reads as its label
  */
@@ -241,32 +372,48 @@ export function markdocToSegments(
   content: string,
   format: NoteTextFormatters,
   shelfBaseUrl: string,
-  options: NoteLinkOptions
+  options: NoteLinkOptions,
+  mentionNames?: MentionNames
 ): readonly TextSegment[] {
+  const multiline = options.multiline === true;
   const held: (readonly TextSegment[])[] = [];
   const hold = (...runs: readonly TextSegment[]) =>
     `\uE000${held.push(runs) - 1}\uE001`;
+  /**
+   * A value read out of the note (a tag attribute, a Markdown label or URL)
+   * with the stand-in characters it typed itself put back: they were held
+   * before the value was read, and a held run inside another run is never
+   * read back. A multi-line note's Markdown label may also hold a link of its
+   * own, which reads as that link's words.
+   */
+  const typed = (value: string) =>
+    value.replace(HELD_RUN, (token, index: string) => {
+      const runs = held[Number(index)];
+      const only = runs?.length === 1 ? runs[0] : undefined;
+      return only && (multiline || only.type === "text") ? only.text : token;
+    });
 
   let source = content
     // The stand-in characters a note types itself are held as text first,
     // so every stand-in left in the note is one this function made.
-    .replace(/[\uE000\uE001]/g, (character) =>
+    .replace(/[\uE000-\uE005]/g, (character) =>
       hold({ type: "text", text: character })
     )
     .replace(LINK_TAG, (tag, attributes: string) => {
       const text = tagAttribute(attributes, "text");
       const to = tagAttribute(attributes, "to");
-      const url = to === undefined ? null : shelfPageUrl(to, shelfBaseUrl);
+      const url =
+        to === undefined ? null : shelfPageUrl(typed(to), shelfBaseUrl);
       if (text === undefined || url === null) return tag;
       return opensInApp(url, shelfBaseUrl)
-        ? hold({ type: "link", text: cleanRunText(text), url })
-        : hold({ type: "text", text: cleanRunText(text) });
+        ? hold({ type: "link", text: cleanRunText(typed(text)), url })
+        : hold({ type: "text", text: cleanRunText(typed(text)) });
     })
     .replace(BADGE_TAG, (tag, attributes: string) => {
       const name = tagAttribute(attributes, "name");
       return name === undefined
         ? tag
-        : hold({ type: "text", text: cleanRunText(name) });
+        : hold({ type: "text", text: cleanRunText(typed(name)) });
     })
     .replace(NAME_TAG, (tag, attributes: string) => {
       const text = tagAttribute(attributes, "text");
@@ -277,20 +424,68 @@ export function markdocToSegments(
       // typed text taken out, so a name that spells it out stays text.
       const flags = attributes.replace(/\btext="[^"]*"/g, "");
       return /\bchips=true\b/.test(flags)
-        ? hold(...segmentText(cleanRunText(text)))
-        : hold({ type: "text", text: cleanRunText(text) });
+        ? hold(...segmentText(cleanRunText(typed(text))))
+        : hold({ type: "text", text: cleanRunText(typed(text)) });
+    })
+    // A name is held as text, so a name that reads like a domain never links.
+    .replace(MENTION_TAG, (_tag, attributes: string) =>
+      hold({
+        type: "text",
+        text: cleanRunText(mentionText(attributes, mentionNames)),
+      })
+    );
+  if (multiline && options.allowExternalLinks) {
+    // Before the escapes are read: a backslash inside the brackets is part of
+    // the URL, as on the web.
+    source = source.replace(BRACKETED_URL, (match, bracketed?: string) => {
+      if (bracketed === undefined) return match;
+      const url = typed(bracketed);
+      return hold(
+        parseWebUrl(url) !== null
+          ? { type: "link", text: url, url }
+          : { type: "text", text: url }
+      );
     });
+  }
+  if (multiline) {
+    // An escaped bracket or parenthesis is a literal character: its
+    // stand-in never starts or ends a Markdown link, and reads as the
+    // character again in a link's label, its URL and the text. Every escape
+    // is read before anything is linked, so an escape inside a typed URL is
+    // gone from the URL.
+    source = source.replace(
+      MARKDOWN_ESCAPE,
+      (escape, character: string) =>
+        LINK_PUNCTUATION_STAND_IN[character] ?? escape
+    );
+  }
+  const unescape = multiline ? unescapeMarkdown : (text: string) => text;
   if (options.allowExternalLinks) {
     source = source.replace(
       MARKDOWN_LINK,
-      (match, text: string, url: string) =>
-        parseWebUrl(url) !== null
-          ? hold({ type: "link", text: cleanRunText(text), url })
-          : match
+      (match, text: string, typedUrl: string) => {
+        // Escapes first: a typed stand-in is still a held run here, so
+        // reading the escapes never turns it into a bracket.
+        const url = typed(unescape(typedUrl));
+        return parseWebUrl(url) !== null
+          ? hold({
+              type: "link",
+              text: cleanRunText(typed(unescape(text))),
+              url,
+            })
+          : match;
+      }
     );
+    if (multiline) {
+      source = source.replace(MARKDOWN_CONTACT_LINK, (_match, text: string) =>
+        hold({ type: "text", text: cleanRunText(typed(unescape(text))) })
+      );
+    }
   }
 
-  const plain = markdocToPlainText(source, format);
+  const plain = unescape(
+    markdocToPlainText(source, format, undefined, { multiline })
+  );
   const segments: TextSegment[] = [];
   let cursor = 0;
   for (const match of plain.matchAll(HELD_RUN)) {
@@ -338,7 +533,9 @@ function collapseBoundaries(segments: readonly TextSegment[]): TextSegment[] {
   let endsWithSpace = true;
   for (const segment of segments) {
     let text = segment.text;
-    if (endsWithSpace) text = text.replace(/^\s+/, "");
+    // Only spaces are dropped where runs meet: a line break a multi-line
+    // note keeps stays.
+    if (endsWithSpace) text = text.replace(/^[^\S\n]+/, "");
     if (text === "") continue;
     const previous = out[out.length - 1];
     // Neighbouring text runs read as one run, so a held name and the words

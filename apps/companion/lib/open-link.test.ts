@@ -61,6 +61,28 @@ test("kit, booking and audit links open their screens", () => {
   );
 });
 
+test("a link to a booking's activity page opens its comments, as a push does", () => {
+  assert.deepEqual(
+    resolveLinkOpening(
+      "https://app.shelf.nu/bookings/bk_1/activity?comment=nt_1",
+      CLOUD
+    ),
+    {
+      opener: "screen",
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1&comment=nt_1",
+    }
+  );
+  assert.deepEqual(
+    resolveLinkOpening("https://app.shelf.nu/bookings/bk_1/activity", CLOUD),
+    {
+      opener: "screen",
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1",
+    }
+  );
+});
+
 test("a list link opens that tab's list", () => {
   assert.deepEqual(resolveLinkOpening("https://app.shelf.nu/bookings", CLOUD), {
     opener: "screen",

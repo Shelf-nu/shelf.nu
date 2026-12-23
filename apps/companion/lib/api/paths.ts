@@ -167,6 +167,18 @@ export const mobilePaths = {
     `/api/mobile/bookings/${pathSegment(bookingId)}${query({ orgId })}`,
 
   /**
+   * @param bookingId - The booking whose comments are read
+   * @param orgId - The active workspace
+   * @param cursor - The `nextCursor` of the page before; absent for the first
+   * @returns The booking comments path
+   */
+  bookingActivity: (bookingId: string, orgId: string, cursor?: string | null) =>
+    `/api/mobile/bookings/${pathSegment(bookingId)}/activity${query({
+      orgId,
+      cursor,
+    })}`,
+
+  /**
    * @param bookingId - The booking whose model reservations change
    * @param orgId - The active workspace
    * @returns The model reservations path

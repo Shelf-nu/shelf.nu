@@ -1,6 +1,10 @@
 import type { ApproveBookingBody } from "../booking-approval-view";
 import type { BookingMethod } from "../booking-method";
 import { withBookingMethod } from "../booking-method";
+import {
+  bookingActivityResult,
+  type BookingActivityResult,
+} from "./booking-activity-payload";
 import { apiFetch } from "./client";
 import { mobilePaths } from "./paths";
 import type {
@@ -83,6 +87,30 @@ export const bookingsApi = {
     apiFetch<BookingDetailResponse>(mobilePaths.booking(bookingId, orgId), {
       signal: options?.signal,
     }),
+
+  /**
+   * One page of a booking's comments, newest first. The answer is mapped by
+   * `bookingActivityResult`: an answer of another shape is an error, never an
+   * empty list, and a server without the route gets its own message.
+   *
+   * @param bookingId - The booking whose comments are read
+   * @param orgId - The active workspace
+   * @param options.cursor - The previous page's `nextCursor`; absent for the first page
+   * @param options.signal - Abandons the request when a newer one replaces it
+   * @returns The page, or an error; `data` and `error` are both null when the
+   *   request was abandoned
+   */
+  bookingActivity: async (
+    bookingId: string,
+    orgId: string,
+    options: { cursor?: string | null; signal?: AbortSignal } = {}
+  ): Promise<BookingActivityResult> => {
+    const answer = await apiFetch<unknown>(
+      mobilePaths.bookingActivity(bookingId, orgId, options.cursor),
+      { signal: options.signal }
+    );
+    return bookingActivityResult(answer);
+  },
 
   /**
    * Add scanned assets and/or kits to a booking (scan-to-build flow).

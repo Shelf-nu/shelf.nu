@@ -265,6 +265,9 @@ export type ApiFetchOptions = RequestInit & { retry?: boolean };
  * - On any HTTP error, `status` carries the response status, so a caller can
  *   tell "the server refused" (404 for a route an older server lacks) from
  *   "no answer", where `status` is absent.
+ * - `unreadableSuccess` is set when the server answered 2xx with a body that
+ *   is not JSON (a server's HTML page for a route it lacks, or a proxy page).
+ *   `status` stays absent then: the request may still have done its work.
  * - `notSent` is set when the request was never made: the session failed its
  *   checks before the first attempt (server mismatch, expired session, the
  *   account changed during the token read). A caller can then show `error`
@@ -287,6 +290,7 @@ export async function apiFetch<T>(
   errorDetails?: ApiErrorDetails | null;
   status?: number;
   notSent?: true;
+  unreadableSuccess?: true;
 }> {
   // A retry belongs to the account that made the first attempt.
   if (_retryCount > 0 && accountGeneration.current() !== _generation) {
@@ -367,7 +371,13 @@ export async function apiFetch<T>(
           status: response.status,
         };
       }
-      return { data: null, error: "Invalid response from server" };
+      // No status: callers read a status as "the server answered", and a
+      // success with an unreadable body may still have done its work.
+      return {
+        data: null,
+        error: "Invalid response from server",
+        unreadableSuccess: true,
+      };
     }
 
     if (!response.ok) {

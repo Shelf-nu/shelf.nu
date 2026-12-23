@@ -439,3 +439,379 @@ test("an unclosed tag with a long a=a=a run parses at once", () => {
     "3 assets added, 50% off"
   );
 });
+
+const NAMES = { "user-2": "ZZ Test User", "user-3": "example.com" };
+
+test("a mention of a person reads as @ and the name the map holds", () => {
+  assert.equal(
+    markdocToPlainText(
+      'Can {% mention id="user-2" /%} bring the tripod?',
+      format,
+      NAMES
+    ),
+    "Can @ZZ Test User bring the tripod?"
+  );
+});
+
+test("a mention of an id the map does not hold reads as a former member", () => {
+  for (const names of [NAMES, {}, undefined]) {
+    assert.equal(
+      markdocToPlainText(
+        'Ask {% mention id="user-gone" /%} first.',
+        format,
+        names
+      ),
+      "Ask @former member first."
+    );
+  }
+  // A key every object inherits is not a name in the map.
+  assert.equal(
+    markdocToPlainText('{% mention id="constructor" /%}', format, NAMES),
+    "@former member"
+  );
+});
+
+test("a mention of a role reads as @ and its plural label", () => {
+  assert.equal(
+    markdocToPlainText(
+      'Heads up {% mention role="ADMIN" /%} and {% mention role="SELF_SERVICE" /%}.',
+      format
+    ),
+    "Heads up @Administrators and @Self service users."
+  );
+  assert.equal(
+    markdocToPlainText('Hi {% mention role="WIZARD" /%}.', format),
+    "Hi @a role."
+  );
+});
+
+test("a mention reads as plain text among links, never as a link", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      'Thanks {% mention id="user-3" /%}, see https://example.org and {% mention role="BASE" /%}',
+      format,
+      BASE,
+      COMMENT,
+      NAMES
+    ),
+    [
+      { type: "text", text: "Thanks @example.com, see " },
+      { type: "link", text: "https://example.org", url: "https://example.org" },
+      { type: "text", text: " and @Base users" },
+    ]
+  );
+});
+
+test("a mention the map cannot name still reads as one in segments", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      '{% mention id="user-gone" /%} said hi',
+      format,
+      BASE,
+      COMMENT
+    ),
+    [{ type: "text", text: "@former member said hi" }]
+  );
+});
+
+// A comment read as a person wrote it (the booking comments screen).
+const TYPED = { allowExternalLinks: true, multiline: true };
+
+/** The text a multi-line comment reads as, its runs joined. */
+function typedText(content: string): string {
+  return markdocToSegments(content, format, BASE, TYPED)
+    .map((segment) => segment.text)
+    .join("");
+}
+
+test("a multi-line comment keeps its paragraphs", () => {
+  assert.equal(
+    typedText("First para\n\nSecond para"),
+    "First para\n\nSecond para"
+  );
+});
+
+test("a multi-line comment keeps one line per list item", () => {
+  assert.equal(
+    typedText("- tripod\n- lens\n- charger"),
+    "- tripod\n- lens\n- charger"
+  );
+});
+
+test("a multi-line comment drops Markdown backslash escapes", () => {
+  assert.equal(typedText("Return \\[urgent\\] \\~5pm"), "Return [urgent] ~5pm");
+});
+
+test("a backslash at a line end reads as a line break", () => {
+  assert.equal(
+    typedText("Gate code 4411\\\nAsk for Sam"),
+    "Gate code 4411\nAsk for Sam"
+  );
+});
+
+test("an escape inside a typed URL is gone before the URL links", () => {
+  assert.deepEqual(
+    markdocToSegments("See https://example.com/a\\_b now", format, BASE, TYPED),
+    [
+      { type: "text", text: "See " },
+      {
+        type: "link",
+        text: "https://example.com/a_b",
+        url: "https://example.com/a_b",
+      },
+      { type: "text", text: " now" },
+    ]
+  );
+});
+
+test("an escape inside a Markdown link's URL and label is gone", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[call\\_sheet](https://example.com/call\\_sheet)",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      {
+        type: "link",
+        text: "call_sheet",
+        url: "https://example.com/call_sheet",
+      },
+    ]
+  );
+});
+
+test("escaped brackets never form a Markdown link", () => {
+  assert.equal(
+    typedText("\\[label\\](https://example.com)"),
+    "[label](https://example.com)"
+  );
+  assert.ok(
+    !markdocToSegments(
+      "\\[label\\](https://example.com)",
+      format,
+      BASE,
+      TYPED
+    ).some((segment) => segment.type === "link" && segment.text === "label")
+  );
+});
+
+test("an escaped backslash stays one backslash", () => {
+  assert.equal(typedText("C:\\\\temp \\\\[x]"), "C:\\temp \\[x]");
+});
+
+test("a multi-line comment trims spaces at line ends and caps blank lines", () => {
+  assert.equal(typedText("  a  \r\n\n\n\n  b  "), "a\n\nb");
+});
+
+test("a mention at the start of a line keeps the line break before it", () => {
+  assert.equal(
+    markdocToSegments(
+      'Ping\n{% mention id="user-2" /%} please',
+      format,
+      BASE,
+      TYPED,
+      { "user-2": "Sam" }
+    )
+      .map((segment) => segment.text)
+      .join(""),
+    "Ping\n@Sam please"
+  );
+});
+
+test("a link stored as its bracketed URL reads as the URL and links", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "Plan: <https://example.com/call_sheet>, thanks",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      { type: "text", text: "Plan: " },
+      {
+        type: "link",
+        text: "https://example.com/call_sheet",
+        url: "https://example.com/call_sheet",
+      },
+      { type: "text", text: ", thanks" },
+    ]
+  );
+});
+
+test("a bracketed URL ends at its bracket and keeps what it holds", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "<https://example.com/a.>b <http://example.com/**x**(y)>",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      {
+        type: "link",
+        text: "https://example.com/a.",
+        url: "https://example.com/a.",
+      },
+      { type: "text", text: "b " },
+      {
+        type: "link",
+        text: "http://example.com/**x**(y)",
+        url: "http://example.com/**x**(y)",
+      },
+    ]
+  );
+});
+
+test("a bracketed e-mail or phone link reads without its brackets", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "<mailto:sam@example.com> or <tel:+15550100>",
+      format,
+      BASE,
+      TYPED
+    ),
+    [{ type: "text", text: "mailto:sam@example.com or tel:+15550100" }]
+  );
+});
+
+test("angle brackets that make no link stay as typed", () => {
+  for (const [content, reads] of [
+    ["\\<https://example.com>", "<https://example.com>"],
+    ["<https://example.com/a b>", "<https://example.com/a b>"],
+    ["2 < 3 and <b>", "2 < 3 and <b>"],
+  ]) {
+    assert.equal(typedText(content), reads);
+  }
+  assert.equal(typedText("\\\\<https://example.com>"), "\\https://example.com");
+});
+
+test("an e-mail or phone link reads as its label, as text", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[Write **Sam**](mailto:sam@example.com?subject=Hi) or [call\\_us](tel:+15550100).",
+      format,
+      BASE,
+      TYPED
+    ),
+    [{ type: "text", text: "Write Sam or call_us." }]
+  );
+  assert.equal(typedText("[a\\]](mailto:x\\(y\\)@example.com)"), "a]");
+  assert.equal(
+    typedText("\\[Sam\\](mailto:sam@example.com)"),
+    "[Sam](mailto:sam@example.com)"
+  );
+});
+
+test("a link inside a Markdown link's label reads as its words", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[see <https://a.example>](https://b.example)",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      {
+        type: "link",
+        text: "see https://a.example",
+        url: "https://b.example",
+      },
+    ]
+  );
+});
+
+test("a one-line note keeps bracketed URLs and e-mail links as stored", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "See <https://example.com/a>, [Write Sam](mailto:sam@example.com)",
+      format,
+      BASE,
+      COMMENT
+    ),
+    [
+      { type: "text", text: "See <" },
+      {
+        type: "link",
+        text: "https://example.com/a",
+        url: "https://example.com/a",
+      },
+      { type: "text", text: ">, [Write Sam](mailto:sam@example.com)" },
+    ]
+  );
+});
+
+test("a one-line note still reads as one line, escapes kept", () => {
+  assert.equal(
+    markdocToSegments(
+      "First para\n\n- lens\nReturn \\[urgent\\]",
+      format,
+      BASE,
+      COMMENT
+    )
+      .map((segment) => segment.text)
+      .join(""),
+    "First para - lens Return \\[urgent\\]"
+  );
+  assert.equal(
+    markdocToPlainText("First para\n\nSecond para", format),
+    "First para Second para"
+  );
+});
+
+test("a line break after a run that ends in a space stays", () => {
+  assert.equal(
+    typedText('{% link to="/bookings/b-1" text="Shoot " /%}\nNext line'),
+    "Shoot \nNext line"
+  );
+});
+
+test("escaped brackets inside a Markdown link's label read as brackets", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[see \\[1\\]](https://example.com)",
+      format,
+      BASE,
+      TYPED
+    ),
+    [{ type: "link", text: "see [1]", url: "https://example.com" }]
+  );
+});
+
+test("escaped parentheses inside a Markdown link's URL stay in the URL", () => {
+  assert.deepEqual(
+    markdocToSegments("[x](https://a.com/p\\(y\\))", format, BASE, TYPED),
+    [{ type: "link", text: "x", url: "https://a.com/p(y)" }]
+  );
+});
+
+test("escaped parentheses inside a typed URL stay in the linked URL", () => {
+  assert.deepEqual(
+    markdocToSegments("Map: https://a.com/p\\(y\\) now", format, BASE, TYPED),
+    [
+      { type: "text", text: "Map: " },
+      { type: "link", text: "https://a.com/p(y)", url: "https://a.com/p(y)" },
+      { type: "text", text: " now" },
+    ]
+  );
+});
+
+test("the stand-in characters typed into a note stay as typed", () => {
+  assert.equal(typedText("a\uE002b\uE005c"), "a\uE002b\uE005c");
+});
+
+test("a stand-in character typed inside a tag's value reads as typed", () => {
+  const text = (content: string, options = SYSTEM) =>
+    markdocToSegments(content, format, BASE, options)
+      .map((segment) => segment.text)
+      .join("");
+  assert.equal(text('{% name text="a\uE002b" /%}'), "a\uE002b");
+  assert.equal(text('{% name text="a\uE000b\uE001" /%}'), "a\uE000b\uE001");
+  assert.equal(text('{% tag name="x\uE005" /%}'), "x\uE005");
+  assert.equal(
+    text('{% link to="/bookings/b-1" text="Shoot \uE003" /%}'),
+    "Shoot \uE003"
+  );
+  assert.equal(text("[see \uE004](https://example.com)", TYPED), "see \uE004");
+});

@@ -24,6 +24,7 @@ import { showWebOnlyNotice } from "./web-only-notice";
  *   shelf://assets/{id}         → Asset detail
  *   shelf://kits/{id}           → Kit detail
  *   shelf://bookings/{id}       → Booking detail
+ *   shelf://bookings/{id}/activity → Booking comments (`?comment={id}` names one)
  *   shelf://qr/{qrId}           → QR code resolve → asset or kit detail
  *   shelf://audits/{id}         → Audit detail
  *   shelf://scanner             → Open scanner
@@ -35,6 +36,7 @@ import { showWebOnlyNotice } from "./web-only-notice";
  *   https://app.shelf.nu/qr/{id}
  *   https://app.shelf.nu/assets/{id}
  *   https://app.shelf.nu/bookings/{id}
+ *   https://app.shelf.nu/bookings/{id}/activity
  *   https://app.shelf.nu/audits/{id}
  *
  * The host above is illustrative, not exhaustive: the app can be connected to a
@@ -50,9 +52,10 @@ import { showWebOnlyNotice } from "./web-only-notice";
  * this hook opens every link that names a screen of the app, `https://` and
  * `shelf://`, at launch and while the app runs, on both platforms, through
  * `openLinkedRoute` so the target tab has its list under the screen. The
- * router opens none of them (`systemPathFor`). A claimed path that nests
- * deeper than the app renders (`/assets/:id/overview`) opens the resource
- * detail (`nativeRouteForLink`), and `/qr/:id` resolves through the API first.
+ * router opens none of them (`systemPathFor`). A booking's activity page opens
+ * its comments; any other claimed path that nests deeper than the app renders
+ * (`/assets/:id/overview`) opens the resource detail (`nativeRouteForLink`),
+ * and `/qr/:id` resolves through the API first.
  */
 
 /** A link the OS delivered, read into the screen it names. */
