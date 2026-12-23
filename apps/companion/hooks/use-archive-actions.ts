@@ -6,8 +6,9 @@
  * before the quiet reload behind it. A member can switch workspace, leave the
  * screen, or open another asset on it while a request runs, so every step
  * that touches the screen checks that it still shows the same asset in the
- * same workspace (`captureRequestScope`). A failure is always told, naming the
- * asset, wherever the member is by then.
+ * same workspace (`captureRequestScope`). A failure is told wherever the
+ * member is by then, naming the asset. The server's answer is told only while
+ * their account is signed in; a request that was never sent is always told.
  *
  * @see {@link file://./../lib/asset-archive.ts} the rules and the request flow
  * @see {@link file://./../app/(tabs)/assets/[id].tsx} the screen
@@ -22,7 +23,7 @@ import {
   ARCHIVE_SHORTFALL_LABELS,
   isOutOfService,
 } from "@shelf/labels";
-import { api, type AssetDetail } from "@/lib/api";
+import { accountGeneration, api, type AssetDetail } from "@/lib/api";
 import { whenInForeground } from "@/lib/foreground";
 import {
   archiveBlockedReason,
@@ -66,9 +67,19 @@ type UseArchiveActionsReturn = {
   handleReinstate: () => void;
 };
 
-/** Tells how a request ended, once the app is on screen to show it. */
-function tell(title: string, message: string): void {
-  void whenInForeground().then(() => Alert.alert(title, message));
+/**
+ * Shows an alert about the server's answer once the app is on screen, unless
+ * the account that asked is no longer signed in: the alert names an asset, and
+ * can name bookings, of that account's workspace. A sign-out counts too, since
+ * the next person may be the one looking at the phone.
+ *
+ * @param account - the account generation the request started in
+ * @param show - opens the alert
+ */
+function showAnswer(account: number, show: () => void): void {
+  void whenInForeground().then(() => {
+    if (accountGeneration.current() === account) show();
+  });
 }
 
 /** Shows the server's model-reservation warning; resolves the choice. */
@@ -174,6 +185,8 @@ export function useArchiveActions({
     result: ArchiveChangeResult,
     options: {
       changed: AssetDetail;
+      /** The account generation the request started in. */
+      account: number;
       isStillHere: () => boolean;
       action: "archive" | "reinstate";
       /** News the screen does not show, told as soon as the server answers. */
@@ -184,13 +197,23 @@ export function useArchiveActions({
       assetId: options.changed.id,
       kitId: options.changed.kit?.id ?? null,
       isStillHere: options.isStillHere,
-      showFailure: (failure) =>
-        tell(
-          failureTitle(failure, options.action, options.changed.title),
-          failure.message
-        ),
+      showFailure: (failure) => {
+        const show = () =>
+          Alert.alert(
+            failureTitle(failure, options.action, options.changed.title),
+            failure.message
+          );
+        // Not the server's answer, but the reason nothing was sent. An expired
+        // session is one, and it signs the member out before this runs.
+        if (failure.notSent) void whenInForeground().then(show);
+        else showAnswer(options.account, show);
+      },
       onAccepted: () => {
-        if (options.note) tell(options.note.title, options.note.message);
+        const { note } = options;
+        if (!note) return;
+        showAnswer(options.account, () =>
+          Alert.alert(note.title, note.message)
+        );
       },
       apply: (archivedAt) =>
         setAsset((current) =>
@@ -204,13 +227,14 @@ export function useArchiveActions({
         // One alert at a time: on Android a second one replaces the first
         // unread. The note says the change was saved, and the screen shows it.
         if (reloaded === false && !options.note) {
-          void whenInForeground().then(alertSavedButNotRefreshed);
+          showAnswer(options.account, alertSavedButNotRefreshed);
         }
       },
     });
 
   const performArchive = async (isStillHere: () => boolean) => {
     if (!currentOrg || !asset || isBusy("archive", asset)) return;
+    const account = accountGeneration.current();
     inFlight.current = asset.id;
     setIsActionLoading(true);
     try {
@@ -221,7 +245,8 @@ export function useArchiveActions({
         whenInForeground,
         // The shortfall prompt does not name the asset, so it never opens
         // over another screen.
-        isStillHere: () => focused.current && isStillHere(),
+        isCovered: () => !focused.current,
+        isStillHere,
       }).finally(() => {
         inFlight.current = null;
       });
@@ -231,6 +256,7 @@ export function useArchiveActions({
           : outcome,
         {
           changed: asset,
+          account,
           isStillHere,
           action: "archive",
           // The archived badge and notice say the rest; a draft booking still
@@ -273,6 +299,7 @@ export function useArchiveActions({
 
   const performReinstate = async (isStillHere: () => boolean) => {
     if (!currentOrg || !asset || isBusy("reinstate", asset)) return;
+    const account = accountGeneration.current();
     inFlight.current = asset.id;
     setIsReinstating(true);
     try {
@@ -284,6 +311,7 @@ export function useArchiveActions({
       });
       await land(result, {
         changed: asset,
+        account,
         isStillHere,
         action: "reinstate",
       });

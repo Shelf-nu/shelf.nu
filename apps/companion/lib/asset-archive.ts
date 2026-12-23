@@ -134,10 +134,12 @@ export type ArchiveOutcome<T> =
 
 /**
  * Added to the message of a request without a clear answer. It claims neither
- * the change nor a reload: the asset may no longer be on screen.
+ * the change nor a reload: the asset may no longer be on screen, and the
+ * reload behind this alert can fail without a word. Pulling down either shows
+ * the current state or says that loading failed.
  */
 export const UNCONFIRMED_NOTE =
-  "It may still have gone through. Check the asset before you try again.";
+  "It may still have gone through. Open the asset and pull down to refresh before you try again.";
 
 /** Said when a confirm is tapped after the screen behind it moved. */
 export const SCREEN_MOVED_MESSAGE =
@@ -234,6 +236,9 @@ export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
  *   shortfall is asked only then, about the screen shown at that moment
  * @param options.isStillHere - from {@link captureRequestScope}: the screen
  *   still shows the workspace and asset the request was sent for
+ * @param options.isCovered - whether another screen or tab covers this one,
+ *   where the shortfall is not asked and "Archive anyway" sends nothing. The
+ *   first request is sent regardless: its confirm named the asset
  * @returns the outcome; never throws for a refusal
  */
 export async function runArchive<T>({
@@ -241,11 +246,13 @@ export async function runArchive<T>({
   confirmShortfall,
   whenInForeground,
   isStillHere,
+  isCovered,
 }: {
   send: (confirmModelShortfall: boolean) => Promise<ArchiveAnswer<T>>;
   confirmShortfall: (message: string) => Promise<boolean>;
   whenInForeground: () => Promise<void>;
   isStillHere: () => boolean;
+  isCovered: () => boolean;
 }): Promise<ArchiveOutcome<T>> {
   // The scope was captured when the confirm opened; a screen that moved
   // behind it shows another asset, so the tap is not taken as meant for this
@@ -258,21 +265,22 @@ export async function runArchive<T>({
     return failedRequest(first, archiveFailureMessage(first));
   }
 
-  // The warning names bookings and models, not the asset. On a screen that
-  // now shows another asset or workspace, "Archive anyway" cannot be taken
-  // to mean the asset the request was sent for, so it is not asked, and a
-  // confirm given after the screen moved sends nothing. The refused archive
-  // changed nothing; the cost is one retry.
+  // The warning names bookings and models, not the asset. Over another screen,
+  // or one that now shows another asset or workspace, "Archive anyway" cannot
+  // be taken to mean the asset the request was sent for. So it is not asked
+  // there, and a confirm given after the screen moved or was covered sends
+  // nothing. The refused archive changed nothing; the cost is one retry.
   const notAsked: FailedRequest = {
     kind: "failed",
     message: SHORTFALL_ELSEWHERE_MESSAGE,
   };
+  const canAsk = () => isStillHere() && !isCovered();
   await whenInForeground();
-  if (!isStillHere()) return notAsked;
+  if (!canAsk()) return notAsked;
 
   const goAhead = await confirmShortfall(first.errorDetails.message);
   if (!goAhead) return { kind: "cancelled" };
-  if (!isStillHere()) return notAsked;
+  if (!canAsk()) return notAsked;
 
   const confirmed = await send(true);
   if (confirmed.data) return { kind: "archived", data: confirmed.data };

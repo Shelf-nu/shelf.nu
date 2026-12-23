@@ -31,6 +31,7 @@ type Answer = {
   error: string | null;
   errorDetails?: { message: string; reason?: string };
   status?: number;
+  notSent?: boolean;
 };
 
 const ARCHIVED_AT = "2026-12-23T10:00:00.000Z";
@@ -52,6 +53,8 @@ const app = {
   currentState: "active",
   listeners: new Set<(state: string) => void>(),
 };
+/** The account generation: another number once the member signed out. */
+let account = 1;
 const setAppState = (state: string) => {
   app.currentState = state;
   for (const listener of [...app.listeners]) listener(state);
@@ -121,9 +124,10 @@ const nextAnswer = async (request: string) => {
 };
 
 // why: the API layer reaches the network through Supabase. The fake gives the
-// answers the test queued.
+// answers the test queued, and lets a test change the signed-in account.
 mock.module(pathToFileURL(join(__dirname, "..", "lib", "api.ts")).href, {
   namedExports: {
+    accountGeneration: { current: () => account },
     api: {
       archiveAsset: (
         _orgId: string,
@@ -159,6 +163,7 @@ beforeEach(() => {
   alerts.length = 0;
   requests.length = 0;
   answers.length = 0;
+  account = 1;
   app.currentState = "active";
   app.listeners.clear();
 });
@@ -288,6 +293,10 @@ describe("archiving an asset", () => {
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
     assert.deepEqual(requests, []);
+    assert.equal(
+      alerts[0].message,
+      `"ZZ Tripod" will be hidden from your lists and can't be booked or assigned custody. You can reinstate it any time.`
+    );
     await press("Archive");
     assert.deepEqual(requests, ["archive asset_1 confirmed=false"]);
     assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
@@ -437,6 +446,125 @@ describe("archiving an asset", () => {
       });
       assert.equal(alerts.length, 2);
       assert.equal(alerts[1].title, title);
+    });
+  }
+
+  for (const [what, button, answer] of [
+    ["an archive refusal", "Archive", refused("Refused.")],
+    ["the draft note", "Archive", archived(1)],
+    ["a reinstate refusal", "Reinstate", refused("Refused.")],
+  ] as const) {
+    it(`${what} is not shown once the account signed out`, async () => {
+      answers.push(answer);
+      const screen = renderScreen(
+        zzAsset({ archivedAt: button === "Reinstate" ? ARCHIVED_AT : null })
+      );
+      act(() =>
+        button === "Reinstate"
+          ? screen.actions!.handleReinstate()
+          : screen.actions!.handleArchive()
+      );
+      const confirm = alerts[0].buttons!.find((b) => b.text === button)!;
+      act(() => confirm.onPress!());
+      unmountAll();
+      account = 2;
+      await settle();
+      assert.equal(requests.length, 1);
+      assert.equal(alerts.length, 1, "only the confirm was shown");
+    });
+  }
+
+  it("a failed reload is not mentioned once the account signed out", async () => {
+    answers.push(archived());
+    const screen = renderScreen(zzAsset(), async () => {
+      account = 2;
+      return false;
+    });
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    assert.equal(screen.reloads, 1);
+    assert.equal(alerts.length, 1, "only the confirm was shown");
+  });
+
+  for (const button of ["Archive", "Reinstate"] as const) {
+    it(`${button} says an expired session kept it from being sent`, async () => {
+      answers.push({
+        data: null,
+        error: "Session expired. Please sign in again.",
+        notSent: true,
+      });
+      const screen = renderScreen(
+        zzAsset({ archivedAt: button === "Reinstate" ? ARCHIVED_AT : null })
+      );
+      act(() =>
+        button === "Reinstate"
+          ? screen.actions!.handleReinstate()
+          : screen.actions!.handleArchive()
+      );
+      const confirm = alerts[0].buttons!.find((b) => b.text === button)!;
+      act(() => confirm.onPress!());
+      // The session check signs the member out before it answers.
+      account = 2;
+      unmountAll();
+      setAppState("background");
+      await settle();
+      assert.equal(alerts.length, 1, "nothing is shown in the background");
+      setAppState("active");
+      await settle();
+      assert.equal(
+        alerts.at(-1)!.title,
+        `Couldn't ${button.toLowerCase()} "ZZ Tripod"`
+      );
+      assert.equal(
+        alerts.at(-1)!.message,
+        "Session expired. Please sign in again."
+      );
+    });
+  }
+
+  for (const [button, archivedAt, request] of [
+    ["Archive", null, "archive asset_1 confirmed=false"],
+    ["Reinstate", ARCHIVED_AT, "reinstate asset_1"],
+  ] as const) {
+    it(`${button} is sent when another screen opened behind its confirm`, async () => {
+      answers.push(
+        archivedAt
+          ? {
+              data: { asset: { id: "asset_1", archivedAt: null } },
+              error: null,
+            }
+          : archived()
+      );
+      const screen = renderScreen(zzAsset({ archivedAt }));
+      act(() =>
+        archivedAt
+          ? screen.actions!.handleReinstate()
+          : screen.actions!.handleArchive()
+      );
+      blurScreen();
+      await press(button);
+      assert.deepEqual(requests, [request]);
+      assert.equal(alerts.length, 1, "the confirm named the asset");
+    });
+
+    it(`${button} says nothing when a newer load overtook its reload`, async () => {
+      answers.push(
+        archivedAt
+          ? {
+              data: { asset: { id: "asset_1", archivedAt: null } },
+              error: null,
+            }
+          : archived()
+      );
+      const screen = renderScreen(zzAsset({ archivedAt }), async () => null);
+      act(() =>
+        archivedAt
+          ? screen.actions!.handleReinstate()
+          : screen.actions!.handleArchive()
+      );
+      await press(button);
+      assert.equal(screen.reloads, 1);
+      assert.equal(alerts.length, 1, "only the confirm was shown");
     });
   }
 

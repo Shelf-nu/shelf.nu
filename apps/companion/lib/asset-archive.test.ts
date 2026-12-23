@@ -230,6 +230,7 @@ test("archives on the first request when nothing falls short", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => {
@@ -249,6 +250,7 @@ test("on the shortfall warning, asks with the server's words and resends confirm
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async (message) => {
@@ -267,6 +269,7 @@ test("declining 'Archive anyway' sends nothing more", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => false,
@@ -284,6 +287,7 @@ test("a shortfall-shaped message without the reason is a plain refusal", async (
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -308,6 +312,7 @@ test("a refusal of the confirmed resend is shown as is", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -316,13 +321,14 @@ test("a refusal of the confirmed resend is shown as is", async () => {
   assert.deepEqual(outcome, { kind: "failed", message: raced });
 });
 
-// ── After the change lands ───────────────────────────────
+// ── The screen moved meanwhile ───────────────────────────────
 
 test("the screen moved while the first confirm was open: nothing is sent", async () => {
   const { send, sent } = sender([archived]);
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     // Captured as the confirm opened; a deep link moved the screen since.
     isStillHere: () => false,
@@ -350,6 +356,7 @@ test("the screen moved before the shortfall prompt: no prompt, nothing resent", 
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => here,
     confirmShortfall: async () => {
@@ -372,10 +379,33 @@ test("the screen moved while the prompt was open: a confirm sends nothing", asyn
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => here,
     confirmShortfall: async () => {
       here = false; // a deep link opened another asset behind the prompt
+      return true;
+    },
+  });
+
+  assert.deepEqual(outcome, {
+    kind: "failed",
+    message: SHORTFALL_ELSEWHERE_MESSAGE,
+  });
+  assert.deepEqual(sent, [false]);
+});
+
+test("the screen was covered while the prompt was open: a confirm sends nothing", async () => {
+  const { send, sent } = sender([shortfall, archived]);
+  let covered = false;
+
+  const outcome = await runArchive({
+    whenInForeground: async () => {},
+    send,
+    isStillHere: () => true,
+    isCovered: () => covered,
+    confirmShortfall: async () => {
+      covered = true;
       return true;
     },
   });
@@ -400,6 +430,7 @@ test("a timed-out archive is uncertain: it may have landed", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -417,6 +448,7 @@ test("a timed-out confirmed resend is uncertain too", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -437,6 +469,7 @@ test("an archive that never left the phone shows its own reason", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -456,6 +489,7 @@ test("a gateway error is uncertain, as a sentence of its own", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -480,6 +514,7 @@ test("a refusal the server answered is not uncertain", async () => {
 
   const outcome = await runArchive({
     whenInForeground: async () => {},
+    isCovered: () => false,
     send,
     isStillHere: () => true,
     confirmShortfall: async () => true,
@@ -669,6 +704,7 @@ test("a request without an answer claims neither failure nor a finished reload",
     'Couldn\'t confirm the change to "ZZ Lamp"',
   ]);
   assert.doesNotMatch(UNCONFIRMED_NOTE, /reload/);
+  assert.match(UNCONFIRMED_NOTE, /pull down to refresh/);
   assert.equal(result.refetched, 1);
 });
 
