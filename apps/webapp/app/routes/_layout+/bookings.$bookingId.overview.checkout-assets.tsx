@@ -22,12 +22,15 @@ import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-location.server";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
-import { outranksReservations } from "~/modules/booking/helpers";
+import {
+  departureStart,
+  outranksReservations,
+} from "~/modules/booking/helpers";
 import {
   checkoutAssets,
   computeBookingAssetRemainingToCheckOut,
   computeBookingAssetSliceRemainingToCheckOut,
-  findKitsBookedElsewhere,
+  findKitsBookedElsewhereAtCheckout,
   getBooking,
   getDetailedPartialCheckoutData,
   getPartiallyCheckedInAssetIds,
@@ -390,17 +393,18 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * disagree.
      */
     const kitsBookedElsewhere = (
-      await findKitsBookedElsewhere({
+      await findKitsBookedElsewhereAtCheckout({
         slices: booking.bookingAssets.map((ba) => ({
           assetId: ba.assetId,
           assetKitId: ba.assetKitId,
           sourceKitId: ba.sourceKitId,
         })),
         bookingId: booking.id,
-        from: booking.from,
+        departure: departureStart(booking.from),
+        plannedFrom: booking.from,
         to: booking.to,
+        inFlight: outranksReservations(booking.status),
         organizationId,
-        ignoreReservedConflicts: outranksReservations(booking.status),
       })
     ).map(({ id, assetIds }) => ({ id, assetIds }));
 
