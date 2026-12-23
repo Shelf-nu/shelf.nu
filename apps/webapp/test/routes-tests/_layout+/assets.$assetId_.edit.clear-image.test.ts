@@ -1,13 +1,13 @@
 /**
- * Asset edit route — "clear image" atomicity.
+ * Asset edit route: main image atomicity.
  *
- * The edit form's "Remove image" / "Use the model's image instead" control
- * posts `clearMainImage=true`. That clear must be applied as part of the
- * `updateAsset` payload, never as its own committed write: `updateAsset` can
- * still reject (kit-managed location, quantity over pool, barcode gating,
- * preferred-barcode membership), and a standalone clear would null the image
- * while the action reports failure. `Asset.mainImage` holds a signed URL, so
- * the user cannot restore it — the edit has to be all-or-nothing.
+ * A new main image and the "Remove image" / "Use the model's image instead"
+ * clear (`clearMainImage=true`) are both saved as part of the `updateAsset`
+ * payload, never as their own committed write: `updateAsset` can still refuse
+ * the edit (kit-managed location, a pool placed at several locations,
+ * quantity over pool, barcode gating, preferred-barcode membership), and the
+ * edit has to be all-or-nothing. A refused save keeps the old image, and the
+ * files it would replace are removed only after the save succeeds.
  *
  * @see {@link file://./../../../app/routes/_layout+/assets.$assetId_.edit.tsx}
  */
@@ -22,7 +22,10 @@ vi.mock("~/modules/asset/service.server", () => ({
   getAllEntriesForCreateAndEdit: vi.fn(),
   getAsset: vi.fn(),
   updateAsset: vi.fn().mockResolvedValue({ id: "asset-1", title: "A" }),
-  updateAssetMainImage: vi.fn().mockResolvedValue(false),
+  uploadAssetMainImage: vi.fn().mockResolvedValue(null),
+  // why: storage cleanup around the save has its own service tests; here it
+  // only has to run the save it is handed.
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 vi.mock("~/modules/custom-field/service.server", () => ({
   getActiveCustomFields: vi.fn().mockResolvedValue([]),
@@ -46,9 +49,19 @@ vi.mock("~/utils/emitter/send-notification.server", () => ({
 }));
 
 import {
+  commitAssetMainImage,
   updateAsset,
-  updateAssetMainImage,
+  uploadAssetMainImage,
 } from "~/modules/asset/service.server";
+
+/** An image `uploadAssetMainImage` stored but no write has saved yet. */
+const UPLOADED_IMAGE = {
+  mainImage: "https://storage.test/signed/main-image-1.jpg",
+  thumbnailImage: "https://storage.test/signed/main-image-1-thumbnail.jpg",
+  mainImageExpiration: new Date("2026-12-07T00:00:00Z"),
+  path: "user-1/asset-1/main-image-1.jpg",
+  thumbnailPath: "user-1/asset-1/main-image-1-thumbnail.jpg",
+};
 
 /**
  * Builds the action args for a save that requests an image clear.
@@ -81,7 +94,7 @@ function buildArgs(overrides: Record<string, string> = {}) {
 describe("assets.$assetId_.edit — clearMainImage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(updateAssetMainImage).mockResolvedValue(false);
+    vi.mocked(uploadAssetMainImage).mockResolvedValue(null);
     vi.mocked(updateAsset).mockResolvedValue({
       id: "asset-1",
       title: "An asset",
@@ -113,15 +126,58 @@ describe("assets.$assetId_.edit — clearMainImage", () => {
     expect(updateAsset).toHaveBeenCalledTimes(1);
   });
 
-  // why: a submit that both clears and uploads must keep the upload — the
-  // clear is suppressed when updateAssetMainImage reports it wrote an image.
+  // A submit that both clears and uploads keeps the upload.
   it("keeps a freshly uploaded image over a pending clear", async () => {
-    vi.mocked(updateAssetMainImage).mockResolvedValue(true);
+    vi.mocked(uploadAssetMainImage).mockResolvedValue(UPLOADED_IMAGE);
 
     await action(buildArgs());
 
     expect(updateAsset).toHaveBeenCalledWith(
-      expect.not.objectContaining({ mainImage: null })
+      expect.objectContaining({ mainImage: UPLOADED_IMAGE.mainImage })
     );
+  });
+});
+
+describe("assets.$assetId_.edit: uploaded main image", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(uploadAssetMainImage).mockResolvedValue(UPLOADED_IMAGE);
+    vi.mocked(updateAsset).mockResolvedValue({
+      id: "asset-1",
+      title: "An asset",
+    } as never);
+  });
+
+  it("saves the uploaded image in the updateAsset payload, through commitAssetMainImage", async () => {
+    await action(buildArgs({ clearMainImage: "false" }));
+
+    expect(commitAssetMainImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upload: UPLOADED_IMAGE,
+        assetId: "asset-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      })
+    );
+    expect(updateAsset).toHaveBeenCalledTimes(1);
+    expect(updateAsset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "asset-1",
+        mainImage: UPLOADED_IMAGE.mainImage,
+        thumbnailImage: UPLOADED_IMAGE.thumbnailImage,
+        mainImageExpiration: UPLOADED_IMAGE.mainImageExpiration,
+      })
+    );
+  });
+
+  it("reports the refusal when updateAsset refuses the edit", async () => {
+    vi.mocked(updateAsset).mockRejectedValueOnce(
+      new Error("Asset is placed at multiple locations")
+    );
+
+    const response = await action(buildArgs({ clearMainImage: "false" }));
+
+    expect((response as { init?: { status?: number } }).init?.status).toBe(500);
+    expect(updateAsset).toHaveBeenCalledTimes(1);
   });
 });

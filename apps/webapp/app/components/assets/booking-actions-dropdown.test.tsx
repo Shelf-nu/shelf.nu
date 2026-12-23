@@ -40,6 +40,14 @@ vi.mock("~/hooks/use-can-archive-assets", () => ({
   useCanArchiveAssets: canArchiveMock,
 }));
 
+const canPutBackMock = vi.hoisted(() => vi.fn(() => true));
+
+// why: the out-of-service reason is worded for whether the viewer may put the
+// asset back, which the hook reads from the _layout route loader.
+vi.mock("~/hooks/use-can-take-assets-out-of-service", () => ({
+  useCanTakeAssetsOutOfService: canPutBackMock,
+}));
+
 /**
  * Captured `links` from the last render, so assertions can read the
  * `disabled` decision for each booking action.
@@ -88,6 +96,7 @@ describe("BookingActionsDropdown", () => {
     capturedLinks = [];
     capturedTrigger = undefined;
     canArchiveMock.mockReturnValue(true);
+    canPutBackMock.mockReturnValue(true);
   });
 
   it("blocks both booking actions for an INDIVIDUAL asset inside a kit", () => {
@@ -173,6 +182,43 @@ describe("BookingActionsDropdown", () => {
 
     expect(capturedTrigger).toEqual({
       reason: "This asset is archived. Ask an admin to reinstate it.",
+    });
+  });
+
+  it("turns Book off for an out-of-service asset, in the server's sentence", () => {
+    useLoaderDataMock.mockReturnValue({
+      asset: {
+        ...baseAsset,
+        type: "INDIVIDUAL",
+        assetKits: [],
+        outOfServiceAt: "2026-11-20T09:00:00.000Z",
+      },
+    });
+
+    render(<BookingActionsDropdown />);
+
+    expect(capturedTrigger).toEqual({
+      reason:
+        '"Canon EF 16-35mm Lens" is out of service and cannot be added to a booking. Put it back in service first.',
+    });
+  });
+
+  it("tells a member who cannot put it back who can", () => {
+    canPutBackMock.mockReturnValue(false);
+    useLoaderDataMock.mockReturnValue({
+      asset: {
+        ...baseAsset,
+        type: "INDIVIDUAL",
+        assetKits: [],
+        outOfServiceAt: "2026-11-20T09:00:00.000Z",
+      },
+    });
+
+    render(<BookingActionsDropdown />);
+
+    expect(capturedTrigger).toEqual({
+      reason:
+        '"Canon EF 16-35mm Lens" is out of service and cannot be added to a booking. Ask an admin or manager to put it back in service.',
     });
   });
 });

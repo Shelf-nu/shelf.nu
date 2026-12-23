@@ -166,7 +166,10 @@ vi.mock("~/modules/asset/service.server", () => ({
   })),
   bulkMarkAvailability: vi.fn(async () => undefined),
   bulkUpdateAssetCategory: vi.fn(async () => undefined),
-  bulkUpdateAssetLocation: vi.fn(async () => undefined),
+  bulkUpdateAssetLocation: vi.fn(async () => ({
+    success: true,
+    skippedQuantityTracked: 0,
+  })),
   bulkUpdateAssetMinQuantity: vi.fn(async () => 1),
   bulkUpdateAssetModel: vi.fn(async () => ({
     linked: true,
@@ -202,10 +205,10 @@ vi.mock("~/modules/asset/service.server", () => ({
   relinkAssetQrCode: vi.fn(async () => undefined),
   updateAsset: vi.fn(async () => ({ id: "asset-1" })),
   updateAssetMainImage: vi.fn(async () => false),
+  uploadAssetMainImage: vi.fn(async () => null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 
-// why: the form routes resolve category-driven custom fields from the
-// database; none are defined in this workspace.
 // why: the conversion is the gated service; its rows have their own tests
 vi.mock("~/modules/asset/create-from-stock.server", () => ({
   createAssetsFromStock: vi.fn(async () => ({
@@ -215,6 +218,8 @@ vi.mock("~/modules/asset/create-from-stock.server", () => ({
   getAssetsFromStockChoices: vi.fn(),
 }));
 
+// why: the form routes resolve category-driven custom fields from the
+// database; none are defined in this workspace.
 vi.mock("~/modules/custom-field/service.server", () => ({
   getActiveCustomFields: vi.fn(async () => []),
 }));
@@ -267,6 +272,8 @@ vi.mock("~/modules/kit/service.server", () => ({
   updateKit: vi.fn(async () => ({ id: "kit-1" })),
   updateKitAssets: vi.fn(async () => ({ name: "Camera kit" })),
   updateKitImage: vi.fn(async () => undefined),
+  uploadKitImage: vi.fn(async () => null),
+  commitKitImage: vi.fn(({ save }: { save: () => Promise<unknown> }) => save()),
   updateKitLocation: vi.fn(async () => undefined),
 }));
 

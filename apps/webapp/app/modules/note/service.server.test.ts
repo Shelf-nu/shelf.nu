@@ -74,6 +74,27 @@ import {
   getPaginatedAndFilterableAssetNotes,
 } from "./service.server";
 
+/**
+ * A transaction client holding only what the audit asset-note helpers use, so
+ * a test can show every read and write goes through it and none through `db`.
+ */
+function auditNotesTx(assetIds: string[]) {
+  return {
+    user: {
+      findUnique: vi.fn().mockResolvedValue({
+        id: "user-1",
+        firstName: "Ana",
+        lastName: "Tester",
+        displayName: null,
+      }),
+    },
+    asset: {
+      findMany: vi.fn().mockResolvedValue(assetIds.map((id) => ({ id }))),
+    },
+    note: { createMany: vi.fn().mockResolvedValue({ count: assetIds.length }) },
+  };
+}
+
 describe("note service", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -899,6 +920,32 @@ describe("note service", () => {
   });
 
   describe("createAssetNotesForAuditAddition", () => {
+    it("reads and writes through the transaction client when one is passed", async () => {
+      const tx = auditNotesTx(["asset-1", "asset-2"]);
+
+      await createAssetNotesForAuditAddition(
+        {
+          assetIds: ["asset-1", "asset-2"],
+          userId: "user-1",
+          organizationId: "org-1",
+          audit: { id: "audit-1", name: "Q1 Audit" },
+        },
+        tx as never
+      );
+
+      // The notes commit or roll back with the audit change that caused them.
+      expect(tx.user.findUnique).toHaveBeenCalledTimes(1);
+      expect(tx.asset.findMany).toHaveBeenCalledTimes(1);
+      expect(tx.note.createMany).toHaveBeenCalledTimes(1);
+      expect(
+        tx.note.createMany.mock.calls[0][0].data.map(
+          (note: { assetId: string }) => note.assetId
+        )
+      ).toEqual(["asset-1", "asset-2"]);
+      expect(db.user.findUnique).not.toHaveBeenCalled();
+      expect(db.note.createMany).not.toHaveBeenCalled();
+    });
+
     it("creates notes for assets added to audit", async () => {
       vi.mocked(db.user.findUnique).mockResolvedValue({
         id: "user-1",
@@ -1029,6 +1076,32 @@ describe("note service", () => {
   });
 
   describe("createAssetNotesForAuditRemoval", () => {
+    it("reads and writes through the transaction client when one is passed", async () => {
+      const tx = auditNotesTx(["asset-1", "asset-2"]);
+
+      await createAssetNotesForAuditRemoval(
+        {
+          assetIds: ["asset-1", "asset-2"],
+          userId: "user-1",
+          organizationId: "org-1",
+          audit: { id: "audit-1", name: "Q1 Audit" },
+        },
+        tx as never
+      );
+
+      // The notes commit or roll back with the audit change that caused them.
+      expect(tx.user.findUnique).toHaveBeenCalledTimes(1);
+      expect(tx.asset.findMany).toHaveBeenCalledTimes(1);
+      expect(tx.note.createMany).toHaveBeenCalledTimes(1);
+      expect(
+        tx.note.createMany.mock.calls[0][0].data.map(
+          (note: { assetId: string }) => note.assetId
+        )
+      ).toEqual(["asset-1", "asset-2"]);
+      expect(db.user.findUnique).not.toHaveBeenCalled();
+      expect(db.note.createMany).not.toHaveBeenCalled();
+    });
+
     it("creates notes for assets removed from audit", async () => {
       vi.mocked(db.user.findUnique).mockResolvedValue({
         id: "user-1",

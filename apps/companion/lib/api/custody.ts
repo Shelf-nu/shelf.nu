@@ -129,10 +129,12 @@ export const custodyApi = {
 
   /**
    * Update asset location. `quantity` is the per-placement amount for a
-   * QUANTITY_TRACKED asset (units to place at the location — the remainder
+   * QUANTITY_TRACKED asset (units to place at the location, the remainder
    * stays in the unplaced pool); omit it to place the full pool. INDIVIDUAL
-   * assets ignore it. The server treats the write as a pivot replace, so any
-   * multi-placement collapses to the single new row.
+   * assets ignore it. The server treats the write as a pivot replace: every
+   * manual placement is replaced by the single new row. A QUANTITY_TRACKED
+   * asset placed at more than one location is refused (400) unless `quantity`
+   * is sent; move its units with `managePlacements` instead.
    */
   updateLocation: async (
     orgId: string,

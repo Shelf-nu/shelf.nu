@@ -53,6 +53,7 @@ import {
   TextLoader,
 } from "../generic-item-row";
 import { buildUpdateLocationBlockers } from "./location-scan-blockers";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 import type { LocationState } from "./update-location-result";
 import { sendLocationParts } from "./update-location-result";
 
@@ -186,7 +187,15 @@ function AddToLocationForm({ disableSubmit }: { disableSubmit: boolean }) {
             ? () =>
                 sendPart(
                   "/api/assets/bulk-update-location",
-                  objectToFormData({ assetIds, newLocationId })
+                  // `refuse`: the blocker list already keeps quantity-tracked
+                  // assets out, and the server holds the same line, so a list
+                  // that slips one through fails rather than saving the rest
+                  // under a success message.
+                  objectToFormData({
+                    assetIds,
+                    newLocationId,
+                    quantityTracked: "refuse",
+                  })
                 )
             : null,
           sendKits: kitIds.length
@@ -298,6 +307,8 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // Use predefined presets to create label configurations for asset rows
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    // Moving stays open: the label informs and blocks nothing.
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset), "moving"),
     ...(primaryLocation
       ? [
           {

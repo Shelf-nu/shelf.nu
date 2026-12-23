@@ -83,6 +83,11 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
+    // Every member may report an issue with an asset they can open. It is
+    // separate from `note: create`, which would open the general comment box.
+    // No `read`: a member who reports does not see reports, their own
+    // included, because the text sits in asset history they cannot open.
+    [PermissionEntity.problemReport]: [PermissionAction.create],
   },
   SELF_SERVICE: {
     [PermissionEntity.asset]: [PermissionAction.read, PermissionAction.custody],
@@ -140,6 +145,7 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
+    [PermissionEntity.problemReport]: [PermissionAction.create],
   },
   ADMIN: {
     [PermissionEntity.reports]: [
@@ -297,6 +303,11 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
+    [PermissionEntity.problemReport]: [
+      PermissionAction.create,
+      PermissionAction.read,
+      PermissionAction.update,
+    ],
   },
   /**
    * The Manager holds no allow-all shortcut: every grant is listed.
@@ -305,7 +316,14 @@ export const Role2PermissionMap: {
    * support the hand-overs and audits it runs.
    */
   MANAGER: {
-    [PermissionEntity.asset]: [PermissionAction.read, PermissionAction.custody],
+    [PermissionEntity.asset]: [
+      PermissionAction.read,
+      PermissionAction.custody,
+      // Taking a broken asset out of service, and putting it back, is part of
+      // running custody and bookings on the floor, not a catalogue edit: it
+      // does not depend on the "Managers can edit assets" switch.
+      PermissionAction.outOfService,
+    ],
     [PermissionEntity.reports]: [],
     [PermissionEntity.assetIndexSettings]: [
       PermissionAction.read,
@@ -389,6 +407,14 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
+    // `read` opens the Issues list and the open reports on an
+    // asset; `update` marks a report resolved or reopens it. The people who
+    // are emailed about a report are the ones who track it.
+    [PermissionEntity.problemReport]: [
+      PermissionAction.create,
+      PermissionAction.read,
+      PermissionAction.update,
+    ],
   },
   OWNER: {
     [PermissionEntity.reports]: [
@@ -548,5 +574,10 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
+    [PermissionEntity.problemReport]: [
+      PermissionAction.create,
+      PermissionAction.read,
+      PermissionAction.update,
+    ],
   },
 };

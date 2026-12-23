@@ -1,8 +1,12 @@
-import { Prisma } from "@prisma/client";
+import { CustomFieldType, Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { locationDescendantsMock } from "@mocks/location-descendants";
 import type { Filter } from "~/components/assets/assets-index/advanced-filters/schema";
 import { ShelfError } from "~/utils/error";
+import {
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import {
   assetQueryFragment,
@@ -12,11 +16,13 @@ import {
   buildAdvancedAssetsQuery,
   generateCustomFieldSelect,
   generateWhereClause,
+  parseFiltersWithHierarchy,
   parseSortingOptions,
   POOL_AGGREGATE_JOIN,
   POOL_AVAILABLE_EXPR,
   POOL_STOCK_STATUS_EXPR,
 } from "./query.server";
+import type { Column } from "../asset-index-settings/helpers";
 
 // why: mocking location descendants to avoid database queries during tests
 vi.mock("~/modules/location/descendants.server", () => locationDescendantsMock);
@@ -566,6 +572,113 @@ describe("generateWhereClause - enum filter values", () => {
   });
 });
 
+describe("generateWhereClause - status filter under the display rule", () => {
+  const columns = [
+    { name: "status" as const, visible: true, position: 0 },
+    { name: "type" as const, visible: true, position: 1 },
+  ];
+
+  /** The where clause for an advanced filter URL. */
+  function whereFor(query: string) {
+    return generateWhereClause("org-1", null, parseFilters(query, columns));
+  }
+
+  it("matches every out-of-service asset for OUT_OF_SERVICE, never casting it to AssetStatus", () => {
+    // why: once OUT_OF_SERVICE is an accepted value, reaching the
+    // `::"AssetStatus"` cast would make Postgres fail the whole query.
+    const result = whereFor("status=is:OUT_OF_SERVICE");
+    const sql = getSqlString(result);
+
+    expect(sql).toContain('AND a."outOfServiceAt" IS NOT NULL');
+    expect(sql).not.toContain("a.status");
+    expect(result.values).not.toContain("OUT_OF_SERVICE");
+  });
+
+  it("leaves out-of-service assets out of Available", () => {
+    const result = whereFor("status=is:AVAILABLE");
+
+    expect(getSqlString(result)).toContain(
+      'AND (a.status = ?::public."AssetStatus" AND a."outOfServiceAt" IS NULL)'
+    );
+    expect(result.values).toContain("AVAILABLE");
+  });
+
+  it("reads 'is not Available' as held or out of service", () => {
+    expect(getSqlString(whereFor("status=isNot:AVAILABLE"))).toContain(
+      'AND (a.status != ?::public."AssetStatus" OR a."outOfServiceAt" IS NOT NULL)'
+    );
+  });
+
+  it("reads 'is not Out of service' as in service, whatever the status", () => {
+    const sql = getSqlString(whereFor("status=isNot:OUT_OF_SERVICE"));
+
+    expect(sql).toContain('AND a."outOfServiceAt" IS NULL');
+    expect(sql).not.toContain("a.status");
+  });
+
+  it("keeps a held status an equality that includes out-of-service assets", () => {
+    const sql = getSqlString(whereFor("status=is:IN_CUSTODY"));
+
+    expect(sql).toContain('AND a.status = ?::public."AssetStatus"');
+    expect(sql).not.toContain("outOfServiceAt");
+  });
+
+  it("ORs a held status with Out of service in a list, casting only the held one", () => {
+    const result = whereFor("status=containsAny:IN_CUSTODY,OUT_OF_SERVICE");
+
+    expect(getSqlString(result)).toContain(
+      'AND (a.status = ANY(ARRAY[?]::public."AssetStatus"[]) OR a."outOfServiceAt" IS NOT NULL)'
+    );
+    expect(result.values).toContain("IN_CUSTODY");
+    expect(result.values).not.toContain("OUT_OF_SERVICE");
+  });
+
+  it("ORs Available's own predicate with the held statuses in a list", () => {
+    const result = whereFor("status=containsAny:AVAILABLE,CHECKED_OUT");
+
+    expect(getSqlString(result)).toContain(
+      'AND (a.status = ANY(ARRAY[?]::public."AssetStatus"[]) OR (a.status = ?::public."AssetStatus" AND a."outOfServiceAt" IS NULL))'
+    );
+    expect(result.values).toEqual(
+      expect.arrayContaining(["CHECKED_OUT", "AVAILABLE"])
+    );
+  });
+
+  it("keeps a list of held statuses one array comparison", () => {
+    const sql = getSqlString(
+      whereFor("status=containsAny:IN_CUSTODY,CHECKED_OUT")
+    );
+
+    expect(sql).toContain(
+      'AND a.status = ANY(ARRAY[?, ?]::public."AssetStatus"[])'
+    );
+    expect(sql).not.toContain("outOfServiceAt");
+  });
+
+  it("composes Out of service with another filter", () => {
+    const sql = getSqlString(
+      whereFor("status=is:OUT_OF_SERVICE&type=is:INDIVIDUAL")
+    );
+
+    expect(sql).toContain('AND a."outOfServiceAt" IS NOT NULL');
+    expect(sql).toContain('::public."AssetType"');
+  });
+
+  it("still answers an unknown status with a 400 naming Out of service", () => {
+    let thrown: unknown = null;
+    try {
+      whereFor("status=is:BROKEN");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ShelfError);
+    expect((thrown as ShelfError).status).toBe(400);
+    expect((thrown as ShelfError).message).toContain(
+      "AVAILABLE, IN_CUSTODY, CHECKED_OUT, OUT_OF_SERVICE"
+    );
+  });
+});
+
 /** The unit of measure as the advanced index shows it. */
 const VISIBLE_UNIT = `CASE WHEN a."type" = 'QUANTITY_TRACKED' THEN a."unitOfMeasure" ELSE NULL END`;
 
@@ -889,6 +1002,26 @@ describe("generateWhereClause - special filter values", () => {
       const sql = getSqlString(generateWhereClause(orgId, null, [filter]));
       // An empty location set matches no assets.
       expect(sql).toContain("1=0");
+    });
+
+    it("binds a location's whole sub-tree as one array, however many locations it holds", () => {
+      // A `withinHierarchy` filter expands to every descendant id. One bound
+      // array keeps the statement the same size for a tree of any depth.
+      const descendantIds = Array.from(
+        { length: 2000 },
+        (_, index) => `loc-${index}`
+      );
+      const filter: Filter = {
+        name: "location",
+        type: "enum",
+        operator: "containsAny",
+        value: descendantIds,
+      };
+
+      const result = generateWhereClause(orgId, null, [filter]);
+
+      expect(result.values).toContainEqual(descendantIds);
+      expect(result.values.length).toBeLessThan(10);
     });
 
     it("handles containsAny with an empty string (no location ids) without throwing", () => {
@@ -1744,13 +1877,16 @@ describe("POOL_AGGREGATE_JOIN, the SQL twin of getAssetAvailability", () => {
     expect(sql).toContain(
       `WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)`
     );
+    // A LEGACY slice stamped with no claim sent its whole booked quantity.
+    // A converted slice never reaches this reading (see the next test).
     expect(sql).toContain(
       `WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity`
     );
+    expect(sql).toContain(`ba."sourceAllocation"::text AS mode`);
     expect(sql).not.toContain(`a.status = 'CHECKED_OUT'`);
     // The cumulative counter floors both readings, so a slice sent out a
     // second time, by either checkout, still counts.
-    expect(sql).toMatch(/END,\s+oc\.counter\s+\) AS departed/);
+    expect(sql).toMatch(/END,\s+oc\.counter\s+\)\s+END AS departed/);
     // What came back comes off the slice, never below zero or above booked.
     expect(sql).toContain(`LEAST(od.quantity, GREATEST(od.departed - (`);
     // Untagged claims and returns fill standalone slices first, then by id in
@@ -1763,6 +1899,19 @@ describe("POOL_AGGREGATE_JOIN, the SQL twin of getAssetAvailability", () => {
     );
   });
 
+  it("counts a converted slice's departures from its counter alone", () => {
+    // Mirror of computeDepartedUnitsBySlice: an untagged claim is spread by
+    // each slice's current booked quantity, so a converted slice raised while
+    // out would absorb a sibling's units. Its counter is exact.
+    expect(sql).toMatch(
+      /CASE\s+WHEN oc\.mode IN \('KIT', 'AUTO', 'MANUAL'\) THEN COALESCE\(oc\.counter, 0\)\s+ELSE GREATEST\(/
+    );
+    // What it sent, for the logged units it owes, is its counter too.
+    expect(sql).toMatch(
+      /WHEN act\.mode IN \('KIT', 'AUTO', 'MANUAL'\) THEN COALESCE\(act\.counter, 0\)\s+WHEN COALESCE\(act\.counter, 0\) > 0 THEN act\.counter/
+    );
+  });
+
   it("looks up each slice's booking by key rather than joining every active booking", () => {
     // Without the fence the planner joins every RESERVED / ONGOING / OVERDUE
     // booking in the database once per asset. Same result, several times the
@@ -1772,12 +1921,37 @@ describe("POOL_AGGREGATE_JOIN, the SQL twin of getAssetAvailability", () => {
     );
   });
 
-  it("nets the ledger against what a booking still owes", () => {
+  it("nets the ledger against what each slice still owes, per slice", () => {
     expect(sql).toContain(
       `cl.category IN ('RETURN', 'CONSUME', 'LOSS', 'DAMAGE')`
     );
+    // The units taken off a slice are the ones attributed to that slice. A
+    // booking-wide total would let a return on a kit slice free the
+    // standalone slice of the same booking.
+    expect(sql).toContain(`act.quantity - COALESCE(logged.units, 0),`);
+    expect(sql).toContain(`LEFT JOIN logged ON logged.slice_id = act.slice_id`);
+    expect(sql).not.toContain("booked_logs");
+  });
+
+  it("never sizes a slice below the units it has out right now", () => {
+    // `reservedUnitsStillHeld` in SQL: the counter is cumulative, so a slice
+    // returned in full and sent out again still holds its second trip.
     expect(sql).toContain(
-      `GREATEST(act.quantity - COALESCE(booked_logs.q, 0), 0) AS remaining`
+      `LEAST(act.quantity, GREATEST(COALESCE(act.counter, 0) - COALESCE(logged.units, 0), 0)),`
+    );
+  });
+
+  it("places untagged logged units standalone first, each slice up to what it sent", () => {
+    // The capacity is the slice's sent units, as `resolveSentUnits` reads
+    // them, and the order is the one `compareSlicesForGreedyFill` defines.
+    expect(sql).toMatch(
+      /WHEN COALESCE\(act\.counter, 0\) > 0 THEN act\.counter\s+WHEN act\.checked_out_at IS NOT NULL THEN act\.quantity\s+ELSE 0\s+END AS sent/
+    );
+    expect(sql).toContain(
+      `GREATEST(lb.disp_pool - COALESCE(SUM(GREATEST(lb.sent - lb.disp_tagged, 0)) OVER fill, 0), 0)`
+    );
+    expect(sql).toContain(
+      `ORDER BY NOT lb.standalone, lb.slice_id COLLATE "C"`
     );
   });
 
@@ -2273,6 +2447,29 @@ describe("assetReturnFragment argument count", () => {
   });
 });
 
+describe("out-of-service state in the advanced index payload", () => {
+  // why: Prisma.sql is an opaque string to TS, so a wrong column name or a key
+  // missing from the JSON only surfaces as a 500 or a silently absent badge.
+  it("projects the three columns by their unmapped names", () => {
+    const sql = assetQueryFragment().strings.join("?");
+
+    expect(sql).toContain('a."outOfServiceAt" AS "assetOutOfServiceAt"');
+    expect(sql).toContain(
+      'a."outOfServiceReason" AS "assetOutOfServiceReason"'
+    );
+    expect(sql).toContain('a."outOfServiceUntil" AS "assetOutOfServiceUntil"');
+  });
+
+  it("returns them from the first jsonb_build_object, beside status", () => {
+    const sql = assetReturnFragment().strings.join("?");
+    const firstObject = sql.slice(0, sql.indexOf(") || jsonb_build_object("));
+
+    expect(firstObject).toContain(
+      "'status', aq.\"assetStatus\",\n          'outOfServiceAt', aq.\"assetOutOfServiceAt\",\n          'outOfServiceReason', aq.\"assetOutOfServiceReason\",\n          'outOfServiceUntil', aq.\"assetOutOfServiceUntil\","
+    );
+  });
+});
+
 describe("parseSortingOptions - pool columns", () => {
   it.each(["asc", "desc"])(
     "sorts Stock status %s by severity, with individual assets last",
@@ -2419,5 +2616,147 @@ describe("POOL_STOCK_STATUS_EXPR", () => {
     expect(sql).toContain(
       `WHEN a."minQuantity" IS NOT NULL AND ${freeNow} <= a."minQuantity" THEN 'LOW'`
     );
+  });
+});
+
+describe("parseFiltersWithHierarchy - list filter size", () => {
+  const columns = [
+    { name: "id", visible: true, position: 0 },
+    { name: "description", visible: true, position: 1 },
+    { name: "tags", visible: true, position: 2 },
+    { name: "status", visible: true, position: 3 },
+  ] as Column[];
+
+  /** A comma-separated list of `count` distinct values. */
+  const values = (count: number) =>
+    Array.from({ length: count }, (_, index) => `v${index}`).join(",");
+
+  it("accepts a list filter holding exactly the most values allowed", async () => {
+    const filters = await parseFiltersWithHierarchy(
+      `id=matchesAny:${values(MAX_FILTER_LIST_VALUES)}`,
+      columns
+    );
+
+    expect(filters).toHaveLength(1);
+  });
+
+  it.each([
+    ["id", "matchesAny"],
+    ["description", "containsAny"],
+    ["tags", "containsAll"],
+    ["tags", "excludeAny"],
+    ["status", "in"],
+  ])(
+    "refuses a %s %s filter that lists more values than allowed",
+    async (field, operator) => {
+      await expect(
+        parseFiltersWithHierarchy(
+          `${field}=${operator}:${values(MAX_FILTER_LIST_VALUES + 1)}`,
+          columns
+        )
+      ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
+    }
+  );
+
+  it("refuses a request that repeats a filter past the total allowed", async () => {
+    // Each repeat is within the per-filter cap; together they are not.
+    const repeats = MAX_FILTER_VALUES_PER_REQUEST / MAX_FILTER_LIST_VALUES + 1;
+    const query = Array.from(
+      { length: repeats },
+      () => `id=matchesAny:${values(MAX_FILTER_LIST_VALUES)}`
+    ).join("&");
+
+    await expect(
+      parseFiltersWithHierarchy(query, columns)
+    ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
+  });
+
+  it("counts an OPTION list by its options, commas inside an option included", async () => {
+    // An OPTION list arrives as a JSON array so an option's text survives.
+    const options = Array.from(
+      { length: MAX_FILTER_LIST_VALUES },
+      (_, index) => `Red, size ${index}`
+    );
+    const filters = await parseFiltersWithHierarchy(
+      new URLSearchParams({
+        cf_colour: `containsAny:${JSON.stringify(options)}`,
+      }).toString(),
+      [
+        {
+          name: "cf_colour",
+          visible: true,
+          position: 0,
+          cfType: CustomFieldType.OPTION,
+        },
+      ] as Column[]
+    );
+
+    expect(filters).toHaveLength(1);
+  });
+
+  it("counts a fixed column by its commas even when it carries an OPTION type", async () => {
+    // Column settings are stored per user and can carry any type; only a
+    // custom field's list is read as JSON by the query.
+    const oneElement = JSON.stringify([values(MAX_FILTER_LIST_VALUES + 1)]);
+
+    await expect(
+      parseFiltersWithHierarchy(
+        new URLSearchParams({
+          description: `containsAny:${oneElement}`,
+        }).toString(),
+        [
+          {
+            name: "description",
+            visible: true,
+            position: 0,
+            cfType: CustomFieldType.OPTION,
+          },
+        ] as Column[]
+      )
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("still counts a JSON-looking list on a text field by its commas", async () => {
+    // The query splits a text list on commas, so JSON brackets bound nothing.
+    const oneElement = JSON.stringify([values(MAX_FILTER_LIST_VALUES + 1)]);
+
+    await expect(
+      parseFiltersWithHierarchy(
+        new URLSearchParams({
+          description: `containsAny:${oneElement}`,
+        }).toString(),
+        columns
+      )
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("counts an empty OPTION list as a filter toward the request total", async () => {
+    // `[]` names no value, but each such filter is still a subquery to build.
+    const query = Array.from(
+      { length: MAX_FILTER_VALUES_PER_REQUEST + 1 },
+      () => "cf_colour=containsAny:[]"
+    ).join("&");
+
+    await expect(
+      parseFiltersWithHierarchy(query, [
+        {
+          name: "cf_colour",
+          visible: true,
+          position: 0,
+          cfType: CustomFieldType.OPTION,
+        },
+      ] as Column[])
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("does not count commas inside a single-value filter", async () => {
+    // `contains` takes one value, commas and all; only the list operators
+    // split on them.
+    const filters = await parseFiltersWithHierarchy(
+      `description=contains:${values(MAX_FILTER_LIST_VALUES + 1)}`,
+      columns
+    );
+
+    expect(filters).toHaveLength(1);
   });
 });

@@ -9,6 +9,10 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
 import { createBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
@@ -23,6 +27,7 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 /**
  * POST /api/mobile/bookings/create
@@ -76,8 +81,8 @@ const BodySchema = z.object({
     .string()
     .min(1, "Time zone is required")
     .refine(isValidTimeZone, "Time zone must be a valid IANA zone"),
-  tags: z.array(z.string()).optional().default([]),
-  assetIds: z.array(z.string()).optional().default([]),
+  tags: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
+  assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
 });
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -186,7 +191,7 @@ export async function action({ request }: ActionFunctionArgs) {
         // must be at least N hours from now") as a 400, not a 500.
         throw new ShelfError({
           cause,
-          message: cause.errors[0]?.message ?? "Invalid booking details.",
+          message: cause.issues[0]?.message ?? "Invalid booking details.",
           label: "Booking",
           status: 400,
           shouldBeCaptured: false,
@@ -238,6 +243,15 @@ export async function action({ request }: ActionFunctionArgs) {
       },
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     return data(
       { error: { message: reason.message } },

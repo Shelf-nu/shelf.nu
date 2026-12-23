@@ -1,25 +1,27 @@
+import type { Asset } from "@prisma/client";
 import { useAtomValue } from "jotai";
 import { useLoaderData } from "react-router";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useRoleAccess } from "~/hooks/use-role-access";
-import { isQuantityTracked } from "~/modules/asset/utils";
 import { createCustodianSchema } from "~/modules/custody/schema";
 import { type loader } from "~/routes/_layout+/assets._index";
 import {
   AssetQuantitiesSchema,
   AssetSourceLocationsSchema,
 } from "~/utils/asset-quantities-schema";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import { tw } from "~/utils/tw";
 import { resolveTeamMemberName } from "~/utils/user";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
+import { QuantityTrackedSkipWarning } from "./quantity-tracked-skip-warning";
 import { BulkUpdateDialogContent } from "../bulk-update-dialog/bulk-update-dialog";
 import DynamicSelect from "../dynamic-select/dynamic-select";
 import { Button } from "../shared/button";
-import { WarningBox } from "../shared/warning-box";
 
 export const BulkAssignCustodySchema = z.object({
-  assetIds: z.array(z.string()).min(1),
+  assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).min(1),
   custodian: createCustodianSchema(),
   /**
    * Units per quantity-tracked asset, sent only by the scanner, which shows a
@@ -36,6 +38,30 @@ export const BulkAssignCustodySchema = z.object({
   sourceLocations: AssetSourceLocationsSchema,
 });
 
+/** A selected assets index row, narrowed to the column this dialog reads. */
+type SelectedAssetServiceRow = {
+  id: string;
+  outOfServiceAt?: Asset["outOfServiceAt"] | string;
+};
+
+/**
+ * Whether the dialog may call the selection available: every selected asset
+ * is known to be in service. A row that carries no `outOfServiceAt` is
+ * unknown, never available. The select-all marker is not an asset and is
+ * skipped; the server names any out-of-service asset the full selection
+ * holds.
+ *
+ * @param rows - The selected index rows, the select-all marker included
+ * @returns True when every selected asset is known to be in service
+ */
+export function selectionKnownInService(
+  rows: SelectedAssetServiceRow[]
+): boolean {
+  return rows.every(
+    (row) => row.id === ALL_SELECTED_KEY || row.outOfServiceAt === null
+  );
+}
+
 export default function BulkAssignCustodyDialog() {
   const zo = useZorm("BulkAssignCustody", BulkAssignCustodySchema);
 
@@ -43,16 +69,18 @@ export default function BulkAssignCustodyDialog() {
   const { currentUserTeamMember } = useLoaderData<typeof loader>();
 
   const selectedItems = useAtomValue(selectedBulkItemsAtom);
-  const quantityTrackedCount = selectedItems.filter((item) =>
-    isQuantityTracked(item)
-  ).length;
+  // A selection holding an out-of-service asset is not available: the server
+  // refuses it and names the asset.
+  const knownInService = selectionKnownInService(selectedItems);
 
   return (
     <BulkUpdateDialogContent
       ref={zo.ref}
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of assets`}
-      description={`These assets are currently available. You're about to assign custody to ${
+      description={`${
+        knownInService ? "These assets are currently available. " : ""
+      }You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}
       actionUrl="/api/assets/bulk-assign-custody"
@@ -60,17 +88,10 @@ export default function BulkAssignCustodyDialog() {
     >
       {({ disabled, handleCloseDialog, fetcherError }) => (
         <div className="modal-content-wrapper">
-          {quantityTrackedCount > 0 ? (
-            <div className="mb-4">
-              <WarningBox>
-                <span>
-                  {quantityTrackedCount} quantity-tracked asset(s) in your
-                  selection will be skipped. Quantity-tracked assets must be
-                  assigned custody individually with a specific quantity.
-                </span>
-              </WarningBox>
-            </div>
-          ) : null}
+          <QuantityTrackedSkipWarning
+            selectedItems={selectedItems}
+            instead="Quantity-tracked assets must be assigned custody individually with a specific quantity."
+          />
           <div className="relative z-50 mb-8">
             {assignsSelfOnly && currentUserTeamMember ? (
               <input

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { AssetStatus, AssetType, type Prisma } from "@prisma/client";
+import { AssetType, type Prisma } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -22,8 +22,11 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
-import { ASSET_SORTING_OPTIONS } from "~/components/assets/assets-index/filters";
+import {
+  ASSET_STATUS_FILTER_LABELS,
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import { StatusFilter } from "~/components/booking/status-filter";
@@ -49,6 +52,8 @@ import { db } from "~/database/db.server";
 import type { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import type { PickerAssetMeta } from "~/modules/location/picker-meta.server";
 import { getLocationPickerMeta } from "~/modules/location/picker-meta.server";
@@ -65,6 +70,7 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: appendToMetaTitle(data?.header.title) },
@@ -223,8 +229,16 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       parseData(
         await request.formData(),
         z.object({
-          assetIds: z.array(z.string()).optional().default([]),
-          removedAssetIds: z.array(z.string()).optional().default([]),
+          assetIds: z
+            .array(z.string())
+            .max(MAX_LIST_ITEMS)
+            .optional()
+            .default([]),
+          removedAssetIds: z
+            .array(z.string())
+            .max(MAX_LIST_ITEMS)
+            .optional()
+            .default([]),
           assetQuantities: AssetQuantitiesSchema,
           redirectTo: z.string().optional(),
         }),
@@ -390,7 +404,12 @@ export default function AddAssetsToLocation() {
       <Filters
         className="justify-between !border-t-0 border-b px-6 md:flex"
         slots={{
-          "left-of-search": <StatusFilter statusItems={AssetStatus} />,
+          "left-of-search": (
+            <StatusFilter
+              statusItems={ASSET_STATUS_FILTER_ITEMS}
+              labels={ASSET_STATUS_FILTER_LABELS}
+            />
+          ),
           "right-of-search": (
             <SortBy
               sortingOptions={ASSET_SORTING_OPTIONS}
@@ -693,6 +712,8 @@ const RowComponent = ({
                 status={item.status}
                 availableToBook={item.availableToBook}
                 asset={item}
+                isArchived={!!item.archivedAt}
+                outOfService={outOfServiceFieldsOf(item)}
               />
             </div>
           </div>

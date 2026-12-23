@@ -3,6 +3,7 @@ import { CalendarIcon, RowsIcon } from "@radix-ui/react-icons";
 import {
   Boxes,
   CalendarCheck,
+  CircleCheck,
   ClipboardList,
   MapPinIcon,
   MousePointerClick,
@@ -14,6 +15,7 @@ import {
   SlidersHorizontal,
   TextCursorInput,
   Ungroup,
+  Wrench,
 } from "lucide-react";
 import { Spinner } from "./spinner";
 
@@ -79,6 +81,8 @@ export type IconType =
   | "trash"
   | "archive"
   | "reinstate"
+  | "take-out-of-service"
+  | "put-back-in-service"
   | "mail"
   | "search"
   | "spinner"
@@ -166,6 +170,8 @@ export const iconsMap: IconsMap = {
   trash: <TrashIcon />,
   archive: <ArchiveIcon />,
   reinstate: <RefreshIcon />,
+  "take-out-of-service": <Wrench />,
+  "put-back-in-service": <CircleCheck />,
   mail: <MailIcon />,
   search: <SearchIcon />,
   spinner: <Spinner />,

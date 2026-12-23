@@ -70,6 +70,12 @@ vi.mock("~/integrations/supabase/client", () => ({
 // why: the confirmation email is a side effect after the transaction
 vi.mock("~/emails/mail.server", () => ({ sendEmail: vi.fn() }));
 
+// why: taking a removed member off open audits is pinned by its own tests;
+// this suite's database mock has no audit tables.
+vi.mock("~/modules/audit/departed-assignees.server", () => ({
+  removeDepartedMemberFromOpenAudits: vi.fn().mockResolvedValue([]),
+}));
+
 const { db } = await import("~/database/db.server");
 const { lockMembership, softDeleteUser } = await import("./service.server");
 
@@ -87,6 +93,16 @@ describe("softDeleteUser lock order", () => {
     expect(firstLock).toBeLessThan(firstEntityWrite);
     expect(firstEntityWrite).toBeLessThan(revoke);
     expect(db.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the deletion transaction a 15s budget", async () => {
+    await softDeleteUser("user-1");
+
+    // It moves every entity the user owns in each workspace and can wait on
+    // audit transactions holding the membership lock.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
   });
 
   it("locks every membership, in workspace order, before the first write", async () => {

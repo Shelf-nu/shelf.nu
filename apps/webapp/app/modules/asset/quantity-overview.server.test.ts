@@ -68,8 +68,7 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 0,
-      inLocationsManual: 0,
+      placements: [],
     });
 
     // The old inline formula (`total - inKits - custody - reserved -
@@ -87,8 +86,7 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 0,
-      inLocationsManual: 0,
+      placements: [],
     });
 
     expect(quantityData.available).toBe(7);
@@ -106,15 +104,17 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 9,
-      inLocationsManual: 9,
+      placements: [
+        { locationId: "loc-1", assetKitId: null, quantity: 5 },
+        { locationId: "loc-2", assetKitId: null, quantity: 4 },
+      ],
     });
 
     expect(quantityData.total).toBe(25);
     expect(quantityData.inCustody).toBe(3);
     expect(quantityData.inKits).toBe(4);
     expect(quantityData.checkedOut).toBe(2);
-    // `inLocations` comes from the caller (loader), not the primitive.
+    // `inLocations` comes from the placement rows, not the primitive.
     expect(quantityData.inLocations).toBe(9);
   });
 
@@ -123,11 +123,65 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 0,
-      inLocationsManual: 0,
+      placements: [],
     });
 
     expect(quantityData.reserved).toBe(0);
     expect(quantityData.reservingBookingCount).toBe(0);
+  });
+
+  it("counts units placed by hand and packed into a kit at the same place once", () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, 2 of them in a kit at Van.
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10, inKits: 2 }),
+      placements: [
+        { locationId: "warehouse", assetKitId: null, quantity: 8 },
+        { locationId: "van", assetKitId: null, quantity: 2 },
+        { locationId: "van", assetKitId: "asset-kit-1", quantity: 2 },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(10);
+    expect(quantityData.inLocationsManual).toBe(10);
+  });
+
+  it("never counts more than the pool when a kit sits apart from the hand placements", () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, 2 of them in a kit at Depot.
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10, inKits: 2 }),
+      placements: [
+        { locationId: "warehouse", assetKitId: null, quantity: 8 },
+        { locationId: "van", assetKitId: null, quantity: 2 },
+        { locationId: "depot", assetKitId: "asset-kit-1", quantity: 2 },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(10);
+  });
+
+  it("adds a kit's placed units no hand placement claims", () => {
+    // Pool 10: Warehouse 6 by hand, 2 more in a kit at Van.
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10, inKits: 2 }),
+      placements: [
+        { locationId: "warehouse", assetKitId: null, quantity: 6 },
+        { locationId: "van", assetKitId: "asset-kit-1", quantity: 2 },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(8);
+    expect(quantityData.inLocationsManual).toBe(6);
+  });
+
+  it("counts a placement with no quantity as none", () => {
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10 }),
+      placements: [
+        { locationId: "warehouse", assetKitId: null, quantity: null },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(0);
+    expect(quantityData.inLocationsManual).toBe(0);
   });
 });

@@ -249,41 +249,34 @@ export function WorkingHoursInfo({
   const shouldShowWorkingHoursInfo = workingHours?.enabled && !error;
   return shouldShowWorkingHoursInfo ? (
     <InfoBox className={tw("py-2", className)}>
-      {loading ? (
-        <div className="flex items-center gap-2">
-          <div>Loading working hours</div>
-          <Spinner className="mt-1 size-4" />
-        </div>
-      ) : (
-        <div className="mt-1 text-sm text-gray-600">
+      <div className="mt-1 text-sm text-gray-600">
+        <p>
+          <strong>Working days:</strong>{" "}
+          {workingDays.length > 0 ? workingDays.join(", ") : "None"}
+        </p>
+        {hasUniformHours ? (
           <p>
-            <strong>Working days:</strong>{" "}
-            {workingDays.length > 0 ? workingDays.join(", ") : "None"}
+            <strong>Working hours:</strong>{" "}
+            <TimeDisplay time={workingDaySchedules[0].openTime} /> -{" "}
+            <TimeDisplay time={workingDaySchedules[0].closeTime} />
           </p>
-          {hasUniformHours ? (
-            <p>
-              <strong>Working hours:</strong>{" "}
-              <TimeDisplay time={workingDaySchedules[0].openTime} /> -{" "}
-              <TimeDisplay time={workingDaySchedules[0].closeTime} />
-            </p>
-          ) : (
-            <p>
-              <strong>Working hours:</strong> Vary by day
-            </p>
-          )}
-          {workingHours.overrides.length > 0 && (
-            <p className="mt-1 text-xs text-gray-500">
-              Special dates and holidays are also considered
-            </p>
-          )}
+        ) : (
+          <p>
+            <strong>Working hours:</strong> Vary by day
+          </p>
+        )}
+        {workingHours.overrides.length > 0 && (
           <p className="mt-1 text-xs text-gray-500">
-            Local hours of the physical location
+            Special dates and holidays are also considered
           </p>
-          <div className="shrink-0">
-            <WorkingHoursPreviewDialog workingHoursData={workingHoursData} />
-          </div>
+        )}
+        <p className="mt-1 text-xs text-gray-500">
+          Local hours of the physical location
+        </p>
+        <div className="shrink-0">
+          <WorkingHoursPreviewDialog workingHoursData={workingHoursData} />
         </div>
-      )}
+      </div>
     </InfoBox>
   ) : null;
 }

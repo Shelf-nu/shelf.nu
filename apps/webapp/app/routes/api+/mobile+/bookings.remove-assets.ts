@@ -10,7 +10,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { removeAssets } from "~/modules/booking/service.server";
-import { isBookingCustodian } from "~/utils/booking-authorization.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertAssetsBelongToOrg } from "~/utils/org-validation.server";
 import {
@@ -19,6 +19,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { canRemoveBookingItems } from "~/utils/permissions/role-access";
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 /**
  * POST /api/mobile/bookings/remove-assets
@@ -50,8 +51,16 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 const BodySchema = z
   .object({
     bookingId: z.string().min(1),
-    assetIds: z.array(z.string().min(1)).optional().default([]),
-    kitIds: z.array(z.string().min(1)).optional().default([]),
+    assetIds: z
+      .array(z.string().min(1))
+      .max(MAX_LIST_ITEMS)
+      .optional()
+      .default([]),
+    kitIds: z
+      .array(z.string().min(1))
+      .max(MAX_LIST_ITEMS)
+      .optional()
+      .default([]),
     /**
      * The subset of `assetIds` the caller ticked as rows of their own.
      *
@@ -59,7 +68,10 @@ const BodySchema = z
      * an explicitly empty one: absent means "infer the intent", empty means
      * "none of these ids names a loose row".
      */
-    standaloneAssetIds: z.array(z.string().min(1)).optional(),
+    standaloneAssetIds: z
+      .array(z.string().min(1))
+      .max(MAX_LIST_ITEMS)
+      .optional(),
   })
   .refine((body) => body.assetIds.length > 0 || body.kitIds.length > 0, {
     message: "Select at least one asset or kit to remove.",
@@ -97,12 +109,9 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         from: true,
         to: true,
-        // BOTH custody links are needed. A booking assigned to a team member
-        // before a user was attached to it keeps `custodianUserId = NULL` even
-        // after the invite is accepted, so the user link alone fails closed for
-        // the very users those bookings belong to. See `isBookingCustodian`.
         custodianUserId: true,
         custodianTeamMember: { select: { userId: true } },
       },
@@ -119,17 +128,14 @@ export async function action({ request }: ActionFunctionArgs) {
     // role, so a membership holding ADMIN beside a restricted role is an admin.
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    // A caller who does not write every booking may only modify their own.
-    // BASE holds `booking:update` too, so this applies to it as well as to
-    // SELF_SERVICE. Reuses the shared custody predicate rather than comparing
-    // `custodianUserId` alone: that narrower test 403s a custodian whose
-    // booking is held through the team-member link, which is precisely the
-    // user this endpoint's removal parity is meant to serve.
-    const ownsBooking = isBookingCustodian({
-      booking,
-      userId: user.id,
-    });
-    if (!access.bookings.writeAll && !ownsBooking) {
+    // The booking write rule, as on web and in `add-scanned-assets`: someone
+    // else's draft is out of reach for every role, and a caller who does not
+    // write every booking (BASE and SELF_SERVICE both hold `booking:update`)
+    // may only modify one they hold through the user custody link, or created and still see.
+    // `removeAssets` asks the same rule again under the booking lock, so the
+    // two must stay one predicate: a looser route check only moves the refusal
+    // to the service.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -260,6 +266,7 @@ export async function action({ request }: ActionFunctionArgs) {
       lastName: user.lastName ?? "",
       displayName: user.displayName ?? null,
       userId: user.id,
+      access,
       assets: requestedAssets,
       organizationId,
     });

@@ -17,10 +17,19 @@
  */
 
 import { AssetType, BookingStatus, KitStatus, Prisma } from "@prisma/client";
-import { kitsWithoutActiveAssetsRefusal } from "@shelf/labels";
+import type { OutOfServiceRefusedAction } from "@shelf/labels";
+import {
+  OUT_OF_SERVICE_REFUSAL_REASON,
+  kitsWithOutOfServiceAssetsRefusal,
+  kitsWithoutActiveAssetsRefusal,
+} from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
-import { resolveSliceKitIds } from "./slice-kit-attribution";
+import { userCanPutAssetsBackInService } from "~/utils/org-validation.server";
+import {
+  resolveSliceKitIds,
+  sliceHoldsKitsWhere,
+} from "./slice-kit-attribution";
 
 const label = "Booking";
 
@@ -82,21 +91,14 @@ export async function getKitIdsHeldByOtherLiveBookings(
       checkedOutAt: { not: null },
       checkedInAt: null,
       // The three shapes a slice can hold a kit through: the same three
-      // `getKitIdsToAcquire` stamps one from. Drop the last leg and a kit whose
-      // INDIVIDUAL member is out on a standalone slice reads as unheld, because
-      // that slice carries no provenance by design.
-      OR: [
-        { sourceKitId: { in: kitIds } },
-        { assetKitId: { in: [...kitIdByAssetKitId.keys()] } },
-        {
-          sourceKitId: null,
-          assetKitId: null,
-          asset: {
-            type: AssetType.INDIVIDUAL,
-            assetKits: { some: { kitId: { in: kitIds }, organizationId } },
-          },
-        },
-      ],
+      // `getKitIdsToAcquire` stamps one from. A kit whose INDIVIDUAL member is
+      // out on a standalone slice is held through the last one, because that
+      // slice carries no provenance by design.
+      ...sliceHoldsKitsWhere({
+        kitIds,
+        kitMembershipIds: [...kitIdByAssetKitId.keys()],
+        memberOrganizationId: organizationId,
+      }),
     },
     select: {
       id: true,
@@ -153,11 +155,13 @@ export async function getKitIdsHeldByOtherLiveBookings(
  * each read the kit as free and both commit. A partial check-out may not write
  * the `Kit` row at all, so no write conflict would catch it either. Every path
  * that takes a hold on a kit goes through a guard here, so all of them queue
- * on the same rows. Sorted by id so concurrent callers lock in one order.
+ * on the same rows. A membership change takes it too, before its asset row
+ * locks, so the new members are judged against the kit's current custody.
+ * Sorted by id so concurrent callers lock in one order.
  *
  * @param client Pass the active `tx`; the lock lasts until it commits.
  */
-async function lockKitsForHolderCheck(
+export async function lockKitsForHolderCheck(
   client: Pick<ExtendedPrismaClient, "$queryRaw">,
   { kitIds, organizationId }: { kitIds: string[]; organizationId: string }
 ): Promise<void> {
@@ -169,6 +173,32 @@ async function lockKitsForHolderCheck(
     ORDER BY id
     FOR UPDATE
   `;
+}
+
+/**
+ * The asset ids of every current member of the kits, archived members
+ * included.
+ *
+ * Read after {@link lockKitsForHolderCheck} on the same kits, the answer holds
+ * until the transaction ends: a membership change takes that lock, and a new
+ * `AssetKit` row's foreign-key check waits on it. Lock these asset rows next
+ * and every member a kit guard reads is locked, a member the booking or the
+ * caller's own read never named included.
+ *
+ * @param client Pass the active `tx`, holding the kit rows.
+ * @returns Unique asset ids, in no particular order.
+ */
+export async function findKitMemberAssetIds(
+  client: Pick<ExtendedPrismaClient, "assetKit">,
+  { kitIds, organizationId }: { kitIds: string[]; organizationId: string }
+): Promise<string[]> {
+  const ids = [...new Set(kitIds)];
+  if (ids.length === 0) return [];
+  const members = await client.assetKit.findMany({
+    where: { kitId: { in: ids }, organizationId },
+    select: { assetId: true },
+  });
+  return [...new Set(members.map((member) => member.assetId))];
 }
 
 /**
@@ -388,6 +418,191 @@ export async function assertKitsHaveActiveAssets(
     }),
     additionalData: {
       kitIdsWithoutActiveAssets: kitsWithoutActiveAssets.map((kit) => kit.id),
+    },
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * The kit members that hold their kit back from starting anything: out of
+ * service and not archived. Archived members are left out, as kit custody and
+ * kit bookings leave them out; one that is also out of service would
+ * otherwise block the kit while invisible on it.
+ *
+ * @param sentOutOnBookingId A booking that holds the kits. A member that
+ *   booking has already sent out (its slice there carries `checkedOutAt`)
+ *   started before it went out of service, so it is left out too. Asked of
+ *   the asset, not of one kit's slice, and that is exact: only individual
+ *   assets go out of service, an individual asset belongs to one kit at a
+ *   time, and a booking holds one slice of it.
+ * @returns An `AssetKit` filter, for a kit's `assetKits` relation or for
+ *   `assetKit` reads
+ */
+export function outOfServiceKitMemberWhere(sentOutOnBookingId?: string) {
+  return {
+    asset: {
+      archivedAt: null,
+      outOfServiceAt: { not: null },
+      ...(sentOutOnBookingId && {
+        bookingAssets: {
+          none: {
+            bookingId: sentOutOnBookingId,
+            checkedOutAt: { not: null },
+          },
+        },
+      }),
+    },
+  } satisfies Prisma.AssetKitWhereInput;
+}
+
+/**
+ * The kits among `kitIds` that hold a member {@link outOfServiceKitMemberWhere}
+ * matches, each with those members ordered by title.
+ *
+ * Members are read through the kit's current `AssetKit` memberships, so a
+ * member is counted whether or not a booking holding the kit has a slice for
+ * it. The one read behind {@link assertKitsHaveNoOutOfServiceAssets}, and
+ * behind the booking page's flag and names, so the page and the refusal judge
+ * a kit alike.
+ *
+ * @param client Pass the active `tx` when called inside a transaction.
+ * @param args.kitIds Kit ids; deduplicated here.
+ * @param args.organizationId The caller's validated workspace; kits outside
+ *   it are ignored.
+ * @param args.ignoreMembersSentOutOnBookingId See
+ *   {@link outOfServiceKitMemberWhere}.
+ * @returns The kits, in no particular order; empty when none qualifies.
+ */
+export async function findKitsWithOutOfServiceMembers(
+  client: Pick<ExtendedPrismaClient, "kit">,
+  {
+    kitIds,
+    organizationId,
+    ignoreMembersSentOutOnBookingId,
+  }: {
+    kitIds: string[];
+    organizationId: string;
+    ignoreMembersSentOutOnBookingId?: string;
+  }
+) {
+  if (kitIds.length === 0) return [];
+
+  const outOfServiceMember = outOfServiceKitMemberWhere(
+    ignoreMembersSentOutOnBookingId
+  );
+  return client.kit.findMany({
+    where: {
+      id: { in: [...new Set(kitIds)] },
+      organizationId,
+      assetKits: { some: outOfServiceMember },
+    },
+    select: {
+      id: true,
+      name: true,
+      assetKits: {
+        where: outOfServiceMember,
+        select: { asset: { select: { id: true, title: true } } },
+        orderBy: { asset: { title: "asc" } },
+      },
+    },
+  });
+}
+
+/**
+ * Refuses kits that hold an out-of-service member, naming each kit and its
+ * out-of-service members (`kitsWithOutOfServiceAssetsRefusal` in
+ * `@shelf/labels`).
+ *
+ * A kit is one physical unit, so it is refused whole: the member is never
+ * silently dropped. Call it on every path that starts something on a kit
+ * (custody, adding to a booking, reserve, check-out), never on one that ends
+ * it. Members are judged by {@link findKitsWithOutOfServiceMembers}.
+ *
+ * Read-only. Inside a transaction, call it after the members' row lock
+ * (`lockAssetsForArchiveGuard`) so a take-out committing in between is seen.
+ *
+ * @param client Pass the active `tx` when called inside a transaction.
+ * @param args.kitIds Kit IDs from the request; deduplicated here.
+ * @param args.organizationId The caller's validated workspace; kits outside
+ *   it are ignored.
+ * @param args.action What is refused: "custody", "booking", "reserve" or
+ *   "checkout".
+ * @param args.canPutBack Whether the reader holds `asset: out-of-service`.
+ * @param args.actorUserId The acting user, read only on refusal to decide
+ *   `canPutBack` when the caller did not pass it.
+ * @param args.ignoreMembersSentOutOnBookingId A booking that holds the kits.
+ *   A member that booking has already sent out (its slice there carries
+ *   `checkedOutAt`) started before it went out of service, so it neither
+ *   blocks the rest of its kit nor is named.
+ * @throws {ShelfError} 400 with `additionalData.reason`
+ *   (`OUT_OF_SERVICE_REFUSAL_REASON`), `outOfServiceKitIds` and
+ *   `outOfServiceAssetIds`, in the input's kit order.
+ */
+export async function assertKitsHaveNoOutOfServiceAssets(
+  client: Pick<ExtendedPrismaClient, "kit">,
+  {
+    kitIds,
+    organizationId,
+    action,
+    canPutBack,
+    actorUserId,
+    ignoreMembersSentOutOnBookingId,
+  }: {
+    kitIds: string[];
+    organizationId: string;
+    action: OutOfServiceRefusedAction;
+    canPutBack?: boolean;
+    actorUserId?: string;
+    ignoreMembersSentOutOnBookingId?: string;
+  }
+): Promise<void> {
+  if (kitIds.length === 0) return;
+
+  const uniqueKitIds = [...new Set(kitIds)];
+  const kits = await findKitsWithOutOfServiceMembers(client, {
+    kitIds: uniqueKitIds,
+    organizationId,
+    ignoreMembersSentOutOnBookingId,
+  });
+  if (kits.length === 0) return;
+
+  const kitById = new Map(kits.map((kit) => [kit.id, kit]));
+  // Input order, so the first kits named are the ones the reader listed first.
+  const refusedKits = uniqueKitIds.flatMap((id) => {
+    const kit = kitById.get(id);
+    return kit ? [kit] : [];
+  });
+  const outOfServiceAssets = refusedKits.flatMap((kit) =>
+    kit.assetKits.map((member) => member.asset)
+  );
+
+  const readerCanPutBack =
+    canPutBack ??
+    (actorUserId
+      ? await userCanPutAssetsBackInService({
+          userId: actorUserId,
+          organizationId,
+        })
+      : false);
+
+  throw new ShelfError({
+    cause: null,
+    label: "Kit",
+    status: 400,
+    title: "Kit has an out-of-service asset",
+    message: kitsWithOutOfServiceAssetsRefusal({
+      kits: refusedKits.map((kit) => ({
+        name: kit.name,
+        outOfServiceTitles: kit.assetKits.map((member) => member.asset.title),
+      })),
+      action,
+      canPutBack: readerCanPutBack,
+    }),
+    additionalData: {
+      organizationId,
+      reason: OUT_OF_SERVICE_REFUSAL_REASON,
+      outOfServiceKitIds: refusedKits.map((kit) => kit.id),
+      outOfServiceAssetIds: outOfServiceAssets.map((asset) => asset.id),
     },
     shouldBeCaptured: false,
   });

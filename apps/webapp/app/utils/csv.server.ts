@@ -1,15 +1,20 @@
 import type {
   Asset,
   AssetIndexSettings,
+  Booking,
   Note,
   Organization,
   Prisma,
   Tag,
   TeamMember,
 } from "@prisma/client";
-import { CustomFieldType } from "@prisma/client";
+import { BookingStatus, CustomFieldType } from "@prisma/client";
 import { parseFormData } from "@remix-run/form-data-parser";
-import { STOCK_STATUS_LABELS, WITHHELD_CUSTODIAN_NAME } from "@shelf/labels";
+import {
+  STOCK_STATUS_LABELS,
+  toOutOfServiceDateString,
+  WITHHELD_CUSTODIAN_NAME,
+} from "@shelf/labels";
 
 import chardet from "chardet";
 import { CsvError, parse } from "csv-parse";
@@ -30,9 +35,11 @@ import type {
   BarcodeField,
   Column,
   FixedField,
+  OutOfServiceExportColumn,
 } from "~/modules/asset-index-settings/helpers";
 import {
   columnsLabelsMap,
+  OUT_OF_SERVICE_EXPORT_COLUMNS,
   parseColumnName,
 } from "~/modules/asset-index-settings/helpers";
 import { BOOKING_COMMON_INCLUDE } from "~/modules/booking/constants";
@@ -40,6 +47,7 @@ import {
   bookingDraftVisibilityClause,
   getBookings,
   getBookingsListWhereParams,
+  keepFullyCheckedInAssetIdsByBooking,
   resolveCustodianScope,
 } from "~/modules/booking/service.server";
 import type { BookingWithCustodians } from "~/modules/booking/types";
@@ -214,7 +222,8 @@ export const csvDataFromRequest = async ({
  * @param args.settings - The asset index settings (mode + column config).
  * @param args.currentOrganization - The active workspace; scopes the fetch.
  * @param args.assetIndexCurrentSearchParams - The index's current URL search
- *   params, used instead of cookie filters when select-all is active.
+ *   params. Required when select-all is active: the export refuses a
+ *   select-all request without them.
  * @param args.timeZone - Acting user's IANA timezone; forwarded to the fetch so
  *   date-column filters truncate the day in the user's tz, matching the rows
  *   the index showed. Both exports pass it; "UTC" is only a fallback.
@@ -253,22 +262,36 @@ async function resolveExportAssets({
   const takeAll = ids.includes(ALL_SELECTED_KEY);
 
   /**
-   * When taking all (select all button), use the current page's search params —
-   * even an empty string, which means "no filters". Only fall back to the
-   * cookie-based filters when the param was not sent at all (`null`); a
-   * truthiness check would treat an unfiltered index (`""`) as "not sent" and
-   * wrongly reapply stale cookie filters.
+   * A select-all export covers the rows of one index view, so the request has
+   * to say which view: the index's search params, where an empty string means
+   * "no filters". Without them (`null`) there is no view to reproduce, and
+   * the remembered filters are no substitute: they drop any filter the query
+   * refuses, which would export more rows than any view the user saw.
    */
-  const filtersToUse =
-    takeAll && assetIndexCurrentSearchParams !== null
-      ? assetIndexCurrentSearchParams
-      : (
-          await getAdvancedFiltersFromRequest(
-            request,
-            currentOrganization.id,
-            settings
-          )
-        ).filters;
+  if (takeAll && assetIndexCurrentSearchParams === null) {
+    throw new ShelfError({
+      cause: null,
+      title: "Nothing was exported",
+      message:
+        "This export did not say which assets to include. Go back to the asset list, select the assets again and export from there.",
+      label: "CSV",
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+
+  // Hand-picked rows: the query keeps the picked ids that also match these
+  // filters. They are read from the export request's own URL, which always
+  // has params, so the remembered view is never consulted here.
+  const filtersToUse = takeAll
+    ? assetIndexCurrentSearchParams ?? undefined
+    : (
+        await getAdvancedFiltersFromRequest(
+          request,
+          currentOrganization.id,
+          settings
+        )
+      ).filters;
 
   const { assets } = await getAdvancedPaginatedAndFilterableAssets({
     request,
@@ -553,13 +576,30 @@ export async function exportAssetsForImportToCsv({
   });
 }
 
+/** An export-only column of the asset CSV (see `ColumnLabelKey`). */
+type ExportOnlyColumn = "qrUrl" | OutOfServiceExportColumn;
+
+/**
+ * Export-only columns, keyed by the exported column they follow. Each gives
+ * way to a workspace custom field with its header
+ * (`CUSTOM_FIELD_YIELDING_EXPORT_COLUMNS`).
+ */
+const EXPORT_ONLY_COLUMNS_BEHIND: ReadonlyMap<
+  string,
+  readonly ExportOnlyColumn[]
+> = new Map<string, readonly ExportOnlyColumn[]>([
+  ["qrId", ["qrUrl"]],
+  ["status", OUT_OF_SERVICE_EXPORT_COLUMNS],
+]);
+
 /**
  * Builds CSV export data from assets using the column settings to maintain order
  * @param assets - Array of assets to export
  * @param columns - Column settings that define the order and visibility of fields
  * @param prefs - Acting user's resolved date/time preferences for humanized columns
  * @param workspaceCustomFieldNames - Names of the workspace's active custom
- *   fields, exported or not; the `QR URL` column gives way to one of that name
+ *   fields, exported or not; an export-only column (`QR URL`, the three
+ *   out-of-service columns) gives way to one of that name
  * @returns Array of string arrays representing CSV rows, including headers
  */
 export const buildCsvExportDataFromAssets = ({
@@ -584,20 +624,23 @@ export const buildCsvExportDataFromAssets = ({
     .filter((col) => col.visible && col.name !== "actions")
     .sort((a, b) => a.position - b.position);
 
-  // The export-only `qrUrl` column rides directly behind `qrId`, so it is
-  // shown exactly when the QR ID is. It gives way to any workspace custom
-  // field with the same header, exported or not: the update importer resolves
-  // that header to the custom field, so a `qrUrl` column under it would write
-  // the code's URL into the field.
-  const qrUrlLabel = columnsLabelsMap.qrUrl.toLowerCase();
-  const customFieldTakesQrUrlHeader = workspaceCustomFieldNames.some(
-    (name) => name.trim().toLowerCase() === qrUrlLabel
+  // Export-only columns ride directly behind the column they explain: `qrUrl`
+  // behind `qrId`, the three out-of-service columns behind `status`, so each
+  // is shown exactly when that column is. Each gives way to any workspace
+  // custom field with the same header, exported or not: the update importer
+  // resolves that header to the custom field, so an export-only column under
+  // it would write its value into the field.
+  const customFieldHeaders = new Set(
+    workspaceCustomFieldNames.map((name) => name.trim().toLowerCase())
   );
-  const visibleColumns = exportedColumns.flatMap((col): Column[] =>
-    col.name === "qrId" && !customFieldTakesQrUrlHeader
-      ? [col, { name: "qrUrl", visible: true, position: col.position }]
-      : [col]
-  );
+  const visibleColumns = exportedColumns.flatMap((col): Column[] => [
+    col,
+    ...(EXPORT_ONLY_COLUMNS_BEHIND.get(col.name) ?? [])
+      .filter(
+        (name) => !customFieldHeaders.has(columnsLabelsMap[name].toLowerCase())
+      )
+      .map((name) => ({ name, visible: true, position: col.position })),
+  ]);
 
   // Create headers row using column names
   const headers = visibleColumns.map((col) =>
@@ -621,7 +664,7 @@ export const buildCsvExportDataFromAssets = ({
           | BarcodeField
           | "name"
           | "total_value"
-          | "qrUrl";
+          | ExportOnlyColumn;
 
         switch (fieldName) {
           case "id":
@@ -663,8 +706,28 @@ export const buildCsvExportDataFromAssets = ({
             value = asset.tags?.map((t) => t.name).join(", ") ?? "";
             break;
           case "status":
+            // The raw enum value: the update importer ignores the column, and
+            // the out-of-service columns after it carry that state.
             value = asset.status;
             break;
+          case "outOfServiceAt":
+            // In the acting user's prefs, like Created at.
+            value = asset.outOfServiceAt
+              ? formatDateForCsv(asset.outOfServiceAt)
+              : "";
+            break;
+          case "outOfServiceReason":
+            // Free text; formatValueForCsv applies the formula guard to it.
+            value = asset.outOfServiceReason ?? "";
+            break;
+          case "outOfServiceUntil": {
+            // A calendar date with no time, in the user's date format. The
+            // bare `YYYY-MM-DD` takes formatDate's date-only path, which no
+            // time zone shifts (as DATE custom fields below).
+            const until = toOutOfServiceDateString(asset.outOfServiceUntil);
+            value = until ? formatDate(until, prefs, { localeOnly: true }) : "";
+            break;
+          }
           case "createdAt":
             // Human/analytics export → format in the acting user's date/time
             // prefs. The Import-ready export handles machine round-trips and
@@ -1144,12 +1207,10 @@ export async function exportBookingsFromIndexToCsv({
       });
     }
 
-    // Fetch partial check-in state for the exported bookings in a single
-    // batched query (avoids an N+1 across the selection) so the export can
-    // surface which assets are still checked out vs already returned.
-    const checkinsByBooking = await buildBookingCheckinMap(
-      bookings.map((booking) => booking.id)
-    );
+    // Partial check-in state for the exported bookings, read in a fixed
+    // number of queries whatever the selection, so the export can surface
+    // which assets are still checked out vs already returned.
+    const checkinsByBooking = await buildBookingCheckinMap(bookings);
 
     // Acting user's prefs: this export was triggered by userId, so their
     // date/time preferences drive every humanized column.
@@ -1398,8 +1459,12 @@ type FlexibleBooking = Omit<BookingWithCustodians, "bookingAssets"> & {
 
 /**
  * Per-booking partial check-in state needed by the CSV export.
- * - `checkedInAssetIds`: set of asset IDs that have been (partially) checked in
- * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date column
+ * - `checkedInAssetIds`: asset IDs fully checked in. A pool with units still
+ *   to check in is left out (see `keepFullyCheckedInAssetIdsByBooking`).
+ *   Not narrowed for COMPLETE and ARCHIVED bookings, which read every asset
+ *   as checked in whatever the list says.
+ * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date
+ *   column, a pool sent out again after a full return included
  */
 type BookingCheckinInfo = {
   checkedInAssetIds: Set<string>;
@@ -1407,25 +1472,33 @@ type BookingCheckinInfo = {
 };
 
 /**
- * Batch-fetch partial check-in state for a set of bookings.
+ * Batch-fetch partial check-in state for a set of bookings, in at most three
+ * queries whatever their number.
  *
  * Reads every {@link PartialBookingCheckin} for the given bookings in one query
- * and folds them into a per-booking lookup. For each asset only the earliest
- * check-in is kept (an asset can in principle appear in more than one check-in
- * session), matching {@link getDetailedPartialCheckinData}'s "first wins" rule.
+ * and folds them into a per-booking lookup. For each asset the earliest
+ * check-in is kept (an asset can appear in more than one check-in session).
+ * Unlike {@link getPartialCheckinDetails}, the export does not limit records to
+ * the current trip of the booking's current slices, so an asset removed and
+ * added back still exports its earlier check-in.
  *
- * @param bookingIds - The bookings being exported
+ * A session that closed an earlier trip still names a pool sent out again,
+ * so each booking's list is then narrowed to the assets fully checked in. A COMPLETE or ARCHIVED booking reads every asset as checked in whatever
+ * its list says, so its list is not narrowed.
+ *
+ * @param bookings - The bookings being exported, already scoped to the caller
  * @returns Map of bookingId → {@link BookingCheckinInfo}; bookings with no
  *   partial check-ins are simply absent from the map
  */
-async function buildBookingCheckinMap(
-  bookingIds: string[]
+export async function buildBookingCheckinMap(
+  bookings: Array<Pick<Booking, "id" | "status">>
 ): Promise<Map<string, BookingCheckinInfo>> {
   const map = new Map<string, BookingCheckinInfo>();
 
-  if (!bookingIds.length) {
+  if (!bookings.length) {
     return map;
   }
+  const bookingIds = bookings.map((booking) => booking.id);
 
   const checkins = await db.partialBookingCheckin.findMany({
     where: { bookingId: { in: bookingIds } },
@@ -1451,6 +1524,30 @@ async function buildBookingCheckinMap(
         info.checkinDateByAsset.set(assetId, checkin.checkinTimestamp);
       }
     }
+  }
+
+  // COMPLETE and ARCHIVED bookings read every asset as checked in, whatever
+  // the list says; every other status reads the list in its rollup.
+  const narrowedBookingIds = new Set(
+    bookings
+      .filter(
+        (booking) =>
+          booking.status !== BookingStatus.COMPLETE &&
+          booking.status !== BookingStatus.ARCHIVED
+      )
+      .map((booking) => booking.id)
+  );
+  const narrowed = await keepFullyCheckedInAssetIdsByBooking(
+    db,
+    new Map(
+      [...map]
+        .filter(([bookingId]) => narrowedBookingIds.has(bookingId))
+        .map(([bookingId, info]) => [bookingId, [...info.checkedInAssetIds]])
+    )
+  );
+  for (const [bookingId, assetIds] of narrowed) {
+    const info = map.get(bookingId);
+    if (info) info.checkedInAssetIds = new Set(assetIds);
   }
 
   return map;

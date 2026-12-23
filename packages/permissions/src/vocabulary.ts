@@ -24,6 +24,10 @@ export enum PermissionAction {
   export = "export",
   import = "import",
   archive = "archive",
+  // Taking an asset out of service and putting it back in service. MANAGER
+  // holds it through the matrix; ADMIN/OWNER through the resolver
+  // short-circuit. No workspace switch grants it.
+  outOfService = "out-of-service",
   cancel = "cancel",
   extend = "extend",
   manageAssets = "manage-assets",
@@ -71,4 +75,10 @@ export enum PermissionEntity {
   userData = "user-data", // This is for the user to load their own data.
   update = "update",
   commandPaletteSearch = "command-palette-search",
+  /**
+   * "Report an issue" on an asset. `create` sends a report (every role);
+   * `read` lists reports and `update` resolves or reopens one (the people
+   * who run the workspace).
+   */
+  problemReport = "problemReport",
 }

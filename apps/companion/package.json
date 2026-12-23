@@ -32,6 +32,7 @@
     "@react-native-community/datetimepicker": "9.2.1",
     "@react-native-community/netinfo": "12.0.1",
     "@sentry/react-native": "~8.28.0",
+    "@shelf/barcodes": "workspace:*",
     "@shelf/datetime": "workspace:*",
     "@shelf/labels": "workspace:*",
     "@shelf/links": "workspace:*",
@@ -82,7 +83,7 @@
     "eslint-config-expo": "~58.0.4",
     "react-doctor": "0.0.39",
     "react-test-renderer": "19.3.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.15",
     "typescript": "~6.0.3"
   },
   "expo": {

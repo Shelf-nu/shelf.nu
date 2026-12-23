@@ -2,6 +2,7 @@ import { data, type ActionFunctionArgs } from "react-router";
 import { z } from "zod";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
+import { clientHasCapability } from "~/modules/api/capabilities.server";
 import {
   getMobileUserContext,
   requireMobileAuth,
@@ -11,10 +12,16 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
+  mobileDispatchSummary,
   mobileSourceLocationsSchema,
   sourceSubmissionFromRecord,
 } from "~/modules/booking/checkout-source-location";
 import { checkoutBooking } from "~/modules/booking/service.server";
+import type { DispatchedSlice } from "~/modules/booking/sources/booking-sources.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { validateBookingOwnership } from "~/utils/booking-authorization.server";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
@@ -36,7 +43,11 @@ import { isExplicitScanRequired } from "~/utils/permissions/role-access";
  *
  * `sourceLocations` says where each pool's units leave from (only pools at two
  * or more placements need it; `null` = Unplaced). An app that does not send it
- * gets the default: see `recordCheckoutSourceLocations`.
+ * gets the default: see `dispatchCheckoutSources`. An app without the
+ * `booking-sources` capability (`X-Shelf-Capabilities`) is never asked about
+ * a slice split across sources, so any pick it sends for one is ignored and
+ * the slice goes out by its allocation. The response's `slices` lists the
+ * real sources each such slice's units left from.
  *
  * For mobile, we always do "without-adjusted-date" to keep things simple.
  * The mobile user just taps "Check Out" and it happens. The choice is sent
@@ -79,12 +90,14 @@ export async function action({ request }: ActionFunctionArgs) {
     // foreign-org id 404s.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      // creatorId/custodianUserId feed the ownership guard below.
+      // creatorId and both custody links feed the ownership guard below.
       select: {
         from: true,
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
+        status: true,
       },
     });
 
@@ -97,10 +110,10 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // Cross-user IDOR guard: SELF_SERVICE holds `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id in the
-    // organization. They may only check out bookings they created or are
-    // custodian of. No-op when `access.bookings.writeAll`. `checkoutBooking`
-    // does not check ownership itself, so without this the route is more
-    // permissive than web. Mirrors the guard on bookings.fulfil-and-checkout.ts.
+    // organization. They may only check out bookings they hold, or
+    // created and still see; `writeAll` skips only that check, and someone else's draft
+    // is refused to every role. `checkoutBooking` does not check ownership
+    // itself, so without this the route is more permissive than web. Mirrors the guard on bookings.fulfil-and-checkout.ts.
     const { access } = await getMobileUserContext(user.id, organizationId);
     validateBookingOwnership({
       booking: existingBooking,
@@ -146,11 +159,14 @@ export async function action({ request }: ActionFunctionArgs) {
       ...(timeZone ? { timeZone } : {}),
     };
 
+    /** Where converted pool slices' units left from, reported after commit. */
+    const dispatched: DispatchedSlice[] = [];
     const booking = await checkoutBooking({
       id: bookingId,
       organizationId,
       hints,
       userId: user.id,
+      access,
       seesAllBookings: access.bookings.seeAll,
       // The phone's one tap keeps the stored dates: no early-start adjustment,
       // and an expired reservation goes out as overdue (see the route doc).
@@ -162,6 +178,10 @@ export async function action({ request }: ActionFunctionArgs) {
       // "Check Out All Assets": the phone's one tap.
       provenance: { surface: "phone", method: "quick" },
       sourceLocations: sourceSubmissionFromRecord(sourceLocations),
+      // An older build cannot answer the source question for a split slice;
+      // the server dispatches those by allocation.
+      clientSupportsSources: clientHasCapability(request, "booking-sources"),
+      onDispatched: (slices) => dispatched.push(...slices),
     });
 
     return data({
@@ -171,8 +191,18 @@ export async function action({ request }: ActionFunctionArgs) {
         name: booking.name,
         status: booking.status,
       },
+      slices: mobileDispatchSummary(dispatched),
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause);
     return data(
       { error: { message: reason.message } },

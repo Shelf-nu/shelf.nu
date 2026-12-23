@@ -16,8 +16,9 @@
  *
  * A failure anywhere rolls all of it back, and the pool's row lock is held
  * from the check to the commit, so two people converting at once can never
- * take more units than are free. The main image is copied after the commit,
- * best effort, like a duplicate's.
+ * take more units than are free. A chosen model's row is locked before the
+ * pool's. The main image is copied after the commit, best effort, like a
+ * duplicate's.
  *
  * @see {@link file://../consumption-log/service.server.ts} `applyQuantityAdjustment`
  * @see {@link file://../../routes/_layout+/assets.$assetId.overview.create-from-stock.tsx}
@@ -25,11 +26,17 @@
 
 import { AssetType, ErrorCorrection, Prisma } from "@prisma/client";
 import type { Asset } from "@prisma/client";
+import { sourceKey } from "@shelf/quantity-control";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
 import { planModelDefaultFill } from "~/modules/asset-model/defaults";
 import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
+import {
+  loadCompetingHolds,
+  peakOverWindow,
+} from "~/modules/booking/sources/capacity.server";
+import { lockAssetModelsForReservation } from "~/modules/booking-model-request/service.server";
 import { checkAndNotifyLowStock } from "~/modules/consumption-log/low-stock.server";
 import { lockAssetForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import type { QuantityAdjustmentTxClient } from "~/modules/consumption-log/service.server";
@@ -53,13 +60,16 @@ import {
   wrapUserLinkForNote,
 } from "~/utils/markdoc-wrappers";
 import { threeDaysFromNow } from "~/utils/one-week-from-now";
-import { assertAssetModelBelongsToOrg } from "~/utils/org-validation.server";
 import { readCommittedUnits } from "./availability-primitives.server";
+import type { AssetsFromStockSource } from "./create-from-stock";
 import {
   assetsFromStockTitles,
+  DEFAULT_START_NUMBER,
   MAX_ASSETS_FROM_STOCK,
+  MAX_START_NUMBER,
+  MIN_ASSET_NAME_LENGTH,
 } from "./create-from-stock";
-import type { CustodySourceOption } from "./custody-source";
+import { getCreatedAtStamps } from "./created-at-stamps.server";
 import { buildCustodySourceOptions } from "./custody-source";
 import { loadCustodySources } from "./custody-source.server";
 import { getNextSequentialIds } from "./sequential-id.server";
@@ -69,6 +79,12 @@ const label: ErrorLabel = "Assets";
 
 /** Attempts at the whole transaction when a sequential id collides. */
 const MAX_ATTEMPTS = 3;
+
+/**
+ * "From now on" for the units bookings plan at a source. A date the booking
+ * filter can hold: Prisma refuses to serialise the JS max date.
+ */
+const PLANNING_HORIZON = new Date("9999-12-31T00:00:00.000Z");
 
 /** What the dialog asks for. */
 export type CreateAssetsFromStockInput = {
@@ -83,8 +99,10 @@ export type CreateAssetsFromStockInput = {
    * of one of the pool's placements, or the unplaced source.
    */
   source: string;
-  /** The name typed in the dialog; several assets get " 1", " 2", ... */
+  /** The name typed in the dialog; several assets get a number after it. */
   title: string;
+  /** The first number when there are several; 1 when left out. */
+  startNumber?: number;
   /** An asset model for every new asset. */
   assetModelId?: string | null;
 };
@@ -102,14 +120,21 @@ export type CreateAssetsFromStockResult = {
  *
  * @returns The new assets, in name order, and where they were placed
  * @throws {ShelfError} 400 when the pool is not quantity-tracked, is
- *   archived, the count is out of range, or the source does not have that
- *   many free units; 404 when the pool, location or model is not in the
- *   workspace
+ *   archived, the count, name or start number is out of range, or the
+ *   source does not have that many free units; 404 when the pool, location
+ *   or model is not in the workspace
  */
 export async function createAssetsFromStock(
   input: CreateAssetsFromStockInput
 ): Promise<CreateAssetsFromStockResult> {
-  const { poolId, organizationId, userId, count, source } = input;
+  const {
+    poolId,
+    organizationId,
+    userId,
+    count,
+    source,
+    startNumber = DEFAULT_START_NUMBER,
+  } = input;
   const title = input.title.trim();
 
   if (!Number.isInteger(count) || count < 1 || count > MAX_ASSETS_FROM_STOCK) {
@@ -122,11 +147,25 @@ export async function createAssetsFromStock(
       shouldBeCaptured: false,
     });
   }
-  if (!title) {
+  if (title.length < MIN_ASSET_NAME_LENGTH) {
     throw new ShelfError({
       cause: null,
-      message: "Name the new assets.",
+      message: `Enter a name of at least ${MIN_ASSET_NAME_LENGTH} characters.`,
       additionalData: { poolId },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+  if (
+    !Number.isInteger(startNumber) ||
+    startNumber < 0 ||
+    startNumber > MAX_START_NUMBER
+  ) {
+    throw new ShelfError({
+      cause: null,
+      message: `Start at a whole number between 0 and ${MAX_START_NUMBER}.`,
+      additionalData: { poolId, startNumber },
       label,
       status: 400,
       shouldBeCaptured: false,
@@ -137,7 +176,7 @@ export async function createAssetsFromStock(
     let converted: Awaited<ReturnType<typeof convertInTransaction>>;
     try {
       converted = await db.$transaction(
-        (tx) => convertInTransaction(tx, { ...input, title }),
+        (tx) => convertInTransaction(tx, { ...input, title, startNumber }),
         LONG_TRANSACTION_OPTIONS
       );
     } catch (cause) {
@@ -208,11 +247,19 @@ async function convertInTransaction(
     count,
     source,
     title,
+    startNumber,
     assetModelId,
   }: CreateAssetsFromStockInput
 ) {
-  // The lock comes first: every read below, and the adjustment's checks,
-  // see the pool as it is until the commit.
+  // Model row, then asset row: the order the check-out paths take the two in.
+  // Inserting an asset with a model takes a share lock on the model's row, so
+  // locking the pool first could deadlock with a check-out holding the model.
+  // Also proves the model is in this workspace.
+  if (assetModelId) {
+    await lockAssetModelsForReservation(tx, [assetModelId], organizationId);
+  }
+  // Every read below, and the adjustment's checks, see the pool as it is
+  // until the commit.
   await lockAssetForQuantityUpdate(tx, poolId, organizationId);
 
   const pool: Pool = await tx.asset.findFirstOrThrow({
@@ -243,10 +290,6 @@ async function convertInTransaction(
     });
   }
 
-  const model = assetModelId
-    ? await assertAssetModelBelongsToOrg({ assetModelId, organizationId }, tx)
-    : null;
-
   // Lowers the total at the source, under the same checks as a removal in
   // the Adjust dialog. Throws, and so rolls everything back, when the
   // source has fewer free units than asked for.
@@ -269,13 +312,13 @@ async function convertInTransaction(
     customFieldId: field.customFieldId,
     value: field.value as Prisma.InputJsonValue,
   }));
-  if (model) {
+  if (assetModelId) {
     const defaults = (
       await getAssetModelsDefaults(
-        { assetModelIds: [model.id], organizationId },
+        { assetModelIds: [assetModelId], organizationId },
         tx
       )
-    ).get(model.id);
+    ).get(assetModelId);
     if (defaults) {
       const fill = planModelDefaultFill({
         model: defaults,
@@ -298,8 +341,9 @@ async function convertInTransaction(
     }
   }
 
-  const titles = assetsFromStockTitles(title, count);
+  const titles = assetsFromStockTitles(title, count, startNumber);
   const sequentialIds = await getNextSequentialIds(organizationId, count, tx);
+  const createdAts = await getCreatedAtStamps(organizationId, count, tx);
   const created: Created[] = titles.map((assetTitle) => ({
     id: id(),
     title: assetTitle,
@@ -308,9 +352,9 @@ async function convertInTransaction(
   }));
   const assetIds = created.map((asset) => asset.id);
 
-  // One statement per table, as the import writes its rows, so the pool's
-  // lock is held for a handful of queries whatever the count. Each asset
-  // ends up as `createAsset` would leave an individual asset.
+  // One statement per table, plus one per tag of the pool, so the number of
+  // queries the pool's lock is held for does not grow with the count. Each
+  // asset ends up as `createAsset` would leave an individual asset.
   // @see {@link file://./service.server.ts} `createAsset`
   await tx.asset.createMany({
     data: created.map((asset, index) => ({
@@ -318,6 +362,7 @@ async function convertInTransaction(
       title: asset.title,
       description: pool.description,
       sequentialId: sequentialIds[index],
+      createdAt: createdAts[index],
       type: AssetType.INDIVIDUAL,
       // The pool's valuation is per unit (its total value is valuation times
       // quantity), so each asset made from one unit carries it.
@@ -326,7 +371,7 @@ async function convertInTransaction(
       userId,
       organizationId,
       categoryId,
-      assetModelId: model?.id ?? null,
+      assetModelId: assetModelId || null,
     })),
   });
   await tx.qr.createMany({
@@ -339,7 +384,7 @@ async function convertInTransaction(
       assetId,
     })),
   });
-  // The pool's own tags, so already in this workspace; one write per tag.
+  // The pool's own tags, so already in this workspace.
   for (const tag of pool.tags) {
     await tx.tag.update({
       where: { id: tag.id, organizationId },
@@ -498,7 +543,8 @@ async function afterCommit({
         const imagePath = await uploadDuplicateAssetMainImage(
           mainImage,
           asset.id,
-          userId
+          userId,
+          pool.organizationId
         );
         if (typeof imagePath === "string") {
           // A copy can finish after the response; it never replaces an
@@ -555,19 +601,24 @@ async function afterCommit({
 
 /** What the dialog shows before anything is submitted. */
 export type AssetsFromStockChoices = {
+  /** All of the pool's units, free or not. */
+  total: number;
   /** Units no custody, kit or booking reservation holds. */
   free: number;
   /**
    * Where the units can come from: one option per placement, then
-   * "Unplaced" when there are unplaced units. Each says how many it has left.
+   * "Unplaced" when there are unplaced units. Each says how many it has left
+   * and how many bookings plan to take from it.
    */
-  options: CustodySourceOption[];
+  options: AssetsFromStockSource[];
 };
 
 /**
- * Reads the dialog's numbers for a pool: the free units and the sources.
- * The submit checks the same numbers again under the pool's lock; these
- * only set the field's maximum and the pre-selected source.
+ * Reads the dialog's numbers for a pool: the free units, the sources, and
+ * what bookings plan to take from each source. The submit checks the free
+ * units and the source's units left again under the pool's lock; planned
+ * units only feed the dialog's warning. A booking slice that plans no source
+ * (LEGACY) counts only for its units already out from a recorded location.
  *
  * @param args.assetId - A pool already org-verified by the caller's loader
  * @param args.organizationId - The caller's organization
@@ -582,9 +633,11 @@ export async function getAssetsFromStockChoices({
   organizationId: string;
   total: number;
 }): Promise<AssetsFromStockChoices> {
-  const [{ state }, { committed }] = await Promise.all([
+  const window = { from: new Date(), to: PLANNING_HORIZON };
+  const [{ state }, { committed }, holds] = await Promise.all([
     loadCustodySources(db, { assetId, total }),
     readCommittedUnits({ assetId, organizationId, tx: db }),
+    loadCompetingHolds(db, { organizationId, assetIds: [assetId], window }),
   ]);
   const locations = await db.location.findMany({
     where: {
@@ -594,6 +647,7 @@ export async function getAssetsFromStockChoices({
     select: { id: true, name: true, parent: { select: { name: true } } },
   });
   return {
+    total,
     free: Math.max(0, total - committed),
     options: buildCustodySourceOptions(
       state,
@@ -602,6 +656,18 @@ export async function getAssetsFromStockChoices({
         name: l.name,
         parentName: l.parent?.name ?? null,
       }))
-    ),
+    ).map((option) => {
+      const key = sourceKey({
+        kind: option.locationId ? "LOCATION" : "UNPLACED",
+        locationId: option.locationId,
+      });
+      return {
+        ...option,
+        planned: peakOverWindow(
+          holds.filter((hold) => hold.sourceKey === key),
+          window
+        ),
+      };
+    }),
   };
 }

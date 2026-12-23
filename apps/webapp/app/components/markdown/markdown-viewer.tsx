@@ -151,7 +151,7 @@ export const MarkdownViewer = ({
 
   return (
     <div className={styles}>
-      {pre && pre}
+      {pre}
       {renderers.react(parsedContent, React, { components: allComponents })}
     </div>
   );

@@ -221,7 +221,7 @@ export const updateScannedItemAtom = atom(
     }
 
     // Check for duplicate assets/kits by ID before adding
-    if (item && item.data && item.type) {
+    if (item.data && item.type) {
       const assetOrKitId = item.data.id;
 
       // Look for existing items with the same asset/kit ID
@@ -259,7 +259,7 @@ export const updateScannedItemAtom = atom(
       }
     }
 
-    if ((item && item?.data && item?.type) || item?.error) {
+    if ((item.data && item.type) || item.error) {
       set(scannedItemsAtom, {
         ...currentItems,
         [qrId]: item,

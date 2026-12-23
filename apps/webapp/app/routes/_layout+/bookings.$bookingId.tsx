@@ -1,13 +1,7 @@
 import { BookingStatus } from "@prisma/client";
 import { useAtomValue } from "jotai";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import {
-  redirect,
-  data,
-  useLoaderData,
-  Outlet,
-  useMatches,
-} from "react-router";
+import { data, useLoaderData, Outlet, useMatches } from "react-router";
 import { z } from "zod";
 import { dynamicTitleAtom } from "~/atoms/dynamic-title-atom";
 
@@ -30,22 +24,19 @@ import { useDisabled } from "~/hooks/use-disabled";
 import { useRecordNavigation } from "~/hooks/use-list-context";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { getBookingHeaderData } from "~/modules/booking/service.server";
-import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
 import type { RouteHandleWithName } from "~/modules/types";
 
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import {
+  canSeeBooking,
+  isBookingCustodian,
+} from "~/utils/booking-authorization.server";
+import {
   isBookingApprovalEnabled,
   isBookingPendingApproval,
 } from "~/utils/bookings";
-import { setCookie } from "~/utils/cookies.server";
-import { makeShelfError } from "~/utils/error";
-import {
-  error,
-  getParams,
-  payload,
-  getCurrentSearchParams,
-} from "~/utils/http.server";
+import { makeShelfError, ShelfError } from "~/utils/error";
+import { error, getParams, payload } from "~/utils/http.server";
 import { skipRevalidationOnClientViewChange } from "~/utils/list-view-params";
 import {
   PermissionAction,
@@ -58,7 +49,7 @@ export const AvailabilityForBookingFormSchema = z.object({
   availableToBook: z
     .string()
     .transform((val) => val === "on")
-    .default("false"),
+    .default(false),
 });
 
 export async function loader({ context, request, params }: LoaderFunctionArgs) {
@@ -68,27 +59,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     additionalData: { userId },
   });
 
-  const searchParams = getCurrentSearchParams(request);
-
   try {
-    const { organizationId, userOrganizations } = await requirePermission({
-      userId,
-      request,
-      entity: PermissionEntity.booking,
-      action: PermissionAction.read,
-    });
-
-    /**
-     * If the org id in the params is different than the current organization id,
-     * we need to redirect and set the organization id in the cookie
-     * This is useful when the user is viewing a booking from a different organization that they are part of after clicking link in email
-     */
-    const orgId = searchParams.get("orgId");
-    if (orgId && orgId !== organizationId) {
-      return redirect(`/bookings/${bookingId}`, {
-        headers: [setCookie(await setSelectedOrganizationIdCookie(orgId))],
+    const { organizationId, userOrganizations, access } =
+      await requirePermission({
+        userId,
+        request,
+        entity: PermissionEntity.booking,
+        action: PermissionAction.read,
       });
-    }
 
     const booking = await getBookingHeaderData({
       id: bookingId,
@@ -97,17 +75,52 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       request,
     });
 
+    /**
+     * The child routes refuse a member who may not see this booking, but this
+     * layout's loader data is serialized into their 403 document too. Gate it
+     * on the same rule so a refused member gets no booking fields at all.
+     * No `userId` in `additionalData`: `error()` would toast it on top of the
+     * 403 page, which the child routes' identical refusal does not do.
+     */
+    if (!canSeeBooking({ access, booking, userId })) {
+      throw new ShelfError({
+        cause: null,
+        message: "You are not authorized to view this booking",
+        additionalData: { bookingId, organizationId },
+        status: 403,
+        label: "Booking",
+        shouldBeCaptured: false,
+      });
+    }
+
     const header: HeaderData = {
       title: booking.name,
     };
 
+    /**
+     * The custody links serve the gate above and never reach the browser: a
+     * viewer may see a booking without being allowed to see who holds it. The
+     * header only asks "is it mine?", so `custodianUserId` carries the viewer's
+     * own id when they hold it (through either link), otherwise `null`.
+     */
+    const {
+      custodianTeamMember: _custodianTeamMember,
+      custodianUserId: _custodianUserId,
+      ...headerFields
+    } = booking;
+
     return payload({
-      booking,
+      booking: {
+        ...headerFields,
+        custodianUserId: isBookingCustodian({ booking, userId })
+          ? userId
+          : null,
+      },
       header,
     });
   } catch (cause) {
     const reason = makeShelfError(cause);
-    throw data(error(reason));
+    throw data(error(reason), { status: reason.status });
   }
 }
 

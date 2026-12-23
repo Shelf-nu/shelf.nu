@@ -26,9 +26,13 @@ const OTHER = "asset-2";
  */
 function txWith(
   reservedRows: unknown[],
-  loggedGroups: unknown[] = []
+  loggedGroups: unknown[] = [],
+  sourceRows: unknown[] = []
 ): Parameters<typeof getPeakReservedUnitsByAsset>[0]["tx"] {
   return {
+    // why: a converted slice's demand is the remaining reservation of its
+    // source rows; feeding them directly states that demand per case.
+    bookingAssetSource: { findMany: vi.fn().mockResolvedValue(sourceRows) },
     // why: the reservation rows are the timeline under test — feeding them
     // directly is what lets a case state a set of booking windows.
     bookingAsset: { findMany: vi.fn().mockResolvedValue(reservedRows) },
@@ -49,7 +53,13 @@ function reservation(
     id = `${bookingId}-${assetId}`,
     assetKitId = null,
     status = BookingStatus.RESERVED,
-  }: { id?: string; assetKitId?: string | null; status?: BookingStatus } = {}
+    sourceAllocation = "LEGACY",
+  }: {
+    id?: string;
+    assetKitId?: string | null;
+    status?: BookingStatus;
+    sourceAllocation?: "LEGACY" | "KIT" | "AUTO" | "MANUAL";
+  } = {}
 ) {
   return {
     id,
@@ -57,8 +67,19 @@ function reservation(
     bookingId,
     quantity: qty,
     assetKitId,
+    sourceAllocation,
+    checkedOutQuantity: 0,
     booking: { from: new Date(from), to: new Date(to), status },
   };
+}
+
+/** One source row of a converted slice. */
+function sourceRow(
+  bookingAssetId: string,
+  quantity: number,
+  releasedQuantity = 0
+) {
+  return { bookingAssetId, quantity, releasedQuantity };
 }
 
 beforeEach(() => {
@@ -210,66 +231,237 @@ describe("getPeakReservedUnitsByAsset", () => {
     });
   });
 
-  it("only lets a kit slice absorb what it has not already returned", async () => {
-    // The kit row's 40 units were returned under its own row id, so it can
-    // soak up none of the legacy total — all 10 reaches the standalone row.
-    const tx = txWith(
-      [
-        reservation(ASSET, "b1", 60, "2026-01-01", "2026-01-10", {
-          id: "standalone-row",
-        }),
-        reservation(ASSET, "b1", 40, "2026-01-01", "2026-01-10", {
-          id: "kit-row",
-          assetKitId: "ak-1",
-        }),
-      ],
-      [
+  describe("a return logged without a row id", () => {
+    /**
+     * Booking b1 holds the asset loose (60) and through a kit (40). Each slice
+     * can be given the units it has sent out so far.
+     */
+    function mixedBooking(sentOut: {
+      loose: number | null;
+      kit: number | null;
+    }) {
+      return [
         {
-          bookingAssetId: "kit-row",
-          bookingId: "b1",
-          assetId: ASSET,
-          _sum: { quantity: 40 },
+          ...reservation(ASSET, "b1", 60, "2026-01-01", "2026-01-10", {
+            id: "standalone-row",
+            status: BookingStatus.ONGOING,
+          }),
+          checkedOutQuantity: sentOut.loose,
         },
         {
-          bookingAssetId: null,
-          bookingId: "b1",
-          assetId: ASSET,
-          _sum: { quantity: 10 },
+          ...reservation(ASSET, "b1", 40, "2026-01-01", "2026-01-10", {
+            id: "kit-row",
+            assetKitId: "ak-1",
+            status: BookingStatus.ONGOING,
+          }),
+          checkedOutQuantity: sentOut.kit,
         },
-      ]
-    );
+      ];
+    }
 
+    /** One untagged disposition of `quantity` units on booking b1. */
+    const untagged = (quantity: number) => ({
+      bookingAssetId: null,
+      bookingId: "b1",
+      assetId: ASSET,
+      _sum: { quantity },
+    });
+
+    const peakFor = async (rows: unknown[], logs: unknown[]) =>
+      (
+        await getPeakReservedUnitsByAsset({
+          assetIds: [ASSET],
+          organizationId: "org",
+          tx: txWith(rows, logs),
+        })
+      ).get(ASSET);
+
+    it("comes off the loose slice first", async () => {
+      // Loose items are returned one by one and a kit comes back whole, so an
+      // untagged return is read as the loose slice's. It is the order the
+      // check-out markers and every booking surface use.
+      await expect(
+        peakFor(mixedBooking({ loose: 60, kit: 40 }), [untagged(50)])
+      ).resolves.toBe(10);
+    });
+
+    it("reaches the kit slice only once the loose slice has given back all it sent out", async () => {
+      // 70 back: 60 from the loose slice, the other 10 from the kit slice.
+      await expect(
+        peakFor(mixedBooking({ loose: 60, kit: 40 }), [untagged(70)])
+      ).resolves.toBeUndefined();
+    });
+
+    it("never comes off a loose slice that has not gone out", async () => {
+      // The loose 60 is still on the shelf, reserved. Only the kit went out,
+      // so the 40 that came back can only be the kit's.
+      await expect(
+        peakFor(mixedBooking({ loose: 0, kit: 40 }), [untagged(40)])
+      ).resolves.toBe(60);
+    });
+
+    it("comes off the loose slice after the kit slice returned under its own id", async () => {
+      await expect(
+        peakFor(mixedBooking({ loose: 60, kit: 40 }), [
+          {
+            bookingAssetId: "kit-row",
+            bookingId: "b1",
+            assetId: ASSET,
+            _sum: { quantity: 40 },
+          },
+          untagged(10),
+        ])
+      ).resolves.toBe(50);
+    });
+
+    it("is taken by a kit slice sent out twice when the loose slice has not gone out", async () => {
+      // The kit went out twice (80 sent) and came back twice: once tagged,
+      // once untagged. Its room is what it sent out, so it takes both.
+      await expect(
+        peakFor(mixedBooking({ loose: 0, kit: 80 }), [
+          {
+            bookingAssetId: "kit-row",
+            bookingId: "b1",
+            assetId: ASSET,
+            _sum: { quantity: 40 },
+          },
+          untagged(40),
+        ])
+      ).resolves.toBe(60);
+    });
+
+    it("treats a slice with no counter as not having gone out", async () => {
+      // Nothing can be given back by a slice that sent nothing out, so the
+      // loose reservation stays whole.
+      await expect(
+        peakFor(mixedBooking({ loose: null, kit: null }), [untagged(40)])
+      ).resolves.toBe(60);
+    });
+  });
+});
+
+describe("getPeakReservedUnitsByAsset, a slice sent out again after a full return", () => {
+  /**
+   * A standalone slice of 6 on an ONGOING booking that went out, came back in
+   * full and went out again. `checkedOutQuantity` is cumulative, so it reads
+   * 12 against 6 returned: 6 units are out.
+   */
+  const redispatched = {
+    ...reservation(ASSET, "b1", 6, "2026-01-01", "2026-01-31", {
+      status: BookingStatus.ONGOING,
+    }),
+    checkedOutQuantity: 12,
+  };
+  const firstTripReturn = {
+    bookingAssetId: "b1-asset-1",
+    bookingId: "b1",
+    assetId: ASSET,
+    _sum: { quantity: 6 },
+  };
+
+  it("counts the units that are out again", async () => {
     const peaks = await getPeakReservedUnitsByAsset({
       assetIds: [ASSET],
       organizationId: "org",
-      tx,
+      tx: txWith([redispatched], [firstTripReturn]),
     });
 
-    expect(peaks.get(ASSET)).toBe(50);
+    expect(peaks.get(ASSET)).toBe(6);
   });
 
-  it("fills kit slices first with a disposition that predates row attribution", async () => {
-    // Legacy logs carry no row id. Per `ConsumptionLog.bookingAssetId` they
-    // attribute kit-driven-first, so only what exceeds the kit capacity may
-    // reduce the standalone row.
+  it("counts only the units sent out the second time", async () => {
+    const peaks = await getPeakReservedUnitsByAsset({
+      assetIds: [ASSET],
+      organizationId: "org",
+      tx: txWith(
+        [{ ...redispatched, checkedOutQuantity: 8 }],
+        [firstTripReturn]
+      ),
+    });
+
+    expect(peaks.get(ASSET)).toBe(2);
+  });
+
+  it("never counts more than the slice booked", async () => {
+    // Three full trips: 18 sent out, 6 back. The slice holds 6, not 12.
+    const peaks = await getPeakReservedUnitsByAsset({
+      assetIds: [ASSET],
+      organizationId: "org",
+      tx: txWith(
+        [{ ...redispatched, checkedOutQuantity: 18 }],
+        [firstTripReturn]
+      ),
+    });
+
+    expect(peaks.get(ASSET)).toBe(6);
+  });
+
+  it("takes the larger reading, not their sum, after a partial return and a top-up", async () => {
+    // 6 booked, 6 out, 3 back, 3 out again: 9 sent out in total, 3 back.
+    // Not yet given back: 6 - 3 = 3. Out right now: 9 - 3 = 6.
+    const peaks = await getPeakReservedUnitsByAsset({
+      assetIds: [ASSET],
+      organizationId: "org",
+      tx: txWith(
+        [{ ...redispatched, checkedOutQuantity: 9 }],
+        [{ ...firstTripReturn, _sum: { quantity: 3 } }]
+      ),
+    });
+
+    expect(peaks.get(ASSET)).toBe(6);
+  });
+
+  it("frees a slice that came back in full and stayed back", async () => {
+    const peaks = await getPeakReservedUnitsByAsset({
+      assetIds: [ASSET],
+      organizationId: "org",
+      tx: txWith(
+        [{ ...redispatched, checkedOutQuantity: 6 }],
+        [firstTripReturn]
+      ),
+    });
+
+    expect(peaks.get(ASSET)).toBeUndefined();
+  });
+});
+
+describe("getPeakReservedUnitsByAsset, method per booking group", () => {
+  it("picks the method per group and combines every interval in one sweep", async () => {
+    // b1 is a LEGACY group: 6 booked, 1 returned, so 5 held over Jan 1-10.
+    // b2 is a converted group over Jan 5-15: its AUTO slice holds what its
+    // rows still reserve (5 - 2 released at a location, plus 3 UNASSIGNED =
+    // 6), its return log is already inside `releasedQuantity`, and its KIT
+    // slice holds nothing here. Overlap Jan 5-10: 5 + 6 = 11.
     const tx = txWith(
       [
-        reservation(ASSET, "b1", 60, "2026-01-01", "2026-01-10", {
-          id: "standalone-row",
+        reservation(ASSET, "b1", 6, "2026-01-01", "2026-01-10", {
+          id: "legacy-row",
         }),
-        reservation(ASSET, "b1", 40, "2026-01-01", "2026-01-10", {
+        reservation(ASSET, "b2", 8, "2026-01-05", "2026-01-15", {
+          id: "auto-row",
+          sourceAllocation: "AUTO",
+        }),
+        reservation(ASSET, "b2", 4, "2026-01-05", "2026-01-15", {
           id: "kit-row",
           assetKitId: "ak-1",
+          sourceAllocation: "KIT",
         }),
       ],
       [
         {
-          bookingAssetId: null,
+          bookingAssetId: "legacy-row",
           bookingId: "b1",
           assetId: ASSET,
-          _sum: { quantity: 50 },
+          _sum: { quantity: 1 },
         },
-      ]
+        {
+          bookingAssetId: "auto-row",
+          bookingId: "b2",
+          assetId: ASSET,
+          _sum: { quantity: 2 },
+        },
+      ],
+      [sourceRow("auto-row", 5, 2), sourceRow("auto-row", 3)]
     );
 
     const peaks = await getPeakReservedUnitsByAsset({
@@ -278,7 +470,55 @@ describe("getPeakReservedUnitsByAsset", () => {
       tx,
     });
 
-    // 40 absorbed by the kit slice, 10 left to reduce the standalone 60.
-    expect(peaks.get(ASSET)).toBe(50);
+    expect(peaks.get(ASSET)).toBe(11);
+    // Logs are read for the LEGACY group only, source rows for the AUTO
+    // slice only, each in one query.
+    expect(tx.consumptionLog.groupBy).toHaveBeenCalledTimes(1);
+    expect(tx.consumptionLog.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ bookingId: { in: ["b1"] } }),
+      })
+    );
+    expect(tx.bookingAssetSource.findMany).toHaveBeenCalledTimes(1);
+    expect(tx.bookingAssetSource.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: "org", bookingAssetId: { in: ["auto-row"] } },
+      })
+    );
+  });
+
+  it("counts nothing for a converted group's KIT slice", async () => {
+    // Kit units are counted once, through `AssetKit.quantity`.
+    const tx = txWith([
+      reservation(ASSET, "b1", 4, "2026-01-01", "2026-01-10", {
+        id: "kit-row",
+        assetKitId: "ak-1",
+        sourceAllocation: "KIT",
+      }),
+    ]);
+
+    const peaks = await getPeakReservedUnitsByAsset({
+      assetIds: [ASSET],
+      organizationId: "org",
+      tx,
+    });
+
+    expect(peaks.get(ASSET)).toBeUndefined();
+    expect(tx.bookingAssetSource.findMany).not.toHaveBeenCalled();
+    expect(tx.consumptionLog.groupBy).not.toHaveBeenCalled();
+  });
+
+  it("issues no source-row query when every group is LEGACY", async () => {
+    const tx = txWith([
+      reservation(ASSET, "b1", 60, "2026-01-01", "2026-01-10"),
+    ]);
+
+    await getPeakReservedUnitsByAsset({
+      assetIds: [ASSET],
+      organizationId: "org",
+      tx,
+    });
+
+    expect(tx.bookingAssetSource.findMany).not.toHaveBeenCalled();
   });
 });

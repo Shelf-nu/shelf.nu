@@ -29,19 +29,41 @@ type KitListParams = {
 
 export const kitsApi = {
   /** Paginated kit list for the current workspace. */
-  kits: (orgId: string, params: KitListParams = {}) => {
+  kits: (
+    orgId: string,
+    params: KitListParams = {},
+    /**
+     * Lets the list abandon this request when a newer load supersedes it.
+     *
+     * @see {@link file://./../latest-request.ts}
+     */
+    options?: { signal?: AbortSignal }
+  ) => {
     const qs = new URLSearchParams({ orgId });
     if (params.search) qs.set("search", params.search);
     if (params.page) qs.set("page", String(params.page));
     if (params.perPage) qs.set("perPage", String(params.perPage));
     if (params.status) qs.set("status", params.status);
     if (params.myCustody) qs.set("myCustody", "true");
-    return apiFetch<KitsResponse>(`/api/mobile/kits?${qs.toString()}`);
+    return apiFetch<KitsResponse>(`/api/mobile/kits?${qs.toString()}`, {
+      signal: options?.signal,
+    });
   },
 
   /** Full kit detail including contained assets. */
-  kit: (kitId: string, orgId: string) =>
-    apiFetch<KitDetailResponse>(mobilePaths.kit(kitId, orgId)),
+  kit: (
+    kitId: string,
+    orgId: string,
+    /**
+     * Lets the screen abandon this request when a newer load supersedes it.
+     *
+     * @see {@link file://./../latest-request.ts}
+     */
+    options?: { signal?: AbortSignal }
+  ) =>
+    apiFetch<KitDetailResponse>(mobilePaths.kit(kitId, orgId), {
+      signal: options?.signal,
+    }),
 
   /** Assign custody of the given kits (cascades to contained assets). */
   bulkAssignKitCustody: (

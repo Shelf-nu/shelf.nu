@@ -62,10 +62,12 @@ export type AssetModelRollupSortKey =
  * omission. Nothing downstream may treat `matchingAssets === 0` as a reason to
  * drop the row: hiding it is the thing this shape exists to prevent.
  *
- * The three status counts are exhaustive: `AssetStatus` has exactly three
- * values, so `available + checkedOut + inCustody === matchingAssets`.
- * `notBookable` is NOT part of that partition — `availableToBook` is an
- * independent "never bookable" flag that overlaps all three, so it must be
+ * The four status counts are a partition under the display rule:
+ * `available + outOfService + checkedOut + inCustody === matchingAssets`.
+ * `outOfService` holds the out-of-service assets nobody holds (taken out of
+ * `available`); one in custody or checked out keeps its status, as its badge
+ * does. `notBookable` is NOT part of that partition: `availableToBook` is an
+ * independent "never bookable" flag that overlaps all of them, so it must be
  * rendered as its own signal and never added into a total.
  */
 export type AssetModelRollupRow = {
@@ -79,6 +81,8 @@ export type AssetModelRollupRow = {
   defaultCategoryColor: string | null;
   matchingAssets: number;
   available: number;
+  /** AVAILABLE assets that are out of service. */
+  outOfService: number;
   checkedOut: number;
   inCustody: number;
   notBookable: number;
@@ -123,6 +127,16 @@ function buildRollupFilterJoins(filters: Filter[]): Prisma.Sql {
   return joins.length > 0 ? Prisma.join(joins, " ") : Prisma.empty;
 }
 
+/**
+ * The "Available" predicate under the display rule: AVAILABLE and in
+ * service. The sort key and the projected count must read it the same way,
+ * so both use this one string. `outOfServiceAt` carries no `@map`.
+ */
+const AVAILABLE_IN_SERVICE = `a.status = 'AVAILABLE' AND a."outOfServiceAt" IS NULL`;
+
+/** AVAILABLE assets that are out of service: the "Out of service" count. */
+const AVAILABLE_OUT_OF_SERVICE = `a.status = 'AVAILABLE' AND a."outOfServiceAt" IS NOT NULL`;
+
 /** Sort expression per key. A whitelist, not interpolation: the key comes
  * from a URL param and must never reach `Prisma.raw` unvalidated.
  *
@@ -133,7 +147,7 @@ function buildRollupFilterJoins(filters: Filter[]): Prisma.Sql {
 const SORT_EXPRESSIONS: Record<AssetModelRollupSortKey, string> = {
   name: "am.name",
   assets: "COUNT(a.id)",
-  available: `COUNT(a.id) FILTER (WHERE a.status = 'AVAILABLE')`,
+  available: `COUNT(a.id) FILTER (WHERE ${AVAILABLE_IN_SERVICE})`,
   value: "COALESCE(SUM(COALESCE(a.value, 0)), 0)",
 };
 
@@ -181,7 +195,8 @@ function buildRollupFrom({
 }): Prisma.Sql {
   return Prisma.sql`
       FROM (
-        SELECT a.id, a."assetModelId", a.status, a."availableToBook", a.value
+        SELECT a.id, a."assetModelId", a.status, a."availableToBook", a.value,
+               a."outOfServiceAt"
         FROM public."Asset" a
         ${filterJoins}
         ${whereClause}
@@ -373,7 +388,12 @@ export async function getAssetModelRollup({
         -- (a NULL status matches no predicate) but stay COUNT(a.id) so the
         -- whole projection reads one way.
         COUNT(a.id)::int                                        AS "matchingAssets",
-        COUNT(a.id) FILTER (WHERE a.status = 'AVAILABLE')::int   AS "available",
+        COUNT(a.id) FILTER (WHERE ${Prisma.raw(
+          AVAILABLE_IN_SERVICE
+        )})::int AS "available",
+        COUNT(a.id) FILTER (WHERE ${Prisma.raw(
+          AVAILABLE_OUT_OF_SERVICE
+        )})::int AS "outOfService",
         COUNT(a.id) FILTER (WHERE a.status = 'CHECKED_OUT')::int AS "checkedOut",
         COUNT(a.id) FILTER (WHERE a.status = 'IN_CUSTODY')::int  AS "inCustody",
         COUNT(a.id) FILTER (WHERE a."availableToBook" = false)::int AS "notBookable",

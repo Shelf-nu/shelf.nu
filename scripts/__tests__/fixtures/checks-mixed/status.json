@@ -1,0 +1,8 @@
+{
+  "state": "failure",
+  "statuses": [
+    { "context": "deploy/preview", "state": "error" },
+    { "context": "CodeRabbit", "state": "pending" },
+    { "context": "license/cla", "state": "success" }
+  ]
+}

@@ -3,8 +3,10 @@
  *
  * The dialog behind "Create assets from stock" in a quantity-tracked asset's
  * Actions menu. It asks how many units to take out of the pool, from which
- * source when the pool has more than one, an optional asset model and a
- * name, and creates that many individually tracked assets in one step.
+ * source when the pool has more than one, a name, the number to start at when
+ * there are several, and an optional asset model, and creates that many
+ * individually tracked assets in one step. It warns, without blocking, when
+ * bookings plan to take the units from the chosen source.
  *
  * Needs both `asset: create` (new assets) and `asset: update` (the pool's
  * total goes down).
@@ -15,7 +17,11 @@
 
 import { useState } from "react";
 import { archivedAssetBlockedReason } from "@shelf/labels";
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import type {
+  ActionFunctionArgs,
+  LoaderFunctionArgs,
+  ShouldRevalidateFunctionArgs,
+} from "react-router";
 import { data, redirect, useActionData, useLoaderData } from "react-router";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
@@ -29,9 +35,15 @@ import { Button } from "~/components/shared/button";
 import { Spinner } from "~/components/shared/spinner";
 import { useCanArchiveAssets } from "~/hooks/use-can-archive-assets";
 import { useDisabled } from "~/hooks/use-disabled";
+import type { AssetsFromStockSource } from "~/modules/asset/create-from-stock";
 import {
+  assetsFromStockBlockedReason,
   assetsFromStockMax,
+  DEFAULT_START_NUMBER,
   MAX_ASSETS_FROM_STOCK,
+  MAX_START_NUMBER,
+  MIN_ASSET_NAME_LENGTH,
+  plannedUnitsWarning,
 } from "~/modules/asset/create-from-stock";
 import {
   createAssetsFromStock,
@@ -53,7 +65,10 @@ import {
 } from "~/utils/permissions/permission.data";
 import { validatePermission } from "~/utils/permissions/permission.validator.server";
 import { requirePermission } from "~/utils/roles.server";
-import { requiredNumberFromString } from "~/utils/zod-numeric";
+import {
+  optionalNumberFromString,
+  requiredNumberFromString,
+} from "~/utils/zod-numeric";
 
 /** The tab title. */
 export const meta = () => [
@@ -171,7 +186,25 @@ const CreateAssetsFromStockSchema = z.object({
       )
   ),
   source: z.string().min(1, "Choose where the units come from"),
-  title: z.string().trim().min(1, "Name the new assets"),
+  title: z
+    .string()
+    .trim()
+    .min(
+      MIN_ASSET_NAME_LENGTH,
+      `Enter a name of at least ${MIN_ASSET_NAME_LENGTH} characters`
+    ),
+  // Only sent when several assets are made; blank means the default.
+  startNumber: optionalNumberFromString({
+    blank: undefined,
+    fieldName: "Start at",
+  }).pipe(
+    z
+      .number()
+      .int("Enter a whole number")
+      .min(0, "Start at 0 or higher")
+      .max(MAX_START_NUMBER, `Start at ${MAX_START_NUMBER} or lower`)
+      .optional()
+  ),
   assetModelId: z
     .string()
     .optional()
@@ -191,7 +224,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
   try {
     const { organizationId } = await requireCreateAndUpdate(request, userId);
 
-    const { count, source, title, assetModelId } = parseData(
+    const { count, source, title, startNumber, assetModelId } = parseData(
       await request.formData(),
       CreateAssetsFromStockSchema
     );
@@ -203,6 +236,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       count,
       source,
       title,
+      startNumber,
       assetModelId,
     });
 
@@ -225,6 +259,23 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
   }
 }
 
+/**
+ * Reloads the dialog after a refused submit too, which the router skips by
+ * default: the stock may have changed since the dialog was opened, and then
+ * the free units and source counts on screen are out of date.
+ *
+ * Not after a 403. The loader needs the same permissions as the action, so it
+ * would throw and replace the whole page, and the refusal with it.
+ */
+export function shouldRevalidate({
+  actionStatus = 200,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  return (
+    defaultShouldRevalidate || (actionStatus >= 400 && actionStatus !== 403)
+  );
+}
+
 /** The modal layout styles every overview dialog route loads. */
 export function links() {
   return [{ rel: "stylesheet", href: styles }];
@@ -237,19 +288,28 @@ export function links() {
  */
 export default function CreateAssetsFromStock() {
   const zo = useZorm("CreateAssetsFromStock", CreateAssetsFromStockSchema);
-  const { asset, free, options } = useLoaderData<typeof loader>();
+  const { asset, total, free, options } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const validationErrors = getValidationErrors<
     typeof CreateAssetsFromStockSchema
   >(actionData?.error);
   const isProcessing = useDisabled();
 
-  const [pickedSource, setPickedSource] = useState<string | null>(null);
+  // The source on screen, pre-selected or picked. A reload can bring options
+  // without it, because someone emptied that place in the meantime. Then no
+  // other source takes over: the units leave from a place the user has seen
+  // and chosen, so the dialog asks again.
+  const [shownSource, setShownSource] = useState<Pick<
+    AssetsFromStockSource,
+    "value" | "label"
+  > | null>(() => defaultAssignSourceOption(options) ?? options[0] ?? null);
+  // The typed text of both number fields: they decide what the dialog says,
+  // and a half-typed or empty field is no number yet.
+  const [countText, setCountText] = useState("1");
+  const [startText, setStartText] = useState(String(DEFAULT_START_NUMBER));
   const source =
-    options.find((option) => option.value === pickedSource) ??
-    defaultAssignSourceOption(options) ??
-    options[0] ??
-    null;
+    options.find((option) => option.value === shownSource?.value) ?? null;
+  const mustChooseSource = !source && options.length > 0;
   const max = assetsFromStockMax(free, source?.left ?? 0);
   const unitLabel = asset.unitOfMeasure || "units";
   const isArchived = Boolean(asset.archivedAt);
@@ -257,12 +317,24 @@ export default function CreateAssetsFromStock() {
 
   const blocked = isArchived
     ? archivedAssetBlockedReason({ canReinstate })
-    : max < 1
-    ? free < 1
-      ? `No ${unitLabel} are free: every unit is in custody, in a kit or reserved by a booking.`
-      : `${source?.label ?? "This source"} has no free ${unitLabel} left.`
-    : null;
+    : assetsFromStockBlockedReason({
+        total,
+        free,
+        source,
+        lostSource: source ? null : shownSource?.label,
+        unitLabel,
+      });
   const disabled = isProcessing || isArchived;
+
+  const count = Number(countText);
+  const isSeveral = Number.isInteger(count) && count > 1;
+  const startNumber = startText.trim()
+    ? Number(startText)
+    : DEFAULT_START_NUMBER;
+  const plannedWarning =
+    source && !blocked && count <= max
+      ? plannedUnitsWarning({ source, count, unitLabel })
+      : null;
 
   return (
     <Form ref={zo.ref} method="post">
@@ -274,19 +346,25 @@ export default function CreateAssetsFromStock() {
 
         <div className="flex flex-col gap-4">
           <p className="text-sm text-gray-600">
-            {free} {unitLabel} of <strong>{asset.title}</strong> are free. Each
-            unit you take out becomes its own asset, and the stock goes down by
-            the same number.
+            {free} {asset.unitOfMeasure || (free === 1 ? "unit" : "units")} of{" "}
+            <strong>{asset.title}</strong> {free === 1 ? "is" : "are"} free.
+            Each unit you take out becomes its own asset, and the stock goes
+            down by the same number. This cannot be undone. New assets copy the
+            description, category, tags, value, custom fields and image.
           </p>
 
-          {options.length >= 2 ? (
+          {options.length >= 2 || mustChooseSource ? (
             <CustodySourceSelect
               id={`create-from-stock-source-${asset.id}`}
               label="From location"
               name="source"
               options={options}
               value={source?.value ?? ""}
-              onChange={setPickedSource}
+              onChange={(value) =>
+                setShownSource(
+                  options.find((option) => option.value === value) ?? null
+                )
+              }
               unitLabel={unitLabel}
               disabled={disabled}
             />
@@ -298,24 +376,29 @@ export default function CreateAssetsFromStock() {
             type="number"
             label="Number of assets"
             name={zo.fields.count()}
-            defaultValue={1}
+            value={countText}
+            onChange={(event) => setCountText(event.target.value)}
             min={1}
             max={Math.max(1, max)}
             step={1}
             className="w-full"
             disabled={disabled || max < 1}
             required
-            aria-describedby="create-from-stock-count-hint"
+            aria-describedby={
+              mustChooseSource ? undefined : "create-from-stock-count-hint"
+            }
             error={
               validationErrors?.count?.message || zo.errors.count()?.message
             }
           />
-          <p
-            id="create-from-stock-count-hint"
-            className="-mt-3 text-sm text-gray-600"
-          >
-            Up to {Math.max(0, max)} at a time from this source.
-          </p>
+          {mustChooseSource ? null : (
+            <p
+              id="create-from-stock-count-hint"
+              className="-mt-3 text-sm text-gray-600"
+            >
+              Up to {Math.max(0, max)} at a time from this source.
+            </p>
+          )}
 
           <Input
             label="Name"
@@ -324,17 +407,44 @@ export default function CreateAssetsFromStock() {
             className="w-full"
             disabled={disabled}
             required
-            aria-describedby="create-from-stock-title-hint"
+            aria-describedby={
+              isSeveral ? "create-from-stock-start-hint" : undefined
+            }
             error={
               validationErrors?.title?.message || zo.errors.title()?.message
             }
           />
-          <p
-            id="create-from-stock-title-hint"
-            className="-mt-3 text-sm text-gray-600"
-          >
-            Several assets get a number after the name, starting at 1.
-          </p>
+          {isSeveral ? (
+            <>
+              <Input
+                type="number"
+                label="Start at"
+                name={zo.fields.startNumber()}
+                value={startText}
+                onChange={(event) => setStartText(event.target.value)}
+                min={0}
+                max={MAX_START_NUMBER}
+                step={1}
+                className="w-full"
+                disabled={disabled}
+                aria-describedby="create-from-stock-start-hint"
+                error={
+                  validationErrors?.startNumber?.message ||
+                  zo.errors.startNumber()?.message
+                }
+              />
+              <p
+                id="create-from-stock-start-hint"
+                className="-mt-3 text-sm text-gray-600"
+              >
+                {Number.isInteger(startNumber) && startNumber >= 0
+                  ? `Each name gets a number after it, from ${startNumber} to ${
+                      startNumber + count - 1
+                    }.`
+                  : "Each name gets a number after it."}
+              </p>
+            </>
+          ) : null}
 
           <div className="flex flex-col gap-1">
             <DynamicSelect
@@ -361,6 +471,19 @@ export default function CreateAssetsFromStock() {
               {blocked}
             </p>
           ) : null}
+          {/* Always in the page, so a screen reader hears the warning when a
+              typed number or another source brings it up. */}
+          <div
+            id="create-from-stock-planned"
+            role="status"
+            className={plannedWarning ? undefined : "sr-only"}
+          >
+            {plannedWarning ? (
+              <p className="w-full rounded border border-warning-300 bg-warning-25 p-4 text-sm text-warning-700">
+                {plannedWarning}
+              </p>
+            ) : null}
+          </div>
         </div>
 
         <div className="mt-6 flex gap-3">
@@ -377,7 +500,13 @@ export default function CreateAssetsFromStock() {
             width="full"
             type="submit"
             disabled={disabled || max < 1}
-            aria-describedby={blocked ? "create-from-stock-blocked" : undefined}
+            aria-describedby={
+              blocked
+                ? "create-from-stock-blocked"
+                : plannedWarning
+                ? "create-from-stock-planned"
+                : undefined
+            }
           >
             {isProcessing ? <Spinner /> : "Create assets"}
           </Button>

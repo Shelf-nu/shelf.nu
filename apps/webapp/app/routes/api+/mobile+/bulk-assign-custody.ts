@@ -11,6 +11,10 @@ import {
   mobileBulkIdsSchema,
   mobileQuantitiesSchema,
 } from "~/modules/api/mobile-bulk-ids.server";
+import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
 import { resolveLastAuditDateAccess } from "~/modules/asset/last-audit-date-access";
 import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
@@ -48,6 +52,11 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * ids take the bulk path. Without `quantities` the route behaves as it always
  * has: quantity-tracked ids are skipped in a mixed list, and a list of only
  * quantity-tracked ids is refused.
+ *
+ * Archived or out-of-service rows refuse the whole list before anything is
+ * written, with a 400 naming them: `reason: "archived"` with
+ * `archivedAssetIds` (checked here first), or `reason: "out-of-service"` with
+ * `outOfServiceAssetIds` (from the whole-asset call, the first write).
  *
  * @see {@link file://./../assets.bulk-assign-custody.ts} the web twin
  * @see {@link file://./../../../modules/custody/quantity-custody.server.ts}
@@ -163,6 +172,10 @@ export async function action({ request }: ActionFunctionArgs) {
     /**
      * The whole-asset call runs before the per-unit writes: it validates and
      * writes in one transaction, so if it refuses, nothing has been written.
+     * Every out-of-service asset in the list is refused there: only
+     * individually tracked assets can be out of service, and every one of
+     * them takes this call. The catch below answers that refusal with the
+     * out-of-service ids, which the service's wrapper keeps as the cause.
      */
     const { skippedQuantityTracked } = bulkAssetIds.length
       ? await bulkCheckOutAssets({
@@ -227,6 +240,13 @@ export async function action({ request }: ActionFunctionArgs) {
       ...(refusedQuantities.length ? { refusedQuantities } : {}),
     });
   } catch (cause) {
+    const outOfService = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfService) {
+      return data(
+        { error: outOfService },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     return data(
       { error: { message: reason.message } },

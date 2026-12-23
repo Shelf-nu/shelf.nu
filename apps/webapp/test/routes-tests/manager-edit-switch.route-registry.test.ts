@@ -63,6 +63,7 @@ const OPENED_BY_SWITCH = [
   "routes/api+/mobile+/asset.update-image.ts",
   "routes/api+/mobile+/asset.update-location.ts",
   "routes/api+/mobile+/asset.update.ts",
+  "routes/api+/mobile+/barcodes.add.ts",
   "routes/api+/mobile+/bulk-update-location.ts",
   "routes/api+/mobile+/kits.bulk-actions.ts",
   "routes/api+/mobile+/qr.claim.ts",

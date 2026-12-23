@@ -51,6 +51,11 @@
  */
 import type { BookingStatus, Prisma } from "@prisma/client";
 import { db } from "~/database/db.server";
+import {
+  convertedStandaloneIds,
+  isConvertedSlice,
+  loadRemainingReservationBySlice,
+} from "~/modules/asset/availability-primitives.server";
 import type {
   AvailabilityBatchClient,
   AvailabilityInterval,
@@ -58,10 +63,13 @@ import type {
 import {
   ACTIVE_BOOKING_STATUSES,
   buildActiveBookingWhere,
+  loggedUnitsByReservationRow,
   overCommittedWindows,
   RESERVATION_REDUCING_CATEGORIES,
+  reservedUnitsStillHeld,
   resolveIntervalTo,
 } from "~/modules/asset/availability.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -73,14 +81,20 @@ const label: ErrorLabel = "Booking";
  * of {@link AvailabilityBatchClient} rather than a fresh structural type, so
  * this module can never drift from the shape the availability primitives
  * already query with (`asset.findMany`, `bookingAsset.findMany`,
- * `consumptionLog.groupBy`, `custody.groupBy`, `assetKit.groupBy`).
+ * `consumptionLog.groupBy`, `custody.groupBy`, `assetKit.groupBy`, and
+ * `bookingAssetSource.findMany` for converted slices).
  * `partialBookingCheckout` is intentionally excluded — this detector never
  * needs a separate `checkedOut` adjustment (see the module doc's threshold-
  * parity note).
  */
 export type StockConflictDbClient = Pick<
   AvailabilityBatchClient,
-  "asset" | "bookingAsset" | "consumptionLog" | "custody" | "assetKit"
+  | "asset"
+  | "bookingAsset"
+  | "bookingAssetSource"
+  | "consumptionLog"
+  | "custody"
+  | "assetKit"
 >;
 
 /** One row of the bookings-list input this detector evaluates. */
@@ -135,8 +149,9 @@ function overlapsHalfOpen(
  *    batch-fetch, in ONE `Promise.all` (four queries total, still constant
  *    in the number of assets/bookings):
  *    - each asset's `quantity` (org-scoped) — the raw total;
- *    - every ACTIVE standalone (`assetKitId: null`) `BookingAsset` row for
- *      those assets, org-wide (via {@link buildActiveBookingWhere} with
+ *    - every ACTIVE `BookingAsset` row for those assets, org-wide. Only
+ *      standalone rows enter the sweep; kit-driven ones are read so a unit
+ *      logged on one is not taken off the standalone slice (via {@link buildActiveBookingWhere} with
  *      `window: null` — every active reservation regardless of date, NOT
  *      just ones overlapping any single booking's window, because the sweep
  *      below needs the asset's FULL reservation timeline);
@@ -145,11 +160,14 @@ function overlapsHalfOpen(
  *      `inCustody`);
  *    - Σ `AssetKit.quantity` per asset (`assetKit.groupBy` — mirrors
  *      `getAssetAvailability`'s `inKits`).
- *    Each reserved row's remaining quantity is then reduced by
- *    already-logged RETURN/CONSUME/LOSS/DAMAGE dispositions (ONE more
- *    batched query, grouped by `(bookingId, assetId)`, skipped entirely
- *    when there are no reserved rows), and its interval's `to` resolved via
- *    {@link resolveIntervalTo} (OVERDUE → sentinel).
+ *    Each reserved row's remaining quantity is then picked per (booking,
+ *    asset) group: a LEGACY row is reduced by already-logged
+ *    RETURN/CONSUME/LOSS/DAMAGE dispositions (one batched query grouped by
+ *    `(bookingId, assetId)`, only when LEGACY rows exist); an AUTO / MANUAL
+ *    row of a converted group holds its source rows' `sum(quantity -
+ *    releasedQuantity)` (one batched query, only when such rows exist, in
+ *    parallel with the logs read). Its interval's `to` is resolved via
+ *    {@link resolveIntervalTo} (OVERDUE to the sentinel).
  * 3. For each asset, compute its EFFECTIVE POOL —
  *    `max(0, total − inCustody − inKits)` (see the module doc's
  *    threshold-parity note) — and run {@link overCommittedWindows} ONCE over
@@ -201,9 +219,10 @@ export async function flagBookingStockConflicts({
           where: {
             assetId: { in: assetIds },
             // Kit-driven slices don't compete for the standalone pool this
-            // detector measures against — mirrors the `assetKitId: null`
-            // filter every availability read uses.
-            assetKitId: null,
+            // detector measures against. They are fetched for attribution
+            // only (a unit logged on one must not be taken off the standalone
+            // slice) and skipped when the intervals are built, as in every
+            // availability read.
             // `window: null` — the FULL active-reservation timeline for
             // these assets, org-wide. Unlike `getAssetAvailabilityBatch`
             // (windowed around ONE target booking), this sweep needs every
@@ -212,9 +231,14 @@ export async function flagBookingStockConflicts({
             booking: buildActiveBookingWhere(organizationId, null),
           },
           select: {
+            id: true,
             assetId: true,
             bookingId: true,
             quantity: true,
+            assetKitId: true,
+            checkedOutAt: true,
+            sourceAllocation: true,
+            checkedOutQuantity: true,
             booking: { select: { from: true, to: true, status: true } },
           },
         }),
@@ -254,40 +278,59 @@ export async function flagBookingStockConflicts({
     const intervalsByAsset = new Map<string, AvailabilityInterval[]>();
 
     if (reservedRows.length > 0) {
-      const bookingIds = [...new Set(reservedRows.map((r) => r.bookingId))];
+      // Same per-group split as `getAssetAvailabilityBatch`: LEGACY rows keep
+      // their kit-driven siblings for attribution, converted standalone rows
+      // read their source rows.
+      const legacyRows = reservedRows.filter(
+        (r) => !isConvertedSlice(r.sourceAllocation)
+      );
+      const bookingIds = [...new Set(legacyRows.map((r) => r.bookingId))];
 
-      // Mirrors `getAssetAvailabilityBatch`'s logged-dispositions read:
-      // grouped by (bookingId, assetId) since this spans many assets.
-      const loggedGroups = await client.consumptionLog.groupBy({
-        by: ["bookingId", "assetId"],
-        where: {
-          assetId: { in: assetIds },
-          bookingId: { in: bookingIds },
-          category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
-        },
-        _sum: { quantity: true },
-      });
+      // Mirrors `getAssetAvailabilityBatch`: LEGACY rows read logged
+      // dispositions grouped by slice, booking and asset; converted rows read
+      // their source rows.
+      const [loggedGroups, convertedRemaining] = await Promise.all([
+        bookingIds.length === 0
+          ? Promise.resolve([])
+          : client.consumptionLog.groupBy({
+              by: ["bookingAssetId", "bookingId", "assetId"],
+              where: {
+                ...COUNTS_ON_BOOKING,
+                assetId: { in: assetIds },
+                bookingId: { in: bookingIds },
+                category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
+              },
+              _sum: { quantity: true },
+            }),
+        loadRemainingReservationBySlice(
+          client,
+          organizationId,
+          convertedStandaloneIds(reservedRows.filter((r) => !r.assetKitId))
+        ),
+      ]);
 
-      const loggedByKey = new Map<string, number>();
-      for (const group of loggedGroups) {
-        if (group.bookingId) {
-          loggedByKey.set(
-            `${group.bookingId}:${group.assetId}`,
-            group._sum.quantity ?? 0
-          );
-        }
-      }
+      const loggedByRow = loggedUnitsByReservationRow(legacyRows, loggedGroups);
 
       for (const row of reservedRows) {
+        // Kit-driven: fetched for attribution only.
+        if (row.assetKitId) continue;
         // Defensive only: `Booking` is a required (non-nullable) relation on
         // `BookingAsset`, so a row with no `booking` should never occur in
         // practice — skip rather than fabricate a fallback window.
         if (!row.booking) continue;
 
-        const logged = loggedByKey.get(`${row.bookingId}:${row.assetId}`) ?? 0;
-        // Clamp at 0 per row, same defence-in-depth as the availability
-        // primitives — an over-logged booking can't push demand negative.
-        const remaining = Math.max(0, row.quantity - logged);
+        // Converted slices read their source rows; LEGACY slices are never
+        // negative and never below the units they have out right now, same
+        // as the availability primitives.
+        const remaining = isConvertedSlice(row.sourceAllocation)
+          ? convertedRemaining.get(row.id ?? "") ?? 0
+          : reservedUnitsStillHeld(
+              {
+                quantity: row.quantity,
+                checkedOutQuantity: row.checkedOutQuantity ?? null,
+              },
+              loggedByRow.get(row) ?? 0
+            );
         if (remaining === 0) continue;
 
         // `windowTo` fallback is unreachable here (`row.booking.to` is

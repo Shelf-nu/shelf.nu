@@ -118,7 +118,14 @@ export interface CreateAssetFromContentImportPayload
 /** Item returned by getAssetsFromView */
 export type AssetsFromViewItem = Prisma.AssetGetPayload<{
   include: Return<typeof assetIndexFields>;
-}>;
+}> & {
+  /**
+   * On a person's Assets tab only: units of a quantity-tracked asset still out
+   * on that person's ONGOING / OVERDUE bookings. Absent elsewhere and when
+   * there are none.
+   */
+  unitsOutOnHolderBookings?: number;
+};
 
 /** Type for advanced asset booking */
 export type AdvancedAssetBooking = Pick<
@@ -189,6 +196,19 @@ export type AdvancedIndexAsset = Pick<
   | "archivedAt"
 > & {
   qrId: string; // QR code will always be available
+  /**
+   * When the asset was taken out of service, null while it is in service.
+   * The raw query nests it in jsonb, so it arrives as an ISO string with an
+   * offset; read it through `isOutOfService` / `assetDisplayState`.
+   */
+  outOfServiceAt: string | Date | null;
+  /** Why the asset is out of service, null while it is in service. */
+  outOfServiceReason: string | null;
+  /**
+   * Expected-back calendar date, a bare `YYYY-MM-DD` from the raw query. Read
+   * it through `toOutOfServiceDateString`.
+   */
+  outOfServiceUntil: string | Date | null;
   /**
    * Units free to hand over right now: `quantity` minus custody, kit
    * allocations and checked-out units. Computed in the index SQL, not stored.

@@ -40,7 +40,7 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * - Gated on `PermissionAction.extend` (BASE holds `booking:update` but not
  *   `booking:extend`).
  * - `validateBookingOwnership`: a caller who does not write every booking may
- *   only extend one they created or hold. Web relies on its page loader's read
+ *   only extend one they hold, or created and still see. Web relies on its page loader's read
  *   filter, which a direct POST bypasses.
  * - The new end validates through the shared {@link ExtendBookingSchema}
  *   (future date with buffer, working hours, maximum length), with the
@@ -105,6 +105,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 
@@ -153,7 +154,7 @@ export async function action({ request }: ActionFunctionArgs) {
       if (cause instanceof z.ZodError) {
         throw new ShelfError({
           cause,
-          message: cause.errors[0]?.message ?? "Invalid end date.",
+          message: cause.issues[0]?.message ?? "Invalid end date.",
           label: "Booking",
           status: 400,
           shouldBeCaptured: false,

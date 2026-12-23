@@ -3,7 +3,7 @@ import { db } from "~/database/db.server";
 import { updateCookieWithPerPage } from "~/utils/cookies.server";
 import { isLikeShelfError, isNotFoundError, ShelfError } from "~/utils/error";
 import { getCurrentSearchParams } from "~/utils/http.server";
-import { getParamsValues } from "~/utils/list";
+import { getParamsValues, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import { assertAssetsBelongToOrg } from "~/utils/org-validation.server";
@@ -16,6 +16,7 @@ import {
   recurringReminderJobOptions,
   scheduleAssetReminder,
 } from "./scheduler.server";
+import { REMINDERS_SORTING_OPTIONS } from "./sort-options";
 import { createNote } from "../note/service.server";
 import { getUserByID } from "../user/service.server";
 
@@ -136,7 +137,8 @@ export async function createAssetReminder({
       return reminder;
     });
 
-    await scheduleAssetReminder({
+    await scheduleSavedReminderJob({
+      organizationId,
       data: {
         reminderId: assetReminder.id,
         eventType: ASSETS_EVENT_TYPE_MAP.REMINDER,
@@ -160,6 +162,40 @@ export async function createAssetReminder({
       additionalData: { assetId, organizationId, createdById },
       shouldBeCaptured: isLikeShelfError(cause) ? cause.shouldBeCaptured : true,
     });
+  }
+}
+
+/**
+ * Queues the job for a reminder that was just created.
+ *
+ * The reminder row is committed before this runs, so a queue failure must not
+ * fail the request: the user would see an error for a reminder that exists,
+ * and a retry would create a duplicate. The failure is logged (and reported to
+ * Sentry) and the request carries on. Edits, workers and the recurrence chain
+ * call {@link scheduleAssetReminder} directly, which throws.
+ *
+ * @param args - The arguments {@link scheduleAssetReminder} takes, plus the
+ * reminder's workspace for the log
+ */
+async function scheduleSavedReminderJob({
+  organizationId,
+  ...args
+}: Parameters<typeof scheduleAssetReminder>[0] & {
+  organizationId: AssetReminder["organizationId"];
+}) {
+  try {
+    // The new row names no job, so a queued job runs even if storing its id
+    // fails: keep it rather than leave the reminder with no job.
+    await scheduleAssetReminder({ ...args, withdrawOnWriteFailure: false });
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to queue the job for a saved asset reminder",
+        additionalData: { ...args.data, when: args.when, organizationId },
+        label,
+      })
+    );
   }
 }
 
@@ -204,12 +240,15 @@ export async function getPaginatedAndFilterableReminders({
 }) {
   try {
     const searchParams = getCurrentSearchParams(request);
-    const { page, perPageParam, search, orderDirection } =
-      getParamsValues(searchParams);
-    /**
-     * We dont use orderBy from getParamsValues because in our case we need the default value to be alertDateTime whgen orderBy is not present
-     */
-    const orderBy = searchParams.get("orderBy") || "alertDateTime";
+    const { page, perPageParam, search } = getParamsValues(searchParams);
+    // Read from the URL directly, not getParamsValues: this list defaults to
+    // alertDateTime, not createdAt. See resolveListSort for the checks.
+    const { orderBy, orderDirection } = resolveListSort({
+      orderBy: searchParams.get("orderBy"),
+      orderDirection: searchParams.get("orderDirection"),
+      allowed: REMINDERS_SORTING_OPTIONS,
+      fallback: "alertDateTime",
+    });
 
     const cookie = await updateCookieWithPerPage(request, perPageParam);
     const { perPage } = cookie;
@@ -472,6 +511,11 @@ export async function editAssetReminder({
     /** Reschedule Reminder */
     await cancelAssetReminderScheduler(reminder);
     const when = new Date(alertDateTime);
+    /**
+     * The old job is already cancelled, so a queue failure here must fail the
+     * request: reporting success would leave a reminder that never fires.
+     * Retrying an edit is safe, it rewrites the same row and queues again.
+     */
     await scheduleAssetReminder({
       data: {
         reminderId: reminder.id,

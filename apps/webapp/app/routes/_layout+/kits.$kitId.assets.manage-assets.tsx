@@ -19,10 +19,14 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
-import { ASSET_SORTING_OPTIONS } from "~/components/assets/assets-index/filters";
+import {
+  ASSET_STATUS_FILTER_LABELS,
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
+import { OutOfServiceChip } from "~/components/assets/out-of-service-chip";
 import { StatusFilter } from "~/components/booking/status-filter";
 import { Form } from "~/components/custom-form";
 import DynamicDropdown from "~/components/dynamic-dropdown/dynamic-dropdown";
@@ -60,10 +64,17 @@ import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import type { AssetsFromViewItem } from "~/modules/asset/types";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import type { PickerAssetMeta } from "~/modules/kit/picker-meta.server";
 import { getKitPickerMeta } from "~/modules/kit/picker-meta.server";
+import {
+  defaultKitQuantity,
+  quantitiesToSubmit,
+  shownKitQuantity,
+} from "~/modules/kit/picker-quantities";
 import {
   getBookingImpactForAssetKits,
   updateKitAssets,
@@ -82,6 +93,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
 import { tw } from "~/utils/tw";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 export const meta = () => [{ title: appendToMetaTitle("Manage kit assets") }];
 
@@ -112,7 +124,7 @@ const KitParamsSchema = z.object({ kitId: z.string() });
  *    `AssetQuantitiesSchema`.
  */
 const ManageAssetsActionSchema = z.object({
-  assetIds: z.array(z.string()).optional().default([]),
+  assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional().default([]),
   assetQuantities: AssetQuantitiesSchema,
 });
 
@@ -161,12 +173,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             // quantity, so the picker can pre-fill the qty input for
             // qty-tracked rows the user is already managing.
             //
-            // `id` is the `AssetKit` id — the key the reserved-booking impact
+            // `id` is the `AssetKit` id, the key the reserved-booking impact
             // helper below is written against (`BookingAsset.assetKitId`).
+            // Members seed the selection, so each carries its `type`: the
+            // submitted quantities include a quantity-tracked member only
+            // when it is known to be one (`quantitiesToSubmit`).
             assetKits: {
               select: {
                 id: true,
-                asset: { select: { id: true } },
+                asset: { select: { id: true, type: true } },
                 quantity: true,
               },
             },
@@ -395,6 +410,18 @@ export default function ManageAssetsInKit() {
     });
   }, []);
 
+  /** What the form submits: what each selected row shows. */
+  const submittedQuantities = useMemo(
+    () =>
+      quantitiesToSubmit({
+        selected: selectedBulkItems,
+        current: items,
+        quantities,
+        initialKitQuantities,
+      }),
+    [selectedBulkItems, items, quantities, initialKitQuantities]
+  );
+
   /** Compute the set of qty-tracked assets where the user changed qty
    *  for an asset that's still in the kit. Used to surface the
    *  in-custody info-box warning describing the operator-side delta.
@@ -516,7 +543,12 @@ export default function ManageAssetsInKit() {
         <Filters
           className="md:border-0 md:p-0"
           slots={{
-            "left-of-search": <StatusFilter statusItems={AssetStatus} />,
+            "left-of-search": (
+              <StatusFilter
+                statusItems={ASSET_STATUS_FILTER_ITEMS}
+                labels={ASSET_STATUS_FILTER_LABELS}
+              />
+            ),
             "right-of-search": (
               <div className="flex items-center gap-2">
                 <SortBy
@@ -614,12 +646,10 @@ export default function ManageAssetsInKit() {
             if (isCurrentlySelected) {
               removeQuantity(item.id);
             } else if (item.type === AssetType.QUANTITY_TRACKED) {
-              const meta = item.pickerMeta;
-              const fallbackMax =
-                meta?.maxAllowedForThisKit ?? item.quantity ?? 1;
-              const initial =
-                initialKitQuantities[item.id] ?? Math.max(1, fallbackMax);
-              handleQuantityChange(item.id, initial);
+              handleQuantityChange(
+                item.id,
+                defaultKitQuantity(item, initialKitQuantities)
+              );
             }
 
             updateItem(item);
@@ -668,13 +698,14 @@ export default function ManageAssetsInKit() {
                 value={asset.id}
               />
             ))}
-            {/* JSON-encoded `Record<assetId, quantity>` — picker writes
-                one entry per selected QUANTITY_TRACKED asset. INDIVIDUAL
-                rows are absent and the service falls back to qty=1. */}
+            {/* JSON-encoded `Record<assetId, quantity>`: one entry per
+                selected QUANTITY_TRACKED asset, equal to what its row shows,
+                however it was ticked. INDIVIDUAL rows are absent and the
+                service uses 1. */}
             <input
               type="hidden"
               name="assetQuantities"
-              value={JSON.stringify(quantities)}
+              value={JSON.stringify(submittedQuantities)}
             />
 
             <AlertDialog>
@@ -840,8 +871,7 @@ const RowComponent = ({
    */
   const showQtyInput = isQty && isSelected && !!item.pickerMeta;
   const meta = item.pickerMeta;
-  const currentValue =
-    quantities[item.id] ?? meta?.maxAllowedForThisKit ?? item.quantity ?? 1;
+  const currentValue = shownKitQuantity(item, quantities, initialKitQuantities);
   const max = meta?.maxAllowedForThisKit ?? item.quantity ?? Infinity;
   const initialInThisKit = initialKitQuantities[item.id] ?? 0;
   const otherKits = meta?.inOtherKits ?? [];
@@ -937,6 +967,8 @@ const RowComponent = ({
                     }
                     availableToBook={item.availableToBook}
                     asset={item}
+                    isArchived={!!item.archivedAt}
+                    outOfService={outOfServiceFieldsOf(item)}
                   />
                 </When>
 
@@ -1019,6 +1051,16 @@ const RowComponent = ({
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
+                </When>
+                {/* The hand-made chips above stand in for the status badge on
+                    a held asset, so they carry its out-of-service chip too. An
+                    available one gets it from the badge. */}
+                <When
+                  truthy={
+                    (isInCustody || isCheckedOut) && !!item.outOfServiceAt
+                  }
+                >
+                  <OutOfServiceChip />
                 </When>
               </div>
             </div>

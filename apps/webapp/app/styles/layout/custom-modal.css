@@ -1,3 +1,16 @@
 .dialog {
   @apply mx-auto h-auto w-[400px] max-w-full max-h-[90vh];
 }
+
+/*
+ * The panel inside the dialog scrolls, but its own height cap starts at the
+ * `md` breakpoint. Below it, the dialog above has an automatic height, so the
+ * panel's `h-full` resolves to its content: a tall form would run past the
+ * screen with nothing to scroll and its buttons out of reach. `dvh` keeps the
+ * cap inside the visible area while a phone browser's toolbar is showing.
+ */
+@media (max-width: 767.98px) {
+  .dialog > div {
+    max-height: 90dvh;
+  }
+}

@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
 import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
+import { recordStockChanges } from "~/modules/consumption-log/stock-ledger.server";
 import type * as LocationNoteService from "~/modules/location-note/service.server";
 import { createAssetLocationMoveNotes } from "~/modules/location-note/service.server";
 import { ShelfError } from "~/utils/error";
@@ -33,6 +34,8 @@ const tx = vi.hoisted(() => ({
   assetLocation: { createMany: vi.fn() },
   assetKit: { createMany: vi.fn() },
   custody: { createMany: vi.fn() },
+  teamMember: { findMany: vi.fn() },
+  consumptionLog: { createMany: vi.fn() },
   assetCustomFieldValue: { createMany: vi.fn() },
   barcode: { findMany: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
   $queryRaw: vi.fn(),
@@ -63,6 +66,13 @@ vi.mock("~/modules/location-note/service.server", async (importOriginal) => ({
 // user fakes on the transaction client.
 vi.mock("~/modules/activity-event/service.server", () => ({
   recordEvents: vi.fn(),
+}));
+
+// why: the stock ledger re-reads each pool with raw SQL the fake client
+// cannot answer, and has its own suites (`stock-ledger.*.test.ts`); here only
+// the stock changes the writer hands over matter.
+vi.mock("~/modules/consumption-log/stock-ledger.server", () => ({
+  recordStockChanges: vi.fn(),
 }));
 
 // why: reading a model's defaults has its own suite; here only how the writer
@@ -148,6 +158,9 @@ describe("writeImportChunk", () => {
     tx.barcode.findMany.mockResolvedValue([]);
     tx.barcode.updateMany.mockResolvedValue({ count: 1 });
     tx.qr.updateMany.mockResolvedValue({ count: 1 });
+    tx.teamMember.findMany.mockResolvedValue([
+      { id: "tm-sam", userId: "user-sam" },
+    ]);
     vi.mocked(getAssetModelsDefaults).mockResolvedValue(new Map());
     vi.mocked(db.user.findUnique).mockResolvedValue({
       id: "user",
@@ -201,6 +214,7 @@ describe("writeImportChunk", () => {
       assetId: "a1",
     });
     expect(tx.custody.createMany).not.toHaveBeenCalled();
+    expect(tx.consumptionLog.createMany).not.toHaveBeenCalled();
     expect(tx.$executeRaw).not.toHaveBeenCalled();
     expect(recordEvents).toHaveBeenCalledWith(
       [
@@ -360,12 +374,14 @@ describe("writeImportChunk", () => {
         quantity: 40,
       }),
     ]);
+    // The custodian holds every unit of the row, taken from where it sits.
     expect(tx.custody.createMany.mock.calls[0][0].data).toEqual([
-      expect.objectContaining({
+      {
         assetId: "q1",
         teamMemberId: "tm-sam",
+        quantity: 40,
         locationId: "loc-store",
-      }),
+      },
     ]);
     expect(tx.asset.createMany.mock.calls[0][0].data[0]).toMatchObject({
       status: "IN_CUSTODY",
@@ -373,6 +389,135 @@ describe("writeImportChunk", () => {
       type: "QUANTITY_TRACKED",
       consumptionType: "TWO_WAY",
     });
+    // The hand-out is logged and recorded as an assignment would be, so a
+    // later release has units to return.
+    expect(tx.consumptionLog.createMany.mock.calls[0][0].data).toEqual([
+      {
+        assetId: "q1",
+        category: "CHECKOUT",
+        quantity: 40,
+        userId: "user",
+        custodianId: "tm-sam",
+        locationId: "loc-store",
+        stockChange: 0,
+      },
+    ]);
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        {
+          organizationId: "org",
+          actorUserId: "user",
+          action: "CUSTODY_ASSIGNED",
+          entityType: "ASSET",
+          entityId: "q1",
+          assetId: "q1",
+          teamMemberId: "tm-sam",
+          targetUserId: "user-sam",
+          locationId: "loc-store",
+          meta: { quantity: 40, viaQuantity: true },
+        },
+      ],
+      tx
+    );
+  });
+
+  it("a quantity-tracked row with no location still gives its custodian every unit", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(
+      args({
+        rows: [
+          row("q1", {
+            type: "QUANTITY_TRACKED",
+            quantity: "40",
+            consumptionType: "TWO_WAY",
+            custodian: "Sam",
+          }),
+        ],
+      })
+    );
+    expect(tx.custody.createMany.mock.calls[0][0].data).toEqual([
+      { assetId: "q1", teamMemberId: "tm-sam", quantity: 40 },
+    ]);
+    // The units come from the unplaced pool: no source on the log or event.
+    expect(tx.consumptionLog.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({
+        assetId: "q1",
+        category: "CHECKOUT",
+        quantity: 40,
+        locationId: null,
+      }),
+    ]);
+    const custodyEvent = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events)
+      .find((event) => event.action === "CUSTODY_ASSIGNED");
+    expect(custodyEvent).toMatchObject({
+      assetId: "q1",
+      meta: { quantity: 40, viaQuantity: true },
+    });
+    expect(custodyEvent).not.toHaveProperty("locationId");
+  });
+
+  it("records a row's custody after the asset is created", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(args({ rows: [row("i1", { custodian: "Sam" })] }));
+    const actions = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events.map((e) => e.action));
+    expect(actions).toEqual(["ASSET_CREATED", "CUSTODY_ASSIGNED"]);
+  });
+
+  it("records each quantity-tracked row's starting stock where it landed", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(
+      args({
+        rows: [
+          row("q1", {
+            type: "QUANTITY_TRACKED",
+            quantity: "40",
+            consumptionType: "TWO_WAY",
+            location: "Store",
+          }),
+          row("q2", {
+            type: "QUANTITY_TRACKED",
+            quantity: "5",
+            consumptionType: "ONE_WAY",
+          }),
+          row("i1", { location: "Store" }),
+        ],
+      })
+    );
+
+    // Individual assets have no stock ledger; each pool starts with its
+    // quantity at its location, or among the unplaced units.
+    expect(recordStockChanges).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(recordStockChanges).mock.calls[0]).toEqual([
+      tx,
+      {
+        organizationId: "org",
+        userId: "user",
+        changes: [
+          {
+            assetId: "q1",
+            before: { total: 0, placed: new Map(), ledgerStartedAt: null },
+            events: [
+              { category: "INITIAL", change: 40, locationId: "loc-store" },
+            ],
+          },
+          {
+            assetId: "q2",
+            before: { total: 0, placed: new Map(), ledgerStartedAt: null },
+            events: [{ category: "INITIAL", change: 5, locationId: null }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("records no stock for a chunk with no quantity-tracked row", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(args({ rows: [row("i1", { location: "Store" })] }));
+    expect(recordStockChanges).not.toHaveBeenCalled();
   });
 
   it("individual rows are placed with one unit and custody has no source", async () => {
@@ -386,6 +531,24 @@ describe("writeImportChunk", () => {
     expect(tx.custody.createMany.mock.calls[0][0].data).toEqual([
       { assetId: "i1", teamMemberId: "tm-sam" },
     ]);
+    // An individual asset's custody is recorded, with no unit count and no
+    // consumption log.
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        {
+          organizationId: "org",
+          actorUserId: "user",
+          action: "CUSTODY_ASSIGNED",
+          entityType: "ASSET",
+          entityId: "i1",
+          assetId: "i1",
+          teamMemberId: "tm-sam",
+          targetUserId: "user-sam",
+        },
+      ],
+      tx
+    );
+    expect(tx.consumptionLog.createMany).not.toHaveBeenCalled();
   });
 
   it("records each placed row's location as a move from nowhere", async () => {
@@ -569,6 +732,12 @@ describe("writeImportChunk", () => {
     ]);
     expect(tx.custody.createMany).not.toHaveBeenCalled();
     expect(tx.asset.createMany.mock.calls[0][0].data[0].status).toBeUndefined();
+    // The kit's custody is recorded when FINALIZE assigns it, not here.
+    expect(tx.consumptionLog.createMany).not.toHaveBeenCalled();
+    const actions = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events.map((e) => e.action));
+    expect(actions).not.toContain("CUSTODY_ASSIGNED");
   });
 
   it("connects a claimed QR code instead of creating one", async () => {

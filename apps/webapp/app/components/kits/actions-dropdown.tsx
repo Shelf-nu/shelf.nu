@@ -1,14 +1,19 @@
 import { useState } from "react";
 import type { Prisma } from "@prisma/client";
-import { kitWithoutActiveAssetsReason } from "@shelf/labels";
+import {
+  kitsWithOutOfServiceAssetsRefusal,
+  kitWithoutActiveAssetsReason,
+} from "@shelf/labels";
 import { MapPinIcon } from "lucide-react";
 import { useLoaderData } from "react-router";
 import { useHydrated } from "remix-utils/use-hydrated";
 import { StartAuditFromContextDialog } from "~/components/audit/start-audit-from-context-dialog";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useUserData } from "~/hooks/use-user-data";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import type { loader } from "~/routes/_layout+/kits.$kitId";
 import {
   PermissionAction,
@@ -75,6 +80,13 @@ function ConditionalActionsDropdown({ fullWidth }: { fullWidth?: boolean }) {
       ak.asset.type !== "QUANTITY_TRACKED" && ak.asset.status !== "AVAILABLE"
   );
 
+  const canPutBack = useCanTakeAssetsOutOfService();
+  // A kit is one unit, so an out-of-service member refuses custody of the
+  // whole kit. Release stays open.
+  const outOfServiceMembers = outOfServiceKitMembers(
+    kit.assetKits.map((ak) => ak.asset)
+  );
+
   // `kit.assetKits` holds the active members only. A kit without one (all
   // archived, or empty) has nothing to put into custody, which the server
   // refuses too.
@@ -84,6 +96,20 @@ function ConditionalActionsDropdown({ fullWidth }: { fullWidth?: boolean }) {
           reason: kitWithoutActiveAssetsReason({
             hasArchivedAssets: archivedMemberCount > 0,
             action: "custody",
+          }),
+        }
+      : outOfServiceMembers.length > 0
+      ? {
+          // The sentence the server refuses with, naming the members.
+          reason: kitsWithOutOfServiceAssetsRefusal({
+            kits: [
+              {
+                name: kit.name,
+                outOfServiceTitles: outOfServiceMembers.map((m) => m.title),
+              },
+            ],
+            action: "custody",
+            canPutBack,
           }),
         }
       : someAssetIsNotAvailable;

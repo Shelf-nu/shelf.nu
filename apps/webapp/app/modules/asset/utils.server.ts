@@ -1,4 +1,4 @@
-import { AssetStatus, BookingStatus } from "@prisma/client";
+import { BookingStatus } from "@prisma/client";
 import type {
   Asset,
   AssetType,
@@ -13,6 +13,10 @@ import type { Filter } from "~/components/assets/assets-index/advanced-filters/s
 import { filterOperatorSchema } from "~/components/assets/assets-index/advanced-filters/schema";
 import { db } from "~/database/db.server";
 import { buildAssetStatusWhere } from "~/modules/asset/search.server";
+import {
+  OUT_OF_SERVICE_STATUS_FILTER,
+  parseAssetStatusFilterValue,
+} from "~/modules/asset/status-filter";
 import { formatUnitCount } from "~/utils/asset-quantity";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { getCustomFieldDisplayValue } from "~/utils/custom-fields";
@@ -869,16 +873,11 @@ export function getAssetsWhereInput({
   );
 
   /**
-   * Only a real `AssetStatus` narrows the list. Anything else (`ALL`, or
+   * Only a status filter value narrows the list. Anything else (`ALL`, or
    * advanced-mode syntax such as `is:AVAILABLE` carried in a stale URL) is
    * ignored: Prisma rejects an unknown enum value and the request would fail.
    */
-  const statusParam = searchParams.get("status");
-  const status = (Object.values(AssetStatus) as string[]).includes(
-    statusParam ?? ""
-  )
-    ? (statusParam as AssetStatus)
-    : null;
+  const status = parseAssetStatusFilterValue(searchParams.get("status"));
 
   if (searchParams.get("lowStockOnly") === "true") {
     andAssetWhere(where, buildLowStockWhere());
@@ -892,12 +891,13 @@ export function getAssetsWhereInput({
   }
 
   if (status) {
-    // why: see asset/service.server.ts — qty-tracked rows whose row-level
-    // status flipped to IN_CUSTODY/CHECKED_OUT can still have available
-    // units, so AVAILABLE filter must include them.
-    if (status === "AVAILABLE") {
-      // QT-aware fragment shared with getAssets and the mobile assets
-      // endpoint. See buildAssetStatusWhere for the rationale.
+    // why: qty-tracked rows whose row-level status flipped to
+    // IN_CUSTODY/CHECKED_OUT can still have available units, so the AVAILABLE
+    // filter must include them; it also leaves out out-of-service assets, and
+    // OUT_OF_SERVICE is not a status, so neither may reach `where.status`.
+    if (status === "AVAILABLE" || status === OUT_OF_SERVICE_STATUS_FILTER) {
+      // Fragment shared with getAssets and the mobile assets endpoint. See
+      // buildAssetStatusWhere for the rationale.
       andAssetWhere(where, buildAssetStatusWhere(status));
     } else {
       where.status = status;

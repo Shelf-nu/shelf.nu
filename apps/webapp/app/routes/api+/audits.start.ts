@@ -3,13 +3,14 @@ import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { z } from "zod";
 
-import { db } from "~/database/db.server";
 import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
 import { lastAuditDateAccessFor } from "~/modules/asset/last-audit-date-access.server";
 import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
 import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
+import { resolveAssigneeUserIds } from "~/modules/audit/assignee-form";
+import { sendAuditAssignedEmails } from "~/modules/audit/assignment-emails.server";
 import { AUDIT_SCHEDULER_EVENTS_ENUM } from "~/modules/audit/constants";
 import type { AuditUnitScopeMeta } from "~/modules/audit/context-helpers.server";
 import {
@@ -17,7 +18,6 @@ import {
   resolveAssetIdsForKitSelection,
   resolveAssetIdsForLocationSelection,
 } from "~/modules/audit/context-helpers.server";
-import { sendAuditAssignedEmail } from "~/modules/audit/email-helpers";
 import {
   createAuditSession,
   scheduleNextAuditJob,
@@ -33,7 +33,7 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
-import { resolveUserDisplayName } from "~/utils/user";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 /**
  * Base schema with common audit fields shared across different entry points.
@@ -46,18 +46,12 @@ export const BaseAuditSchema = z.object({
     .max(1000, "Description must be 1000 characters or fewer")
     .optional(),
   dueDate: z.string().optional(),
-  assignee: z
-    .string()
-    .optional()
-    .transform((val) => {
-      if (!val) return undefined;
-      try {
-        const parsed = JSON.parse(val);
-        return parsed.userId;
-      } catch {
-        return val;
-      }
-    }),
+  // One `assignees[i]` entry per selected member, each a JSON blob from
+  // AuditTeamMemberSelector; resolved to user ids by resolveAssigneeUserIds.
+  assignees: z.array(z.string()).max(MAX_LIST_ITEMS).optional(),
+  // Singular field, still accepted from older clients; merged into the list
+  // by resolveAssigneeUserIds.
+  assignee: z.string().optional(),
 });
 
 /**
@@ -67,17 +61,17 @@ export const BaseAuditSchema = z.object({
  */
 export const StartAuditSchema = BaseAuditSchema.extend({
   // Asset IDs - required for bulk selection mode, optional for context mode
-  assetIds: z.array(z.string()).optional(),
+  assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional(),
   // Context parameters - for starting audit from location/kit/user pages
   contextType: z.enum(["location", "kit", "user"]).optional(),
   contextId: z.string().optional(),
   contextName: z.string().optional(),
   // Location IDs - for the bulk "Create audit" action on the Locations index
   // (multi-select). May contain ALL_SELECTED_KEY when "select all" is active.
-  locationIds: z.array(z.string()).optional(),
+  locationIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional(),
   // Kit IDs - for the bulk "Create audit" action on the Kits index
   // (multi-select). May contain ALL_SELECTED_KEY when "select all" is active.
-  kitIds: z.array(z.string()).optional(),
+  kitIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional(),
   includeChildLocations: z.coerce.boolean().default(false),
 }).refine(
   (data) => {
@@ -125,6 +119,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       name,
       description,
       assetIds: directAssetIds,
+      assignees,
       assignee,
       contextType,
       contextId,
@@ -208,14 +203,17 @@ export async function action({ request, context }: ActionFunctionArgs) {
           canSeeAllCustody: access.custody.seeAll,
           userId,
         }),
-        // Gated on `audit: create`, which neither BASE nor SELF_SERVICE holds —
-        // unlike `audits.add-assets`, which is `audit: update` and does narrow.
+        // Gated on `audit: create`, which neither BASE nor SELF_SERVICE holds,
+        // so the caller may pick any custodian in the workspace.
         allowedTeamMemberIds: "all",
         lastAuditDateAccess: lastAuditDateAccessFor(
           access,
           currentOrganization
         ),
         bookableScope: resolveBookableListScope({ access, userId }),
+        // An audit is expected to cover a whole workspace, so it skips the
+        // select-all limit; its rows are bulk inserts in one transaction.
+        unbounded: true,
       });
     } else {
       // Resolve asset IDs from either direct input or context
@@ -257,134 +255,51 @@ export async function action({ request, context }: ActionFunctionArgs) {
       });
     }
 
+    const assigneeIds = resolveAssigneeUserIds(assignees, assignee);
+
     const { session } = await createAuditSession({
       name,
       description: sanitizedDescription,
       assetIds,
       organizationId,
       createdById: userId,
-      assignee,
+      assigneeIds,
       dueDate: dueDateUTC,
       scopeMeta: unitScope,
     });
 
-    // Send email notification if audit is assigned to someone other than the creator
-    if (assignee && assignee !== userId) {
-      // Fetch full audit details for email. Scope by organizationId for
-      // defense-in-depth even though session was just created for this org.
-      const auditForEmail = await db.auditSession.findFirst({
-        where: { id: session.id, organizationId },
-        include: {
-          createdBy: {
-            select: {
-              firstName: true,
-              lastName: true,
-              displayName: true,
-            },
-          },
-          organization: {
-            include: {
-              owner: {
-                select: { email: true },
-              },
-            },
-          },
-          _count: {
-            select: { assets: true },
-          },
-          assignments: {
-            include: {
-              user: {
-                select: {
-                  email: true,
-                  firstName: true,
-                  lastName: true,
-                  displayName: true,
-                },
-              },
-            },
-          },
-        },
-      });
+    // Everyone assigned other than the creator gets the assignment email.
+    // Fire-and-forget: the helper logs its own failures.
+    void sendAuditAssignedEmails({
+      auditId: session.id,
+      organizationId,
+      recipientUserIds: assigneeIds.filter((id) => id !== userId),
+      hints,
+    });
 
-      if (auditForEmail) {
-        const assigneeUser = auditForEmail.assignments.find(
-          (a: { userId: string }) => a.userId === assignee
-        );
-
-        if (assigneeUser?.user.email) {
-          const assigneeName =
-            resolveUserDisplayName(assigneeUser.user) || "Unknown User";
-
-          // Send async email (don't await to avoid blocking response).
-          // `assignee` is the recipient user id — plumbed so the email helper
-          // can resolve the assignee's own date/time format preferences.
-          void sendAuditAssignedEmail({
-            audit: auditForEmail,
-            assigneeEmail: assigneeUser.user.email,
-            assigneeName,
-            assigneeUserId: assignee,
-            hints,
-          });
-        }
-      }
-    }
-
-    // Schedule reminders if due date is set
-    if (session.dueDate && session.dueDate > new Date()) {
-      // Calculate when to send the first reminder (24h before due date)
-      const when24h = new Date(session.dueDate.getTime() - 24 * 60 * 60 * 1000);
-
-      // Only schedule if 24h reminder is in the future
-      if (when24h > new Date()) {
+    // Queue the first reminder the due date still leaves room for. The audit
+    // is already saved, so a queue failure must not fail the request: the user
+    // would see an error for an audit that exists, and starting it again would
+    // duplicate the audit and its assignment emails. scheduleNextAuditJob logs
+    // the failure (and reports it to Sentry) before it rethrows.
+    const firstReminder = session.dueDate
+      ? firstAuditReminder(session.dueDate)
+      : null;
+    if (firstReminder) {
+      try {
         await scheduleNextAuditJob({
-          data: {
-            id: session.id,
-            hints,
-            eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder24h,
-          },
-          when: when24h,
+          data: { id: session.id, hints, eventType: firstReminder.eventType },
+          when: firstReminder.when,
         });
-      } else {
-        // If less than 24h until due date, start with appropriate reminder
-        const when4h = new Date(session.dueDate.getTime() - 4 * 60 * 60 * 1000);
-        const when1h = new Date(session.dueDate.getTime() - 1 * 60 * 60 * 1000);
-
-        if (when4h > new Date()) {
-          await scheduleNextAuditJob({
-            data: {
-              id: session.id,
-              hints,
-              eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder4h,
-            },
-            when: when4h,
-          });
-        } else if (when1h > new Date()) {
-          await scheduleNextAuditJob({
-            data: {
-              id: session.id,
-              hints,
-              eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder1h,
-            },
-            when: when1h,
-          });
-        } else {
-          // Already past all reminders, schedule overdue notice
-          await scheduleNextAuditJob({
-            data: {
-              id: session.id,
-              hints,
-              eventType: AUDIT_SCHEDULER_EVENTS_ENUM.overdueNotice,
-            },
-            when: session.dueDate,
-          });
-        }
+      } catch {
+        // Already logged by scheduleNextAuditJob.
       }
     }
 
-    // If assigned to someone else, redirect to overview page
-    // If assigned to self or no assignee, redirect to scan page
-    const isAssignedToOther = assignee && assignee !== userId;
+    // Creator among the assignees (or nobody assigned): straight to the scanner.
+    // Assigned only to other people: the overview, so the creator can watch.
+    const isAssignedToOther =
+      assigneeIds.length > 0 && !assigneeIds.includes(userId);
     const redirectPath = isAssignedToOther ? "overview" : "scan";
 
     return data(
@@ -397,4 +312,34 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const reason = makeShelfError(cause, { userId });
     return data(error(reason), { status: reason.status });
   }
+}
+
+/**
+ * Picks the first audit reminder still in the future for a due date: 24h, 4h
+ * or 1h before it, else the overdue notice at the due date itself.
+ *
+ * @param dueDate - When the audit is due
+ * @returns The reminder to queue and when, or null when the due date has passed
+ */
+function firstAuditReminder(dueDate: Date): {
+  eventType: AUDIT_SCHEDULER_EVENTS_ENUM;
+  when: Date;
+} | null {
+  const now = Date.now();
+  if (dueDate.getTime() <= now) return null;
+
+  const HOUR = 60 * 60 * 1000;
+  const reminders = [
+    { eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder24h, hoursBefore: 24 },
+    { eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder4h, hoursBefore: 4 },
+    { eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder1h, hoursBefore: 1 },
+  ];
+  for (const { eventType, hoursBefore } of reminders) {
+    const when = new Date(dueDate.getTime() - hoursBefore * HOUR);
+    if (when.getTime() > now) return { eventType, when };
+  }
+  return {
+    eventType: AUDIT_SCHEDULER_EVENTS_ENUM.overdueNotice,
+    when: dueDate,
+  };
 }

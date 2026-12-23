@@ -494,6 +494,103 @@ describe("assetActivityReport descriptions", () => {
   });
 });
 
+describe("assetActivityReport check-outs and check-ins", () => {
+  /** Answers the unfiltered path's per-action counts for `events`. */
+  function countsOf(events: ReturnType<typeof event>[]) {
+    const byAction = new Map<string, number>();
+    for (const e of events) {
+      byAction.set(e.action, (byAction.get(e.action) ?? 0) + 1);
+    }
+    vi.mocked(db.activityEvent.count).mockResolvedValue(events.length);
+    vi.mocked(db.activityEvent.groupBy).mockImplementation(((args: {
+      by: string[];
+    }) =>
+      Promise.resolve(
+        args.by[0] === "action"
+          ? [...byAction].map(([action, id]) => ({ action, _count: { id } }))
+          : [{ assetId: "asset-1", _count: { id: events.length } }]
+      )) as never);
+  }
+
+  async function run(events: ReturnType<typeof event>[], allRows = false) {
+    vi.mocked(db.activityEvent.findMany).mockResolvedValue(events as never);
+    countsOf(events);
+    vi.mocked(db.asset.findFirst).mockResolvedValue({
+      title: "Pallet 17",
+    } as never);
+    return assetActivityReport({
+      organizationId: ORG,
+      timeframe: TIMEFRAME,
+      allRows,
+    });
+  }
+
+  it("asks for the departures and returns a scanned or selected batch records", async () => {
+    await run([]);
+
+    const [args] = vi.mocked(db.activityEvent.findMany).mock.calls[0] as [
+      { where: { action: { in: string[] } } },
+    ];
+    expect(args.where.action.in).toEqual(
+      expect.arrayContaining([
+        "BOOKING_CHECKED_OUT",
+        "BOOKING_CHECKED_IN",
+        "BOOKING_PARTIAL_CHECKOUT",
+        "BOOKING_PARTIAL_CHECKIN",
+      ])
+    );
+  });
+
+  it("shows a whole first scan once, as a partial check-out", async () => {
+    const { rows, kpis } = await run([event("BOOKING_PARTIAL_CHECKOUT")]);
+
+    expect(
+      rows.map(({ activityType, description }) => ({
+        activityType,
+        description,
+      }))
+    ).toEqual([
+      {
+        activityType: "BOOKING_CHECKED_OUT",
+        description: "Partially checked out",
+      },
+    ]);
+    expect(kpis.find((k) => k.id === "booking_activities")?.rawValue).toBe(1);
+  });
+
+  it.each([false, true])(
+    "shows a quantity slice returned in two steps as two returns, the partial one labelled (file: %s)",
+    async (allRows) => {
+      const { rows, kpis } = await run(
+        [
+          event("BOOKING_PARTIAL_CHECKIN", { meta: { quantity: 3 } }),
+          event("BOOKING_CHECKED_IN", { meta: { quantity: 5 } }),
+        ],
+        allRows
+      );
+
+      expect(
+        rows.map(({ activityType, description }) => ({
+          activityType,
+          description,
+        }))
+      ).toEqual([
+        {
+          activityType: "BOOKING_CHECKED_IN",
+          description: "Partially checked in",
+        },
+        { activityType: "BOOKING_CHECKED_IN", description: "Checked in" },
+      ]);
+      // The count matches the rows. A file reads only its total, not the KPIs.
+      if (!allRows) {
+        expect(kpis.find((k) => k.id === "booking_activities")?.rawValue).toBe(
+          2
+        );
+      }
+    }
+  );
+});
+
 describe("assetActivityReport export mode (allRows)", () => {
   const batchOf = (size: number) =>
     Array.from({ length: size }, () => location("loc-leeds", "loc-hull"));

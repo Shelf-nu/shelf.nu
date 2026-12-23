@@ -18,11 +18,7 @@
  * @see {@link file://../../../packages/database/prisma/schema.prisma} ConsumptionLog model
  */
 
-import type { Asset, ConsumptionCategory, Prisma } from "@prisma/client";
-import {
-  BookingStatus,
-  ConsumptionCategory as ConsumptionCategoryEnum,
-} from "@prisma/client";
+import type { Asset, ConsumptionCategory } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
@@ -181,6 +177,80 @@ export async function createConsumptionLog({
 }
 
 /* -------------------------------------------------------------------------- */
+/*                            createConsumptionLogs                           */
+/* -------------------------------------------------------------------------- */
+
+/** One CHECKOUT or RETURN entry for {@link createConsumptionLogs}. */
+export type ConsumptionLogEntry = Omit<CreateConsumptionLogArgs, "tx">;
+
+/**
+ * Writes several CHECKOUT / RETURN entries in one insert: the batched form of
+ * {@link createConsumptionLog}, with the same rules per entry (a positive
+ * quantity, `stockChange` 0). For writers inside a transaction that log many
+ * entries at once, such as a check-in returning units over several slices and
+ * assets, so the write costs one query however many entries there are.
+ *
+ * @param entries - The entries to write. Nothing is written when empty
+ * @param tx - Optional Prisma interactive transaction client
+ * @returns The number of entries written
+ * @throws {ShelfError} 400 if any quantity is not positive (nothing is
+ *   written); 500 if the database write fails
+ */
+export async function createConsumptionLogs(
+  entries: readonly ConsumptionLogEntry[],
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- why: same Prisma tx typing gap as createConsumptionLog
+  tx?: any
+): Promise<number> {
+  if (entries.length === 0) return 0;
+  try {
+    if (entries.some((entry) => entry.quantity <= 0)) {
+      throw new ShelfError({
+        cause: null,
+        message: "Quantity must be greater than zero.",
+        label,
+        status: 400,
+      });
+    }
+
+    const client = tx ?? db;
+    const { count } = await client.consumptionLog.createMany({
+      data: entries.map((entry) => ({
+        assetId: entry.assetId,
+        category: entry.category,
+        quantity: entry.quantity,
+        userId: entry.userId,
+        note: entry.note ?? null,
+        bookingId: entry.bookingId ?? null,
+        bookingAssetId: entry.bookingAssetId ?? null,
+        custodianId: entry.custodianId ?? null,
+        locationId: entry.locationId ?? null,
+        stockChange: 0,
+      })),
+    });
+    return count;
+  } catch (cause) {
+    if (cause instanceof ShelfError) {
+      throw cause;
+    }
+
+    throw new ShelfError({
+      cause,
+      message:
+        "Something went wrong while creating the consumption logs. Please try again or contact support.",
+      additionalData: {
+        entries: entries.map(({ assetId, category, quantity, userId }) => ({
+          assetId,
+          category,
+          quantity,
+          userId,
+        })),
+      },
+      label,
+    });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /*                            getConsumptionLogs                              */
 /* -------------------------------------------------------------------------- */
 
@@ -327,148 +397,6 @@ export async function computeAvailableQuantity(
       message:
         "Something went wrong while computing available quantity. Please try again or contact support.",
       additionalData: { assetId },
-      label,
-    });
-  }
-}
-
-/* -------------------------------------------------------------------------- */
-/*                     computeBookingAvailableQuantity                        */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Computes available quantity for a quantity-tracked asset,
- * factoring in both custody AND booking reservations.
- *
- * Available = Total - InCustody - Reserved
- *
- * Where Reserved = sum, across bookings with status RESERVED, ONGOING, or
- * OVERDUE, of each booking's *remaining* reserved quantity for this asset.
- * Remaining is computed as `BookingAsset.quantity` minus any already-logged
- * disposition quantities (RETURN, CONSUME, LOSS, DAMAGE) from partial
- * check-ins — since Phase 3c partial check-in writes ConsumptionLog rows
- * without decrementing `BookingAsset.quantity`, the pivot stays at the
- * booked qty by design and we must subtract logged dispositions here.
- * Per-booking remaining is clamped at 0 as defence-in-depth.
- *
- * This is the booking-aware counterpart of {@link computeAvailableQuantity},
- * which only considers custody. Use this function when you need to know how
- * many units are actually available for new bookings or checkouts.
- *
- * @param assetId - The ID of the asset to compute availability for
- * @param excludeBookingId - Optional booking ID to exclude from the reserved
- *   count. Useful when checking availability for a booking that already holds
- *   some quantity of this asset (e.g., editing an existing booking).
- * @returns The quantity breakdown: total, inCustody, reserved, and available
- * @throws {ShelfError} If the asset is not found or the query fails
- */
-export async function computeBookingAvailableQuantity(
-  assetId: string,
-  excludeBookingId?: string
-): Promise<AvailableQuantity & { reserved: number }> {
-  try {
-    /** Reuse existing custody-based availability calculation */
-    const { total, inCustody } = await computeAvailableQuantity(assetId);
-
-    /** Build the where clause for selecting active reservations */
-    const bookingAssetWhere: Prisma.BookingAssetWhereInput = {
-      assetId,
-      booking: {
-        status: {
-          in: [
-            BookingStatus.RESERVED,
-            BookingStatus.ONGOING,
-            BookingStatus.OVERDUE,
-          ],
-        },
-      },
-    };
-
-    /** Exclude a specific booking if provided (e.g., the booking being edited) */
-    if (excludeBookingId) {
-      bookingAssetWhere.bookingId = { not: excludeBookingId };
-    }
-
-    /**
-     * Fetch the reserved pivot rows for this asset across active bookings.
-     * We need individual rows (not an aggregate) so we can subtract the
-     * per-booking logged disposition quantities before summing.
-     */
-    const reservedRows = await db.bookingAsset.findMany({
-      where: bookingAssetWhere,
-      select: { bookingId: true, assetId: true, quantity: true },
-    });
-
-    let reserved = 0;
-
-    if (reservedRows.length > 0) {
-      const bookingIds = reservedRows.map((r) => r.bookingId);
-
-      /**
-       * Sum already-logged disposition quantities per booking for this
-       * asset. Dispositions are terminal for reserved units:
-       *   - RETURN   — unit came back to stock
-       *   - CONSUME  — unit consumed (permanently out)
-       *   - LOSS     — unit reported lost
-       *   - DAMAGE   — unit reported damaged
-       * CHECKOUT is intentionally excluded: it represents a handoff into
-       * custody, not a reduction of the booking's reservation footprint.
-       */
-      const loggedGroups = await db.consumptionLog.groupBy({
-        by: ["bookingId"],
-        where: {
-          assetId,
-          bookingId: { in: bookingIds },
-          category: {
-            in: [
-              ConsumptionCategoryEnum.RETURN,
-              ConsumptionCategoryEnum.CONSUME,
-              ConsumptionCategoryEnum.LOSS,
-              ConsumptionCategoryEnum.DAMAGE,
-            ],
-          },
-        },
-        _sum: { quantity: true },
-      });
-
-      /** bookingId → total logged disposition quantity for this asset */
-      const loggedByBookingId = new Map<string, number>();
-      for (const group of loggedGroups) {
-        if (group.bookingId) {
-          loggedByBookingId.set(group.bookingId, group._sum.quantity ?? 0);
-        }
-      }
-
-      /**
-       * For each active reservation, subtract the logged dispositions from
-       * the booked quantity. Clamp at 0 per row so an over-logged booking
-       * (should not happen, but defence-in-depth) can't push `reserved`
-       * negative and silently inflate availability elsewhere.
-       */
-      for (const row of reservedRows) {
-        const logged = loggedByBookingId.get(row.bookingId) ?? 0;
-        const remaining = Math.max(0, row.quantity - logged);
-        reserved += remaining;
-      }
-    }
-
-    return {
-      total,
-      inCustody,
-      reserved,
-      available: total - inCustody - reserved,
-    };
-  } catch (cause) {
-    /** Re-throw ShelfErrors as-is to preserve status/message */
-    if (cause instanceof ShelfError) {
-      throw cause;
-    }
-
-    throw new ShelfError({
-      cause,
-      message:
-        "Something went wrong while computing booking-aware available quantity. Please try again or contact support.",
-      additionalData: { assetId, excludeBookingId },
       label,
     });
   }

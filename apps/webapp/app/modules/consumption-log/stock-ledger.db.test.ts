@@ -30,6 +30,7 @@ import type * as DbModule from "~/database/db.server";
 import type * as Availability from "~/modules/asset/availability.server";
 import type * as FromStock from "~/modules/asset/create-from-stock.server";
 import type * as AssetService from "~/modules/asset/service.server";
+import type * as ImportChunkWriter from "~/modules/asset-import/chunk-writer.server";
 import type * as CheckedOut from "~/modules/booking/checked-out.server";
 import type * as BookingService from "~/modules/booking/service.server";
 import type * as StockConflicts from "~/modules/booking/stock-conflicts.server";
@@ -48,6 +49,7 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
   let db: typeof DbModule.db;
   let asset: typeof AssetService;
   let fromStock: typeof FromStock;
+  let importWriter: typeof ImportChunkWriter;
   let ledger: typeof Ledger;
   let consumption: typeof ConsumptionLogService;
   let location: typeof LocationService;
@@ -75,6 +77,7 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
     ({ db } = await import("~/database/db.server"));
     asset = await import("~/modules/asset/service.server");
     fromStock = await import("~/modules/asset/create-from-stock.server");
+    importWriter = await import("~/modules/asset-import/chunk-writer.server");
     ledger = await import("./stock-ledger");
     consumption = await import("./service.server");
     location = await import("~/modules/location/service.server");
@@ -267,6 +270,67 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
     });
     return { bookingId: created.id, sliceId: slice.id };
   }
+
+  it("records an imported pool's starting stock where it landed", async () => {
+    const { id } = await import("~/utils/id/id.server");
+    const placedId = id();
+    const unplacedId = id();
+    const assetImport = await db.assetImport.create({
+      data: { totalRows: 2, createdById: userId, organizationId },
+    });
+
+    const result = await importWriter.writeImportChunk({
+      importId: assetImport.id,
+      organizationId,
+      userId,
+      chunkStart: 0,
+      canUseBarcodes: false,
+      imagePaths: {},
+      resolved: {
+        kits: {},
+        categories: {},
+        locations: { "Ledger camera": loc.camera },
+        teamMembers: {},
+        tags: {},
+        customFields: {},
+        assetModels: {},
+        qrIdsByRowKey: {},
+      },
+      rows: [
+        {
+          key: "placed",
+          title: "Imported gloves",
+          assetId: placedId,
+          rowNumber: 2,
+          type: "QUANTITY_TRACKED",
+          quantity: "30",
+          consumptionType: "ONE_WAY",
+          location: "Ledger camera",
+        },
+        {
+          key: "unplaced",
+          title: "Imported tape",
+          assetId: unplacedId,
+          rowNumber: 3,
+          type: "QUANTITY_TRACKED",
+          quantity: "12",
+          consumptionType: "ONE_WAY",
+        },
+      ],
+    });
+    expect(result.applied).toBe(true);
+
+    // Each pool's ledger starts at the import: one INITIAL row for its whole
+    // quantity where it landed, nothing to correct.
+    const placed = await expectLedgerMatchesLive(placedId);
+    expect(lastRows(placed, placed.length)).toEqual([
+      ["INITIAL", loc.camera, 30],
+    ]);
+    const unplaced = await expectLedgerMatchesLive(unplacedId);
+    expect(lastRows(unplaced, unplaced.length)).toEqual([
+      ["INITIAL", null, 12],
+    ]);
+  }, 60_000);
 
   it("records every stock change of a new pool, and replays to its live stock", async () => {
     const pool = await createPool({
@@ -687,9 +751,6 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
             })
           ).entries(),
         ],
-        bookingAvailable: await consumption.computeBookingAvailableQuantity(
-          pool.id
-        ),
         checkedOut: await checkedOut.computeCheckedOutForAsset(
           db,
           pool.id,
@@ -744,8 +805,8 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
     const split = await readAll();
     expect(split.remaining).toBe(5);
     expect(split.sliceRemaining).toBe(5);
-    expect(split.bookingAvailable).toEqual(
-      expect.objectContaining({ total: 15, reserved: 5, available: 10 })
+    expect(split.availability).toEqual(
+      expect.objectContaining({ total: 15, reserved: 5 })
     );
 
     // The same disposition as one row, the shape the log had before the

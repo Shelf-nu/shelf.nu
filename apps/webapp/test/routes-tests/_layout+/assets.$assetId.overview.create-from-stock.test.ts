@@ -1,5 +1,6 @@
 /**
- * The "Create assets from stock" route action.
+ * The "Create assets from stock" route: its action, and which assets its
+ * loader opens for.
  *
  * Pins the two grants it asks for (asset create, then asset update with the
  * workspace switches), what it forwards to the service, and where it sends
@@ -7,14 +8,24 @@
  * several.
  *
  * @see {@link file://./../../../app/routes/_layout+/assets.$assetId.overview.create-from-stock.tsx}
- * @see {@link file://./../../../app/modules/asset/create-from-stock.db.test.ts}
+ * @see {@link file://./../../db/create-from-stock.db.test.ts} the conversion's rows
+ * @see {@link file://./assets.$assetId.overview.create-from-stock.ui.test.tsx} the dialog
  */
 
-import type { ActionFunctionArgs } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAssetsFromStock } from "~/modules/asset/create-from-stock.server";
-import { action } from "~/routes/_layout+/assets.$assetId.overview.create-from-stock";
+import {
+  createAssetsFromStock,
+  getAssetsFromStockChoices,
+} from "~/modules/asset/create-from-stock.server";
+import type * as AssetService from "~/modules/asset/service.server";
+import { getAsset } from "~/modules/asset/service.server";
+import type * as AssetModelService from "~/modules/asset-model/service.server";
+import {
+  action,
+  loader,
+} from "~/routes/_layout+/assets.$assetId.overview.create-from-stock";
 import { ShelfError } from "~/utils/error";
 import { validatePermission } from "~/utils/permissions/permission.validator.server";
 import { requirePermission } from "~/utils/roles.server";
@@ -40,6 +51,19 @@ vi.mock("react-router", async () => {
 vi.mock("~/modules/asset/create-from-stock.server", () => ({
   createAssetsFromStock: vi.fn(),
   getAssetsFromStockChoices: vi.fn(),
+}));
+
+// why: the loader's reads need a database; each case says which asset it found
+vi.mock("~/modules/asset/service.server", async (original) => ({
+  ...(await original<typeof AssetService>()),
+  getAsset: vi.fn(),
+}));
+vi.mock("~/modules/asset-model/service.server", async (original) => ({
+  ...(await original<typeof AssetModelService>()),
+  getAssetModels: vi.fn().mockResolvedValue({
+    assetModels: [],
+    totalAssetModels: 0,
+  }),
 }));
 
 // why: the caller's context comes from the session and the database
@@ -135,8 +159,41 @@ describe("create assets from stock action", () => {
       count: 3,
       source: "loc-van",
       title: "Reel",
+      startNumber: undefined,
       assetModelId: undefined,
     });
+  });
+
+  it("forwards the start number, and an emptied one as none", async () => {
+    await action(post({ ...form, startNumber: "26" }));
+    expect(mockCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ count: 3, startNumber: 26 })
+    );
+
+    await action(post({ ...form, startNumber: "0" }));
+    expect(mockCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startNumber: 0 })
+    );
+
+    await action(post({ ...form, startNumber: " " }));
+    expect(mockCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startNumber: undefined })
+    );
+  });
+
+  it("refuses a bad start number or a one-character name before calling the service", async () => {
+    const refused: Record<string, string>[] = [
+      { startNumber: "-1" },
+      { startNumber: "1.5" },
+      { startNumber: "1000000" },
+      { startNumber: "abc" },
+      { title: " R " },
+    ];
+    for (const bad of refused) {
+      const response = (await action(post({ ...form, ...bad }))) as Response;
+      expect(response.status).toBe(400);
+    }
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 
   it("returns to the stock after several assets and opens a single one", async () => {
@@ -156,5 +213,51 @@ describe("create assets from stock action", () => {
 
     expect(response.status).toBe(400);
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("create assets from stock loader", () => {
+  const open = (type: "INDIVIDUAL" | "QUANTITY_TRACKED") => {
+    vi.mocked(getAsset).mockResolvedValue({
+      id: "pool-1",
+      title: "Reel",
+      type,
+      quantity: 13,
+      unitOfMeasure: "reels",
+      archivedAt: null,
+    } as unknown as Awaited<ReturnType<typeof getAsset>>);
+    vi.mocked(getAssetsFromStockChoices).mockResolvedValue({
+      total: 13,
+      free: 7,
+      options: [],
+    });
+    return loader({
+      context: { getSession: () => ({ userId: "user-1" }) },
+      request: new Request(
+        "https://example.com/assets/pool-1/overview/create-from-stock"
+      ),
+      params: { assetId: "pool-1" },
+    } as unknown as LoaderFunctionArgs);
+  };
+
+  it("refuses an individually tracked asset, which has no stock", async () => {
+    const refusal = await open("INDIVIDUAL").catch((cause: Response) => cause);
+
+    expect(refusal).toBeInstanceOf(Response);
+    expect((refusal as Response).status).toBe(400);
+    expect(getAssetsFromStockChoices).not.toHaveBeenCalled();
+  });
+
+  it("opens for a quantity-tracked asset with its numbers", async () => {
+    await expect(open("QUANTITY_TRACKED")).resolves.toMatchObject({
+      asset: { id: "pool-1", unitOfMeasure: "reels" },
+      total: 13,
+      free: 7,
+    });
+    expect(getAssetsFromStockChoices).toHaveBeenCalledWith({
+      assetId: "pool-1",
+      organizationId: "org-1",
+      total: 13,
+    });
   });
 });

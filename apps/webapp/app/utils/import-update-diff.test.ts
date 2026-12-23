@@ -247,6 +247,54 @@ describe("analyzeUpdateHeaders", () => {
     expect(result.unrecognizedColumns).toEqual([]);
   });
 
+  it("ignores the export-only out-of-service columns of a re-imported export", () => {
+    // The asset export writes them after Status; re-importing that file must
+    // skip them, never report them as unknown or update anything from them.
+    const result = analyzeUpdateHeaders(
+      [
+        "Asset ID",
+        "Name",
+        "Status",
+        "Out of service since",
+        "Out of service reason",
+        "Expected back",
+      ],
+      mockCustomFields
+    );
+    expect(result.ignoredColumns).toEqual([
+      "Status",
+      "Out of service since",
+      "Out of service reason",
+      "Expected back",
+    ]);
+    expect(result.unrecognizedColumns).toEqual([]);
+    expect(result.updatableColumns.map((c) => c.csvHeader)).toEqual(["Name"]);
+  });
+
+  it("updates a workspace custom field named like an out-of-service export column", () => {
+    // The export leaves that column out when a custom field uses its header,
+    // so the header can only be the custom field.
+    const result = analyzeUpdateHeaders(
+      ["Asset ID", "Expected back", "Out of service reason"],
+      [
+        ...mockCustomFields,
+        {
+          id: "cf5",
+          name: "Expected back",
+          type: "TEXT",
+          format: "PLAIN" as const,
+        },
+      ]
+    );
+    expect(result.updatableColumns).toEqual([
+      expect.objectContaining({
+        csvHeader: "Expected back",
+        internalKey: "cf:Expected back",
+      }),
+    ]);
+    expect(result.ignoredColumns).toEqual(["Out of service reason"]);
+  });
+
   it("matches custom fields by name (case-insensitive)", () => {
     const result = analyzeUpdateHeaders(
       ["Asset ID", "serial number"],

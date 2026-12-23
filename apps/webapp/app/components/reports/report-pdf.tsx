@@ -10,6 +10,13 @@
 
 import type { RefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ASSET_CHIP_LABELS,
+  ASSET_DISPLAY_STATE_LABELS,
+  assetDisplayState,
+  type AssetDisplayStateKey,
+  type AssetStatusKey,
+} from "@shelf/labels";
 import { useReactToPrint } from "react-to-print";
 
 import { Dialog, DialogPortal } from "~/components/layout/dialog";
@@ -321,28 +328,46 @@ function MetricBox({
   );
 }
 
-/** Status badge for asset status */
-function AssetStatusBadge({ status }: { status: string }) {
-  const labels: Record<string, string> = {
-    AVAILABLE: "Available",
-    IN_CUSTODY: "In custody",
-    CHECKED_OUT: "Checked out",
-  };
+/** Badge colour per display state of an inventory row. */
+const ASSET_STATE_BADGE_COLORS: Record<AssetDisplayStateKey, string> = {
+  AVAILABLE: "bg-green-100 text-green-800",
+  IN_CUSTODY: "bg-blue-100 text-blue-800",
+  CHECKED_OUT: "bg-violet-100 text-violet-800",
+  OUT_OF_SERVICE: "bg-red-100 text-red-800",
+  ARCHIVED: "bg-gray-100 text-gray-600",
+};
 
-  const colors: Record<string, string> = {
-    AVAILABLE: "bg-green-100 text-green-800",
-    IN_CUSTODY: "bg-blue-100 text-blue-800",
-    CHECKED_OUT: "bg-violet-100 text-violet-800",
-  };
-
+/**
+ * Status badge for an inventory row, under the display rule: "Out of
+ * service" replaces "Available", and a held asset that is out of service
+ * keeps its status with a red "Out of service" chip beside it.
+ */
+function AssetStatusBadge({
+  asset,
+}: {
+  asset: { status: AssetStatusKey; outOfServiceAt: string | null };
+}) {
+  const { state, label, outOfServiceChip } = assetDisplayState(asset);
   return (
-    <span
-      className={tw(
-        "inline-block rounded px-1.5 py-0.5 text-xs font-medium",
-        colors[status] || "bg-gray-100 text-gray-600"
-      )}
-    >
-      {labels[status] || status}
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span
+        className={tw(
+          "inline-block rounded px-1.5 py-0.5 text-xs font-medium",
+          ASSET_STATE_BADGE_COLORS[state]
+        )}
+      >
+        {label}
+      </span>
+      {outOfServiceChip ? (
+        <span
+          className={tw(
+            "inline-block rounded px-1.5 py-0.5 text-xs font-medium",
+            ASSET_STATE_BADGE_COLORS.OUT_OF_SERVICE
+          )}
+        >
+          {ASSET_CHIP_LABELS.OUT_OF_SERVICE}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -563,6 +588,10 @@ function AssetInventoryPreview({
             label="Checked Out"
             value={pdfMeta.statusBreakdown.checkedOut}
           />
+          <MetricBox
+            label={ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE}
+            value={pdfMeta.statusBreakdown.outOfService}
+          />
         </div>
       </section>
 
@@ -592,7 +621,7 @@ function AssetInventoryPreview({
                   {row.assetName}
                 </td>
                 <td className="border-b border-gray-100 p-2">
-                  <AssetStatusBadge status={row.status} />
+                  <AssetStatusBadge asset={row} />
                 </td>
                 <td className="border-b border-gray-100 p-2">
                   {row.category || "—"}

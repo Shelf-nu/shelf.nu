@@ -41,6 +41,7 @@ export type FieldChangeAction =
   | "ASSET_AVAILABLE_TO_BOOK_CHANGED"
   | "BOOKING_STATUS_CHANGED"
   | "BOOKING_DATES_CHANGED"
+  | "BOOKING_ASSET_SOURCES_CHANGED"
   | "BOOKING_MODEL_REQUEST_CHANGED"
   | "AUDIT_DUE_DATE_CHANGED"
   // Not named `*_CHANGED`, but shaped like one on purpose: this is a per-field
@@ -103,6 +104,8 @@ export type AssetLifecycleAction =
   | "ASSET_CREATED"
   | "ASSET_ARCHIVED"
   | "ASSET_UNARCHIVED"
+  | "ASSET_OUT_OF_SERVICE"
+  | "ASSET_BACK_IN_SERVICE"
   | "ASSET_DELETED";
 
 export type AssetLifecycleEventInput = BaseEventInput & {
@@ -110,6 +113,25 @@ export type AssetLifecycleEventInput = BaseEventInput & {
   entityType: "ASSET";
   entityId: string;
   assetId: string;
+};
+
+/** The life of a problem report: sent, marked resolved, put back to open. */
+export type ProblemReportAction =
+  | "ASSET_PROBLEM_REPORTED"
+  | "ASSET_PROBLEM_RESOLVED"
+  | "ASSET_PROBLEM_REOPENED";
+
+/**
+ * A problem a member reported on an asset, or that report being resolved or
+ * reopened. Entity is the asset. `meta` names the `ProblemReport` row and
+ * nothing else: the report text stays in that row, out of the event log.
+ */
+export type ProblemReportEventInput = Omit<BaseEventInput, "meta"> & {
+  action: ProblemReportAction;
+  entityType: "ASSET";
+  entityId: string;
+  assetId: string;
+  meta: { problemReportId: string };
 };
 
 /**
@@ -194,6 +216,7 @@ export type GenericEventInput = BaseEventInput & {
     | "CUSTODY_ASSIGNED"
     | "CUSTODY_RELEASED"
     | AssetLifecycleAction
+    | ProblemReportAction
     | AuditEventAction
     | BookingLifecycleAction
     | "BOOKING_ASSETS_ADDED"
@@ -214,6 +237,7 @@ export type ActivityEventInput =
   | FieldChangeEventInput
   | CustodyEventInput
   | AssetLifecycleEventInput
+  | ProblemReportEventInput
   | AuditEventInput
   | BookingLifecycleEventInput
   | BookingAssetItemEventInput

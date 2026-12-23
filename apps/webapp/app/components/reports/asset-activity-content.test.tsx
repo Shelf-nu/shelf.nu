@@ -1,5 +1,6 @@
 /**
- * Asset Activity report body: the Details column.
+ * Asset Activity report body: the activity types legend and the Details
+ * column.
  *
  * The report row's description is the one place a reader sees what changed
  * ("Location set to Leeds unit") without downloading the CSV, so the table
@@ -45,6 +46,25 @@ const row: AssetActivityRow = {
 };
 
 describe("AssetActivityContent", () => {
+  it("names every activity type in the legend, the out-of-service pair included", () => {
+    render(<AssetActivityContent rows={[]} kpis={[]} totalRows={0} />);
+
+    const legend = screen.getByText("Activity types:").parentElement!;
+    const chips = Array.from(legend.querySelectorAll("span"))
+      .slice(1)
+      .map((chip) => chip.textContent?.trim());
+    expect(chips).toEqual([
+      "Asset created",
+      "Updated / Moved",
+      "Custody changed",
+      "Checked out",
+      "Checked in",
+      "Archived / Reinstated",
+      "Out of service",
+      "Back in service",
+    ]);
+  });
+
   it("shows each change's description under a Details header", () => {
     render(<AssetActivityContent rows={[row]} kpis={[]} totalRows={1} />);
 

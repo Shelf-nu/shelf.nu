@@ -117,6 +117,31 @@ vitest.mock("~/database/db.server", () => {
   };
 });
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). Its asset read would otherwise answer from this suite's
+// `asset.findMany` stub, which ignores `where` and is staged for the reads the
+// paths under test make themselves.
+vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The module's constants stay real: the service spreads them into queries.
+  ...(await vitest.importActual<object>(
+    "~/modules/booking/out-of-service-guard.server"
+  )),
+  assertBookingStartIsInService: vitest.fn(),
+  // why: the locked guard is the same check behind the row locks every
+  // booking start takes; its lock order is pinned in its own suite. Here it
+  // only takes the caller's model locks, so the model guards see them.
+  lockAndAssertBookingStartIsInService: vitest.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
+}));
+
 // why: the reservation write core is the collaborator under observation — the
 // point of these tests is which transaction it is handed and what it is asked
 // to write, not the availability arithmetic it performs (that is covered in
@@ -125,6 +150,10 @@ vitest.mock("~/database/db.server", () => {
 // mock total.
 vitest.mock("~/modules/booking-model-request/service.server", () => ({
   writeBookingModelRequestInTx: vitest.fn(),
+  // why: the booking writes lock the models they measure before their asset
+  // rows; the locks themselves are covered in the service's own suite.
+  lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   loadActorBestEffort: vitest.fn(),
   assertModelUnitsNotReservedElsewhere: vitest
     .fn()

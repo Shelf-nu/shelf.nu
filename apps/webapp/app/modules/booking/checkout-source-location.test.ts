@@ -1,3 +1,7 @@
+import {
+  AS_PLANNED_SOURCE,
+  asPlannedSourceLabel,
+} from "@shelf/quantity-control";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -5,17 +9,23 @@ import type {
   SliceSourceInput,
 } from "./checkout-source-location";
 import {
+  unitsLeavingNow,
+  UNPLACED_SOURCE_FORM_VALUE,
+  ALLOCATION_SOURCE_FORM_VALUE,
+  asPlannedLabel,
   checkinPlacementSources,
   checkinStockEvents,
   isManualSourceSlice,
   checkoutSourceOptions,
+  plannedDispatchSummary,
   defaultSourceLocationId,
   parseSourceLocationsFromFormData,
   poolAsksForSource,
   resolveSliceSource,
   sliceForDisposition,
   sourceLocationFieldName,
-  untaggedCheckinPlacementSources,
+  spreadUntaggedCheckin,
+  placementSourcesForShares,
   sourceSubmissionFromRecord,
   submittedSourceForSlice,
 } from "./checkout-source-location";
@@ -288,6 +298,20 @@ describe("submissions", () => {
     expect(sourceSubmissionFromRecord(undefined).size).toBe(0);
   });
 
+  it('drops "as planned" from a form and from the mobile record, as if nothing was picked', () => {
+    const formData = new FormData();
+    formData.set(sourceLocationFieldName("ba-1"), ALLOCATION_SOURCE_FORM_VALUE);
+    formData.set(sourceLocationFieldName("ba-2"), "loc-studio");
+    expect([...parseSourceLocationsFromFormData(formData).entries()]).toEqual([
+      ["ba-2", "loc-studio"],
+    ]);
+    expect([
+      ...sourceSubmissionFromRecord({
+        "ba-1": ALLOCATION_SOURCE_FORM_VALUE,
+      }).entries(),
+    ]).toEqual([]);
+  });
+
   it("prefers a slice-keyed answer over an asset-keyed one", () => {
     const submission = sourceSubmissionFromRecord({
       "ba-1": "loc-camera",
@@ -337,6 +361,77 @@ describe("checkinStockEvents", () => {
         category: "DAMAGE",
         change: -2,
         locationId: "loc-studio",
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+      },
+    ]);
+  });
+
+  it("tries a kit slice's units first where the reconcile lowered a placement for its kit", () => {
+    expect(
+      checkinStockEvents({
+        slice: {
+          assetKitId: "ak-1",
+          sourceKitId: null,
+          sourceLocationId: null,
+        },
+        disposition: { lost: 1 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitPlacement: { locationId: "loc-van", units: 1 },
+      })
+    ).toEqual([
+      {
+        category: "LOSS",
+        change: -1,
+        locationId: "loc-van",
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+      },
+    ]);
+  });
+
+  it("tries only the units the reconcile lowered at the kit's location there", () => {
+    // 2 consumed and 3 lost out of the kit, and the reconcile lowered the
+    // placement at Van by 4: in category order, 2 consumed and 2 lost at Van,
+    // 1 lost unplaced.
+    expect(
+      checkinStockEvents({
+        slice: {
+          assetKitId: "ak-1",
+          sourceKitId: null,
+          sourceLocationId: null,
+        },
+        disposition: { consumed: 2, lost: 3 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitPlacement: { locationId: "loc-van", units: 4 },
+      }).map(({ category, change, locationId }) => ({
+        category,
+        change,
+        locationId,
+      }))
+    ).toEqual([
+      { category: "CONSUME", change: -2, locationId: "loc-van" },
+      { category: "LOSS", change: -2, locationId: "loc-van" },
+      { category: "LOSS", change: -1, locationId: null },
+    ]);
+  });
+
+  it("ignores a kit placement for a slice that is not a kit's", () => {
+    expect(
+      checkinStockEvents({
+        slice: { assetKitId: null, sourceKitId: null, sourceLocationId: null },
+        disposition: { lost: 1 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitPlacement: { locationId: "loc-van", units: 1 },
+      })
+    ).toEqual([
+      {
+        category: "LOSS",
+        change: -1,
+        locationId: null,
         bookingId: "b-1",
         bookingAssetId: "ba-1",
       },
@@ -505,6 +600,90 @@ describe("sliceForDisposition", () => {
 });
 
 describe("checkoutSourceOptions", () => {
+  it("leads each source with what the booking can take, and disables one that cannot cover it", () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 10,
+      unplaced: 6,
+      unplacedAvailable: 6,
+      placements: [
+        {
+          ...cameraRoom,
+          name: "Demo Warehouse",
+          placed: 8,
+          left: 8,
+          available: 8,
+        },
+        {
+          ...studio,
+          name: "Demo Studio",
+          placed: 5,
+          onBooking: 3,
+          left: 2,
+          available: 2,
+        },
+      ],
+    });
+
+    expect(options).toEqual([
+      {
+        value: cameraRoom.locationId,
+        label: "Demo Warehouse · 8 of 8 pcs available, not enough for 10",
+        disabled: true,
+      },
+      {
+        value: studio.locationId,
+        label: "Demo Studio · 2 of 5 pcs available, not enough for 10",
+        detail: "3 on a booking",
+        disabled: true,
+      },
+      {
+        value: UNPLACED_SOURCE_FORM_VALUE,
+        label: "Unplaced · 6 of 6 pcs available, not enough for 10",
+        disabled: true,
+      },
+    ]);
+  });
+
+  it("keeps a source that can cover the quantity choosable", () => {
+    const [option] = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 4,
+      unplaced: 0,
+      placements: [
+        {
+          ...cameraRoom,
+          name: "Demo Warehouse",
+          placed: 8,
+          left: 8,
+          available: 8,
+        },
+      ],
+    });
+
+    expect(option).toEqual({
+      value: cameraRoom.locationId,
+      label: "Demo Warehouse · 8 of 8 pcs available",
+    });
+  });
+
+  it("never disables the as-planned option", () => {
+    const [asPlanned] = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 10,
+      unplaced: 6,
+      unplacedAvailable: 6,
+      placements: [{ ...cameraRoom, available: 0 }],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      plannedSummary: "Demo Warehouse 4 · Unplaced 6",
+    });
+
+    expect(asPlanned).toEqual({
+      value: ALLOCATION_SOURCE_FORM_VALUE,
+      label: "As planned: Demo Warehouse 4 · Unplaced 6",
+    });
+  });
+
   it("names custody and bookings on a location the same way the location page does", () => {
     expect(
       checkoutSourceOptions({
@@ -521,13 +700,78 @@ describe("checkoutSourceOptions", () => {
       "Unplaced · 5 pcs",
     ]);
   });
+
+  it('lists "As planned" first when the question defaults to the plan', () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      unplaced: 5,
+      placements: [cameraRoom, studio],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+    });
+    expect(options[0]).toEqual({
+      value: ALLOCATION_SOURCE_FORM_VALUE,
+      label: "As planned",
+    });
+    expect(options).toHaveLength(4);
+  });
+
+  it('names the plan in the "As planned" option when the question carries one', () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      unplaced: 5,
+      placements: [cameraRoom, studio],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      plannedSummary: "Studio 8 · Unplaced 7",
+    });
+    expect(options[0]).toEqual({
+      value: ALLOCATION_SOURCE_FORM_VALUE,
+      label: "As planned: Studio 8 · Unplaced 7",
+    });
+  });
+
+  it('names what a partial check-out takes in the "As planned" option', () => {
+    const [asPlanned] = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 2,
+      unplaced: 6,
+      placements: [cameraRoom],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      plannedSummary: "Unplaced 4",
+      plannedPending: [{ label: "Unplaced", pending: 4 }],
+    });
+    expect(asPlanned.label).toBe("As planned: Unplaced 2");
+  });
+
+  it("offers no plan option to a question that defaults to a location", () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      unplaced: 0,
+      placements: [cameraRoom, studio],
+      defaultLocationId: cameraRoom.locationId,
+      plannedSummary: "Studio 8 · Unplaced 7",
+    });
+    expect(options.map((option) => option.value)).toEqual([
+      cameraRoom.locationId,
+      studio.locationId,
+    ]);
+  });
 });
 
-describe("untaggedCheckinPlacementSources", () => {
+describe("placementSourcesForShares", () => {
+  /** The placement drop of one unnamed disposition, split then placed. */
+  const placementSourcesOf = (
+    args: Parameters<typeof spreadUntaggedCheckin>[0]
+  ) =>
+    placementSourcesForShares({
+      slices: args.slices,
+      shares: spreadUntaggedCheckin(args),
+    });
+
   const loose = {
     id: "ba-loose",
     quantity: 4,
     checkedOutQuantity: 4,
+    checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
     assetKitId: null,
     sourceKitId: null,
     sourceLocationId: "loc-studio",
@@ -536,6 +780,7 @@ describe("untaggedCheckinPlacementSources", () => {
     id: "ba-kit",
     quantity: 6,
     checkedOutQuantity: 6,
+    checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
     assetKitId: "ak-1",
     sourceKitId: "kit-1",
     sourceLocationId: "loc-kit-shelf",
@@ -543,7 +788,7 @@ describe("untaggedCheckinPlacementSources", () => {
 
   it("fills the standalone slice first, as the readers do", () => {
     expect(
-      untaggedCheckinPlacementSources({
+      placementSourcesOf({
         slices: [kit, loose],
         priorLogs: [],
         consumed: 6,
@@ -554,7 +799,7 @@ describe("untaggedCheckinPlacementSources", () => {
   it("puts returned units first, so used-up ones land where the readers put them", () => {
     // 3 returned fill the loose slice to 1 left; 2 consumed: 1 there, 1 on the kit.
     expect(
-      untaggedCheckinPlacementSources({
+      placementSourcesOf({
         slices: [loose, kit],
         priorLogs: [],
         returned: 3,
@@ -565,7 +810,7 @@ describe("untaggedCheckinPlacementSources", () => {
 
   it("counts earlier logs, tagged or not, before filling", () => {
     expect(
-      untaggedCheckinPlacementSources({
+      placementSourcesOf({
         slices: [loose, kit],
         priorLogs: [{ bookingAssetId: null, quantity: 4 }],
         consumed: 2,
@@ -573,13 +818,213 @@ describe("untaggedCheckinPlacementSources", () => {
     ).toEqual([]);
   });
 
+  it("takes the whole booked quantity of a dispatched slice with no counter", () => {
+    // A stamped marker with a zero counter means every booked unit left.
+    expect(
+      placementSourcesOf({
+        slices: [{ ...loose, checkedOutQuantity: 0 }, kit],
+        priorLogs: [],
+        lost: 5,
+      })
+    ).toEqual([{ locationId: "loc-studio", quantity: 4 }]);
+  });
+
   it("lets a slice that went out twice absorb both trips", () => {
     expect(
-      untaggedCheckinPlacementSources({
+      placementSourcesOf({
         slices: [{ ...loose, checkedOutQuantity: 8 }, kit],
         priorLogs: [],
         consumed: 6,
       })
     ).toEqual([{ locationId: "loc-studio", quantity: 6 }]);
+  });
+});
+
+describe("as planned", () => {
+  it("is the value and the words the companion uses", () => {
+    // why: the web select and the phone sheet send the same sentinel and
+    // name the plan the same way; both read the shared package.
+    expect(ALLOCATION_SOURCE_FORM_VALUE).toBe(AS_PLANNED_SOURCE);
+    expect(asPlannedLabel).toBe(asPlannedSourceLabel);
+    expect(asPlannedLabel("Demo Warehouse 8 · Unplaced 7")).toBe(
+      "As planned: Demo Warehouse 8 · Unplaced 7"
+    );
+    expect(asPlannedLabel()).toBe("As planned");
+  });
+});
+
+describe("spreadUntaggedCheckin", () => {
+  const loose = {
+    id: "ba-loose",
+    quantity: 4,
+    checkedOutQuantity: 4,
+    checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
+    assetKitId: null,
+    sourceKitId: null,
+    sourceLocationId: "loc-studio",
+  };
+  const kit = {
+    id: "ba-kit",
+    quantity: 6,
+    checkedOutQuantity: 6,
+    checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
+    assetKitId: "ak-1",
+    sourceKitId: "kit-1",
+    sourceLocationId: "loc-kit-shelf",
+  };
+  const share = (
+    bookingAssetId: string | null,
+    units: Partial<Record<"returned" | "consumed" | "lost" | "damaged", number>>
+  ) => ({
+    bookingAssetId,
+    returned: 0,
+    consumed: 0,
+    lost: 0,
+    damaged: 0,
+    ...units,
+  });
+
+  it("fills the standalone slice first, then the kit slice", () => {
+    expect(
+      spreadUntaggedCheckin({
+        slices: [kit, loose],
+        priorLogs: [],
+        returned: 6,
+      })
+    ).toEqual([
+      share("ba-loose", { returned: 4 }),
+      share("ba-kit", { returned: 2 }),
+    ]);
+  });
+
+  it("gives nothing to a slice that never went out", () => {
+    // The loose units are still on the shelf: only the kit's can come back.
+    expect(
+      spreadUntaggedCheckin({
+        slices: [{ ...loose, checkedOutQuantity: 0, checkedOutAt: null }, kit],
+        priorLogs: [],
+        returned: 5,
+      })
+    ).toEqual([share("ba-kit", { returned: 5 })]);
+  });
+
+  it("caps a partly dispatched slice at the units it sent", () => {
+    // 1 of the 4 booked loose units left: the other 3 are still on the shelf.
+    expect(
+      spreadUntaggedCheckin({
+        slices: [{ ...loose, checkedOutQuantity: 1 }, kit],
+        priorLogs: [],
+        returned: 3,
+      })
+    ).toEqual([
+      share("ba-loose", { returned: 1 }),
+      share("ba-kit", { returned: 2 }),
+    ]);
+  });
+
+  it("takes the whole booked quantity of a dispatched slice with no counter", () => {
+    expect(
+      spreadUntaggedCheckin({
+        slices: [{ ...loose, checkedOutQuantity: 0 }, kit],
+        priorLogs: [],
+        returned: 5,
+      })
+    ).toEqual([
+      share("ba-loose", { returned: 4 }),
+      share("ba-kit", { returned: 1 }),
+    ]);
+  });
+
+  it("lets a slice that went out twice take both trips", () => {
+    expect(
+      spreadUntaggedCheckin({
+        slices: [{ ...loose, checkedOutQuantity: 8 }, kit],
+        priorLogs: [{ bookingAssetId: "ba-loose", quantity: 4 }],
+        returned: 4,
+      })
+    ).toEqual([share("ba-loose", { returned: 4 })]);
+  });
+
+  it("counts earlier logs before filling, and fills the categories in log order", () => {
+    // 3 already back on the loose slice leaves it 1; returned fills first.
+    expect(
+      spreadUntaggedCheckin({
+        slices: [loose, kit],
+        priorLogs: [{ bookingAssetId: "ba-loose", quantity: 3 }],
+        returned: 2,
+        consumed: 1,
+      })
+    ).toEqual([
+      share("ba-loose", { returned: 1 }),
+      share("ba-kit", { returned: 1, consumed: 1 }),
+    ]);
+  });
+
+  it("leaves units beyond every slice's room untagged", () => {
+    expect(
+      spreadUntaggedCheckin({
+        slices: [loose, kit],
+        priorLogs: [],
+        returned: 12,
+      })
+    ).toEqual([
+      share("ba-loose", { returned: 4 }),
+      share("ba-kit", { returned: 6 }),
+      share(null, { returned: 2 }),
+    ]);
+  });
+});
+
+describe("plannedDispatchSummary", () => {
+  const plan = {
+    plannedSummary: "Demo Warehouse 4 · Unplaced 6",
+    plannedPending: [
+      { label: "Demo Warehouse", pending: 4 },
+      { label: "Unplaced", pending: 6 },
+    ],
+  };
+
+  it("takes units in dispatch order, as far as the quantity reaches", () => {
+    expect(plannedDispatchSummary({ ...plan, quantity: 3 })).toBe(
+      "Demo Warehouse 3"
+    );
+    expect(plannedDispatchSummary({ ...plan, quantity: 7 })).toBe(
+      "Demo Warehouse 4 · Unplaced 3"
+    );
+  });
+
+  it("names the whole pending plan for the full quantity", () => {
+    expect(plannedDispatchSummary({ ...plan, quantity: 10 })).toBe(
+      "Demo Warehouse 4 · Unplaced 6"
+    );
+  });
+
+  it("falls back to the plan without a pending list or past its pending units", () => {
+    expect(
+      plannedDispatchSummary({ plannedSummary: "Unplaced 4", quantity: 2 })
+    ).toBe("Unplaced 4");
+    expect(plannedDispatchSummary({ ...plan, quantity: 12 })).toBe(
+      plan.plannedSummary
+    );
+    expect(plannedDispatchSummary({ plannedSummary: undefined })).toBe(
+      undefined
+    );
+  });
+});
+
+describe("unitsLeavingNow", () => {
+  it("uses the typed amount when it is a whole number of at least 1", () => {
+    expect(unitsLeavingNow("2", 4)).toBe(2);
+    expect(unitsLeavingNow(3, 4)).toBe(3);
+  });
+
+  it("caps the typed amount at the remaining units, as the submitted payload does", () => {
+    expect(unitsLeavingNow("13", 12)).toBe(12);
+  });
+
+  it("falls back to the remaining units while the field is empty or half typed", () => {
+    expect(unitsLeavingNow("", 4)).toBe(4);
+    expect(unitsLeavingNow("0", 4)).toBe(4);
+    expect(unitsLeavingNow("1.5", 4)).toBe(4);
   });
 });

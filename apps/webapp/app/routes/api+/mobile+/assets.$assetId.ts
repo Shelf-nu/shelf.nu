@@ -10,6 +10,7 @@
  * @see {@link file://./../../../modules/asset/service.server.ts} refreshExpiredAssetImages
  */
 import { AssetStatus } from "@prisma/client";
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { getQuantityData } from "~/components/assets/asset-status-badge/quantity-data";
@@ -62,7 +63,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { canUseBarcodes } from "~/utils/subscription.server";
-import { resolveTeamMemberName } from "~/utils/user";
+import { resolveTeamMemberName, resolveUserDisplayName } from "~/utils/user";
 
 /**
  * GET /api/mobile/assets/:assetId
@@ -143,6 +144,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         availableToBook: true,
         // The detail screen badges an archived asset and turns its actions off.
         archivedAt: true,
+        // The out-of-service card: since when, why, by whom, and the
+        // expected-back date, which the response sends as a bare `YYYY-MM-DD`.
+        outOfServiceAt: true,
+        outOfServiceReason: true,
+        outOfServiceUntil: true,
+        outOfServiceBy: { select: USER_NAME_SELECT },
         valuation: true,
         // Quantity fields (additive) — surfaced so the companion detail
         // screen can DISPLAY quantity. Null for INDIVIDUAL assets.
@@ -228,6 +235,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 id: true,
                 name: true,
                 from: true,
+                // Read by `canSeeBooking` for the draft rule.
+                status: true,
+                creatorId: true,
                 custodianTeamMember: {
                   select: { id: true, name: true, userId: true },
                 },
@@ -355,6 +365,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       assetModel: asset.assetModel,
       availableToBook: asset.availableToBook,
       archivedAt: asset.archivedAt,
+      outOfServiceAt: asset.outOfServiceAt,
+      outOfServiceReason: asset.outOfServiceReason,
+      outOfServiceUntil: asset.outOfServiceUntil,
       // Helper's `category` type is `{ name } | null`; widen-then-narrow.
       category: asset.category ? { name: asset.category.name } : null,
       // Quantity scalars the helper requires (this route only consumes
@@ -476,6 +489,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       preferredBarcodeId: _preferredBarcodeId,
       // Read into `activeBooking` below; the raw rows stay on the server.
       bookingAssets: _bookingAssets,
+      // Sent as `outOfServiceByName` below: the name, not the person's row.
+      outOfServiceBy: detailOutOfServiceBy,
       ...assetData
     } = asset;
 
@@ -601,6 +616,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             canOpen: canSeeBooking({
               access,
               booking: {
+                status: checkedOutOn.status,
+                creatorId: checkedOutOn.creatorId,
                 custodianUserId: checkedOutOn.custodianUser?.id ?? null,
                 custodianTeamMember: checkedOutOn.custodianTeamMember,
               },
@@ -627,6 +644,18 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         kit: flattened.kit,
         kitId: flattened.kitId,
         location: flattened.location,
+        // why: `assetData` carries the raw `@db.Date` column, which JSON sends
+        // as a UTC-midnight instant a phone west of UTC reads as the day
+        // before. A bare `YYYY-MM-DD` replaces it, as the shaper sends it.
+        outOfServiceUntil: toOutOfServiceDateString(
+          assetData.outOfServiceUntil
+        ),
+        // Who took it out of service, for the card's "By" line, as the web
+        // asset page names them. Null while in service and once that member
+        // has been removed.
+        outOfServiceByName: detailOutOfServiceBy
+          ? resolveUserDisplayName(detailOutOfServiceBy) || null
+          : null,
         // Placement metadata (additive). `placements` is the full per-row
         // breakdown (manual rows first, kit-driven rows marked `viaKit`) —
         // the detail screen's placements card and the placements editor

@@ -26,8 +26,9 @@
  *
  * This leaf imports NEITHER `booking/service.server` NOR `consumption-log`
  * (only the dependency-free `@shelf/quantity-control` package, `@prisma/client`
- * enums, `~/utils/error`, and TYPE-only shapes from `availability.server`,
- * which are erased at build time), so `consumption-log` can import the guard
+ * enums, `~/utils/error`, the pure `booking/checkout-attribution` and
+ * `booking/checkin-receipt` helpers, and TYPE-only shapes from `availability.server`, which are erased at build
+ * time), so `consumption-log` can import the guard
  * from here without forming a runtime cycle. `availability.server` re-exports
  * everything here, so every existing consumer keeps importing these symbols
  * from `~/modules/asset/availability.server` unchanged.
@@ -36,7 +37,7 @@
  * @see {@link file://../../../../packages/quantity-control/src/availability.ts} — the pure primitives.
  */
 
-import type { Prisma } from "@prisma/client";
+import type { BookingSourceAllocation, Prisma } from "@prisma/client";
 import { BookingStatus } from "@prisma/client";
 import {
   ACTIVE_BOOKING_STATUSES,
@@ -46,6 +47,13 @@ import {
   resolveIntervalTo,
 } from "@shelf/quantity-control";
 import type { AvailabilityInterval } from "@shelf/quantity-control";
+import { resolveSentUnits } from "~/modules/booking/checkin-receipt";
+import {
+  attributeDispositionsByBookingAsset,
+  type CheckoutAttributionLog,
+  pendingUnitsOfSourceRows,
+} from "~/modules/booking/checkout-attribution";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 
@@ -150,81 +158,297 @@ type AssertAssetQuantityNotBelowReservationsArgs = {
 };
 
 /**
- * Minimal Prisma surface {@link assertAssetQuantityNotBelowReservations}
- * needs — a `Pick` of {@link AvailabilityBatchClient} (only the delegates
- * this guard actually queries: `custody`, `assetKit`, `bookingAsset`,
- * `consumptionLog`) rather than the full batch-client surface. Mirrors how
- * `~/modules/booking/stock-conflicts.server`'s `StockConflictDbClient` reuses
- * the same batch-client shape without pulling in methods it never calls
- * (`asset.findMany`, `partialBookingCheckout.findMany` — this guard doesn't
- * need the asset's own `quantity` row or partial-checkout sessions, only
- * what's currently committed against it).
+ * The source-row read both pool readers issue for the standalone slices of
+ * converted groups. Structural so the root client and an interactive
+ * transaction both satisfy it.
  */
-export type AssertAssetQuantityNotBelowReservationsTxClient = Pick<
-  AvailabilityBatchClient,
-  "custody" | "assetKit"
-> &
-  PeakReservedTxClient;
+export type ConvertedSliceRowsClient = {
+  bookingAssetSource: {
+    findMany: (args: {
+      where: { organizationId: string; bookingAssetId: { in: string[] } };
+      select: { bookingAssetId: true; quantity: true; releasedQuantity: true };
+    }) => Promise<
+      Array<{
+        bookingAssetId: string;
+        quantity: number;
+        releasedQuantity: number;
+      }>
+    >;
+  };
+};
+
+/** Modes of a converted standalone slice: its source rows carry its demand. */
+const CONVERTED_STANDALONE_MODES: ReadonlySet<BookingSourceAllocation> =
+  new Set<BookingSourceAllocation>(["AUTO", "MANUAL"]);
 
 /**
- * STOCK-LOWERING guard: blocks reducing a QUANTITY_TRACKED asset's total
- * `quantity` below what is ALREADY committed elsewhere — operator custody,
- * kit allocations, or an overlapping active booking. Without this guard, an
- * admin editing the asset overview (or a CSV update-existing import, which
- * routes through the same `updateAsset` call) could shrink the pool
- * underneath commitments that already exist, silently leaving custody/kit
- * rows or a booking's reserved slice referencing more units than the asset
- * now has.
+ * True when a slice belongs to a converted group. A row read without the
+ * column (an older fixture or a narrower select) counts as LEGACY.
  *
- * This is the MIRROR-IMAGE guard to {@link assertAssetQuantityAvailable} /
- * {@link assertAssetQuantitiesAvailable}: those police a BOOKING's requested
- * quantity against the asset's pool (asset total held fixed); this one
- * polices the ASSET's total itself against everything already drawing from
- * that pool (bookings/kits/custody held fixed).
- *
- * The threshold is a COMMITTED PEAK, not a sum:
- * ```
- * committed = inCustody + inKits + peakConcurrent(reservedIntervals)
- * ```
- * `inCustody` is operator custody right now (`kitCustodyId IS NULL`);
- * `inKits` is Σ `AssetKit.quantity`; the booking term is the PEAK concurrent
- * demand (via {@link peakConcurrent}) across every ACTIVE (RESERVED/ONGOING/
- * OVERDUE) STANDALONE (`assetKitId: null`) reservation for this asset — two
- * bookings that never overlap must not stack (the same bb1/bb2 model
- * {@link getAssetAvailability} uses; a naive sum would reject a perfectly
- * safe reduction). Deliberately UNWINDOWED — this guard protects the asset's
- * WHOLE FUTURE TIMELINE, not one booking's dates, so every active
- * reservation is fetched via {@link buildActiveBookingWhere} with
- * `window: null` (OVERDUE included unconditionally, sentinel-extended via
- * {@link resolveIntervalTo} so an unreturned unit keeps counting against
- * every future instant). Each reservation's `qty` is the booked amount minus
- * already-logged {@link RESERVATION_REDUCING_CATEGORIES} dispositions,
- * exactly as every other availability read in this module computes it.
- *
- * A reduction to EXACTLY `committed` is allowed — only `newTotal < committed`
- * rejects, since the pool is fully (not over-) subscribed at that total.
- *
- * Runs a FIXED small number of queries (custody + kits + reserved rows in
- * parallel, plus one more for logged dispositions ONLY when there are
- * reserved rows to net against) regardless of how many bookings/kits/custody
- * rows exist for the asset — no per-booking fan-out.
- *
- * Call inside the mutation's own transaction, with the asset already behind
- * `lockAssetForQuantityUpdate`, so the read-then-decide is race-safe (same
- * contract as {@link assertAssetQuantityAvailable}).
- *
- * @param args - See {@link AssertAssetQuantityNotBelowReservationsArgs}.
- * @throws {ShelfError} 400 (`shouldBeCaptured: false`) when `newTotal` would drop below `committed`.
+ * A group is all LEGACY or has no LEGACY slice (conversion converts every
+ * slice at once and a slice added later is KIT or AUTO), so one slice's mode
+ * answers for its group. A group converted only through orphaned shares has
+ * no slices left, so it contributes nothing to any reader here.
  */
+export function isConvertedSlice(
+  mode: BookingSourceAllocation | undefined
+): boolean {
+  return mode !== undefined && mode !== "LEGACY";
+}
+
 /**
- * The two reads {@link getPeakReservedUnitsByAsset} issues.
+ * Ids of the converted standalone slices among reserved rows, for
+ * {@link loadRemainingReservationBySlice}. Rows must be standalone
+ * (`assetKitId` NULL): a converted standalone slice is AUTO or MANUAL.
  *
- * Structural, and declared here rather than widened out of the shared
- * availability client: the `groupBy` needs `bookingAssetId` in its `by`, which
- * the shared client does not expose, and broadening that type reaches every
- * other availability read.
+ * @param rows - Standalone reserved rows with their id and mode
+ * @returns The ids of the rows whose group is converted
  */
-export type PeakReservedTxClient = {
+export function convertedStandaloneIds(
+  rows: Array<{ id?: string; sourceAllocation?: BookingSourceAllocation }>
+): string[] {
+  const ids: string[] = [];
+  for (const row of rows) {
+    if (row.id !== undefined && isConvertedSlice(row.sourceAllocation)) {
+      ids.push(row.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Remaining reservation (`quantity - releasedQuantity`, UNASSIGNED rows
+ * included) summed per slice, in one query. Issues no query for no slices.
+ *
+ * @param tx - Client or transaction
+ * @param organizationId - Scopes the read through the rows' own column
+ * @param sliceIds - AUTO / MANUAL slices of converted groups
+ * @returns Units still held per slice id; absent means zero
+ */
+export async function loadRemainingReservationBySlice(
+  tx: ConvertedSliceRowsClient,
+  organizationId: string,
+  sliceIds: string[]
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (sliceIds.length === 0) return result;
+  const rows = await tx.bookingAssetSource.findMany({
+    where: { organizationId, bookingAssetId: { in: sliceIds } },
+    select: { bookingAssetId: true, quantity: true, releasedQuantity: true },
+  });
+  for (const row of rows) {
+    result.set(
+      row.bookingAssetId,
+      (result.get(row.bookingAssetId) ?? 0) +
+        Math.max(0, row.quantity - row.releasedQuantity)
+    );
+  }
+  return result;
+}
+
+/**
+ * The source-row read {@link loadPendingUnitsBySlice} issues. Structural so
+ * the root client and an interactive transaction both satisfy it.
+ */
+export type PendingUnitsClient = {
+  bookingAssetSource: {
+    findMany: (args: {
+      where: { organizationId: string; bookingAssetId: { in: string[] } };
+      select: {
+        bookingAssetId: true;
+        quantity: true;
+        outQuantity: true;
+        releasedQuantity: true;
+      };
+    }) => Promise<
+      Array<{
+        bookingAssetId: string;
+        quantity: number;
+        outQuantity: number;
+        releasedQuantity: number;
+      }>
+    >;
+  };
+};
+
+/**
+ * Pending units (planned, not out, not released) of each converted slice, in
+ * one query, for `computeSlicesRemainingToCheckOut`. Issues no query for no
+ * slices; pick the ids with `sliceIdsNeedingPendingUnits`.
+ *
+ * @param tx - Client or transaction
+ * @param organizationId - Scopes the read through the rows' own column
+ * @param sliceIds - Converted slices (KIT, AUTO or MANUAL)
+ * @returns Pending units per slice id; every requested id is present
+ */
+export async function loadPendingUnitsBySlice(
+  tx: PendingUnitsClient,
+  organizationId: string,
+  sliceIds: string[]
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (sliceIds.length === 0) return result;
+  for (const id of sliceIds) result.set(id, 0);
+  const rows = await tx.bookingAssetSource.findMany({
+    where: { organizationId, bookingAssetId: { in: sliceIds } },
+    select: {
+      bookingAssetId: true,
+      quantity: true,
+      outQuantity: true,
+      releasedQuantity: true,
+    },
+  });
+  for (const row of rows) {
+    result.set(
+      row.bookingAssetId,
+      (result.get(row.bookingAssetId) ?? 0) + pendingUnitsOfSourceRows([row])
+    );
+  }
+  return result;
+}
+
+/**
+ * Units one standalone reservation row still holds against the asset's pool.
+ *
+ * Two readings, and the larger one wins:
+ * - what the row has not yet given back: `quantity - logged`. Before anything
+ *   leaves this is the whole reservation, and each logged RETURN / CONSUME /
+ *   LOSS / DAMAGE unit frees one.
+ * - what is physically out right now: `checkedOutQuantity - logged`, capped at
+ *   the row's quantity. `checkedOutQuantity` is cumulative, so a row that came
+ *   back in full and went out again reads its second trip here while the first
+ *   reading has already dropped to zero.
+ *
+ * `quantity - logged` alone would free units that are out again, and let a
+ * total be set below them.
+ *
+ * @param row.quantity - `BookingAsset.quantity`, the booked units
+ * @param row.checkedOutQuantity - `BookingAsset.checkedOutQuantity`, cumulative
+ *   units sent out; null reads as none. Required, so a read that forgets to
+ *   select the column fails to compile
+ * @param logged - RESERVATION_REDUCING_CATEGORIES units attributed to the row
+ * @returns Non-negative units, never more than `row.quantity`
+ */
+export function reservedUnitsStillHeld(
+  row: { quantity: number; checkedOutQuantity: number | null },
+  logged: number
+): number {
+  const notYetGivenBack = Math.max(0, row.quantity - logged);
+  const outRightNow = Math.min(
+    row.quantity,
+    Math.max(0, (row.checkedOutQuantity ?? 0) - logged)
+  );
+  return Math.max(notYetGivenBack, outRightNow);
+}
+
+/** A `BookingAsset` row as {@link loggedUnitsByReservationRow} reads it. */
+export type ReservationRowForAttribution = {
+  /** Optional only so a read that cannot name its rows still type-checks. */
+  id?: string;
+  bookingId: string;
+  /** Left out by a read that is already scoped to one asset. */
+  assetId?: string;
+  /** `null` or absent for a standalone slice, set for a kit-driven one. */
+  assetKitId?: string | null;
+  quantity: number;
+  checkedOutAt?: Date | null;
+  checkedOutQuantity?: number | null;
+};
+
+/** One `consumptionLog.groupBy` group, as the availability reads fetch it. */
+export type LoggedUnitsGroup = {
+  /** The slice the units were logged on; `null` or absent when none was named. */
+  bookingAssetId?: string | null;
+  bookingId: string | null;
+  /** Left out by a read that is already scoped to one asset. */
+  assetId?: string;
+  _sum: { quantity: number | null };
+};
+
+/**
+ * The {@link RESERVATION_REDUCING_CATEGORIES} units each reservation row has
+ * given back, attributed per `BookingAsset` row.
+ *
+ * One (booking, asset) pair can hold a standalone slice and kit-driven ones at
+ * once. Summing the pair's logs and taking them off every row would let a
+ * return on the kit slice free the standalone slice while its units are out,
+ * so every availability read sizes its rows through this.
+ *
+ * A log naming its row counts for that row. One naming none is placed by
+ * {@link attributeDispositionsByBookingAsset}: standalone slice first, then
+ * kit-driven ones in slice id order, each taking at most the units it sent
+ * out ({@link resolveSentUnits}). That is the order and the capacity the
+ * check-in writer and every booking surface use. A log loses its row when
+ * the slice it named is removed from the booking, so the cap applies to a
+ * booking's only row too: a row that never left takes none of them.
+ *
+ * Callers must pass EVERY row of each pair, kit-driven ones included, or an
+ * untagged log has nowhere to go but the standalone slice. Kit-driven rows are
+ * for attribution only: callers that count kit units through
+ * `AssetKit.quantity` skip them when summing.
+ *
+ * @param rows - Reservation rows, all slices of each (booking, asset) pair
+ * @param loggedGroups - Logged units grouped by slice, booking and asset
+ * @returns Logged units per row, keyed by the row object passed in
+ */
+export function loggedUnitsByReservationRow<
+  Row extends ReservationRowForAttribution,
+>(rows: readonly Row[], loggedGroups: readonly LoggedUnitsGroup[]) {
+  const pairKey = (bookingId: string, assetId: string | undefined) =>
+    `${bookingId}:${assetId ?? ""}`;
+
+  const rowsByPair = new Map<string, Row[]>();
+  for (const row of rows) {
+    const key = pairKey(row.bookingId, row.assetId);
+    const pairRows = rowsByPair.get(key) ?? [];
+    pairRows.push(row);
+    rowsByPair.set(key, pairRows);
+  }
+
+  const logsByPair = new Map<string, CheckoutAttributionLog[]>();
+  for (const group of loggedGroups) {
+    const quantity = group._sum.quantity ?? 0;
+    if (quantity === 0 || !group.bookingId) continue;
+    const key = pairKey(group.bookingId, group.assetId);
+    const logs = logsByPair.get(key) ?? [];
+    logs.push({ bookingAssetId: group.bookingAssetId ?? null, quantity });
+    logsByPair.set(key, logs);
+  }
+
+  const loggedByRow = new Map<Row, number>();
+  for (const [key, pairRows] of rowsByPair) {
+    // Each row keeps its own id as its key: the fill order among slices is
+    // defined on it (`compareSlicesForGreedyFill`), and it is how a log finds
+    // the row it names. A row read without an id gets a key no log can name.
+    const keyOf = (row: Row, position: number) => row.id ?? `#${position}`;
+    const attributed = attributeDispositionsByBookingAsset({
+      bookingAssetRows: pairRows.map((row, position) => ({
+        id: keyOf(row, position),
+        assetKitId: row.assetKitId ?? null,
+        quantity: resolveSentUnits({
+          quantity: row.quantity,
+          checkedOutAt: row.checkedOutAt ?? null,
+          checkedOutQuantity: row.checkedOutQuantity ?? null,
+        }),
+      })),
+      consumptionLogs: logsByPair.get(key) ?? [],
+    });
+    pairRows.forEach((row, position) => {
+      loggedByRow.set(row, attributed.get(keyOf(row, position)) ?? 0);
+    });
+  }
+  return loggedByRow;
+}
+
+/**
+ * The reads {@link getPeakReservedUnitsByAsset} issues.
+ *
+ * Structural, and declared here rather than taken from the shared
+ * availability client: this read needs every column of its rows (`id`,
+ * `assetKitId` and `checkedOutQuantity` are optional on the shared client),
+ * so a caller that cannot supply them fails to compile.
+ */
+export type PeakReservedTxClient = ConvertedSliceRowsClient & {
   bookingAsset: {
     findMany: (args: {
       where: Prisma.BookingAssetWhereInput;
@@ -234,6 +458,9 @@ export type PeakReservedTxClient = {
         bookingId: true;
         quantity: true;
         assetKitId: true;
+        sourceAllocation: true;
+        checkedOutAt: true;
+        checkedOutQuantity: true;
         booking: { select: { from: true; to: true; status: true } };
       };
     }) => Promise<
@@ -243,6 +470,9 @@ export type PeakReservedTxClient = {
         bookingId: string;
         quantity: number;
         assetKitId: string | null;
+        sourceAllocation?: BookingSourceAllocation;
+        checkedOutAt?: Date | null;
+        checkedOutQuantity: number | null;
         booking: { from: Date; to: Date; status: BookingStatus } | null;
       }>
     >;
@@ -281,13 +511,29 @@ export type PeakReservedTxClient = {
  * through `AssetKit.quantity` by every caller of this, and would otherwise be
  * subtracted twice.
  *
- * Already-logged {@link RESERVATION_REDUCING_CATEGORIES} dispositions reduce a
- * booking's remaining footprint first. They are attributed per
- * `BookingAsset` ROW: one (booking, asset) pair can hold a standalone slice
- * and kit-driven ones at once, so a return logged against a kit slice must not
- * shrink the standalone reservation this guard is protecting. Dispositions
- * predating per-row attribution carry no row id and fill kit-driven slices
- * first, per `ConsumptionLog.bookingAssetId`.
+ * The method is picked per (booking, asset) group, and every group's
+ * intervals are combined before one sweep per asset, so an asset with LEGACY
+ * groups on some bookings and converted groups on others never sums separate
+ * peaks:
+ *
+ * - A converted group (any slice not LEGACY) reads its AUTO / MANUAL slices'
+ *   source rows: each slice holds `sum(quantity - releasedQuantity)` over its
+ *   rows, UNASSIGNED included. Its KIT slices contribute nothing, and its
+ *   disposition logs are not read (shares already moved them to released).
+ * - A LEGACY group reduces each standalone slice by already-logged
+ *   {@link RESERVATION_REDUCING_CATEGORIES} dispositions. They are attributed
+ *   per `BookingAsset` ROW: one (booking, asset) pair can hold a standalone
+ *   slice and kit-driven ones at once, so a return logged against a kit slice
+ *   must not shrink the standalone reservation this guard is protecting. The
+ *   attribution is {@link loggedUnitsByReservationRow}, shared with every
+ *   availability read, so this read agrees with the units they show as out.
+ *   A LEGACY row never counts for less
+ *   than the units it has out right now, so a slice returned in full and
+ *   checked out again keeps its second trip in the peak (see
+ *   {@link reservedUnitsStillHeld}).
+ *
+ * Queries: the slices, then (in parallel) the LEGACY groups' logs and the
+ * converted slices' source rows, each only when such groups exist.
  *
  * @param args.assetIds - Assets to compute for. Empty issues no queries.
  * @param args.organizationId - Caller's organization; scopes every read
@@ -307,9 +553,9 @@ export async function getPeakReservedUnitsByAsset({
   if (assetIds.length === 0) return peaks;
 
   // Both kinds of row are fetched, not just standalone. Kit-driven rows are
-  // never summed into the peak — they are counted through `AssetKit.quantity`
-  // by every caller — but they are needed to place legacy dispositions, which
-  // attribute kit-driven-first (see `ConsumptionLog.bookingAssetId`).
+  // never summed into the peak (every caller counts them through
+  // `AssetKit.quantity`), but they are needed to place untagged dispositions:
+  // what the standalone slice cannot have given back belongs to them.
   const rows = await tx.bookingAsset.findMany({
     where: {
       assetId: { in: assetIds },
@@ -323,87 +569,66 @@ export async function getPeakReservedUnitsByAsset({
       bookingId: true,
       quantity: true,
       assetKitId: true,
+      sourceAllocation: true,
+      checkedOutAt: true,
+      checkedOutQuantity: true,
       booking: { select: { from: true, to: true, status: true } },
     },
   });
 
   if (rows.length === 0) return peaks;
 
-  const loggedGroups = await tx.consumptionLog.groupBy({
-    by: ["bookingAssetId", "bookingId", "assetId"],
-    where: {
-      assetId: { in: assetIds },
-      bookingId: { in: [...new Set(rows.map((r) => r.bookingId))] },
-      category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
-    },
-    _sum: { quantity: true },
-  });
+  const pairOf = (r: { bookingId: string; assetId: string }) =>
+    `${r.bookingId}:${r.assetId}`;
+  const convertedPairs = new Set(
+    rows.filter((r) => isConvertedSlice(r.sourceAllocation)).map(pairOf)
+  );
+  const legacyRows = rows.filter((r) => !convertedPairs.has(pairOf(r)));
+  const convertedSliceIds = rows
+    .filter(
+      (r) =>
+        convertedPairs.has(pairOf(r)) &&
+        r.assetKitId === null &&
+        r.sourceAllocation !== undefined &&
+        CONVERTED_STANDALONE_MODES.has(r.sourceAllocation)
+    )
+    .map((r) => r.id);
 
-  /** Dispositions attributed to one specific `BookingAsset` row. */
-  const loggedByRowId = new Map<string, number>();
-  /**
-   * Dispositions from before per-row attribution existed, keyed by the
-   * (booking, asset) pair they belong to. These have to be placed by hand.
-   */
-  const legacyLoggedByPair = new Map<string, number>();
+  const [loggedGroups, remainingBySlice] = await Promise.all([
+    legacyRows.length === 0
+      ? Promise.resolve([])
+      : tx.consumptionLog.groupBy({
+          by: ["bookingAssetId", "bookingId", "assetId"],
+          where: {
+            ...COUNTS_ON_BOOKING,
+            assetId: { in: assetIds },
+            bookingId: { in: [...new Set(legacyRows.map((r) => r.bookingId))] },
+            category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
+          },
+          _sum: { quantity: true },
+        }),
+    loadRemainingReservationBySlice(tx, organizationId, convertedSliceIds),
+  ]);
 
-  for (const group of loggedGroups) {
-    const quantity = group._sum.quantity ?? 0;
-    if (quantity === 0) continue;
-
-    if (group.bookingAssetId) {
-      loggedByRowId.set(
-        group.bookingAssetId,
-        (loggedByRowId.get(group.bookingAssetId) ?? 0) + quantity
-      );
-      continue;
-    }
-
-    if (!group.bookingId) continue;
-    const pair = `${group.bookingId}:${group.assetId}`;
-    legacyLoggedByPair.set(
-      pair,
-      (legacyLoggedByPair.get(pair) ?? 0) + quantity
-    );
-  }
-
-  // Legacy dispositions fill kit-driven slices before standalone ones, so a
-  // pair's kit-driven capacity absorbs them first and only the remainder
-  // reaches the standalone row. Attributing the whole legacy total to the
-  // standalone row would shrink the reservation this guard is protecting.
-  const legacyForStandalone = new Map<string, number>();
-  for (const [pair, legacyQuantity] of legacyLoggedByPair) {
-    // What the kit slices can still absorb, not what they hold: a kit row
-    // whose units were already returned under its own row id has nothing left
-    // to soak up, and treating its full quantity as capacity would swallow the
-    // legacy total before any of it reached the standalone row.
-    const kitDrivenCapacity = rows
-      .filter(
-        (r) => r.assetKitId !== null && `${r.bookingId}:${r.assetId}` === pair
-      )
-      .reduce(
-        (sum, r) =>
-          sum + Math.max(0, r.quantity - (loggedByRowId.get(r.id) ?? 0)),
-        0
-      );
-
-    legacyForStandalone.set(
-      pair,
-      Math.max(0, legacyQuantity - kitDrivenCapacity)
-    );
-  }
+  // Only LEGACY groups place dispositions: converted groups read their source
+  // rows instead. The logs read is scoped to the bookings holding a LEGACY
+  // row, so a booking that also holds a converted pair brings that pair's logs
+  // too; only LEGACY rows reach the attribution, so those logs are ignored.
+  // Every row of a LEGACY pair is passed, kit-driven ones included, so
+  // untagged logs can reach them.
+  const loggedByRow = loggedUnitsByReservationRow(legacyRows, loggedGroups);
 
   const intervalsByAsset = new Map<string, AvailabilityInterval[]>();
   for (const row of rows) {
     // Kit-driven slices are counted through `AssetKit.quantity`; summing them
-    // here too would subtract the same units twice.
+    // here too would subtract the same units twice. In a converted group
+    // these are the KIT slices.
     if (row.assetKitId !== null) continue;
     if (!row.booking) continue;
 
-    const pair = `${row.bookingId}:${row.assetId}`;
-    const logged =
-      (loggedByRowId.get(row.id) ?? 0) + (legacyForStandalone.get(pair) ?? 0);
-    const remaining = Math.max(0, row.quantity - logged);
+    const remaining = convertedPairs.has(pairOf(row))
+      ? remainingBySlice.get(row.id) ?? 0
+      : reservedUnitsStillHeld(row, loggedByRow.get(row) ?? 0);
     if (remaining === 0) continue;
 
     const to = resolveIntervalTo(
@@ -423,6 +648,19 @@ export async function getPeakReservedUnitsByAsset({
 
   return peaks;
 }
+
+/**
+ * Minimal Prisma surface {@link assertAssetQuantityNotBelowReservations}
+ * needs: the `custody` and `assetKit` delegates of
+ * {@link AvailabilityBatchClient} for the two holders it sums itself, plus the
+ * reads {@link getPeakReservedUnitsByAsset} issues for the booking term
+ * (source rows for converted groups included).
+ */
+export type AssertAssetQuantityNotBelowReservationsTxClient = Pick<
+  AvailabilityBatchClient,
+  "custody" | "assetKit"
+> &
+  PeakReservedTxClient;
 
 /** What holds a pool's units, as {@link readCommittedUnits} counts it. */
 export type CommittedUnits = {
@@ -458,10 +696,10 @@ export async function readCommittedUnits({
   const [custodyGroups, inKitsGroups, peaks] = await Promise.all([
     tx.custody.groupBy({
       by: ["assetId"],
-      // Custody has no `organizationId` column of its own — scope through
-      // the asset relation, mirroring `getAssetAvailabilityBatch`'s
+      // Custody has no `organizationId` column of its own, so it is scoped
+      // through the asset relation, mirroring `getAssetAvailabilityBatch`'s
       // identical org-scope guard (org-scope-user-supplied-ids rule).
-      // `kitCustodyId: null` = OPERATOR custody only — kit-inherited custody is
+      // `kitCustodyId: null` = OPERATOR custody only. Kit-inherited custody is
       // already counted via `AssetKit.quantity` (`inKits` below), so including
       // it here would double-count against the committed threshold.
       where: { assetId, asset: { organizationId }, kitCustodyId: null },
@@ -472,9 +710,10 @@ export async function readCommittedUnits({
       where: { assetId, organizationId },
       _sum: { quantity: true },
     }),
-    // Standalone reservations over the asset's whole active timeline, with
-    // returns attributed per booking slice, so units returned from a kit
-    // slice never shrink a standalone slice of the same booking.
+    // The booking term is the same peak the kit picker reads, so the guard
+    // and the picker can never disagree about what bookings hold. It nets
+    // returns per slice: a return logged against a kit slice of the same
+    // booking must not shrink the standalone reservation.
     getPeakReservedUnitsByAsset({ assetIds: [assetId], organizationId, tx }),
   ]);
 
@@ -490,6 +729,53 @@ export async function readCommittedUnits({
   };
 }
 
+/**
+ * STOCK-LOWERING guard: blocks reducing a QUANTITY_TRACKED asset's total
+ * `quantity` below what is ALREADY committed elsewhere: operator custody,
+ * kit allocations, or an overlapping active booking. Without this guard, an
+ * admin editing the asset overview (or a CSV update-existing import, which
+ * routes through the same `updateAsset` call) could shrink the pool
+ * underneath commitments that already exist, silently leaving custody/kit
+ * rows or a booking's reserved slice referencing more units than the asset
+ * now has.
+ *
+ * This is the MIRROR-IMAGE guard to {@link assertAssetQuantityAvailable} /
+ * {@link assertAssetQuantitiesAvailable}: those police a BOOKING's requested
+ * quantity against the asset's pool (asset total held fixed); this one
+ * polices the ASSET's total itself against everything already drawing from
+ * that pool (bookings/kits/custody held fixed).
+ *
+ * The threshold is a COMMITTED PEAK, not a sum:
+ * ```
+ * committed = inCustody + inKits + peakConcurrent(reservedIntervals)
+ * ```
+ * `inCustody` is operator custody right now (`kitCustodyId IS NULL`);
+ * `inKits` is Σ `AssetKit.quantity`; the booking term is the PEAK concurrent
+ * demand from {@link getPeakReservedUnitsByAsset}: every ACTIVE (RESERVED /
+ * ONGOING / OVERDUE) STANDALONE (`assetKitId: null`) reservation for this
+ * asset, across its whole future timeline. Two bookings that never overlap do
+ * not stack (a naive sum would reject a perfectly safe reduction), returns are
+ * netted per slice, and a slice never counts for less than the units it has
+ * out right now. The method is picked per (booking, asset) group: a converted
+ * group's AUTO / MANUAL slices hold the remaining reservation of their source
+ * rows (`quantity - releasedQuantity`, UNASSIGNED included) instead of the
+ * booked amount net of logs.
+ *
+ * A reduction to EXACTLY `committed` is allowed. Only `newTotal < committed`
+ * rejects, since the pool is fully (not over-) subscribed at that total.
+ *
+ * Runs a FIXED small number of queries (custody, kits and reserved rows in
+ * parallel, then logged dispositions for LEGACY groups and source rows for
+ * converted ones, in parallel and each only when needed) regardless of how many bookings, kits or
+ * custody rows exist for the asset.
+ *
+ * Call inside the mutation's own transaction, with the asset already behind
+ * `lockAssetForQuantityUpdate`, so the read-then-decide is race-safe (same
+ * contract as {@link assertAssetQuantityAvailable}).
+ *
+ * @param args - See {@link AssertAssetQuantityNotBelowReservationsArgs}.
+ * @throws {ShelfError} 400 (`shouldBeCaptured: false`) when `newTotal` would drop below `committed`.
+ */
 export async function assertAssetQuantityNotBelowReservations({
   assetId,
   organizationId,

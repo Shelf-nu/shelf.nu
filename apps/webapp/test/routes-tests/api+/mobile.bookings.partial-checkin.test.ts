@@ -136,6 +136,7 @@ describe("POST /api/mobile/bookings/partial-checkin", () => {
   it("should partially checkin assets and return counts", async () => {
     (partialCheckinBooking as any).mockResolvedValue({
       checkedInAssetCount: 2,
+      checkedInUnitCount: 2,
       remainingAssetCount: 3,
       isComplete: false,
       booking: {
@@ -174,9 +175,33 @@ describe("POST /api/mobile/bookings/partial-checkin", () => {
     });
   });
 
+  it("reports the assets checked in, not their units, as checkedInCount", async () => {
+    // One pool that brought back 10 units is one asset on the phone's reply.
+    (partialCheckinBooking as any).mockResolvedValue({
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 10,
+      remainingAssetCount: 0,
+      isComplete: true,
+      booking: { id: "booking-1", name: "Test Booking", status: "COMPLETE" },
+    });
+
+    const result = await action(
+      createActionArgs({
+        request: createPartialCheckinRequest({
+          bookingId: "booking-1",
+          assetIds: ["asset-1"],
+        }),
+      })
+    );
+
+    const body = await (result as unknown as Response).json();
+    expect(body.checkedInCount).toBe(1);
+  });
+
   it("hands the service the method the app declared, on the phone", async () => {
     (partialCheckinBooking as any).mockResolvedValue({
       checkedInAssetCount: 1,
+      checkedInUnitCount: 1,
       remainingAssetCount: 0,
       isComplete: true,
       booking: { id: "booking-1", name: "Test Booking", status: "COMPLETE" },
@@ -270,6 +295,7 @@ describe("POST /api/mobile/bookings/partial-checkin", () => {
       );
       vi.mocked(partialCheckinBooking).mockResolvedValue({
         checkedInAssetCount: 1,
+        checkedInUnitCount: 1,
         remainingAssetCount: 0,
         isComplete: true,
         booking: { id: "booking-1", name: "Test Booking", status: "COMPLETE" },

@@ -36,6 +36,8 @@ import { assertIsDataWithResponseInit } from "@helpers/assertions";
 vi.mock("~/database/db.server", () => ({
   db: {
     kit: { findMany: vi.fn(), count: vi.fn() },
+    // The page's out-of-service members; none unless a case says otherwise.
+    assetKit: { findMany: vi.fn().mockResolvedValue([]) },
   },
 }));
 
@@ -172,6 +174,73 @@ describe("GET /api/mobile/kits: member count", () => {
           select: { assetKits: { where: { asset: { archivedAt: null } } } },
         },
       },
+    });
+  });
+});
+
+/**
+ * The kit list names each row's out-of-service members, the same items the
+ * booking kit picker sends (`OutOfServiceKitMember` in
+ * `apps/companion/lib/api/types.ts`), so the phone draws its "Has
+ * out-of-service asset" chip on the row.
+ */
+describe("GET /api/mobile/kits: out-of-service members", () => {
+  it("lists each kit's out-of-service members, the expected-back date bare", async () => {
+    const kitRow = storedKit({
+      id: "kit-1",
+      image: null,
+      imageExpiration: null,
+    });
+    const otherRow = storedKit({
+      id: "kit-2",
+      image: null,
+      imageExpiration: null,
+    });
+    findManyMock.mockResolvedValueOnce([kitRow, otherRow] as never);
+    countMock.mockResolvedValueOnce(2);
+    refreshExpiredKitImagesMock.mockResolvedValueOnce([kitRow, otherRow]);
+    // why: the memberships are database rows; one member of kit-1 is out of
+    // service, expected back on a date Prisma hands over as UTC midnight.
+    vi.mocked(db.assetKit.findMany).mockResolvedValueOnce([
+      {
+        kitId: "kit-1",
+        asset: {
+          id: "asset-lens",
+          title: "Lens",
+          outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+          outOfServiceReason: "Cracked housing",
+          outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+        },
+      },
+    ] as never);
+
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request("http://localhost:3000/api/mobile/kits"),
+      })
+    );
+    assertIsDataWithResponseInit(response);
+    const body = response.data as { kits: Array<Record<string, unknown>> };
+
+    expect(body.kits[0]).toMatchObject({
+      id: "kit-1",
+      outOfServiceAssets: [
+        {
+          id: "asset-lens",
+          title: "Lens",
+          outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+          outOfServiceReason: "Cracked housing",
+          outOfServiceUntil: "2026-12-20",
+        },
+      ],
+    });
+    expect(body.kits[1]).toMatchObject({ id: "kit-2", outOfServiceAssets: [] });
+    // Only this workspace's page of kits, and archived members are not asked
+    // for: a kit takes custody and bookings without them.
+    expect(vi.mocked(db.assetKit.findMany).mock.calls[0][0]?.where).toEqual({
+      kitId: { in: ["kit-1", "kit-2"] },
+      organizationId: FAKE_ORG_ID,
+      asset: { archivedAt: null, outOfServiceAt: { not: null } },
     });
   });
 });
