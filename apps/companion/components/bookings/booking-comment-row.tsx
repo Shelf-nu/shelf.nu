@@ -58,8 +58,8 @@ export const BookingCommentRow = memo(function BookingCommentRow({
         },
         baseUrl,
         // A person wrote it, so its Markdown links read as their labels, as
-        // on the web.
-        { allowExternalLinks: true },
+        // on the web, and its paragraphs and lines stay as they were typed.
+        { allowExternalLinks: true, multiline: true },
         mentionNames
       ),
     [comment.content, prefs, baseUrl, mentionNames]

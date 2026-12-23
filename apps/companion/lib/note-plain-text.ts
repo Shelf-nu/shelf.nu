@@ -114,12 +114,15 @@ function mentionText(attributes: string, names: MentionNames = {}): string {
  * @param format - Date and status formatting from the user's preferences
  * @param mentionNames - The name per user id for mention tags; an id it does
  *   not hold reads as a former member
- * @returns The note as one line of plain text
+ * @param layout - `multiline` keeps the note's line breaks and blank lines
+ *   (at most one blank line in a row); otherwise the note reads as one line
+ * @returns The note as plain text, one line unless `multiline` is set
  */
 export function markdocToPlainText(
   content: string,
   format: NoteTextFormatters,
-  mentionNames?: MentionNames
+  mentionNames?: MentionNames,
+  layout: { multiline?: boolean } = {}
 ): string {
   /** Replaces a tag by `read(attributes)`, or keeps it when that is null. */
   const readTag =
@@ -127,73 +130,94 @@ export function markdocToPlainText(
     (tag: string, attributes: string) =>
       read(attributes) ?? tag;
 
-  return (
-    content
-      // {% link to="..." text="Display Text" /%} -> Display Text
-      .replace(
-        tagPattern("link"),
-        readTag((a) => tagAttribute(a, "text"))
-      )
-      // {% name text="Shoot 2" /%} -> Shoot 2 (a value a person typed)
-      .replace(
-        tagPattern("name"),
-        readTag((a) => tagAttribute(a, "text"))
-      )
-      // {% date value="2024-01-01T..." /%} -> date in the user's format + timezone
-      .replace(
-        tagPattern("date"),
-        readTag((a) => {
-          const iso = tagAttribute(a, "value");
-          if (iso === undefined) return null;
-          try {
-            return format.date(iso);
-          } catch {
-            return iso;
-          }
-        })
-      )
-      // {% category_badge name="..." /%} and {% tag name="..." /%} -> name
-      .replace(
-        tagPattern("category_badge|tag"),
-        readTag((a) => tagAttribute(a, "name"))
-      )
-      // {% booking_status status="RESERVED" ... /%} -> Reserved
-      .replace(
-        tagPattern("booking_status"),
-        readTag((a) => {
-          const status = tagAttribute(a, "status");
-          return status === undefined ? null : format.status(status);
-        })
-      )
-      // {% assets_list count=3 ... action="added" /%} -> 3 assets added
-      // {% kits_list count=2 ... action="added" /%} -> 2 kits added
-      .replace(
-        tagPattern("assets_list|kits_list"),
-        (tag, attributes: string) => {
-          const count = /\bcount=(\d+)/.exec(attributes)?.[1];
-          const action = tagAttribute(attributes, "action");
-          if (count === undefined || action === undefined) return tag;
-          const noun = tag.includes("kits_list") ? "kits" : "assets";
-          return `${count} ${noun} ${action}`;
+  const text = content
+    // {% link to="..." text="Display Text" /%} -> Display Text
+    .replace(
+      tagPattern("link"),
+      readTag((a) => tagAttribute(a, "text"))
+    )
+    // {% name text="Shoot 2" /%} -> Shoot 2 (a value a person typed)
+    .replace(
+      tagPattern("name"),
+      readTag((a) => tagAttribute(a, "text"))
+    )
+    // {% date value="2024-01-01T..." /%} -> date in the user's format + timezone
+    .replace(
+      tagPattern("date"),
+      readTag((a) => {
+        const iso = tagAttribute(a, "value");
+        if (iso === undefined) return null;
+        try {
+          return format.date(iso);
+        } catch {
+          return iso;
         }
-      )
-      // {% description newText="..." /%} -> (description updated)
-      .replace(tagPattern("description"), "(description updated)")
-      // {% mention id="..." /%} -> @Name. Read in this last tag pass so a
-      // name is never read as a tag itself. Any other tag shows the words it
-      // carries, or nothing if it has none.
-      .replace(ANY_TAG, (tag, attributes: string) =>
-        IS_MENTION_TAG.test(tag)
-          ? mentionText(attributes, mentionNames)
-          : FALLBACK_ATTRIBUTE.exec(tag)?.[1] ?? ""
-      )
-      // Strip **bold** markers
-      .replace(/\*\*/g, "")
-      // Clean up &quot; entities
-      .replace(/&quot;/g, '"')
-      // Clean up extra whitespace
-      .replace(/\s+/g, " ")
-      .trim()
+      })
+    )
+    // {% category_badge name="..." /%} and {% tag name="..." /%} -> name
+    .replace(
+      tagPattern("category_badge|tag"),
+      readTag((a) => tagAttribute(a, "name"))
+    )
+    // {% booking_status status="RESERVED" ... /%} -> Reserved
+    .replace(
+      tagPattern("booking_status"),
+      readTag((a) => {
+        const status = tagAttribute(a, "status");
+        return status === undefined ? null : format.status(status);
+      })
+    )
+    // {% assets_list count=3 ... action="added" /%} -> 3 assets added
+    // {% kits_list count=2 ... action="added" /%} -> 2 kits added
+    .replace(tagPattern("assets_list|kits_list"), (tag, attributes: string) => {
+      const count = /\bcount=(\d+)/.exec(attributes)?.[1];
+      const action = tagAttribute(attributes, "action");
+      if (count === undefined || action === undefined) return tag;
+      const noun = tag.includes("kits_list") ? "kits" : "assets";
+      return `${count} ${noun} ${action}`;
+    })
+    // {% description newText="..." /%} -> (description updated)
+    .replace(tagPattern("description"), "(description updated)")
+    // {% mention id="..." /%} -> @Name. Read in this last tag pass so a
+    // name is never read as a tag itself. Any other tag shows the words it
+    // carries, or nothing if it has none.
+    .replace(ANY_TAG, (tag, attributes: string) =>
+      IS_MENTION_TAG.test(tag)
+        ? mentionText(attributes, mentionNames)
+        : FALLBACK_ATTRIBUTE.exec(tag)?.[1] ?? ""
+    )
+    // Strip **bold** markers
+    .replace(/\*\*/g, "")
+    // Clean up &quot; entities
+    .replace(/&quot;/g, '"');
+  if (!layout.multiline) return text.replace(/\s+/g, " ").trim();
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * A Markdown backslash escape: a backslash before ASCII punctuation (group 1
+ * is the character), or before a line break, which Markdown reads as a hard
+ * line break.
+ */
+const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~]|\n)/g;
+
+/** The characters an escape keeps from forming a Markdown link. */
+const LINK_PUNCTUATION = /^[[\]()]$/;
+
+/**
+ * Removes Markdown backslash escapes, as a Markdown reader shows them: the
+ * escaped character stays, the backslash goes, and an escaped line break is
+ * a line break.
+ */
+function unescapeMarkdown(text: string): string {
+  return text.replace(
+    MARKDOWN_ESCAPE,
+    (_escape, character: string) => character
   );
 }
 
@@ -265,6 +289,14 @@ export interface NoteLinkOptions {
    * line (`allowExternalLinks` on comments only).
    */
   allowExternalLinks: boolean;
+  /**
+   * True to read the note as a person wrote it: paragraphs, line breaks and
+   * list lines stay on their own lines, and Markdown backslash escapes
+   * (`\[`, `\~`, a backslash at a line end) read as the web shows them.
+   * False (the default) reads the note as one line, as the asset notes list
+   * shows it.
+   */
+  multiline?: boolean;
 }
 
 /**
@@ -344,17 +376,34 @@ export function markdocToSegments(
         text: cleanRunText(mentionText(attributes, mentionNames)),
       })
     );
+  const multiline = options.multiline === true;
+  if (multiline) {
+    // An escaped bracket or parenthesis is a literal character, so it is
+    // held as text and never starts or ends a Markdown link. Every other
+    // escape is read once the note is flat, so an escape inside a typed URL
+    // is gone before the URL is linked.
+    source = source.replace(MARKDOWN_ESCAPE, (escape, character: string) =>
+      LINK_PUNCTUATION.test(character)
+        ? hold({ type: "text", text: character })
+        : escape
+    );
+  }
+  const unescape = multiline ? unescapeMarkdown : (text: string) => text;
   if (options.allowExternalLinks) {
     source = source.replace(
       MARKDOWN_LINK,
-      (match, text: string, url: string) =>
-        parseWebUrl(url) !== null
-          ? hold({ type: "link", text: cleanRunText(text), url })
-          : match
+      (match, text: string, typedUrl: string) => {
+        const url = unescape(typedUrl);
+        return parseWebUrl(url) !== null
+          ? hold({ type: "link", text: cleanRunText(unescape(text)), url })
+          : match;
+      }
     );
   }
 
-  const plain = markdocToPlainText(source, format);
+  const plain = unescape(
+    markdocToPlainText(source, format, undefined, { multiline })
+  );
   const segments: TextSegment[] = [];
   let cursor = 0;
   for (const match of plain.matchAll(HELD_RUN)) {
@@ -402,7 +451,9 @@ function collapseBoundaries(segments: readonly TextSegment[]): TextSegment[] {
   let endsWithSpace = true;
   for (const segment of segments) {
     let text = segment.text;
-    if (endsWithSpace) text = text.replace(/^\s+/, "");
+    // Only spaces are dropped where runs meet: a line break a multi-line
+    // note keeps stays.
+    if (endsWithSpace) text = text.replace(/^[^\S\n]+/, "");
     if (text === "") continue;
     const previous = out[out.length - 1];
     // Neighbouring text runs read as one run, so a held name and the words

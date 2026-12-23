@@ -513,3 +513,134 @@ test("a mention the map cannot name still reads as one in segments", () => {
     [{ type: "text", text: "@former member said hi" }]
   );
 });
+
+// A comment read as a person wrote it (the booking comments screen).
+const TYPED = { allowExternalLinks: true, multiline: true };
+
+/** The text a multi-line comment reads as, its runs joined. */
+function typedText(content: string): string {
+  return markdocToSegments(content, format, BASE, TYPED)
+    .map((segment) => segment.text)
+    .join("");
+}
+
+test("a multi-line comment keeps its paragraphs", () => {
+  assert.equal(
+    typedText("First para\n\nSecond para"),
+    "First para\n\nSecond para"
+  );
+});
+
+test("a multi-line comment keeps one line per list item", () => {
+  assert.equal(
+    typedText("- tripod\n- lens\n- charger"),
+    "- tripod\n- lens\n- charger"
+  );
+});
+
+test("a multi-line comment drops Markdown backslash escapes", () => {
+  assert.equal(typedText("Return \\[urgent\\] \\~5pm"), "Return [urgent] ~5pm");
+});
+
+test("a backslash at a line end reads as a line break", () => {
+  assert.equal(
+    typedText("Gate code 4411\\\nAsk for Sam"),
+    "Gate code 4411\nAsk for Sam"
+  );
+});
+
+test("an escape inside a typed URL is gone before the URL links", () => {
+  assert.deepEqual(
+    markdocToSegments("See https://example.com/a\\_b now", format, BASE, TYPED),
+    [
+      { type: "text", text: "See " },
+      {
+        type: "link",
+        text: "https://example.com/a_b",
+        url: "https://example.com/a_b",
+      },
+      { type: "text", text: " now" },
+    ]
+  );
+});
+
+test("an escape inside a Markdown link's URL and label is gone", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[call\\_sheet](https://example.com/call\\_sheet)",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      {
+        type: "link",
+        text: "call_sheet",
+        url: "https://example.com/call_sheet",
+      },
+    ]
+  );
+});
+
+test("escaped brackets never form a Markdown link", () => {
+  assert.equal(
+    typedText("\\[label\\](https://example.com)"),
+    "[label](https://example.com)"
+  );
+  assert.ok(
+    !markdocToSegments(
+      "\\[label\\](https://example.com)",
+      format,
+      BASE,
+      TYPED
+    ).some((segment) => segment.type === "link" && segment.text === "label")
+  );
+});
+
+test("an escaped backslash stays one backslash", () => {
+  assert.equal(typedText("C:\\\\temp \\\\[x]"), "C:\\temp \\[x]");
+});
+
+test("a multi-line comment trims spaces at line ends and caps blank lines", () => {
+  assert.equal(typedText("  a  \r\n\n\n\n  b  "), "a\n\nb");
+});
+
+test("a mention at the start of a line keeps the line break before it", () => {
+  assert.equal(
+    markdocToSegments(
+      'Ping\n{% mention id="user-2" /%} please',
+      format,
+      BASE,
+      TYPED,
+      { "user-2": "Sam" }
+    )
+      .map((segment) => segment.text)
+      .join(""),
+    "Ping\n@Sam please"
+  );
+});
+
+test("a one-line note still reads as one line, escapes kept", () => {
+  assert.equal(
+    markdocToSegments(
+      "First para\n\n- lens\nReturn \\[urgent\\]",
+      format,
+      BASE,
+      COMMENT
+    )
+      .map((segment) => segment.text)
+      .join(""),
+    "First para - lens Return \\[urgent\\]"
+  );
+  assert.equal(
+    markdocToPlainText("First para\n\nSecond para", format),
+    "First para Second para"
+  );
+});
+
+test("a line break after a run that ends in a space stays", () => {
+  assert.equal(
+    typedText('{% link to="/bookings/b-1" text="Shoot " /%}\nNext line'),
+    "Shoot \nNext line"
+  );
+});
