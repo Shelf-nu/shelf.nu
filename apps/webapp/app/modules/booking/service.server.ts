@@ -138,7 +138,11 @@ import {
   lockAssetRowsForQuantityUpdate,
   lockEveryAssetForQuantityUpdate,
 } from "~/modules/consumption-log/quantity-lock.server";
-import { createConsumptionLog } from "~/modules/consumption-log/service.server";
+import {
+  createConsumptionLog,
+  createConsumptionLogs,
+  type ConsumptionLogEntry,
+} from "~/modules/consumption-log/service.server";
 import {
   readStockState,
   recordStockChanges,
@@ -11221,6 +11225,13 @@ export async function partialCheckinBooking({
         }
       }
 
+      /**
+       * Every RETURN log of the request, written in one insert after the loop.
+       * No step in the loop reads logs from the database: what this request
+       * has already claimed is counted down in memory (`checkinRemaining`,
+       * the settlement, and `sessionLogsByAssetId` for kit-holding assets).
+       */
+      const returnLogs: ConsumptionLogEntry[] = [];
       for (const disp of dispositions) {
         if (assetTypeById.get(disp.assetId) !== AssetType.QUANTITY_TRACKED) {
           continue;
@@ -11533,11 +11544,11 @@ export async function partialCheckinBooking({
           });
         }
 
-        // One RETURN log per share. CONSUME / LOSS / DAMAGE are written with
-        // the stock ledger below.
+        // One RETURN log per share, queued for the single insert after the
+        // loop. CONSUME / LOSS / DAMAGE are written with the stock ledger below.
         for (const share of shares) {
           if (share.returned <= 0) continue;
-          await createConsumptionLog({
+          returnLogs.push({
             assetId: disp.assetId,
             category: "RETURN",
             quantity: share.returned,
@@ -11550,7 +11561,6 @@ export async function partialCheckinBooking({
                 ? convertedShares.get(share.bookingAssetId ?? "")
                     ?.returnLocationId ?? null
                 : share.slice?.sourceLocationId ?? null,
-            tx,
           });
         }
 
@@ -11662,7 +11672,7 @@ export async function partialCheckinBooking({
           remainingInSettlement(settlement, disp.assetId) ??
           remaining - claimed;
         // Count the claim off what is left for the asset: this disposition
-        // just wrote logs for exactly these units. A slice's remaining needs
+        // queued logs for exactly these units. A slice's remaining needs
         // no count-down: a session names each slice at most once (repeated
         // asset and slice pairs collapse above), and an entry that names no
         // slice runs after the named ones and sizes its shares from the logs
@@ -11687,6 +11697,8 @@ export async function partialCheckinBooking({
           pendingAfter,
         });
       }
+
+      await createConsumptionLogs(returnLogs, tx);
 
       /**
        * One reconcile per pool over every disposition's drop, then its ledger
