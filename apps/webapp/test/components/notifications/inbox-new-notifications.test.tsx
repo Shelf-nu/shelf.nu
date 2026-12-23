@@ -250,7 +250,8 @@ describe("the count fetched when the stream connects", () => {
    */
   const answer = (
     count: number,
-    newest: { id: string; createdAt: number } | null
+    newest: { id: string; createdAt: number } | null,
+    organizationId = ORG
   ) =>
     vi.stubGlobal(
       "fetch",
@@ -258,7 +259,7 @@ describe("the count fetched when the stream connects", () => {
         Promise.resolve(
           Response.json({
             count,
-            organizationId: ORG,
+            organizationId,
             countedAt: 5_000,
             newest,
           })
@@ -302,6 +303,19 @@ describe("the count fetched when the stream connects", () => {
     expect(
       await screen.findByRole("link", { name: "New notifications" })
     ).toBeInTheDocument();
+  });
+
+  it("offers no button for another workspace's newest notification", async () => {
+    answer(3, { id: "n-9", createdAt: 4_000 }, "org-other");
+    renderInbox();
+    await screen.findByText("Comment n-1");
+
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
+    await settle();
+
+    expect(
+      screen.queryByRole("link", { name: "New notifications" })
+    ).toBeNull();
   });
 
   it("offers no button when the newest notification is in the list, and still shows the count", async () => {

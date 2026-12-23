@@ -39,6 +39,7 @@ import {
   useActionData,
   useFetcher,
   useLoaderData,
+  useRouteLoaderData,
   useSubmit,
 } from "react-router";
 import { z } from "zod";
@@ -53,7 +54,7 @@ import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
   latestNotificationCreatedAtAtom,
-  newestNotificationAtom,
+  liveUnreadNotificationCountAtom,
   NOTIFICATIONS_PAGE_PATH,
   useUnreadNotificationCount,
 } from "~/hooks/use-live-notification-count";
@@ -65,6 +66,7 @@ import {
 import { listMissesNotification } from "~/modules/notification/live-update";
 import { markNotificationsRead } from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
+import type { loader as layoutLoader } from "~/routes/_layout+/_layout";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import {
   setCookie,
@@ -318,11 +320,21 @@ export default function NotificationsPage() {
  */
 export function NewNotificationsButton() {
   const { listedAt, items, isFirstPage } = useLoaderData<typeof loader>();
+  const currentOrganizationId = useRouteLoaderData<typeof layoutLoader>(
+    "routes/_layout+/_layout"
+  )?.currentOrganizationId;
   const latestCreatedAt = useAtomValue(latestNotificationCreatedAtAtom);
-  const newest = useAtomValue(newestNotificationAtom);
+  const live = useAtomValue(liveUnreadNotificationCountAtom);
   // All are server times. A live arrival is new when created after the list
-  // was read; the newest row the count route named is new when the list
-  // misses it, which covers what arrived while the stream was down.
+  // was read; the newest row the last count answer named (for this
+  // workspace, read after the list) is new when the list misses it, which
+  // covers what arrived while the stream was down.
+  const newest =
+    live &&
+    live.organizationId === currentOrganizationId &&
+    live.countedAt > listedAt
+      ? live.newest
+      : null;
   const isNew =
     latestCreatedAt > listedAt ||
     listMissesNotification({

@@ -64,14 +64,6 @@ export const liveUnreadNotificationCountAtom =
 export const latestNotificationCreatedAtAtom = atom(0);
 
 /**
- * The newest notification the count route named, read or not. The
- * Notifications page checks whether its list holds it
- * (`listMissesNotification`), which catches what arrived while the
- * stream was down, including a row read on another device meanwhile.
- */
-export const newestNotificationAtom = atom<NewestNotification | null>(null);
-
-/**
  * Reads the count answer's newest notification; anything else, as from a
  * server that does not send it yet, is none.
  *
@@ -161,7 +153,6 @@ export function useNotificationCountListener() {
   const organizationId = layoutData?.currentOrganizationId;
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
   const setLatestCreatedAt = useSetAtom(latestNotificationCreatedAtAtom);
-  const setNewest = useSetAtom(newestNotificationAtom);
   const store = useStore();
 
   // Same URL as the toast stream, so the tab keeps one connection.
@@ -176,20 +167,13 @@ export function useNotificationCountListener() {
   const refresh = useCallback(async () => {
     const answer = await fetchUnreadNotificationCount();
     if (!answer) return;
-    // Every answer for this workspace names its newest notification, before
-    // the count check below: a slow answer can still name a row a faster
-    // one did not, and the newer of the two is kept.
-    const { newest } = answer;
-    if (newest && answer.organizationId === latest.current.organizationId) {
-      setNewest((known) =>
-        known && known.createdAt >= newest.createdAt ? known : newest
-      );
-    }
     const current = store.get(liveUnreadNotificationCountAtom);
-    // The newest answer wins: a slow, older one never replaces a newer one.
+    // The newest answer wins, with its newest notification: a slow, older
+    // one never replaces a newer one, and a newer one replaces both, so a
+    // deleted row or another workspace's row does not linger.
     if (current && current.countedAt >= answer.countedAt) return;
     setLive(answer);
-  }, [setLive, setNewest, store]);
+  }, [setLive, store]);
 
   // Read by the effects below, which run once per event, not whenever one of
   // these values changes.

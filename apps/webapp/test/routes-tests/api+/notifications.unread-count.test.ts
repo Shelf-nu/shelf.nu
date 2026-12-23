@@ -81,7 +81,7 @@ describe("unread notification count", () => {
     // its inbox list misses one.
     expect(db.notification.findFirst).toHaveBeenCalledWith({
       where: { recipientUserId: "user-reader", organizationId: "org-current" },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select: { id: true, createdAt: true },
     });
   });

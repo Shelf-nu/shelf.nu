@@ -803,7 +803,8 @@ export async function getNewestNotification({
       }),
       db.notification.findFirst({
         where: { recipientUserId: userId, organizationId },
-        orderBy: { createdAt: "desc" },
+        // The inbox's own order, so a tie names the row its first page shows.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { id: true, createdAt: true },
       }),
     ]);
