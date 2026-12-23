@@ -5,21 +5,35 @@ import { announce } from "@/lib/a11y";
 import { claimAssetLoad } from "@/lib/asset-load-claim";
 import { assetChangeVersion, subscribeAssetChanged } from "@/lib/asset-refresh";
 
+/**
+ * A seen change version no asset ever has (versions count up from 0), so the
+ * next focus reloads the asset after a quiet reload failed.
+ */
+const STALE_VERSION = -1;
+
 interface UseAssetDataReturn {
   asset: AssetDetail | null;
   setAsset: React.Dispatch<React.SetStateAction<AssetDetail | null>>;
   isLoading: boolean;
   isRefreshing: boolean;
   error: string | null;
-  setError: React.Dispatch<React.SetStateAction<string | null>>;
-  setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchAsset: () => Promise<void>;
   /**
    * Reloads the asset and, on failure, keeps the one on screen instead of
    * switching to the error state. For a reload after a change whose own
    * confirmation is still showing.
+   *
+   * @returns `false` when the reload failed and the asset on screen is older
+   *   than the server's, so the caller can tell the member; true once
+   *   reloaded; null for a load another one overtook (see `ReloadResult` in
+   *   lib/refresh-on-refusal.ts)
    */
-  refetchQuietly: () => Promise<void>;
+  refetchQuietly: () => Promise<boolean | null>;
+  /**
+   * The error view's Retry: clears the error, shows the skeleton and loads
+   * again. Only the newest load to answer ends the skeleton.
+   */
+  retryLoad: () => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -84,42 +98,64 @@ export function useAssetData(
 
   /**
    * Loads the asset and applies the answer if it is still the newest request.
+   * Resolves `false` when it was the newest and failed, true once applied,
+   * null when it was refused, overtaken or cancelled.
    * Every successful load marks the change version it started at as seen.
+   *
+   * The newest load to answer, quiet or not, ends the loading skeleton, so an
+   * overtaken load never ends it early and a quiet one that overtook the
+   * first load still ends it.
    *
    * @param quiet - On failure, keep the asset on screen instead of switching
    *   to the error state. With no asset loaded yet there is nothing to keep,
    *   so the error state shows anyway.
    */
   const loadAsset = useCallback(
-    async (quiet: boolean, onClaimed?: (request: number) => void) => {
+    async (
+      quiet: boolean,
+      onClaimed?: (request: number) => void
+    ): Promise<boolean | null> => {
       const request = claimAssetLoad({
         loadOrgId: orgId,
         currentOrgId: currentOrgId.current,
         latestRequest,
       });
-      if (request === null || !orgId) return;
+      if (request === null || !orgId) return null;
       // Synchronous, before the first await: the caller learns the number
       // this load took, and nothing when the load was refused.
       onClaimed?.(request);
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
-      if (request !== latestRequest.current) return;
+      if (request !== latestRequest.current) return null;
+      // The workspace may have changed while the request ran, with no newer
+      // load claimed yet (the org context still hydrating): an answer about
+      // the workspace left behind is never applied.
+      if (orgId !== currentOrgId.current) return null;
       // Request cancelled (navigation): ignore
-      if (!data && !fetchErr) return;
+      if (!data && !fetchErr) return null;
+      setIsLoading(false);
       if (fetchErr || !data) {
-        if (quiet && hasAsset.current) return;
+        if (quiet && hasAsset.current) {
+          // The asset on screen is older than the server's: the next focus
+          // loads it again, whatever the change version says.
+          seenChangeVersion.current = STALE_VERSION;
+          return false;
+        }
         setError(fetchErr || "Failed to load asset details");
         setAsset(null);
-      } else {
-        seenChangeVersion.current = version;
-        setAsset(data.asset);
-        setError(null);
+        return false;
       }
+      seenChangeVersion.current = version;
+      setAsset(data.asset);
+      setError(null);
+      return true;
     },
     [assetId, orgId]
   );
 
-  const fetchAsset = useCallback(() => loadAsset(false), [loadAsset]);
+  const fetchAsset = useCallback(async () => {
+    await loadAsset(false);
+  }, [loadAsset]);
   const refetchQuietly = useCallback(() => loadAsset(true), [loadAsset]);
 
   useEffect(() => {
@@ -131,8 +167,15 @@ export function useAssetData(
     if (!orgId) return;
     seenChangeVersion.current = assetChangeVersion(assetId);
     setIsLoading(true);
-    fetchAsset().finally(() => setIsLoading(false));
+    // The newest load to answer ends the skeleton (see loadAsset).
+    void fetchAsset();
   }, [assetId, fetchAsset, orgId]);
+
+  const retryLoad = useCallback(() => {
+    setError(null);
+    setIsLoading(true);
+    void fetchAsset();
+  }, [fetchAsset]);
 
   // While the screen is focused, a change another screen made to this asset
   // (the edit form, adding a code) refetches it in place. Quiet on failure:
@@ -179,10 +222,9 @@ export function useAssetData(
     isLoading,
     isRefreshing,
     error,
-    setError,
-    setIsLoading,
     fetchAsset,
     refetchQuietly,
+    retryLoad,
     onRefresh,
   };
 }
