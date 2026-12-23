@@ -378,7 +378,7 @@ describe("consumeConfirmationCode", () => {
 });
 
 describe("restoreConfirmationCode", () => {
-  it("makes a spent code usable again, until its original expiry", async () => {
+  it("makes a spent code usable again", async () => {
     const code = await issue(EMAIL);
     const spent = await consumeConfirmationCode(EMAIL, code);
     if (!spent) throw new Error("expected the code to be spent");
@@ -387,7 +387,18 @@ describe("restoreConfirmationCode", () => {
 
     advance(9 * 60);
     expect(await spends(EMAIL, code)).toBe(true);
-    advance(60);
+  });
+
+  it("keeps the original expiry of a code it puts back", async () => {
+    const code = await issue(EMAIL);
+    advance(5 * 60);
+    const spent = await consumeConfirmationCode(EMAIL, code);
+    if (!spent) throw new Error("expected the code to be spent");
+
+    await restoreConfirmationCode(EMAIL, code, spent);
+
+    // Ten minutes after it was sent, not after it was put back.
+    advance(5 * 60);
     expect(await spends(EMAIL, code)).toBe(false);
   });
 
