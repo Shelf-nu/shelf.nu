@@ -48,6 +48,7 @@ import {
 } from "@/lib/api/booking-activity-payload";
 import {
   bookingCommentsFirstLoadError,
+  bookingCommentsLoadsMore,
   bookingCommentsReducer,
   bookingCommentsRefreshFailed,
   bookingCommentsScreenKey,
@@ -203,9 +204,13 @@ function BookingActivityScreen({
 
   const cursor = state.page?.nextCursor ?? null;
   const loadMore = useCallback(async () => {
-    if (!orgId || !cursor || state.loadingMore || state.loading) return;
-    // A reload in flight replaces the list; a page of the old one must not join it.
-    if (latestRequest.isResetPending()) return;
+    if (!orgId || !cursor || state.loadingMore) return;
+    // A reload in flight replaces the list; a page of the old one must not
+    // join it. The next page loads once the reload ends.
+    if (state.loading || latestRequest.isResetPending()) {
+      dispatch({ type: "more_wanted" });
+      return;
+    }
     dispatch({ type: "more_start" });
     const signal = latestRequest.begin();
     const { data, error, status } = await api.bookingActivity(id, orgId, {
@@ -220,6 +225,12 @@ function BookingActivityScreen({
         : { type: "more_error", error, status }
     );
   }, [id, orgId, cursor, state.loadingMore, state.loading, latestRequest]);
+
+  // The next page asked for during a reload, once the reload has ended.
+  const loadsMore = bookingCommentsLoadsMore(state);
+  useEffect(() => {
+    if (loadsMore) void loadMore();
+  }, [loadsMore, loadMore]);
 
   // Scroll to the comment a push or link named, once the first page is shown.
   const comments = state.page?.comments;
@@ -326,8 +337,13 @@ function BookingActivityScreen({
           }, 100)
         );
       }}
-      // New comments a reload puts on top do not move the ones in view.
-      maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+      // What a reload puts on top (new comments, the refresh-failed message)
+      // does not move the comments in view, except at the top of the list,
+      // where it scrolls into view instead of landing above it.
+      maintainVisibleContentPosition={{
+        minIndexForVisible: 0,
+        autoscrollToTopThreshold: 10,
+      }}
       ListHeaderComponent={
         <>
           {bookingCommentsRefreshFailed(state) ? (

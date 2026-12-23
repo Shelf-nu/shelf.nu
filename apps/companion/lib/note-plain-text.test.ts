@@ -620,6 +620,128 @@ test("a mention at the start of a line keeps the line break before it", () => {
   );
 });
 
+test("a link stored as its bracketed URL reads as the URL and links", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "Plan: <https://example.com/call_sheet>, thanks",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      { type: "text", text: "Plan: " },
+      {
+        type: "link",
+        text: "https://example.com/call_sheet",
+        url: "https://example.com/call_sheet",
+      },
+      { type: "text", text: ", thanks" },
+    ]
+  );
+});
+
+test("a bracketed URL ends at its bracket and keeps what it holds", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "<https://example.com/a.>b <http://example.com/**x**(y)>",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      {
+        type: "link",
+        text: "https://example.com/a.",
+        url: "https://example.com/a.",
+      },
+      { type: "text", text: "b " },
+      {
+        type: "link",
+        text: "http://example.com/**x**(y)",
+        url: "http://example.com/**x**(y)",
+      },
+    ]
+  );
+});
+
+test("a bracketed e-mail or phone link reads without its brackets", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "<mailto:sam@example.com> or <tel:+15550100>",
+      format,
+      BASE,
+      TYPED
+    ),
+    [{ type: "text", text: "mailto:sam@example.com or tel:+15550100" }]
+  );
+});
+
+test("angle brackets that make no link stay as typed", () => {
+  for (const [content, reads] of [
+    ["\\<https://example.com>", "<https://example.com>"],
+    ["<https://example.com/a b>", "<https://example.com/a b>"],
+    ["2 < 3 and <b>", "2 < 3 and <b>"],
+  ]) {
+    assert.equal(typedText(content), reads);
+  }
+  assert.equal(typedText("\\\\<https://example.com>"), "\\https://example.com");
+});
+
+test("an e-mail or phone link reads as its label, as text", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[Write **Sam**](mailto:sam@example.com?subject=Hi) or [call\\_us](tel:+15550100).",
+      format,
+      BASE,
+      TYPED
+    ),
+    [{ type: "text", text: "Write Sam or call_us." }]
+  );
+  assert.equal(typedText("[a\\]](mailto:x\\(y\\)@example.com)"), "a]");
+  assert.equal(
+    typedText("\\[Sam\\](mailto:sam@example.com)"),
+    "[Sam](mailto:sam@example.com)"
+  );
+});
+
+test("a link inside a Markdown link's label reads as its words", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[see <https://a.example>](https://b.example)",
+      format,
+      BASE,
+      TYPED
+    ),
+    [
+      {
+        type: "link",
+        text: "see https://a.example",
+        url: "https://b.example",
+      },
+    ]
+  );
+});
+
+test("a one-line note keeps bracketed URLs and e-mail links as stored", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "See <https://example.com/a>, [Write Sam](mailto:sam@example.com)",
+      format,
+      BASE,
+      COMMENT
+    ),
+    [
+      { type: "text", text: "See <" },
+      {
+        type: "link",
+        text: "https://example.com/a",
+        url: "https://example.com/a",
+      },
+      { type: "text", text: ">, [Write Sam](mailto:sam@example.com)" },
+    ]
+  );
+});
+
 test("a one-line note still reads as one line, escapes kept", () => {
   assert.equal(
     markdocToSegments(

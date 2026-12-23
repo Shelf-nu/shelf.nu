@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import {
   bookingCommentsFirstLoadError,
+  bookingCommentsLoadsMore,
   bookingCommentsReducer,
   bookingCommentsRefused,
   bookingCommentsRefreshFailed,
@@ -119,6 +120,92 @@ test("a refresh that cuts off a load more leaves no spinner, even when it fails"
   assert.equal(refreshing.loadingMore, false);
   assert.equal(failed.loadingMore, false);
   assert.equal(failed.loadMoreFailed, false);
+});
+
+/** The state after `actions`, from the first page of a longer list on screen. */
+const afterFirstPage = (
+  ...actions: Parameters<typeof bookingCommentsReducer>[1][]
+) =>
+  actions.reduce(
+    bookingCommentsReducer,
+    bookingCommentsReducer(INITIAL_BOOKING_COMMENTS_STATE, {
+      type: "load_success",
+      page: page(["c4", "c3"], "after-c3"),
+    })
+  );
+
+test("reaching the end during a reload loads the next page once the reload ends", () => {
+  const waiting = afterFirstPage(
+    { type: "load_start" },
+    { type: "more_wanted" }
+  );
+  // Never during the reload: its answer replaces the list.
+  assert.equal(bookingCommentsLoadsMore(waiting), false);
+
+  const endings: Parameters<typeof bookingCommentsReducer>[1][] = [
+    { type: "reload_success", page: page(["c5", "c4", "c3"], "after-c3") },
+    { type: "load_success", page: page(["c5", "c4"], "after-c4") },
+    { type: "load_error", error: "x", status: 500 },
+  ];
+  for (const ending of endings) {
+    const ended = bookingCommentsReducer(waiting, ending);
+    assert.equal(bookingCommentsLoadsMore(ended), true, ending.type);
+    // Asked for once: starting it settles it, so a failure waits for a tap.
+    const started = bookingCommentsReducer(ended, { type: "more_start" });
+    assert.equal(bookingCommentsLoadsMore(started), false, ending.type);
+    const failed = bookingCommentsReducer(started, {
+      type: "more_error",
+      error: "x",
+    });
+    assert.equal(bookingCommentsLoadsMore(failed), false, ending.type);
+  }
+});
+
+test("a load more that a reload cuts off loads again once the reload ends", () => {
+  const cutOff = afterFirstPage({ type: "more_start" }, { type: "load_start" });
+  assert.equal(bookingCommentsLoadsMore(cutOff), false);
+  assert.equal(
+    bookingCommentsLoadsMore(
+      bookingCommentsReducer(cutOff, {
+        type: "reload_success",
+        page: page(["c4", "c3"], "after-c3"),
+      })
+    ),
+    true
+  );
+});
+
+test("a reload loads no next page that was not asked for or does not exist", () => {
+  assert.equal(
+    bookingCommentsLoadsMore(
+      afterFirstPage(
+        { type: "load_start" },
+        { type: "load_success", page: page(["c4", "c3"], "after-c3") }
+      )
+    ),
+    false
+  );
+  assert.equal(
+    bookingCommentsLoadsMore(
+      afterFirstPage(
+        { type: "load_start" },
+        { type: "more_wanted" },
+        { type: "load_success", page: page(["c4"]) }
+      )
+    ),
+    false
+  );
+  // A refusal takes the comments away, and the request with them.
+  assert.equal(
+    bookingCommentsLoadsMore(
+      afterFirstPage(
+        { type: "load_start" },
+        { type: "more_wanted" },
+        { type: "load_error", error: "Booking not found", status: 404 }
+      )
+    ),
+    false
+  );
 });
 
 test("a refresh the server refuses (403 or 404) takes the comments off the screen", () => {
@@ -265,15 +352,14 @@ test("the booking's name goes back to the booking only when it is the screen bel
 });
 
 test("each booking gets its own comments screen in the stack", () => {
-  assert.equal(bookingCommentsScreenId({ params: { id: "b-1" } }), "b-1");
+  assert.equal(bookingCommentsScreenId("activity", { id: "b-1" }), "b-1");
   // A named comment does not make a second screen for the same booking.
   assert.equal(
-    bookingCommentsScreenId({ params: { id: "b-1", comment: "c-9" } }),
+    bookingCommentsScreenId("activity", { id: "b-1", comment: "c-9" }),
     "b-1"
   );
-  assert.equal(bookingCommentsScreenId({ params: {} }), undefined);
-  assert.equal(bookingCommentsScreenId({ params: { id: "" } }), undefined);
-  assert.equal(bookingCommentsScreenId({}), undefined);
+  assert.equal(bookingCommentsScreenId("activity", {}), undefined);
+  assert.equal(bookingCommentsScreenId("activity", { id: "" }), undefined);
 });
 
 test("a failed workspace read is the screen's error, and its retry loads the workspace", () => {

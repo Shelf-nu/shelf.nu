@@ -48,7 +48,7 @@ export default function BookingsLayout() {
       <Stack.Screen
         name="activity"
         options={{ title: "Comments" }}
-        getId={bookingCommentsScreenId}
+        dangerouslySingular={bookingCommentsScreenId}
       />
       <Stack.Screen name="new" options={{ title: "New Booking" }} />
       <Stack.Screen name="edit" options={{ title: "Edit Booking" }} />

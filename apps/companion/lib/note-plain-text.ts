@@ -1,6 +1,10 @@
 /**
- * Reads an activity note's Markdoc source as one line of plain text for the
- * asset screen's notes list.
+ * Reads an activity note's Markdoc source as plain text, or as text and link
+ * runs, for the asset screen's notes list and a booking's comments.
+ *
+ * A note reads as one line (asset notes), or, with `multiline`, as a person
+ * wrote it (booking comments): its lines stay, and its Markdown escapes,
+ * bracketed URLs (`<https://...>`) and e-mail links read as on the web.
  *
  * Notes come from the webapp as stored, with its Markdoc tags (`link`, `name`,
  * `date`, `booking_status`, lists and badges). Each known tag becomes the words
@@ -23,7 +27,8 @@
  * Pure (no React Native, Expo or `@/` imports) so it runs under Node's test
  * runner.
  *
- * @see {@link file://./../components/asset-detail/notes-section.tsx}
+ * @see {@link file://./../components/asset-detail/notes-section.tsx} one line
+ * @see {@link file://./../components/bookings/booking-comment-row.tsx} `multiline`
  * @see {@link file://./text-links.ts} `findTextLinks`
  */
 
@@ -262,6 +267,21 @@ const MARKDOWN_LINK =
   /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gi;
 
 /**
+ * A Markdown link to an e-mail address or a phone number, the other two kinds
+ * of link the web app's comment editor makes: label in group 1.
+ */
+const MARKDOWN_CONTACT_LINK =
+  /\[([^\]\n]+)\]\((?:mailto|tel):(?:[^\s()]|\([^\s()]*\))+\)/gi;
+
+/**
+ * A URL in angle brackets, which is how the web app's comment editor stores a
+ * link whose text is its own URL: the URL in group 1. The first alternative
+ * takes an escaped character whole, so `\<` never opens one.
+ */
+const BRACKETED_URL =
+  /\\[!-/:-@[-`{-~]|<((?:https?:\/\/|mailto:|tel:)[^\s<>]+)>/gi;
+
+/**
  * Stand-in for a held run while the rest of the note is flattened: a
  * private-use character pair around the run's index, which no step of
  * `markdocToPlainText` rewrites. The same characters typed into a note are
@@ -310,7 +330,10 @@ export interface NoteLinkOptions {
   /**
    * True to read the note as a person wrote it: paragraphs, line breaks and
    * list lines stay on their own lines, and Markdown backslash escapes
-   * (`\[`, `\~`, a backslash at a line end) read as the web shows them.
+   * (`\[`, `\~`, a backslash at a line end) read as the web shows them. With
+   * `allowExternalLinks`, so do a URL in angle brackets (the URL alone) and a
+   * link to an e-mail address or phone number (its label, as text: the app
+   * opens web links only).
    * False (the default) reads the note as one line, as the asset notes list
    * shows it.
    */
@@ -331,6 +354,8 @@ export interface NoteLinkOptions {
  *   URLs link as typed, as on the web.
  * - A `mention` tag reads as "@" and a name, plain text.
  * - A Markdown link reads as its label and links, in comments only.
+ * - In a multi-line comment, a URL in angle brackets reads as the URL and
+ *   links, and an e-mail or phone link reads as its label, plain text.
  * - Every other URL or bare domain in the text links as typed.
  *
  * @param content - The note's stored Markdoc source
@@ -350,6 +375,7 @@ export function markdocToSegments(
   options: NoteLinkOptions,
   mentionNames?: MentionNames
 ): readonly TextSegment[] {
+  const multiline = options.multiline === true;
   const held: (readonly TextSegment[])[] = [];
   const hold = (...runs: readonly TextSegment[]) =>
     `\uE000${held.push(runs) - 1}\uE001`;
@@ -357,13 +383,14 @@ export function markdocToSegments(
    * A value read out of the note (a tag attribute, a Markdown label or URL)
    * with the stand-in characters it typed itself put back: they were held
    * before the value was read, and a held run inside another run is never
-   * read back.
+   * read back. A multi-line note's Markdown label may also hold a link of its
+   * own, which reads as that link's words.
    */
   const typed = (value: string) =>
     value.replace(HELD_RUN, (token, index: string) => {
       const runs = held[Number(index)];
       const only = runs?.length === 1 ? runs[0] : undefined;
-      return only?.type === "text" ? only.text : token;
+      return only && (multiline || only.type === "text") ? only.text : token;
     });
 
   let source = content
@@ -407,7 +434,19 @@ export function markdocToSegments(
         text: cleanRunText(mentionText(attributes, mentionNames)),
       })
     );
-  const multiline = options.multiline === true;
+  if (multiline && options.allowExternalLinks) {
+    // Before the escapes are read: a backslash inside the brackets is part of
+    // the URL, as on the web.
+    source = source.replace(BRACKETED_URL, (match, bracketed?: string) => {
+      if (bracketed === undefined) return match;
+      const url = typed(bracketed);
+      return hold(
+        parseWebUrl(url) !== null
+          ? { type: "link", text: url, url }
+          : { type: "text", text: url }
+      );
+    });
+  }
   if (multiline) {
     // An escaped bracket or parenthesis is a literal character: its
     // stand-in never starts or ends a Markdown link, and reads as the
@@ -437,6 +476,11 @@ export function markdocToSegments(
           : match;
       }
     );
+    if (multiline) {
+      source = source.replace(MARKDOWN_CONTACT_LINK, (_match, text: string) =>
+        hold({ type: "text", text: cleanRunText(typed(unescape(text))) })
+      );
+    }
   }
 
   const plain = unescape(

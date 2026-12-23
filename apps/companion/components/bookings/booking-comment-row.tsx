@@ -81,9 +81,7 @@ export const BookingCommentRow = memo(function BookingCommentRow({
               color={colors.primaryForeground}
             />
           </View>
-          <Text style={styles.author} numberOfLines={1}>
-            {author}
-          </Text>
+          <Text style={styles.author}>{author}</Text>
         </View>
         <Text style={styles.time}>{time}</Text>
       </View>
@@ -109,11 +107,15 @@ const useStyles = createStyles((colors) => ({
     borderColor: colors.primary,
     backgroundColor: colors.primaryBg,
   },
+  // Wraps, so the full name shows at any text size: the time drops below a
+  // name that leaves it no room.
   header: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
-    gap: spacing.sm,
+    columnGap: spacing.sm,
+    rowGap: spacing.xs,
     marginBottom: spacing.xs,
   },
   authorRow: {

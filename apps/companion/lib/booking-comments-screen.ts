@@ -28,6 +28,13 @@ export type BookingCommentsState = {
   loadingMore: boolean;
   /** The last "load more" failed; the comments shown stay (unless refused). */
   loadMoreFailed: boolean;
+  /**
+   * The next page was asked for while a first-page load was in flight, and is
+   * still to be loaded ({@link bookingCommentsLoadsMore}). The list reports
+   * reaching its end once, not again until the reader scrolls away and back,
+   * so the request is kept instead of dropped.
+   */
+  moreWanted: boolean;
 };
 
 /** What happens to the comments screen. */
@@ -37,6 +44,8 @@ export type BookingCommentsAction =
   /** A reload on focus: the first page again, kept on top of older pages. */
   | { type: "reload_success"; page: BookingActivityPage }
   | { type: "load_error"; error: string; status?: number }
+  /** The end of the list was reached while a first-page load was in flight. */
+  | { type: "more_wanted" }
   | { type: "more_start" }
   | { type: "more_success"; page: BookingActivityPage }
   | { type: "more_error"; error: string | null; status?: number };
@@ -48,6 +57,7 @@ export const INITIAL_BOOKING_COMMENTS_STATE: BookingCommentsState = {
   page: null,
   loadingMore: false,
   loadMoreFailed: false,
+  moreWanted: false,
 };
 
 /**
@@ -67,28 +77,29 @@ export function bookingCommentsReducer(
   switch (action.type) {
     case "load_start":
       // A first-page load cancels any "load more" in flight, which then
-      // reports nothing: its spinner must not outlive it.
+      // reports nothing: its spinner must not outlive it, and its page is
+      // still wanted once this load ends.
       return {
         ...state,
         loading: true,
         error: null,
         loadingMore: false,
         loadMoreFailed: false,
+        moreWanted: state.moreWanted || state.loadingMore,
       };
     case "load_success":
-      return {
-        ...INITIAL_BOOKING_COMMENTS_STATE,
-        loading: false,
-        page: action.page,
-      };
-    case "reload_success":
-      return {
-        ...INITIAL_BOOKING_COMMENTS_STATE,
-        loading: false,
-        page: state.page
+    case "reload_success": {
+      const page =
+        action.type === "reload_success" && state.page
           ? mergeReloadedFirstPage(state.page, action.page)
-          : action.page,
+          : action.page;
+      return {
+        ...INITIAL_BOOKING_COMMENTS_STATE,
+        loading: false,
+        page,
+        moreWanted: state.moreWanted && page.nextCursor !== null,
       };
+    }
     case "load_error":
       // A refusal means the reader may no longer see this booking: its
       // comments leave the screen and the server's message shows instead.
@@ -100,8 +111,15 @@ export function bookingCommentsReducer(
         };
       }
       return { ...state, loading: false, error: action.error };
+    case "more_wanted":
+      return { ...state, moreWanted: true };
     case "more_start":
-      return { ...state, loadingMore: true, loadMoreFailed: false };
+      return {
+        ...state,
+        loadingMore: true,
+        loadMoreFailed: false,
+        moreWanted: false,
+      };
     case "more_success":
       return {
         ...state,
@@ -151,6 +169,17 @@ export function bookingCommentsRefreshFailed(
   state: BookingCommentsState
 ): boolean {
   return state.error !== null && state.page !== null;
+}
+
+/**
+ * Whether to load the next page now because it was asked for during a
+ * first-page load: once that load has ended, whether it worked or not.
+ *
+ * @param state - The screen's state
+ * @returns Whether to load the next page
+ */
+export function bookingCommentsLoadsMore(state: BookingCommentsState): boolean {
+  return state.moreWanted && !state.loading;
 }
 
 /**
@@ -216,21 +245,22 @@ export function opensBookingByGoingBack(
 }
 
 /**
- * The identity of a comments screen in the bookings stack: its booking.
+ * The identity of a comments screen in the bookings stack: its booking
+ * (the route's `dangerouslySingular`).
  * Opening another booking's comments then adds a screen instead of
  * replacing the one shown, so Back returns to the first booking's comments.
  * The same booking keeps one screen; a second link to it reloads it through
  * {@link bookingCommentsScreenKey}.
  *
- * @param args.params - The route's params
+ * @param _name - The route's name, always the comments screen's
+ * @param params - The route's params
  * @returns The booking id, or undefined (the stack's default) without one
  */
-export function bookingCommentsScreenId({
-  params,
-}: {
-  params?: Record<string, unknown>;
-}): string | undefined {
-  const id = params?.id;
+export function bookingCommentsScreenId(
+  _name: string,
+  params: Record<string, unknown>
+): string | undefined {
+  const { id } = params;
   return typeof id === "string" && id !== "" ? id : undefined;
 }
 
