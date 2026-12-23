@@ -15,12 +15,7 @@ import type {
   User,
   UserOrganization,
 } from "@prisma/client";
-import {
-  Prisma,
-  Roles,
-  OrganizationRoles,
-  AssetIndexMode,
-} from "@prisma/client";
+import { Prisma, Roles, OrganizationRoles } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { PrismaClientKnownRequestError } from "@prisma/client/runtime/library";
 import type { LoaderFunctionArgs } from "react-router";
@@ -83,13 +78,13 @@ import { randomUsernameFromEmail } from "~/utils/user";
 import { USER_WITH_SSO_DETAILS_SELECT } from "./fields";
 import { lockMembership } from "./membership-lock.server";
 import type { UpdateUserPayload } from "./types";
-import { defaultColumnsForWorkspace } from "../asset-index-settings/helpers";
 import { ensureAssetIndexModeForRole } from "../asset-index-settings/service.server";
 import { defaultUserCategories } from "../category/default-categories";
 import {
   caseInsensitiveEmailFilter,
   pickUserForEmail,
 } from "../invite/helpers";
+import { personalWorkspaceCreateData } from "../organization/personal-workspace";
 import { getOrganizationsBySsoDomain } from "../organization/service.server";
 import { USER_CONTACT_SELECT } from "../user-contact/constants";
 import {
@@ -1094,44 +1089,13 @@ export async function createUser(
             ...(shouldCreatePersonalOrg && {
               organizations: {
                 create: [
-                  {
-                    name: "Personal",
-                    hasSequentialIdsMigrated: true, // New personal organizations don't need migration
-                    categories: {
-                      create: defaultUserCategories.map((c) => ({
-                        ...c,
-                        userId,
-                      })),
-                    },
-                    /**
-                     * Creating a teamMember when a new organization/workspace is created
-                     * so that the owner appear in the list by default
-                     */
-                    members: {
-                      create: {
-                        name: [
-                          ...[firstName, lastName].filter(Boolean),
-                          "(Owner)",
-                        ].join(" "),
-                        user: { connect: { id: userId } },
-                      },
-                    },
-                    // Creating asset index settings for new users' personal org
-                    assetIndexSettings: {
-                      create: {
-                        mode: AssetIndexMode.ADVANCED,
-                        // A new workspace has no assets yet, so no quantity-tracked ones.
-                        columns: defaultColumnsForWorkspace({
-                          hasQuantityAssets: false,
-                        }),
-                        user: {
-                          connect: {
-                            id: userId,
-                          },
-                        },
-                      },
-                    },
-                  },
+                  personalWorkspaceCreateData({
+                    userId,
+                    ownerMemberName: [
+                      ...[firstName, lastName].filter(Boolean),
+                      "(Owner)",
+                    ].join(" "),
+                  }),
                 ],
               },
             }),
