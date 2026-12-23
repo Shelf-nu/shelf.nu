@@ -34,6 +34,7 @@ import { EvidenceViewer } from "@/components/audit/evidence-viewer";
 import {
   auditCountLabel,
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   AUDIT_STATUS_LABELS,
   AUDIT_UNASSIGNED_LABELS,
   auditAssetStatusLabel,
@@ -47,6 +48,12 @@ import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { AuditDetailSkeleton } from "@/components/skeleton-loader";
 import { useReducedMotion, announce } from "@/lib/a11y";
 import { isArchivedAsset } from "@/lib/archived-assets";
+import {
+  auditRowResultKey,
+  auditRowResultLabel,
+  auditSummaryFigures,
+  type AuditRowResultKey,
+} from "@/lib/audit-result";
 
 // ── Asset filter pills ──────────────────────────────────
 
@@ -153,6 +160,13 @@ type DisplayAsset = {
   archived: boolean;
   /** Units on a quantity-tracked row ("8 of 14 pcs"); null otherwise. */
   countLabel: string | null;
+  /**
+   * What the row's badge says: its status, or for a located pool, Counted
+   * short or Not counted by its unit counts (`auditRowResultKey`). The filters
+   * keep reading `status`, so "Found" still lists every located row, as the
+   * web's "Found (any count)" does.
+   */
+  resultKey: AuditRowResultKey;
 };
 
 const auditAssetKeyExtractor = (item: DisplayAsset) => item.id;
@@ -425,10 +439,9 @@ function AuditDetailContent({ id }: { id: string }) {
     setCanComplete(data.canComplete);
 
     // Animate progress bar
+    const summary = auditSummaryFigures(data.audit);
     const progress =
-      data.audit.expectedAssetCount > 0
-        ? data.audit.foundAssetCount / data.audit.expectedAssetCount
-        : 0;
+      summary.expected > 0 ? summary.located / summary.expected : 0;
     const progressTarget = Math.min(progress, 1);
 
     if (reduceMotion) {
@@ -597,6 +610,11 @@ function AuditDetailContent({ id }: { id: string }) {
           },
           asset.unitOfMeasure
         ),
+        resultKey: auditRowResultKey({
+          status: scan ? "FOUND" : notFoundStatus,
+          expectedQuantity: asset.expectedQuantity,
+          foundQuantity: asset.foundQuantity,
+        }),
       });
     }
 
@@ -660,6 +678,11 @@ function AuditDetailContent({ id }: { id: string }) {
             },
             scan.unitOfMeasure
           ),
+          resultKey: auditRowResultKey({
+            status: scan.isExpected ? "FOUND" : "UNEXPECTED",
+            expectedQuantity: scan.expectedQuantity,
+            foundQuantity: scan.foundQuantity,
+          }),
         });
       }
     }
@@ -691,14 +714,14 @@ function AuditDetailContent({ id }: { id: string }) {
 
   const renderAsset = useCallback(
     ({ item }: { item: DisplayAsset }) => {
-      const badge = auditAssetStatusBadge[item.status] ?? {
+      const badge = auditAssetStatusBadge[item.resultKey] ?? {
         bg: colors.backgroundTertiary,
         text: colors.muted,
       };
 
-      // Status already encodes the audit state (PENDING while active, MISSING
-      // once completed), so the label map can be read directly.
-      const statusLabel = AUDIT_ASSET_STATUS_LABELS[item.status];
+      // The key already encodes the audit state (PENDING while active, MISSING
+      // once completed) and how a located pool reads, so its label is direct.
+      const statusLabel = auditRowResultLabel(item.resultKey);
 
       // why: surfacing location / category / custodian inline removes
       // the field worker's reason to navigate away from the audit. Each
@@ -940,14 +963,15 @@ function AuditDetailContent({ id }: { id: string }) {
   // Completion provenance survives archiving; the status does not. See
   // `notFoundStatus` above.
   const isCompleted = isAuditCompleted(audit);
+  // The summary's figures, all from one read (the server's `result` when it
+  // sends one, see `auditSummaryFigures`).
+  const figures = auditSummaryFigures(audit);
   const progress =
-    audit.expectedAssetCount > 0
-      ? audit.foundAssetCount / audit.expectedAssetCount
-      : 0;
+    figures.expected > 0 ? figures.located / figures.expected : 0;
   const progressPercent = Math.round(Math.min(progress, 1) * 100);
   // Expected assets not yet accounted for: "pending" mid-audit, "missing"
   // once completed (label switches with the audit state, see hero below).
-  const notFoundCount = audit.expectedAssetCount - audit.foundAssetCount;
+  const notFoundCount = figures.missing;
 
   // Context-aware asset filters: a live audit has Pending items (not yet
   // Missing); a completed one has Missing items (no longer Pending). Showing
@@ -981,7 +1005,9 @@ function AuditDetailContent({ id }: { id: string }) {
         key={audit.id}
         visible={showCompleteSheet}
         auditName={audit.name}
-        pendingCount={audit.expectedAssetCount - audit.foundAssetCount}
+        pendingCount={figures.missing}
+        countedShort={figures.countedShort}
+        notCounted={figures.notCounted}
         isSubmitting={isActioning}
         onClose={() => setShowCompleteSheet(false)}
         onConfirm={(note) => void performCompleteAudit(note)}
@@ -1209,17 +1235,21 @@ function AuditDetailContent({ id }: { id: string }) {
             <View style={styles.heroCard}>
               <View style={styles.heroHeadRow}>
                 <Text style={styles.heroCount}>
-                  {audit.foundAssetCount}
+                  {figures.found}
                   <Text style={styles.heroCountMuted}>
                     {" "}
-                    of {audit.expectedAssetCount} found
+                    of {figures.expected} found
                   </Text>
                 </Text>
+                {/* The bar and this figure measure scanning, every expected
+                    line located at any count, so a pool counted short fills
+                    them while the count beside them leaves it out. */}
                 <Text
                   style={[
                     styles.heroPercent,
                     progressPercent === 100 && { color: colors.success },
                   ]}
+                  accessibilityLabel={`${progressPercent}% scanned`}
                 >
                   {progressPercent}%
                 </Text>
@@ -1263,7 +1293,7 @@ function AuditDetailContent({ id }: { id: string }) {
                     ).toLowerCase()}
                   </Text>
                 </View>
-                {audit.unexpectedAssetCount > 0 ? (
+                {figures.countedShort > 0 ? (
                   <View style={styles.heroStat}>
                     <View
                       style={[
@@ -1272,7 +1302,35 @@ function AuditDetailContent({ id }: { id: string }) {
                       ]}
                     />
                     <Text style={styles.heroStatText}>
-                      {audit.unexpectedAssetCount} unexpected
+                      {figures.countedShort}{" "}
+                      {AUDIT_RESULT_LABELS.countedShort.toLowerCase()}
+                    </Text>
+                  </View>
+                ) : null}
+                {figures.notCounted > 0 ? (
+                  <View style={styles.heroStat}>
+                    <View
+                      style={[
+                        styles.heroDot,
+                        { backgroundColor: colors.mutedLight },
+                      ]}
+                    />
+                    <Text style={styles.heroStatText}>
+                      {figures.notCounted}{" "}
+                      {AUDIT_RESULT_LABELS.notCounted.toLowerCase()}
+                    </Text>
+                  </View>
+                ) : null}
+                {figures.unexpected > 0 ? (
+                  <View style={styles.heroStat}>
+                    <View
+                      style={[
+                        styles.heroDot,
+                        { backgroundColor: colors.warning },
+                      ]}
+                    />
+                    <Text style={styles.heroStatText}>
+                      {figures.unexpected} unexpected
                     </Text>
                   </View>
                 ) : null}

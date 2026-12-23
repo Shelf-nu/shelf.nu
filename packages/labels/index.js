@@ -1081,6 +1081,17 @@ export const AUDIT_ASSET_STATUS_TONES = Object.freeze({
 });
 
 /**
+ * Tone for each way an expected, located pool can read
+ * ({@link AUDIT_RESULT_LABELS}). A pool counted short is located with units
+ * short, so it warns like the statistic that counts it; a pool without a
+ * count has nothing to judge yet, so it stays neutral like a row not scanned.
+ */
+export const AUDIT_RESULT_TONES = Object.freeze({
+  countedShort: "warning",
+  notCounted: "neutral",
+});
+
+/**
  * How an asset's tracking method is named, on the website and on the phone.
  *
  * These are the words the tracking-method picker shows. The CSV importer names

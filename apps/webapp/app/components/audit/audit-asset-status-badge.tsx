@@ -2,6 +2,8 @@ import {
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_ASSET_STATUS_TONES,
   AUDIT_RESULT_LABELS,
+  AUDIT_RESULT_TONES,
+  type StatusTone,
 } from "@shelf/labels";
 import type { AuditStatusLabel } from "~/modules/audit/audit-filter-utils";
 
@@ -19,16 +21,13 @@ interface AuditAssetStatusBadgeProps {
  * pool counted short reads as a warning, like the statistics card that
  * counts it. The words always differ, so colour is never the only sign.
  */
-const TONE_BY_LABEL: Record<
-  AuditStatusLabel,
-  (typeof AUDIT_ASSET_STATUS_TONES)[keyof typeof AUDIT_ASSET_STATUS_TONES]
-> = {
+const TONE_BY_LABEL: Record<AuditStatusLabel, StatusTone> = {
   [AUDIT_ASSET_STATUS_LABELS.PENDING]: AUDIT_ASSET_STATUS_TONES.PENDING,
   [AUDIT_ASSET_STATUS_LABELS.FOUND]: AUDIT_ASSET_STATUS_TONES.FOUND,
   [AUDIT_ASSET_STATUS_LABELS.MISSING]: AUDIT_ASSET_STATUS_TONES.MISSING,
   [AUDIT_ASSET_STATUS_LABELS.UNEXPECTED]: AUDIT_ASSET_STATUS_TONES.UNEXPECTED,
-  [AUDIT_RESULT_LABELS.countedShort]: "warning",
-  [AUDIT_RESULT_LABELS.notCounted]: AUDIT_ASSET_STATUS_TONES.PENDING,
+  [AUDIT_RESULT_LABELS.countedShort]: AUDIT_RESULT_TONES.countedShort,
+  [AUDIT_RESULT_LABELS.notCounted]: AUDIT_RESULT_TONES.notCounted,
 };
 
 /**

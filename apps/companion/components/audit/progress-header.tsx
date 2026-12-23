@@ -1,19 +1,46 @@
+/**
+ * The scanner's progress line: lines fully found of those expected, pools
+ * counted short or not counted and unexpected assets beside it, and a bar of
+ * lines scanned.
+ *
+ * Worded like the web scan drawer's title, which leaves pools without a count
+ * to its units line; the phone has no units line, so it names them here. The
+ * bar and its percentage count every expected line scanned at any count; the
+ * found figure leaves out pools counted short or not counted (see
+ * `scannedResult` in lib/audit-result.ts).
+ *
+ * @see {@link file://./../../app/(tabs)/audits/scan.tsx}
+ */
 import React from "react";
 import { View, Text, Animated } from "react-native";
+import { AUDIT_RESULT_LABELS } from "@shelf/labels";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing } from "@/lib/constants";
 
+/** Props for {@link ProgressHeader}. */
 type ProgressHeaderProps = {
+  /** Expected lines fully found (pools counted short left out). */
   foundCount: number;
+  /** Located pools counted below what was expected. */
+  countedShort?: number;
+  /** Located pools without a count. */
+  notCounted?: number;
   expectedCount: number;
   unexpectedCount: number;
   progressAnim: Animated.Value;
   progressPercent: number;
 };
 
+/**
+ * Renders the scanner's progress line and bar.
+ *
+ * @param props - See {@link ProgressHeaderProps}.
+ */
 export function ProgressHeader({
   foundCount,
+  countedShort = 0,
+  notCounted = 0,
   expectedCount,
   unexpectedCount,
   progressAnim,
@@ -28,12 +55,27 @@ export function ProgressHeader({
         <Text style={styles.progressLabel}>
           {foundCount}/{expectedCount} found
         </Text>
+        {countedShort > 0 && (
+          <Text style={styles.progressUnexpected}>
+            {countedShort} {AUDIT_RESULT_LABELS.countedShort.toLowerCase()}
+          </Text>
+        )}
+        {notCounted > 0 && (
+          <Text style={styles.progressUnexpected}>
+            {notCounted} {AUDIT_RESULT_LABELS.notCounted.toLowerCase()}
+          </Text>
+        )}
         {unexpectedCount > 0 && (
           <Text style={styles.progressUnexpected}>
             +{unexpectedCount} unexpected
           </Text>
         )}
-        <Text style={styles.progressPercent}>{progressPercent}%</Text>
+        <Text
+          style={styles.progressPercent}
+          accessibilityLabel={`${progressPercent}% scanned`}
+        >
+          {progressPercent}%
+        </Text>
       </View>
       <View style={styles.progressTrack}>
         <Animated.View

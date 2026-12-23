@@ -8,6 +8,7 @@ import {
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
 import {
+  getAuditResult,
   getAuditSessionDetails,
   getAuditScans,
   requireAuditAssignee,
@@ -78,13 +79,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // The state read is scoped through the audit's own relations, so it needs
     // no id list: an asset belongs to the audit when it is expected in it or
     // was scanned in it. Assets in neither state are not read.
-    const [{ session, expectedAssets }, scans, flaggedAssets] =
+    const details = getAuditSessionDetails({
+      id: auditId,
+      organizationId,
+      refreshExpectedAssetImages: true,
+    });
+    const [{ session, expectedAssets }, scans, flaggedAssets, result] =
       await Promise.all([
-        getAuditSessionDetails({
-          id: auditId,
-          organizationId,
-          refreshExpectedAssetImages: true,
-        }),
+        details,
         getAuditScans({ auditSessionId: auditId, organizationId }),
         db.asset.findMany({
           // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the archived and the out-of-service stamps together; `archivedAt` is named inside the first OR
@@ -107,6 +109,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           },
           select: { id: true, archivedAt: true, outOfServiceAt: true },
         }),
+        // The audit's result from one read of its rows, by the rule every web
+        // surface reports with. It is read once `details` has proven the
+        // audit is in this workspace, as `getAuditResult` requires. A phone
+        // that does not know the field ignores it.
+        details.then(() => getAuditResult(auditId, { organizationId })),
       ]);
     const archivedAtById = new Map(
       flaggedAssets.map((a) => [a.id, a.archivedAt?.toISOString() ?? null])
@@ -135,6 +142,18 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         foundAssetCount: session.foundAssetCount,
         missingAssetCount: session.missingAssetCount,
         unexpectedAssetCount: session.unexpectedAssetCount,
+        // The summary's figures, all from one read of the audit's rows (its
+        // record, see `getAuditResult`), as the web overview shows them. The
+        // session counters above are kept apart and are not mixed with these.
+        result: {
+          expected: result.expected,
+          located: result.located,
+          found: result.found,
+          countedShort: result.countedShort,
+          notCounted: result.notCounted,
+          missing: result.missing,
+          unexpected: result.unexpected,
+        },
         dueDate: session.dueDate?.toISOString() ?? null,
         startedAt: session.startedAt?.toISOString() ?? null,
         completedAt: session.completedAt?.toISOString() ?? null,

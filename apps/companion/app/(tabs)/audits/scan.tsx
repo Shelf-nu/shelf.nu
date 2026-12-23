@@ -63,6 +63,7 @@ import {
   type ScanResult,
 } from "@/hooks/use-toast-notification";
 import { ProgressHeader } from "@/components/audit/progress-header";
+import { scanFeedback, scannedResult } from "@/lib/audit-result";
 import { ScannedItemsList } from "@/components/audit/scanned-items-list";
 import {
   RemainingAssetsList,
@@ -851,18 +852,25 @@ function AuditScannerContent() {
                 const newFound = foundCount + 1;
                 setFoundCount(newFound);
                 animateProgress(newFound);
+                // The toast's figure is fully found, as the header's: a pool
+                // counted short is scanned without being found in full.
+                const { fullyFound, announcement } = scanFeedback(
+                  newFound,
+                  newItem,
+                  scannedItemsRef.current
+                );
                 flashFrame("found");
                 Haptics.notificationAsync(
                   Haptics.NotificationFeedbackType.Success
                 );
                 playScanSound();
-                announce("Asset found");
+                announce(announcement);
                 showToast(
                   "found",
                   asset.title,
                   count
-                    ? `Counted ${count.foundQuantity} of ${count.expectedQuantity} · ${newFound}/${expectedTotal}`
-                    : `Found · ${newFound}/${expectedTotal}`
+                    ? `Counted ${count.foundQuantity} of ${count.expectedQuantity} · ${fullyFound}/${expectedTotal} found`
+                    : `Found · ${fullyFound}/${expectedTotal}`
                 );
               } else {
                 // Unexpected asset
@@ -1451,6 +1459,14 @@ function AuditScannerContent() {
 
   const remainingCount = expectedTotal - foundCount;
 
+  // The live split of the located lines, from the scanned rows by the shared
+  // rule: `foundCount` counts every expected line scanned at any count (the
+  // bar), this leaves out pools counted short or without a count.
+  const liveResult = useMemo(
+    () => scannedResult(foundCount, scannedItems),
+    [foundCount, scannedItems]
+  );
+
   /**
    * Opt-in filter for the Scanned tab, toggled by the unexpected count badge.
    *
@@ -1892,7 +1908,9 @@ function AuditScannerContent() {
       ]}
     >
       <ProgressHeader
-        foundCount={foundCount}
+        foundCount={liveResult.found}
+        countedShort={liveResult.countedShort}
+        notCounted={liveResult.notCounted}
         expectedCount={expectedTotal}
         unexpectedCount={unexpectedCount}
         progressAnim={progressAnim}
@@ -2011,6 +2029,8 @@ function AuditScannerContent() {
         visible={showCompleteSheet}
         auditName={auditName}
         pendingCount={Math.max(0, expectedTotal - foundCount)}
+        countedShort={liveResult.countedShort}
+        notCounted={liveResult.notCounted}
         isSubmitting={isCompleting}
         onClose={() => setShowCompleteSheet(false)}
         onConfirm={(note) => void handleSheetConfirm(note)}
