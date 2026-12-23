@@ -62,6 +62,7 @@ import {
 import type { OrganizationRole } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
+import type { NewestNotification } from "./live-update";
 import {
   publishNotificationsChanged,
   publishNotificationsChangedToMany,
@@ -777,33 +778,41 @@ export async function getUnreadNotificationCount({
 }
 
 /**
- * When the caller's newest unread notification in one workspace was created,
- * so a tab that was disconnected can tell whether anything arrived after the
- * list it shows, whatever happened to the count meanwhile.
+ * The caller's newest notification in one workspace, read or not, so a tab
+ * that was disconnected can tell whether its inbox list misses anything:
+ * one read on another device meanwhile still belongs in the list. A
+ * workspace the person is no longer a member of has none.
  *
  * @param args.userId - The signed-in person
  * @param args.organizationId - The workspace to look in
- * @returns Its creation time in ms, or `null` when nothing is unread
+ * @returns Its id and creation time in ms, or `null`
  * @throws {ShelfError} If the database read fails
  */
-export async function getNewestUnreadNotificationAt({
+export async function getNewestNotification({
   userId,
   organizationId,
 }: {
   userId: string;
   organizationId: string;
-}): Promise<number | null> {
+}): Promise<NewestNotification | null> {
   try {
-    const newest = await db.notification.findFirst({
-      where: { recipientUserId: userId, organizationId, readAt: null },
-      orderBy: { createdAt: "desc" },
-      select: { createdAt: true },
-    });
-    return newest ? newest.createdAt.getTime() : null;
+    const [membership, newest] = await Promise.all([
+      db.userOrganization.findFirst({
+        where: { userId, organizationId },
+        select: { id: true },
+      }),
+      db.notification.findFirst({
+        where: { recipientUserId: userId, organizationId },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, createdAt: true },
+      }),
+    ]);
+    if (!membership || !newest) return null;
+    return { id: newest.id, createdAt: newest.createdAt.getTime() };
   } catch (cause) {
     throw new ShelfError({
       cause,
-      message: "Something went wrong while reading unread notifications.",
+      message: "Something went wrong while reading notifications.",
       additionalData: { userId, organizationId },
       label,
     });

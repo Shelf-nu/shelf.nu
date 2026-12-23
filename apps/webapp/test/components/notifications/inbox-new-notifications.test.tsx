@@ -245,10 +245,13 @@ describe("new notifications while the inbox is open", () => {
 describe("the count fetched when the stream connects", () => {
   /** Makes the count request answer 3 unread, read after the list (1000). */
   /**
-   * The count route's answer: `count` unread, the newest created at
-   * `newestUnreadAt` (server time). The list on screen was read at 1000.
+   * The count route's answer: `count` unread, and the newest notification,
+   * read or not (server time). The list on screen, read at 1000, holds n-1.
    */
-  const answerUnread = (count: number, newestUnreadAt: number | null) =>
+  const answer = (
+    count: number,
+    newest: { id: string; createdAt: number } | null
+  ) =>
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
@@ -257,14 +260,14 @@ describe("the count fetched when the stream connects", () => {
             count,
             organizationId: ORG,
             countedAt: 5_000,
-            newestUnreadAt,
+            newest,
           })
         )
       )
     );
 
   it("offers the button when a notification newer than the list arrived while the stream was down", async () => {
-    answerUnread(3, 4_000);
+    answer(3, { id: "n-9", createdAt: 4_000 });
     renderInbox();
     await screen.findByText("Comment n-1");
 
@@ -275,9 +278,9 @@ describe("the count fetched when the stream connects", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers the button when a read meanwhile left the count where it was", async () => {
-    // One arrived and one was read: still one unread, as the layout read.
-    answerUnread(1, 4_000);
+  it("offers the button for an arrival read on another device meanwhile", async () => {
+    // It arrived and was read elsewhere: the unread count is where it was.
+    answer(1, { id: "n-9", createdAt: 4_000 });
     renderInbox({ layoutCount: { count: 1, countedAt: 1 } });
     await screen.findByText("Comment n-1");
 
@@ -288,8 +291,21 @@ describe("the count fetched when the stream connects", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers no button when every unread notification is in the list already, and still shows the count", async () => {
-    answerUnread(3, 900);
+  it("offers the button for a row stamped just before the list but missing from it", async () => {
+    // Its transaction began before the list was read and committed after.
+    answer(2, { id: "n-8", createdAt: 990 });
+    renderInbox();
+    await screen.findByText("Comment n-1");
+
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
+
+    expect(
+      await screen.findByRole("link", { name: "New notifications" })
+    ).toBeInTheDocument();
+  });
+
+  it("offers no button when the newest notification is in the list, and still shows the count", async () => {
+    answer(3, { id: "n-1", createdAt: 990 });
     const store = createStore();
     renderInbox({ layoutCount: { count: 0, countedAt: 0 }, store });
     await screen.findByText("Comment n-1");

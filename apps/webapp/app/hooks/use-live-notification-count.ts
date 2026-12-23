@@ -39,7 +39,10 @@ import {
   NOTIFICATIONS_SYNC_EVENT,
   NOTIFICATIONS_UNREAD_COUNT_PATH,
 } from "~/modules/notification/live-update";
-import type { UnreadNotificationCount } from "~/modules/notification/live-update";
+import type {
+  NewestNotification,
+  UnreadNotificationCount,
+} from "~/modules/notification/live-update";
 import type { loader } from "~/routes/_layout+/_layout";
 import { useTabId } from "./use-tab-id";
 
@@ -61,6 +64,29 @@ export const liveUnreadNotificationCountAtom =
 export const latestNotificationCreatedAtAtom = atom(0);
 
 /**
+ * The newest notification the count route named, read or not. The
+ * Notifications page checks whether its list holds it
+ * (`listMissesNotification`), which catches what arrived while the
+ * stream was down, including a row read on another device meanwhile.
+ */
+export const newestNotificationAtom = atom<NewestNotification | null>(null);
+
+/**
+ * Reads the count answer's newest notification; anything else, as from a
+ * server that does not send it yet, is none.
+ *
+ * @param value - The answer's `newest`
+ * @returns The notification, or `null`
+ */
+function readNewestNotification(value: unknown): NewestNotification | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { id, createdAt } = value as Record<string, unknown>;
+  return typeof id === "string" && typeof createdAt === "number"
+    ? { id, createdAt }
+    : null;
+}
+
+/**
  * Fetches the current workspace's unread count. Never throws.
  *
  * @param fetchImpl - The fetch to use; for tests
@@ -78,7 +104,7 @@ export async function fetchUnreadNotificationCount(
     if (!response.ok) return null;
     const body: unknown = await response.json();
     if (typeof body !== "object" || body === null) return null;
-    const { count, organizationId, countedAt, newestUnreadAt } = body as Record<
+    const { count, organizationId, countedAt, newest } = body as Record<
       string,
       unknown
     >;
@@ -94,8 +120,7 @@ export async function fetchUnreadNotificationCount(
       organizationId,
       countedAt,
       // An answer from a server that does not send it yet counts as none.
-      newestUnreadAt:
-        typeof newestUnreadAt === "number" ? newestUnreadAt : null,
+      newest: readNewestNotification(newest),
     };
   } catch {
     return null;
@@ -136,6 +161,7 @@ export function useNotificationCountListener() {
   const organizationId = layoutData?.currentOrganizationId;
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
   const setLatestCreatedAt = useSetAtom(latestNotificationCreatedAtAtom);
+  const setNewest = useSetAtom(newestNotificationAtom);
   const store = useStore();
 
   // Same URL as the toast stream, so the tab keeps one connection.
@@ -147,28 +173,23 @@ export function useNotificationCountListener() {
   const synced = useEventSource(streamUrl, { event: NOTIFICATIONS_SYNC_EVENT });
 
   // Read through `latest`, so the callback keeps one identity.
-  const refresh = useCallback(
-    async ({ onSync = false }: { onSync?: boolean } = {}) => {
-      const answer = await fetchUnreadNotificationCount();
-      if (!answer) return;
-      const current = store.get(liveUnreadNotificationCountAtom);
-      // The newest answer wins: a slow, older one never replaces a newer one.
-      if (current && current.countedAt >= answer.countedAt) return;
-      if (onSync) {
-        // Arrivals while the stream was down sent no change event. The
-        // newest unread notification's time stands in for one: the inbox
-        // offers "New notifications" when it is newer than its list, even
-        // when reads meanwhile left the count where it was.
-        const { organizationId: orgId } = latest.current;
-        const { newestUnreadAt } = answer;
-        if (answer.organizationId === orgId && newestUnreadAt !== null) {
-          setLatestCreatedAt((newest) => Math.max(newest, newestUnreadAt));
-        }
-      }
-      setLive(answer);
-    },
-    [setLive, setLatestCreatedAt, store]
-  );
+  const refresh = useCallback(async () => {
+    const answer = await fetchUnreadNotificationCount();
+    if (!answer) return;
+    // Every answer for this workspace names its newest notification, before
+    // the count check below: a slow answer can still name a row a faster
+    // one did not, and the newer of the two is kept.
+    const { newest } = answer;
+    if (newest && answer.organizationId === latest.current.organizationId) {
+      setNewest((known) =>
+        known && known.createdAt >= newest.createdAt ? known : newest
+      );
+    }
+    const current = store.get(liveUnreadNotificationCountAtom);
+    // The newest answer wins: a slow, older one never replaces a newer one.
+    if (current && current.countedAt >= answer.countedAt) return;
+    setLive(answer);
+  }, [setLive, setNewest, store]);
 
   // Read by the effects below, which run once per event, not whenever one of
   // these values changes.
@@ -191,18 +212,13 @@ export function useNotificationCountListener() {
     },
   };
 
-  // One fetch after a short random wait; events inside the wait share it,
-  // and a sync among them still counts as one.
+  // One fetch after a short random wait; events inside the wait share it.
   const pendingFetch = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingSync = useRef(false);
-  const refreshSoon = useCallback((onSync: boolean) => {
-    pendingSync.current = pendingSync.current || onSync;
+  const refreshSoon = useCallback(() => {
     if (pendingFetch.current) return;
     pendingFetch.current = setTimeout(() => {
       pendingFetch.current = null;
-      const sync = pendingSync.current;
-      pendingSync.current = false;
-      void latest.current.refresh({ onSync: sync });
+      void latest.current.refresh();
     }, countFetchDelayMs());
   }, []);
 
@@ -218,7 +234,7 @@ export function useNotificationCountListener() {
     const current = latest.current;
     if (payload.organizationId !== current.organizationId) return;
     if (payload.originTabId && payload.originTabId === current.tabId) return;
-    refreshSoon(false);
+    refreshSoon();
     if (payload.reason === "created") {
       const createdAt = payload.time;
       setLatestCreatedAt((current) => Math.max(current, createdAt));
@@ -228,7 +244,7 @@ export function useNotificationCountListener() {
   useEffect(() => {
     // Every (re)connect catches up: changes made while the stream was down
     // sent no event. The wait before the fetch spreads the tabs out.
-    if (synced) refreshSoon(true);
+    if (synced) refreshSoon();
   }, [synced, refreshSoon]);
 
   useEffect(

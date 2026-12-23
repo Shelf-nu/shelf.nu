@@ -29,6 +29,7 @@ import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { ShelfError } from "~/utils/error";
 import { isMentionRole, mentionRoleLabel } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
+import { NOTIFICATION_WRITE_MAX_MS } from "./live-update";
 import { publishNotificationsChanged } from "./live-update.server";
 import {
   getMentionNames,
@@ -356,14 +357,8 @@ export async function getNotificationInbox({
   }
 }
 
-/**
- * How long a transaction that writes notifications can stay open: Prisma's
- * default interactive transaction timeout, which the comment save and the
- * fan-out both use. A row's `createdAt` is its transaction's start, and the
- * row is visible only once that transaction commits, so a row stamped up to
- * this long before a list was read can still have been missing from it.
- */
-export const NOTIFICATION_WRITE_MAX_MS = 5_000;
+// Re-exported for the server code and tests that read it from here.
+export { NOTIFICATION_WRITE_MAX_MS };
 
 /**
  * Marks read every unread notification the person has in a workspace that

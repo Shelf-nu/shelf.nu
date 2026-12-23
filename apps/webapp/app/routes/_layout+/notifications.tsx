@@ -53,6 +53,7 @@ import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
   latestNotificationCreatedAtAtom,
+  newestNotificationAtom,
   NOTIFICATIONS_PAGE_PATH,
   useUnreadNotificationCount,
 } from "~/hooks/use-live-notification-count";
@@ -61,6 +62,7 @@ import {
   markAllNotificationsRead,
   openNotification,
 } from "~/modules/notification/inbox.server";
+import { listMissesNotification } from "~/modules/notification/live-update";
 import { markNotificationsRead } from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -315,11 +317,21 @@ export default function NotificationsPage() {
  * the newest page, which reads the list again.
  */
 export function NewNotificationsButton() {
-  const { listedAt } = useLoaderData<typeof loader>();
+  const { listedAt, items, isFirstPage } = useLoaderData<typeof loader>();
   const latestCreatedAt = useAtomValue(latestNotificationCreatedAtAtom);
-  // Both are server times, so the list holds a notification created before
-  // it was read; only a later one is new.
-  if (latestCreatedAt <= listedAt) return null;
+  const newest = useAtomValue(newestNotificationAtom);
+  // All are server times. A live arrival is new when created after the list
+  // was read; the newest row the count route named is new when the list
+  // misses it, which covers what arrived while the stream was down.
+  const isNew =
+    latestCreatedAt > listedAt ||
+    listMissesNotification({
+      newest,
+      listedAt,
+      listedIds: items.map(({ id }) => id),
+      isFirstPage,
+    });
+  if (!isNew) return null;
   return (
     <div className="mb-2 flex justify-center">
       <Button to={NOTIFICATIONS_PAGE_PATH} variant="secondary" size="sm">

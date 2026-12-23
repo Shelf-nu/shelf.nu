@@ -38,6 +38,15 @@ export function countFetchDelayMs(): number {
   return 1000 + Math.random() * 1000;
 }
 
+/**
+ * How long a transaction that writes notifications can stay open: Prisma's
+ * default interactive transaction timeout, which the comment save and the
+ * fan-out both use. A row's `createdAt` is its transaction's start, and the
+ * row is visible only once that transaction commits, so a row stamped up to
+ * this long before a list was read can still have been missing from it.
+ */
+export const NOTIFICATION_WRITE_MAX_MS = 5_000;
+
 /** The resource route that answers the current workspace's unread count. */
 export const NOTIFICATIONS_UNREAD_COUNT_PATH =
   "/api/notifications/unread-count";
@@ -94,12 +103,48 @@ export type UnreadNotificationCount = {
    */
   countedAt: number;
   /**
-   * Server time, in ms, when the newest unread notification was created;
-   * `null` when nothing is unread. A tab that reconnects offers "New
-   * notifications" when this is newer than the list it shows.
+   * The person's newest notification in the workspace, read or not, with its
+   * creation time in ms (server time); `null` when they have none. The inbox
+   * offers "New notifications" when it is newer than its list, or so close
+   * before it that it may have committed after, and not in the list.
    */
-  newestUnreadAt: number | null;
+  newest: NewestNotification | null;
 };
+
+/** A notification's id and creation time, for the inbox's "is it new" test. */
+export type NewestNotification = { id: string; createdAt: number };
+
+/**
+ * Whether the inbox list misses a notification: it was created after the
+ * list was read, or within {@link NOTIFICATION_WRITE_MAX_MS} before it (it
+ * may have committed after the list's query) and the first page does not
+ * hold it.
+ *
+ * @param args.newest - The newest notification the tab heard of
+ * @param args.listedAt - Server time the list was read, in ms
+ * @param args.listedIds - The ids of the rows the list holds
+ * @param args.isFirstPage - Whether the list is the newest page
+ * @returns Whether to offer "New notifications"
+ */
+export function listMissesNotification({
+  newest,
+  listedAt,
+  listedIds,
+  isFirstPage,
+}: {
+  newest: NewestNotification | null;
+  listedAt: number;
+  listedIds: readonly string[];
+  isFirstPage: boolean;
+}): boolean {
+  if (!newest) return false;
+  if (newest.createdAt > listedAt) return true;
+  return (
+    isFirstPage &&
+    newest.createdAt > listedAt - NOTIFICATION_WRITE_MAX_MS &&
+    !listedIds.includes(newest.id)
+  );
+}
 
 /**
  * Whether a bus payload is for a person: for a "notifications changed"

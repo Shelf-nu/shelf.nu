@@ -51,6 +51,7 @@ beforeEach(() => {
   } as never);
   vi.mocked(db.notification.count).mockResolvedValue(3);
   vi.mocked(db.notification.findFirst).mockResolvedValue({
+    id: "n-newest",
     createdAt: new Date(4_000),
   } as never);
 });
@@ -73,18 +74,15 @@ describe("unread notification count", () => {
       count: 3,
       organizationId: "org-current",
       countedAt: expect.any(Number),
-      newestUnreadAt: 4_000,
+      newest: { id: "n-newest", createdAt: 4_000 },
     });
     expect(response.data.countedAt as number).toBeGreaterThanOrEqual(before);
-    // The newest unread row, so a reconnecting tab can tell what is new.
+    // The newest row, read or not, so a reconnecting tab can tell whether
+    // its inbox list misses one.
     expect(db.notification.findFirst).toHaveBeenCalledWith({
-      where: {
-        recipientUserId: "user-reader",
-        organizationId: "org-current",
-        readAt: null,
-      },
+      where: { recipientUserId: "user-reader", organizationId: "org-current" },
       orderBy: { createdAt: "desc" },
-      select: { createdAt: true },
+      select: { id: true, createdAt: true },
     });
   });
 
@@ -93,7 +91,7 @@ describe("unread notification count", () => {
 
     const response = await load();
 
-    expect(response.data).toMatchObject({ count: 0, newestUnreadAt: null });
+    expect(response.data).toMatchObject({ count: 0, newest: null });
   });
 
   it("is read only: the route has no action", () => {

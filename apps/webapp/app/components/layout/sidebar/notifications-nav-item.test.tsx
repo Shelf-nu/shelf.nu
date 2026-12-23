@@ -352,7 +352,7 @@ describe("pickUnreadNotificationCount", () => {
           count: 5,
           organizationId: ORG,
           countedAt: LOADER_AT + 1,
-          newestUnreadAt: null,
+          newest: null,
         },
         organizationId: ORG,
       })
@@ -367,7 +367,7 @@ describe("pickUnreadNotificationCount", () => {
           count: 5,
           organizationId: ORG,
           countedAt: LOADER_AT - 1,
-          newestUnreadAt: null,
+          newest: null,
         },
         organizationId: ORG,
       })
@@ -382,7 +382,7 @@ describe("pickUnreadNotificationCount", () => {
           count: 5,
           organizationId: "org-other",
           countedAt: 9_999,
-          newestUnreadAt: null,
+          newest: null,
         },
         organizationId: ORG,
       })
