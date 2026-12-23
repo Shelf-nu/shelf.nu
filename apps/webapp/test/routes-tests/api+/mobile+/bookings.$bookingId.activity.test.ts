@@ -310,7 +310,9 @@ describe("GET /api/mobile/bookings/:bookingId/activity: who may read", () => {
 
     const answer = await get();
 
-    expect(answer.status).toBe(404);
+    // The phone tells this refusal from a server without the route by the
+    // error body, so the body is pinned too.
+    expect(answer).toEqual({ status: 404, body: contract.notFound });
     expect(findNotesMock).not.toHaveBeenCalled();
   });
 

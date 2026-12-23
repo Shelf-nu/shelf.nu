@@ -44,6 +44,8 @@ export type MobileBookingActivityContract = {
   lastPage: ContractPage;
   /** The refusal for a booking the caller may not see. */
   refused: { error: { message: string } };
+  /** The refusal for a booking the caller cannot open in this workspace. */
+  notFound: { error: { message: string } };
 };
 
 /**

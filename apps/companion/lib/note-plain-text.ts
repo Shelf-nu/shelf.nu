@@ -206,19 +206,37 @@ export function markdocToPlainText(
  */
 const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~]|\n)/g;
 
-/** The characters an escape keeps from forming a Markdown link. */
-const LINK_PUNCTUATION = /^[[\]()]$/;
+/**
+ * A one-character stand-in for each escaped bracket and parenthesis, so an
+ * escaped one never starts or ends a Markdown link. Private-use characters
+ * no step of `markdocToPlainText` rewrites; the same characters typed into a
+ * note are held as text first, so every stand-in is a generated one.
+ */
+const LINK_PUNCTUATION_STAND_IN: Readonly<Record<string, string>> = {
+  "[": "\uE002",
+  "]": "\uE003",
+  "(": "\uE004",
+  ")": "\uE005",
+};
+
+/** The character each stand-in stands for. */
+const STOOD_IN = Object.fromEntries(
+  Object.entries(LINK_PUNCTUATION_STAND_IN).map(([character, standIn]) => [
+    standIn,
+    character,
+  ])
+);
 
 /**
  * Removes Markdown backslash escapes, as a Markdown reader shows them: the
  * escaped character stays, the backslash goes, and an escaped line break is
- * a line break.
+ * a line break. Escaped brackets and parentheses already replaced by their
+ * stand-ins read as the characters again.
  */
 function unescapeMarkdown(text: string): string {
-  return text.replace(
-    MARKDOWN_ESCAPE,
-    (_escape, character: string) => character
-  );
+  return text
+    .replace(MARKDOWN_ESCAPE, (_escape, character: string) => character)
+    .replace(/[\uE002-\uE005]/g, (standIn) => STOOD_IN[standIn] ?? standIn);
 }
 
 /** A Markdoc `link` tag, with its attributes in group 1. */
@@ -339,7 +357,7 @@ export function markdocToSegments(
   let source = content
     // The stand-in characters a note types itself are held as text first,
     // so every stand-in left in the note is one this function made.
-    .replace(/[\uE000\uE001]/g, (character) =>
+    .replace(/[\uE000-\uE005]/g, (character) =>
       hold({ type: "text", text: character })
     )
     .replace(LINK_TAG, (tag, attributes: string) => {
@@ -378,14 +396,15 @@ export function markdocToSegments(
     );
   const multiline = options.multiline === true;
   if (multiline) {
-    // An escaped bracket or parenthesis is a literal character, so it is
-    // held as text and never starts or ends a Markdown link. Every other
-    // escape is read once the note is flat, so an escape inside a typed URL
-    // is gone before the URL is linked.
-    source = source.replace(MARKDOWN_ESCAPE, (escape, character: string) =>
-      LINK_PUNCTUATION.test(character)
-        ? hold({ type: "text", text: character })
-        : escape
+    // An escaped bracket or parenthesis is a literal character: its
+    // stand-in never starts or ends a Markdown link, and reads as the
+    // character again in a link's label, its URL and the text. Every escape
+    // is read before anything is linked, so an escape inside a typed URL is
+    // gone from the URL.
+    source = source.replace(
+      MARKDOWN_ESCAPE,
+      (escape, character: string) =>
+        LINK_PUNCTUATION_STAND_IN[character] ?? escape
     );
   }
   const unescape = multiline ? unescapeMarkdown : (text: string) => text;

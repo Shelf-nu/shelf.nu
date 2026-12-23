@@ -82,6 +82,21 @@ test("a refusal is read by the app's error reader", () => {
   });
 });
 
+test("the route's 404 reads as a refusal, never as a server without the route", () => {
+  // What apiFetch hands on for the route's own 404 body.
+  const errorDetails = extractErrorDetails(samples().notFound);
+  assert.ok(errorDetails);
+  assert.deepEqual(
+    bookingActivityResult({
+      data: null,
+      error: errorDetails.message,
+      status: 404,
+      errorDetails,
+    }),
+    { data: null, error: "Booking not found", status: 404 }
+  );
+});
+
 test("the next page goes under the first, without repeating a comment", () => {
   const all = samples();
   const first = readBookingActivityPage(all.firstPage);

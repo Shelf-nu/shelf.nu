@@ -25,6 +25,7 @@
     "nextCursor": null,
     "mentionNames": {}
   },
+  "notFound": { "error": { "message": "Booking not found" } },
   "refused": {
     "error": { "message": "You are not authorized to view this booking" }
   }

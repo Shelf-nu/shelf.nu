@@ -644,3 +644,37 @@ test("a line break after a run that ends in a space stays", () => {
     "Shoot \nNext line"
   );
 });
+
+test("escaped brackets inside a Markdown link's label read as brackets", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[see \\[1\\]](https://example.com)",
+      format,
+      BASE,
+      TYPED
+    ),
+    [{ type: "link", text: "see [1]", url: "https://example.com" }]
+  );
+});
+
+test("escaped parentheses inside a Markdown link's URL stay in the URL", () => {
+  assert.deepEqual(
+    markdocToSegments("[x](https://a.com/p\\(y\\))", format, BASE, TYPED),
+    [{ type: "link", text: "x", url: "https://a.com/p(y)" }]
+  );
+});
+
+test("escaped parentheses inside a typed URL stay in the linked URL", () => {
+  assert.deepEqual(
+    markdocToSegments("Map: https://a.com/p\\(y\\) now", format, BASE, TYPED),
+    [
+      { type: "text", text: "Map: " },
+      { type: "link", text: "https://a.com/p(y)", url: "https://a.com/p(y)" },
+      { type: "text", text: " now" },
+    ]
+  );
+});
+
+test("the stand-in characters typed into a note stay as typed", () => {
+  assert.equal(typedText("a\uE002b\uE005c"), "a\uE002b\uE005c");
+});

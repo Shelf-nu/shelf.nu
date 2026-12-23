@@ -182,6 +182,11 @@ export function indexOfBookingComment(
 /**
  * The name shown above a comment whose author's account is gone, the word the
  * web activity page shows then, and also when the author's name is blank.
+ *
+ * MIRROR of the deleted-author fallback in the web note card
+ * (`apps/webapp/app/components/assets/notes/note.tsx`: `note.user ?
+ * resolveUserDisplayName(note.user) : "Unknown"`). Display only; change both
+ * together. Extraction target: `@shelf/labels`.
  */
 export const UNKNOWN_AUTHOR_NAME = "Unknown";
 
