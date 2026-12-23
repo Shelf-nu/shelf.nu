@@ -831,14 +831,25 @@ export async function deleteBookingNote({
     // unread ones, and tell them once the delete has committed. The comment's
     // row is locked first, so a role fan-out cannot add a mention between the
     // read and the delete: its insert waits for this transaction, then fails
-    // on the deleted comment.
+    // on the deleted comment. The lock names the same conditions as the
+    // delete, so it only ever holds a row this caller may delete.
     const { result, announceRemoved } = await db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "BookingNote" WHERE id = ${id} FOR UPDATE`;
+      await tx.$queryRaw`
+        SELECT n.id FROM "BookingNote" n
+        JOIN "Booking" b ON b.id = n."bookingId"
+        WHERE n.id = ${id} AND n."userId" = ${userId}
+          AND n."bookingId" = ${bookingId} AND b."organizationId" = ${organizationId}
+        FOR UPDATE OF n`;
+      // A failed read aborts the transaction in Postgres. Rolling back to
+      // this savepoint afterwards clears that, so the delete still runs
+      // (the read writes nothing, so the rollback undoes nothing else).
+      await tx.$executeRaw`SAVEPOINT announce_read`;
       const announce = await prepareNotificationsRemovedAnnouncement({
         organizationId,
         records: { bookingNoteId: id },
         client: tx,
       });
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT announce_read`;
       const deleted = await tx.bookingNote.deleteMany({
         where: {
           id,

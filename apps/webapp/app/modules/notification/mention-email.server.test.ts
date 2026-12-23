@@ -322,11 +322,24 @@ describe("deliverMentionEmail", () => {
     expect(triggerEmail).not.toHaveBeenCalled();
   });
 
-  it("does nothing when everyone read the comment already", async () => {
-    arrange({ waiting: [] });
+  it("does nothing, and checks nobody, when the people it mentions have nothing unread left", async () => {
+    arrange({ rows: [] });
 
     expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
     expect(checkNotificationDelivery).not.toHaveBeenCalled();
+    expect(triggerEmail).not.toHaveBeenCalled();
+  });
+
+  it("starts from everyone the comment mentions, read or not, so a released row of another comment still goes out", async () => {
+    // The person read this comment; another comment's email claimed their
+    // row on that comment, failed and released it. That row is what waits.
+    arrange({ rows: [pending("n-2", "note-2")] });
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(1);
+    const [recipientsRead] = vi.mocked(db.notification.findMany).mock.calls[0];
+    expect(recipientsRead?.where).not.toHaveProperty("readAt");
+    expect(recipientsRead?.where).not.toHaveProperty("emailQueuedAt");
+    expect(triggerEmail).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing for a deleted comment", async () => {
@@ -376,8 +389,9 @@ describe("deliverMentionEmail", () => {
       orderBy: { recipientUserId: "asc" },
       take: MAX_RECIPIENTS_PER_EMAIL_JOB + 1,
     });
-    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
-      MAX_RECIPIENTS_PER_EMAIL_JOB
+    // One read of the recipients, then one of each handled person's rows.
+    expect(db.notification.findMany).toHaveBeenCalledTimes(
+      1 + MAX_RECIPIENTS_PER_EMAIL_JOB
     );
     // The next run starts now, after the last recipient handled, under a
     // key of its own so it never merges with this comment's first job.
@@ -402,8 +416,9 @@ describe("deliverMentionEmail", () => {
 
     await deliverMentionEmail(JOB, RUNS);
 
-    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
-      MAX_RECIPIENTS_PER_EMAIL_JOB
+    // One read of the recipients, then one of each handled person's rows.
+    expect(db.notification.findMany).toHaveBeenCalledTimes(
+      1 + MAX_RECIPIENTS_PER_EMAIL_JOB
     );
     expect(queueMentionJobs).not.toHaveBeenCalled();
   });
@@ -422,8 +437,9 @@ describe("deliverMentionEmail", () => {
     await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
       "The mention email job did not finish."
     );
-    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
-      MAX_RECIPIENTS_PER_EMAIL_JOB
+    // One read of the recipients, then one of each handled person's rows.
+    expect(db.notification.findMany).toHaveBeenCalledTimes(
+      1 + MAX_RECIPIENTS_PER_EMAIL_JOB
     );
   });
 

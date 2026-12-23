@@ -28,12 +28,6 @@ export const NOTIFICATIONS_CHANGED_EVENT = "notifications-changed";
 export const NOTIFICATIONS_SYNC_EVENT = "notifications-sync";
 
 /**
- * A count the server read this recently needs no new fetch when the stream
- * (re)connects: the page just loaded, or another event just fetched it.
- */
-export const RECENT_COUNT_MS = 10_000;
-
-/**
  * How long a tab waits before it fetches the count: a random 1 to 2 seconds.
  * One role mention or one deploy reaches every tab of many people at once,
  * and the wait spreads their fetches out.

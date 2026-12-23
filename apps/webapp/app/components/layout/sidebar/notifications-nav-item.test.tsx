@@ -27,7 +27,6 @@ import {
   NOTIFICATIONS_CHANGED_EVENT,
   NOTIFICATIONS_CHANGED_TYPE,
   NOTIFICATIONS_SYNC_EVENT,
-  RECENT_COUNT_MS,
 } from "~/modules/notification/live-update";
 import NotificationsNavItem, {
   formatUnreadCount,
@@ -258,24 +257,18 @@ describe("Notifications sidebar item", () => {
     fetchCount.mockResolvedValue(countAnswer(4));
     await renderItem(2);
 
-    // Server time: long enough after the layout read its count.
-    act(() =>
-      stream.send(NOTIFICATIONS_SYNC_EVENT, String(LOADER_AT + RECENT_COUNT_MS))
-    );
+    // Server time: a moment after the layout read its count, so anything
+    // that changed in between was missed.
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, String(LOADER_AT + 1)));
 
     await waitFor(() => expect(shownCount()).toBe("4"));
   });
 
-  it("fetches nothing when the stream connects right after the layout read the count", async () => {
+  it("fetches nothing when the count was read after the stream opened", async () => {
     fetchCount.mockResolvedValue(countAnswer(4));
     await renderItem(2);
 
-    act(() =>
-      stream.send(
-        NOTIFICATIONS_SYNC_EVENT,
-        String(LOADER_AT + RECENT_COUNT_MS - 1)
-      )
-    );
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, String(LOADER_AT - 1)));
     await settle();
 
     expect(fetchCount).not.toHaveBeenCalled();

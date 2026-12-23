@@ -32,8 +32,11 @@ gets one email ten minutes later if they still have not read it.
 4. The `fanOut` job writes the role's members' rows in batches of 500 with
    `skipDuplicates`, and announces and pushes only the rows it inserted. Safe
    to run twice.
-5. The email job sends each unread person one email listing every unread
-   mention of theirs on that booking. For each person it checks again that
+5. The email job takes everyone the comment mentions, read or not, and sends
+   each one email listing every unread, not yet emailed mention of theirs on
+   that booking (nothing when there is none: a released claim from another
+   comment's failed email is picked up this way). For each person it checks
+   again that
    they may still be told and have emails on, claims their rows by stamping
    `emailQueuedAt`, and hands the email to the mail server itself, at once.
    It never uses the shared `email-queue`, so booking and invite emails
@@ -56,7 +59,11 @@ about a minute and a half when the server answers at once, about six minutes
 when it takes a second per email. An email that fails releases its rows and
 the job retries: 12 times, 5 minutes apart, so a mail server that is down for
 an hour still gets the emails afterwards. One already sent is not sent again.
-A fan-out job retries 3 times, from 30 seconds apart, doubling.
+Two cases lose an email, and the notification stays in the inbox: a machine
+that stops between claiming a person's rows and sending, and a send still
+waiting on the mail server when its job expires (30 minutes), whose rows a
+retry skips as claimed. A fan-out job retries 3 times, from 30 seconds apart,
+doubling.
 
 A comment can hold up to 50 mention chips, counting each time a person is
 named (`MAX_MENTION_TAGS_PER_NOTE`), and mention up to 10 distinct people.

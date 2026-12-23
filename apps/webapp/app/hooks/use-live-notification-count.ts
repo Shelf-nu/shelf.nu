@@ -8,9 +8,8 @@
  * a sync event each time it (re)connects.
  * On either, this tab fetches the count with a plain `fetch`, after a random
  * wait of 1 to 2 seconds ({@link countFetchDelayMs}); events inside that wait
- * share the one fetch. A sync skips the fetch when the count it would replace
- * was read in the last {@link RECENT_COUNT_MS}, as it is right after a page
- * load. The count is fetched only on these events, no page loader re-runs,
+ * share the one fetch. A sync skips the fetch only when the count was read
+ * after the stream (re)opened. The count is fetched only on these events, no page loader re-runs,
  * and a failed fetch is ignored: the last good count stays, and no error can
  * reach an error boundary.
  *
@@ -40,7 +39,6 @@ import {
   NOTIFICATIONS_CHANGED_EVENT,
   NOTIFICATIONS_SYNC_EVENT,
   NOTIFICATIONS_UNREAD_COUNT_PATH,
-  RECENT_COUNT_MS,
 } from "~/modules/notification/live-update";
 import type { UnreadNotificationCount } from "~/modules/notification/live-update";
 import type { loader } from "~/routes/_layout+/_layout";
@@ -244,9 +242,10 @@ export function useNotificationCountListener() {
       loaded.countedAt,
       live && live.organizationId === orgId ? live.countedAt : 0
     );
-    if (Number.isFinite(serverNow) && serverNow - newest < RECENT_COUNT_MS) {
-      return;
-    }
+    // A count read after the stream opened is current: every change since
+    // then reached this tab as an event. One read before it may have missed
+    // changes made while the stream was down, so it is fetched again.
+    if (Number.isFinite(serverNow) && newest >= serverNow) return;
     refreshSoon(true);
   }, [synced, refreshSoon, store]);
 

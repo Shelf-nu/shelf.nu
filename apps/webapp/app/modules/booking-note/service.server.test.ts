@@ -22,6 +22,7 @@ vi.mock("~/database/db.server", () => {
       findMany: vi.fn(),
     },
     $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(),
     // The transaction runs its callback on the same mock, so the calls
     // inside it are asserted like any other.
     $transaction: vi.fn((run: (tx: unknown) => unknown) => run(db)),
@@ -337,13 +338,14 @@ describe("BookingNote Service", () => {
 
     it("locks the comment's row before it reads who to tell and deletes it", async () => {
       const order: string[] = [];
+      const sql = (strings: TemplateStringsArray) => {
+        order.push(strings.join("?").replace(/\s+/g, " ").trim());
+        return Promise.resolve([]);
+      };
       //@ts-expect-error missing vitest type
-      mockDb.db.$queryRaw.mockImplementation(
-        (strings: TemplateStringsArray) => {
-          order.push(strings.join("?"));
-          return Promise.resolve([]);
-        }
-      );
+      mockDb.db.$queryRaw.mockImplementation(sql);
+      //@ts-expect-error missing vitest type
+      mockDb.db.$executeRaw.mockImplementation(sql);
       vi.mocked(prepareNotificationsRemovedAnnouncement).mockImplementationOnce(
         () => {
           order.push("read");
@@ -364,8 +366,10 @@ describe("BookingNote Service", () => {
       });
 
       expect(order).toEqual([
-        'SELECT id FROM "BookingNote" WHERE id = ? FOR UPDATE',
+        'SELECT n.id FROM "BookingNote" n JOIN "Booking" b ON b.id = n."bookingId" WHERE n.id = ? AND n."userId" = ? AND n."bookingId" = ? AND b."organizationId" = ? FOR UPDATE OF n',
+        "SAVEPOINT announce_read",
         "read",
+        "ROLLBACK TO SAVEPOINT announce_read",
         "delete",
       ]);
       expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
