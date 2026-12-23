@@ -8,7 +8,7 @@
  * carries `reason: "model_shortfall"`, the field the app keys on.
  *
  * @see {@link file://./../../../app/routes/api+/mobile+/asset.archive.ts}
- * @see {@link file://./mobile.asset.archive.db.test.ts} the rollback, on a real database
+ * @see {@link file://./../../db/mobile-asset-archive.db.test.ts} the rollback, on a real database
  */
 import { action } from "~/routes/api+/mobile+/asset.archive";
 import { formatModelShortfallMessage } from "~/modules/asset/archive-shortfall";

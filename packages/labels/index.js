@@ -446,6 +446,13 @@ export function archiveAssetBlockedReason({
  */
 export const MODEL_SHORTFALL_REASON = "model_shortfall";
 
+/**
+ * What archiving does, after "They " (web) or the asset's title (phone) in the
+ * text both apps show before archiving.
+ */
+export const ARCHIVE_EFFECT =
+  "will be hidden from your lists and can't be booked or assigned custody.";
+
 /** Words of the prompt both apps show for a model-reservation shortfall. */
 export const ARCHIVE_SHORTFALL_LABELS = Object.freeze({
   TITLE: "Model reservations affected",

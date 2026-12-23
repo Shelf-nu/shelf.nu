@@ -146,7 +146,7 @@ const baseAsset = {
   status: "AVAILABLE",
   quantity: null as number | null,
   unitOfMeasure: null,
-  custody: [],
+  custody: [] as unknown[],
   assetKits: [] as unknown[],
   qrCodes: [],
 };
@@ -558,6 +558,11 @@ describe("ActionsDropdown: archiving", () => {
     [
       "a checked-out asset",
       { status: "CHECKED_OUT" },
+      /check the asset in and release any custody/i,
+    ],
+    [
+      "an asset in custody",
+      { status: "IN_CUSTODY", custody: [{ id: "custody-1" }] },
       /check the asset in and release any custody/i,
     ],
     [

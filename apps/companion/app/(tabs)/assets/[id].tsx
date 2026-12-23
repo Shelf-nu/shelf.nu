@@ -534,10 +534,14 @@ export default function AssetDetailScreen() {
 
   /** Runs the entry picked from the "More" menu (iOS sheet or Android modal). */
   const handleMoreAction = (key: AssetMoreMenuItem["key"]) => {
-    if (key === "take-out") setShowTakeOutSheet(true);
-    else if (key === "put-back") handlePutBackInService();
-    else if (key === "archive") handleArchive();
-    else handleDeleteAsset();
+    // One handler per key, so the compiler reports an entry without one.
+    const handlers: Record<AssetMoreMenuItem["key"], () => void> = {
+      "take-out": () => setShowTakeOutSheet(true),
+      "put-back": handlePutBackInService,
+      archive: handleArchive,
+      delete: handleDeleteAsset,
+    };
+    handlers[key]();
   };
 
   // ── Delete Asset ──────────────────────────────────

@@ -17,8 +17,8 @@ import {
   canOfferArchive,
   runArchive,
   runReinstate,
+  SHORTFALL_ELSEWHERE_MESSAGE,
   UNCONFIRMED_NOTE,
-  UNCONFIRMED_TITLE,
   failureTitle,
   captureRequestScope,
   landArchiveChange,
@@ -346,7 +346,10 @@ test("the screen moved before the shortfall prompt: no prompt, nothing resent", 
     },
   });
 
-  assert.deepEqual(outcome, { kind: "cancelled" });
+  assert.deepEqual(outcome, {
+    kind: "failed",
+    message: SHORTFALL_ELSEWHERE_MESSAGE,
+  });
   assert.equal(asked, false);
   assert.deepEqual(sent, [false]);
 });
@@ -364,7 +367,10 @@ test("the screen moved while the prompt was open: a confirm sends nothing", asyn
     },
   });
 
-  assert.deepEqual(outcome, { kind: "cancelled" });
+  assert.deepEqual(outcome, {
+    kind: "failed",
+    message: SHORTFALL_ELSEWHERE_MESSAGE,
+  });
   assert.deepEqual(sent, [false]);
 });
 
@@ -545,13 +551,17 @@ async function land(
   const titles: string[] = [];
   let refetched = 0;
   let changed = 0;
+  let accepted = 0;
   await landArchiveChange(result, {
     assetId,
     kitId: `kit-of-${assetId}`,
     isStillHere: here,
-    showRefusal: (failure) => {
+    showFailure: (failure) => {
       refusals.push(failure.message);
-      titles.push(failureTitle(failure, "Couldn't archive"));
+      titles.push(failureTitle(failure, "archive", "ZZ Lamp"));
+    },
+    onAccepted: () => {
+      accepted += 1;
     },
     apply: (value) => {
       shown = value;
@@ -566,7 +576,7 @@ async function land(
       changed += 1;
     },
   });
-  return { shown, refusals, titles, refetched, changed };
+  return { shown, refusals, titles, refetched, changed, accepted };
 }
 
 const ARCHIVED_AT = "2026-11-16T10:00:00.000Z";
@@ -614,7 +624,7 @@ test("a refusal shows its message and reloads the asset", async () => {
   );
 
   assert.deepEqual(result.refusals, ["Refused"]);
-  assert.deepEqual(result.titles, ["Couldn't archive"]);
+  assert.deepEqual(result.titles, ['Couldn\'t archive "ZZ Lamp"']);
   assert.equal(result.refetched, 1);
   // A refusal usually means the asset changed elsewhere, so the list and its
   // kit read it again too.
@@ -632,10 +642,11 @@ test("a request without an answer claims neither failure nor a finished reload",
     { assetId: "asset-uncertain-words", reloadFails: true }
   );
 
-  // Shown before the reload runs, and the reload can fail too.
-  assert.deepEqual(result.titles, [UNCONFIRMED_TITLE]);
-  assert.doesNotMatch(UNCONFIRMED_NOTE, /\b(was|has been) reloaded\b/);
-  assert.doesNotMatch(UNCONFIRMED_TITLE, /couldn't (archive|reinstate)/i);
+  // Shown before the reload runs, which can fail too or never start.
+  assert.deepEqual(result.titles, [
+    'Couldn\'t confirm the change to "ZZ Lamp"',
+  ]);
+  assert.doesNotMatch(UNCONFIRMED_NOTE, /reload/);
   assert.equal(result.refetched, 1);
 });
 
@@ -656,7 +667,7 @@ test("a request that never left the phone shows why, marks and reloads nothing",
   );
 
   assert.deepEqual(result.refusals, ["Session expired."]);
-  assert.deepEqual(result.titles, ["Couldn't archive"]);
+  assert.deepEqual(result.titles, ['Couldn\'t archive "ZZ Lamp"']);
   assert.equal(result.refetched, 0);
   assert.equal(assetChangeVersion("asset-not-sent"), before);
 });
@@ -700,7 +711,7 @@ for (const [why, here] of [
     movedScope({ workspaceId: "ws-1", assetId: "asset-2" }),
   ],
 ] as const) {
-  test(`after a change, nothing lands when ${why}`, async () => {
+  test(`after a change, the news is told but nothing lands when ${why}`, async () => {
     const before = assetChangeVersion("asset-moved");
 
     const result = await land(
@@ -708,6 +719,7 @@ for (const [why, here] of [
       { assetId: "asset-moved", here }
     );
 
+    assert.equal(result.accepted, 1);
     // Nothing reaches what the screen shows now...
     assert.equal(result.shown, null);
     assert.equal(result.refetched, 0);
@@ -716,13 +728,14 @@ for (const [why, here] of [
     assert.notEqual(assetChangeVersion("asset-moved"), before);
   });
 
-  test(`a refusal lands nothing when ${why}`, async () => {
+  test(`a refusal is told but reloads nothing when ${why}`, async () => {
     const result = await land(
       { kind: "failed", message: "Refused" },
       { assetId: "asset-moved-refused", here }
     );
 
-    assert.deepEqual(result.refusals, []);
+    assert.deepEqual(result.refusals, ["Refused"]);
+    assert.equal(result.accepted, 0);
     assert.equal(result.refetched, 0);
   });
 }
@@ -738,7 +751,7 @@ test("a screen that moves during the reload gets no success note", async () => {
       assetId: "asset-moved-late",
       kitId: null,
       isStillHere: () => here,
-      showRefusal: () => {},
+      showFailure: () => {},
       apply: () => {},
       refetch: async () => {
         reloads += 1;

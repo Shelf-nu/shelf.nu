@@ -5,8 +5,9 @@
  * Both ask first, send once, and show the new state from the server's answer
  * before the quiet reload behind it. A member can switch workspace, leave the
  * screen, or open another asset on it while a request runs, so every step
- * after the confirm opened checks that the screen still shows the same asset
- * in the same workspace (`captureRequestScope`).
+ * that touches the screen checks that it still shows the same asset in the
+ * same workspace (`captureRequestScope`). A failure is always told, naming the
+ * asset, wherever the member is by then.
  *
  * @see {@link file://./../lib/asset-archive.ts} the rules and the request flow
  * @see {@link file://./../app/(tabs)/assets/[id].tsx} the screen
@@ -16,7 +17,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "react-native";
 import { useFocusEffect } from "expo-router";
 import * as Haptics from "expo-haptics";
-import { ARCHIVE_SHORTFALL_LABELS, isOutOfService } from "@shelf/labels";
+import {
+  ARCHIVE_EFFECT,
+  ARCHIVE_SHORTFALL_LABELS,
+  isOutOfService,
+} from "@shelf/labels";
 import { api, type AssetDetail } from "@/lib/api";
 import {
   archiveBlockedReason,
@@ -30,7 +35,7 @@ import {
 } from "@/lib/asset-archive";
 import { reinstateConfirmMessage } from "@/lib/out-of-service";
 import { isQuantityTracked } from "@/lib/quantity-format";
-import { withReloadNote, type ReloadResult } from "@/lib/refresh-on-refusal";
+import type { ReloadResult } from "@/lib/refresh-on-refusal";
 import { alertSavedButNotRefreshed } from "@/lib/saved-notice";
 
 /** What the hook needs from the screen. */
@@ -147,19 +152,20 @@ export function useArchiveActions({
     options: {
       changed: AssetDetail;
       isStillHere: () => boolean;
-      refusedTitle: string;
-      onChanged: (reloaded: ReloadResult) => void;
+      action: "archive" | "reinstate";
+      onAccepted?: () => void;
     }
   ) =>
     landArchiveChange(result, {
       assetId: options.changed.id,
       kitId: options.changed.kit?.id ?? null,
       isStillHere: options.isStillHere,
-      showRefusal: (failure) =>
+      showFailure: (failure) =>
         Alert.alert(
-          failureTitle(failure, options.refusedTitle),
+          failureTitle(failure, options.action, options.changed.title),
           failure.message
         ),
+      onAccepted: options.onAccepted,
       apply: (archivedAt) =>
         setAsset((current) =>
           current?.id === options.changed.id
@@ -169,7 +175,7 @@ export function useArchiveActions({
       refetch: reloadAsset,
       onChanged: (reloaded) => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        options.onChanged(reloaded);
+        if (reloaded === false) alertSavedButNotRefreshed();
       },
     });
 
@@ -195,21 +201,15 @@ export function useArchiveActions({
         {
           changed: asset,
           isStillHere,
-          refusedTitle: "Couldn't archive",
-          onChanged: (reloaded) => {
+          action: "archive",
+          onAccepted: () => {
             // The archived badge and notice say the rest; a draft booking
             // still holding the asset is news the screen does not show.
             if (
               outcome.kind === "archived" &&
               outcome.data.draftBookingCount > 0
             ) {
-              const note = withReloadNote(
-                { title: "Asset archived", message: outcome.data.message },
-                reloaded
-              );
-              Alert.alert(note.title, note.message);
-            } else if (reloaded === false) {
-              alertSavedButNotRefreshed();
+              Alert.alert(`"${asset.title}" archived`, outcome.data.message);
             }
           },
         }
@@ -221,8 +221,7 @@ export function useArchiveActions({
 
   // Same action as the web asset page's Archive. The web archives on one
   // click; the phone confirms first, because an action sheet is easy to
-  // mis-tap. The confirm says what the web's bulk-archive dialog
-  // (`components/assets/bulk-archive-dialog.tsx`) says about archiving. A state the server would refuse is explained instead of sent.
+  // mis-tap. A blocked asset gets the reason instead of the confirm.
   const handleArchive = () => {
     if (!asset || inFlight.current) return;
     const isStillHere = captureScreen();
@@ -234,7 +233,7 @@ export function useArchiveActions({
     }
     Alert.alert(
       "Archive asset?",
-      `"${asset.title}" will be hidden from your lists and can't be booked or assigned custody. You can reinstate it any time.`,
+      `"${asset.title}" ${ARCHIVE_EFFECT} You can reinstate it any time.`,
       [
         { text: "Cancel", style: "cancel" },
         { text: "Archive", onPress: () => void performArchive(isStillHere) },
@@ -256,10 +255,7 @@ export function useArchiveActions({
       await land(result, {
         changed: asset,
         isStillHere,
-        refusedTitle: "Couldn't reinstate",
-        onChanged: (reloaded) => {
-          if (reloaded === false) alertSavedButNotRefreshed();
-        },
+        action: "reinstate",
       });
     } finally {
       setIsReinstating(false);

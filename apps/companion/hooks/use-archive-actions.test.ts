@@ -16,10 +16,14 @@ import { act, createElement, useEffect } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import type { AssetDetail } from "../lib/api";
 import { assetChangeVersion } from "../lib/asset-refresh";
-import { UNCONFIRMED_NOTE, UNCONFIRMED_TITLE } from "../lib/asset-archive";
+import {
+  SHORTFALL_ELSEWHERE_MESSAGE,
+  UNCONFIRMED_NOTE,
+} from "../lib/asset-archive";
 import { kitChangeVersion } from "../lib/kit-refresh";
 
 type AlertButton = { text: string; onPress?: () => void };
+type AlertOptions = { cancelable?: boolean; onDismiss?: () => void };
 type Answer = {
   data: unknown;
   error: string | null;
@@ -30,8 +34,12 @@ type Answer = {
 const ARCHIVED_AT = "2026-12-23T10:00:00.000Z";
 
 /** Every alert the hook showed. */
-const alerts: { title: string; message: string; buttons?: AlertButton[] }[] =
-  [];
+const alerts: {
+  title: string;
+  message: string;
+  buttons?: AlertButton[];
+  options?: AlertOptions;
+}[] = [];
 /** Every request sent, with the shortfall confirmation it carried. */
 const requests: string[] = [];
 /** The fake server's answers, taken in order. */
@@ -42,8 +50,13 @@ const answers: Answer[] = [];
 mock.module("react-native", {
   namedExports: {
     Alert: {
-      alert: (title: string, message: string, buttons?: AlertButton[]) => {
-        alerts.push({ title, message, buttons });
+      alert: (
+        title: string,
+        message: string,
+        buttons?: AlertButton[],
+        options?: AlertOptions
+      ) => {
+        alerts.push({ title, message, buttons, options });
       },
     },
   },
@@ -233,6 +246,7 @@ describe("archiving an asset", () => {
         message:
           "Check the asset in and release any custody before archiving it.",
         buttons: undefined,
+        options: undefined,
       },
     ]);
     assert.deepEqual(requests, []);
@@ -261,7 +275,7 @@ describe("archiving an asset", () => {
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
     await press("Archive");
-    assert.equal(alerts.at(-1)!.title, "Couldn't archive");
+    assert.equal(alerts.at(-1)!.title, `Couldn't archive "ZZ Tripod"`);
     assert.equal(
       alerts.at(-1)!.message,
       "This asset is in a reserved booking."
@@ -301,17 +315,28 @@ describe("archiving an asset", () => {
     assert.equal(alerts.at(-1)!.title, "Archive asset?");
   });
 
-  it("names the drafts still holding it, and says when the reload failed", async () => {
+  it("names the drafts still holding it before the reload ends, even if the member leaves", async () => {
     answers.push(archived(1));
-    const screen = renderScreen(zzAsset(), async () => false);
+    const screen = renderScreen(zzAsset(), () => new Promise(() => {}));
     act(() => screen.actions!.handleArchive());
     await press("Archive");
     assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
-    assert.equal(alerts.at(-1)!.title, "Asset archived");
-    assert.equal(
-      alerts.at(-1)!.message,
-      "The server's archived message.\n\nThe latest details could not be loaded. Pull down to refresh."
+    assert.deepEqual(
+      [alerts.at(-1)!.title, alerts.at(-1)!.message],
+      ['"ZZ Tripod" archived', "The server's archived message."]
     );
+  });
+
+  it("names the drafts when the member left before the server answered", async () => {
+    answers.push(archived(1));
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    const confirm = alerts[0].buttons!.find((b) => b.text === "Archive")!;
+    act(() => confirm.onPress!());
+    unmountAll();
+    await settle();
+    assert.equal(alerts.at(-1)!.title, '"ZZ Tripod" archived');
+    assert.equal(screen.reloads, 0);
   });
 
   it("without a draft, a failed reload still says the archive was saved", async () => {
@@ -344,12 +369,33 @@ describe("archiving an asset", () => {
     assert.deepEqual(requests, []);
   });
 
+  it("closing the shortfall prompt without a button (Android) ends the attempt", async () => {
+    answers.push(refused("2 bookings fall short.", "model_shortfall"));
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    const { options } = alerts.at(-1)!;
+    assert.equal(options?.cancelable, true);
+    await act(async () => {
+      options!.onDismiss!();
+      await settle();
+    });
+    assert.equal(requests.length, 1);
+    assert.deepEqual(screen.busy, [true, false]);
+    // The action works again.
+    act(() => screen.actions!.handleArchive());
+    assert.equal(alerts.at(-1)!.title, "Archive asset?");
+  });
+
   it("a request without an answer does not claim the archive failed", async () => {
     answers.push(timedOut);
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
     await press("Archive");
-    assert.equal(alerts.at(-1)!.title, UNCONFIRMED_TITLE);
+    assert.equal(
+      alerts.at(-1)!.title,
+      `Couldn't confirm the change to "ZZ Tripod"`
+    );
     assert.equal(
       alerts.at(-1)!.message,
       `Request timed out. ${UNCONFIRMED_NOTE}`
@@ -383,7 +429,7 @@ describe("archiving an asset", () => {
     });
   });
 
-  it("a refusal that arrives after a workspace switch shows nothing", async () => {
+  it("a refusal that arrives after a workspace switch names the asset and reloads nothing", async () => {
     answers.push(refused("Refused."));
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
@@ -392,7 +438,10 @@ describe("archiving an asset", () => {
     screen.switchWorkspace();
     await act(settle);
     assert.equal(requests.length, 1);
-    assert.equal(alerts.length, 1, "only the confirm was shown");
+    assert.deepEqual(
+      [alerts.at(-1)!.title, alerts.at(-1)!.message],
+      [`Couldn't archive "ZZ Tripod"`, "Refused."]
+    );
     assert.equal(screen.reloads, 0);
   });
 
@@ -412,7 +461,7 @@ describe("archiving an asset", () => {
     assert.deepEqual(alerts, []);
   });
 
-  it("a shortfall that arrives behind another screen asks nothing and resends nothing", async () => {
+  it("a shortfall that arrives behind another screen says so, asks nothing and resends nothing", async () => {
     answers.push(refused("2 bookings fall short.", "model_shortfall"));
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
@@ -423,10 +472,14 @@ describe("archiving an asset", () => {
       await settle();
     });
     assert.deepEqual(requests, ["archive asset_1 confirmed=false"]);
-    assert.equal(alerts.length, 1, "only the confirm was shown");
+    assert.equal(alerts.length, 2);
+    assert.deepEqual(
+      [alerts.at(-1)!.title, alerts.at(-1)!.message],
+      [`Couldn't archive "ZZ Tripod"`, SHORTFALL_ELSEWHERE_MESSAGE]
+    );
   });
 
-  it("shows no refusal once the screen is gone before the server answers", async () => {
+  it("a refusal that arrives once the screen is gone still names the asset", async () => {
     answers.push(refused("Refused."));
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
@@ -435,7 +488,10 @@ describe("archiving an asset", () => {
     unmountAll();
     await settle();
     assert.equal(requests.length, 1);
-    assert.equal(alerts.length, 1, "only the confirm was shown");
+    assert.deepEqual(
+      [alerts.at(-1)!.title, alerts.at(-1)!.message],
+      [`Couldn't archive "ZZ Tripod"`, "Refused."]
+    );
     assert.equal(screen.reloads, 0);
   });
 });
@@ -490,7 +546,10 @@ describe("reinstating an asset", () => {
     const screen = renderScreen(zzAsset({ archivedAt: ARCHIVED_AT }));
     act(() => screen.actions!.handleReinstate());
     await press("Reinstate");
-    assert.equal(alerts.at(-1)!.title, UNCONFIRMED_TITLE);
+    assert.equal(
+      alerts.at(-1)!.title,
+      `Couldn't confirm the change to "ZZ Tripod"`
+    );
     assert.equal(screen.reloads, 1);
   });
 
@@ -532,7 +591,7 @@ describe("reinstating an asset", () => {
     const screen = renderScreen(zzAsset({ archivedAt: ARCHIVED_AT }));
     act(() => screen.actions!.handleReinstate());
     await press("Reinstate");
-    assert.equal(alerts.at(-1)!.title, "Couldn't reinstate");
+    assert.equal(alerts.at(-1)!.title, `Couldn't reinstate "ZZ Tripod"`);
     assert.equal(alerts.at(-1)!.message, "Its kit is in use.");
     assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
     assert.equal(screen.reloads, 1);

@@ -17,6 +17,7 @@ import { accessFor } from "@helpers/role-access";
 import { createActionArgs } from "@mocks/remix";
 
 import { archiveAsset, unarchiveAsset } from "~/modules/asset/service.server";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { ShelfError } from "~/utils/error";
 import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
 import {
@@ -136,6 +137,23 @@ describe("asset detail action: archive and reinstate", () => {
       confirmModelShortfall: false,
     });
     expect(unarchiveAsset).not.toHaveBeenCalled();
+  });
+
+  it("tells the user which draft booking still holds the archived asset", async () => {
+    vi.mocked(archiveAsset).mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      draftBookings: [{ id: "b1", name: "ZZ Shoot" }],
+    });
+
+    await submit("archive");
+
+    expect(sendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Asset archived",
+        message: expect.stringContaining('"ZZ Shoot"'),
+      })
+    );
   });
 
   it("reinstates without the archived freeze, which would refuse it", async () => {

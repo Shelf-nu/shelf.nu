@@ -129,36 +129,43 @@ export type FailedRequest = {
 export type ArchiveOutcome<T> =
   | { kind: "archived"; data: T }
   /**
-   * Nothing was sent, or nothing more: the user declined "Archive anyway",
-   * or the screen moved before a send.
+   * The user stopped it: "Archive anyway" was declined, or the screen had
+   * already moved when the first confirm was tapped, so nothing was sent.
    */
   | { kind: "cancelled" }
   | FailedRequest;
 
 /**
- * Added to the message of a request without a clear answer. It is shown while the
- * reload starts, so it claims neither the change nor the reload: either may
- * still fail, and the asset detail refetches on its next focus until a reload
- * succeeds.
+ * Added to the message of a request without a clear answer. It claims neither
+ * the change nor a reload: the asset may no longer be on screen.
  */
 export const UNCONFIRMED_NOTE =
-  "It may still have gone through, so the asset is being reloaded.";
-
-/** The alert title for a request that ended without a clear answer. */
-export const UNCONFIRMED_TITLE = "Couldn't confirm the change";
+  "It may still have gone through. Check the asset before you try again.";
 
 /**
- * The alert title for a failed request: a refusal says so, a request without a
- * clear answer does not claim the change failed.
+ * Said instead of "Archive anyway" when the shortfall answer arrives behind
+ * another screen, or that prompt is confirmed after the screen moved.
+ */
+export const SHORTFALL_ELSEWHERE_MESSAGE =
+  "Archiving it would leave model reservations short, so nothing was changed. Open the asset and archive it again to decide.";
+
+/**
+ * The alert title for a failed request. It names the asset, since the answer
+ * can arrive over another screen. A refusal says so; a request without a clear
+ * answer does not claim the change failed.
  *
  * @param failure - the failed request
- * @param refusedTitle - the title for a refusal the server answered
+ * @param action - what was asked for
+ * @param assetTitle - the asset the request was sent for
  */
 export function failureTitle(
   failure: FailedRequest,
-  refusedTitle: string
+  action: "archive" | "reinstate",
+  assetTitle: string
 ): string {
-  return failure.uncertain ? UNCONFIRMED_TITLE : refusedTitle;
+  return failure.uncertain
+    ? `Couldn't confirm the change to "${assetTitle}"`
+    : `Couldn't ${action} "${assetTitle}"`;
 }
 
 /**
@@ -203,7 +210,8 @@ export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
  * message and resolves `true` to resend as confirmed, `false` to stop with
  * nothing changed. Every other refusal ends the attempt with its message.
  * Nothing is sent when the screen no longer shows the scope captured as the
- * confirm opened.
+ * confirm opened. A shortfall that can no longer be asked about there ends as
+ * a failure that says so, since the user did ask for the archive.
  *
  * @param options.send - posts the archive; `true` confirms the shortfall
  * @param options.confirmShortfall - asks the user, with the server's message
@@ -236,10 +244,15 @@ export async function runArchive<T>({
   // to mean the asset the request was sent for, so it is not asked, and a
   // confirm given after the screen moved sends nothing. The refused archive
   // changed nothing; the cost is one retry.
-  if (!isStillHere()) return { kind: "cancelled" };
+  const notAsked: FailedRequest = {
+    kind: "failed",
+    message: SHORTFALL_ELSEWHERE_MESSAGE,
+  };
+  if (!isStillHere()) return notAsked;
 
   const goAhead = await confirmShortfall(first.errorDetails.message);
-  if (!goAhead || !isStillHere()) return { kind: "cancelled" };
+  if (!goAhead) return { kind: "cancelled" };
+  if (!isStillHere()) return notAsked;
 
   const confirmed = await send(true);
   if (confirmed.data) return { kind: "archived", data: confirmed.data };
@@ -309,13 +322,14 @@ export type ArchiveChangeResult =
 /**
  * Lands the answer to an archive or reinstate on the screen.
  *
- * Every step that touches the screen runs only while `isStillHere` holds, and
- * is checked again after each await:
- * - a refusal shows the server's message, then reloads the asset, which has
- *   usually changed elsewhere;
+ * What the user has to know is said wherever they are: a failure through
+ * `showFailure`, and an accepted change through `onAccepted`, before any
+ * reload. Every step that touches the screen runs only while `isStillHere`
+ * holds, and is checked again after each await:
+ * - a failure reloads the asset, which has usually changed elsewhere;
  * - a change applies the answer's `archivedAt` before the quiet reload, so a
  *   failed reload still shows the new state, then calls `onChanged` (the
- *   success haptic and any note) with what the reload resolved to.
+ *   success haptic) with what the reload resolved to.
  *
  * Once a request was sent, the asset and the kit it belongs to are marked
  * changed whatever the screen shows, so the list and the kit read them again
@@ -327,8 +341,9 @@ export type ArchiveChangeResult =
  * @param options.assetId - the asset the request was sent for
  * @param options.kitId - the kit that asset belongs to, if any
  * @param options.isStillHere - from {@link captureRequestScope}
- * @param options.showRefusal - shows a failed request (title from
+ * @param options.showFailure - shows a failed request (title from
  *   {@link failureTitle})
+ * @param options.onAccepted - runs as soon as the server has changed the asset
  * @param options.apply - puts `archivedAt` on the asset shown on this screen
  * @param options.refetch - reloads that asset quietly
  * @param options.onChanged - runs after a change has landed on this screen
@@ -339,7 +354,8 @@ export async function landArchiveChange(
     assetId,
     kitId,
     isStillHere,
-    showRefusal,
+    showFailure,
+    onAccepted,
     apply,
     refetch,
     onChanged,
@@ -347,24 +363,23 @@ export async function landArchiveChange(
     assetId: string;
     kitId: string | null;
     isStillHere: () => boolean;
-    showRefusal: (failure: FailedRequest) => void;
+    showFailure: (failure: FailedRequest) => void;
+    onAccepted?: () => void;
     apply: (archivedAt: string | null) => void;
     refetch: () => Promise<ReloadResult>;
     onChanged: (reloaded: ReloadResult) => void;
   }
 ): Promise<void> {
   if (result.kind === "cancelled") return;
-  if (result.kind === "failed" && result.notSent) {
-    if (isStillHere()) showRefusal(result);
-    return;
-  }
+  if (result.kind === "failed") showFailure(result);
+  if (result.kind === "failed" && result.notSent) return;
 
   markAssetChanged(assetId);
   if (kitId) markKitChanged(kitId);
+  if (result.kind === "changed") onAccepted?.();
   if (!isStillHere()) return;
 
   if (result.kind === "failed") {
-    showRefusal(result);
     await refetch();
     return;
   }
