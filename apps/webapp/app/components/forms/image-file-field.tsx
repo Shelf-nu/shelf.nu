@@ -134,13 +134,7 @@ export function ImageFileField({
   }
 
   const picture = previewUrl ? (
-    <img
-      src={previewUrl}
-      alt={previewAlt}
-      // A picked file may be a transparent logo with dark lettering; on dark
-      // screens it sits on white, as stored images do.
-      className={tw("[@media_screen]:dark:bg-always-white", previewClassName)}
-    />
+    <img src={previewUrl} alt={previewAlt} className={tw(previewClassName)} />
   ) : (
     currentImage
   );

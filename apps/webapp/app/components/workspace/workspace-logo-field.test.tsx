@@ -91,6 +91,9 @@ describe("WorkspaceLogoField", () => {
     expect(URL.createObjectURL).toHaveBeenCalledWith(file);
     expect(logo()).toHaveAttribute("src", "blob:mock-1");
     expect(logo()).toHaveClass("size-16", "rounded", "border", "object-cover");
+    // Like the saved logo, a picked logo sits on white on dark screens, so a
+    // transparent one with dark lettering stays readable.
+    expect(logo()).toHaveClass("[@media_screen]:dark:bg-always-white");
     // The picked file stays in the input, under the field name the action reads.
     expect(fileInput().name).toBe("image");
     expect(fileInput().files?.[0]).toBe(file);
