@@ -462,7 +462,8 @@ describe("createBookingComment with a role", () => {
       },
       tx
     );
-    // No member is read in the request.
+    // A role-only comment reads no people picker; the role's members get
+    // their rows from the fan-out job.
     expect(getBookingMentionPickerUserIds).not.toHaveBeenCalled();
     const [jobs] = vi.mocked(queueMentionJobs).mock.calls[0];
     expect(jobs).toEqual([

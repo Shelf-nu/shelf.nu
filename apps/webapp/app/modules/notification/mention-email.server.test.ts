@@ -195,6 +195,39 @@ describe("deliverMentionEmail", () => {
     }
   });
 
+  it("pauses after a refused send too, before the next email", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const settle = async () => {
+      for (let step = 0; step < 50; step += 1) await Promise.resolve();
+    };
+    try {
+      arrange({
+        waiting: [
+          { recipientUserId: "user-a", authorUserId: "user-author" },
+          { recipientUserId: "user-b", authorUserId: "user-author" },
+        ],
+      });
+      vi.mocked(triggerEmail)
+        .mockRejectedValueOnce(new Error("The mail server refused it."))
+        .mockResolvedValueOnce(undefined);
+
+      const run = deliverMentionEmail(JOB, RUNS).catch((error) => error);
+      await settle();
+      expect(triggerEmail).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(MENTION_EMAIL_SEND_INTERVAL_MS - 1);
+      await settle();
+      expect(triggerEmail).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(triggerEmail).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(MENTION_EMAIL_SEND_INTERVAL_MS);
+      expect(await run).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends one email listing every unread mention of the person on the booking", async () => {
     arrange({ rows: [pending("n-1", "note-1"), pending("n-2", "note-2")] });
 

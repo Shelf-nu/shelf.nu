@@ -237,8 +237,10 @@ const MAX_SUBMITTED_MENTION_IDS = 50;
  *
  * A role is accepted only from an author whose role may mention roles
  * (`canMentionRoles`); anyone else's role chip is refused as a field error.
- * The roles' members are not read here: after the commit, one fan-out job per
- * role writes their mentions (see `fan-out.server.ts`).
+ * The members holding a picked role are read here only to check that the role
+ * still reaches someone on this booking (`offeredRolesFor`); their mentions
+ * and notifications are written after the commit, by one fan-out job per
+ * role (see `fan-out.server.ts`).
  *
  * More than ten people, or the same role twice, is refused with a field error
  * and nothing is written, so a placeholder the editor produced is never stored

@@ -163,6 +163,9 @@ export async function deliverMentionEmail(
       }
     } catch (cause) {
       failure ??= cause;
+      // A refused send pauses too: a mail server failing fast must not be
+      // sent the rest of the run at once.
+      await pause(MENTION_EMAIL_SEND_INTERVAL_MS);
     }
   }
 
