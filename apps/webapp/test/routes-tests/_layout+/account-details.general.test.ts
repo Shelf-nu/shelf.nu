@@ -130,8 +130,8 @@ vi.mock("~/modules/auth/email-change-emails.server", () => ({
   sendEmailChangedNotice: vi.fn(),
 }));
 
-// why: the wrong-code counter lives in the database; each test sets whether
-// a check is allowed.
+// why: the lock guarding authenticator codes lives in the database; the
+// tests only check that an email change never touches it.
 vi.mock("~/modules/auth/mfa/attempts.server", () => ({
   reserveCodeAttempt: vi.fn(),
   releaseCodeAttempt: vi.fn(),
@@ -141,18 +141,11 @@ vi.mock("~/modules/auth/mfa/attempts.server", () => ({
 /** The code the fake confirmation-code table issues and accepts. */
 const EMAILED_CODE = "482913";
 
-/** What spending EMAILED_CODE returns: its stored expiry and send time. */
-const SPENT = {
-  expiresAt: new Date("2026-12-23T12:10:00.000Z"),
-  sentAt: new Date("2026-12-23T12:00:00.000Z"),
-};
-
-/** The token of an allowed reservation. */
-const RESERVED = { attempt: 1, at: new Date("2026-12-23T12:00:00.000Z") };
+/** What spending EMAILED_CODE returns: the moment it was spent. */
+const SPENT = { spentAt: new Date("2026-12-23T12:01:00.000Z") };
 
 beforeEach(async () => {
   const codes = await import("~/modules/auth/confirmation-code.server");
-  const attempts = await import("~/modules/auth/mfa/attempts.server");
   vi.mocked(codes.issueConfirmationCode).mockResolvedValue({
     issued: true,
     code: EMAILED_CODE,
@@ -160,13 +153,15 @@ beforeEach(async () => {
   vi.mocked(codes.consumeConfirmationCode).mockImplementation((_s, typed) =>
     Promise.resolve(typed === EMAILED_CODE ? SPENT : null)
   );
-  vi.mocked(attempts.reserveCodeAttempt).mockResolvedValue({
-    allowed: true,
-    lockedUntil: null,
-    reserved: RESERVED,
-  });
-  vi.mocked(attempts.releaseCodeAttempt).mockResolvedValue(null);
 });
+
+/** Asserts the lock guarding authenticator codes was never touched. */
+async function expectAuthenticatorLockUntouched() {
+  const attempts = await import("~/modules/auth/mfa/attempts.server");
+  expect(attempts.reserveCodeAttempt).not.toHaveBeenCalled();
+  expect(attempts.releaseCodeAttempt).not.toHaveBeenCalled();
+  expect(attempts.clearFailedCodeAttempts).not.toHaveBeenCalled();
+}
 
 describe("account-details.general action — updateFormatPrefs", () => {
   beforeEach(() => {
@@ -643,9 +638,8 @@ describe("account-details.general action: an email change needs the current addr
     );
   });
 
-  it("changes nothing without the right code for the current address, and counts the attempt", async () => {
+  it("changes nothing without the right code for the current address", async () => {
     const codes = await import("~/modules/auth/confirmation-code.server");
-    const attempts = await import("~/modules/auth/mfa/attempts.server");
 
     const result = await verify("000000");
 
@@ -653,13 +647,12 @@ describe("account-details.general action: an email change needs the current addr
     expect(
       result.data.error?.additionalData?.validationErrors?.currentCode?.message
     ).toMatch(/current address/);
-    expect(attempts.reserveCodeAttempt).toHaveBeenCalledWith("user-1");
+    // The wrong entry counts against the emailed code itself.
     expect(codes.consumeConfirmationCode).toHaveBeenCalledWith(
       CODE_SCOPE,
       "000000"
     );
-    expect(attempts.releaseCodeAttempt).not.toHaveBeenCalled();
-    expect(attempts.clearFailedCodeAttempts).not.toHaveBeenCalled();
+    await expectAuthenticatorLockUntouched();
     expect(mockVerifyOtp).not.toHaveBeenCalled();
     expect(userService.updateUserEmail).not.toHaveBeenCalled();
   });
@@ -677,18 +670,17 @@ describe("account-details.general action: an email change needs the current addr
     expect(userService.updateUserEmail).not.toHaveBeenCalled();
   });
 
-  it("refuses with 429 while code entry is locked, without reading the code", async () => {
+  it("changes nothing, and locks nothing, when the code cannot be read", async () => {
     const codes = await import("~/modules/auth/confirmation-code.server");
-    const attempts = await import("~/modules/auth/mfa/attempts.server");
-    vi.mocked(attempts.reserveCodeAttempt).mockResolvedValue({
-      allowed: false,
-      lockedUntil: new Date(Date.now() + 60_000),
-    });
+    vi.mocked(codes.consumeConfirmationCode).mockRejectedValue(
+      new Error("db down")
+    );
 
     const result = await verify(EMAILED_CODE);
 
-    expect(result.init?.status).toBe(429);
-    expect(codes.consumeConfirmationCode).not.toHaveBeenCalled();
+    expect(result.init?.status).toBe(500);
+    await expectAuthenticatorLockUntouched();
+    expect(mockVerifyOtp).not.toHaveBeenCalled();
     expect(userService.updateUserEmail).not.toHaveBeenCalled();
   });
 
@@ -724,7 +716,6 @@ describe("account-details.general action: an email change needs the current addr
 
   it("with both codes, spends the code, changes the email and tells the old address", async () => {
     const codes = await import("~/modules/auth/confirmation-code.server");
-    const attempts = await import("~/modules/auth/mfa/attempts.server");
     const { sendEmailChangedNotice } = await import(
       "~/modules/auth/email-change-emails.server"
     );
@@ -736,13 +727,8 @@ describe("account-details.general action: an email change needs the current addr
       EMAILED_CODE
     );
     expect(codes.restoreConfirmationCode).not.toHaveBeenCalled();
-    // A right emailed code gives back only its own attempt; it never clears
-    // the count that also guards authenticator codes.
-    expect(attempts.releaseCodeAttempt).toHaveBeenCalledWith(
-      "user-1",
-      RESERVED
-    );
-    expect(attempts.clearFailedCodeAttempts).not.toHaveBeenCalled();
+    // A right emailed code leaves the authenticator lock as it was.
+    await expectAuthenticatorLockUntouched();
     expect(userService.updateUserEmail).toHaveBeenCalledWith({
       userId: "user-1",
       currentEmail: CURRENT,

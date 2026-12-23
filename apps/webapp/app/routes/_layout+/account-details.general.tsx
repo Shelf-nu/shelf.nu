@@ -48,10 +48,6 @@ import {
   sendEmailChangeCodeEmail,
   sendEmailChangedNotice,
 } from "~/modules/auth/email-change-emails.server";
-import {
-  releaseCodeAttempt,
-  reserveCodeAttempt,
-} from "~/modules/auth/mfa/attempts.server";
 import { runBestEffort } from "~/modules/auth/mfa/best-effort.server";
 import { refreshAccessToken } from "~/modules/auth/service.server";
 import { assertEmailChangeAllowed } from "~/modules/auth/sso-enforcement.server";
@@ -489,27 +485,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
           } satisfies Prisma.UserSelect,
         });
 
-        // The code sent to the current address, under the same wrong-code
-        // limit as two-factor codes, so it cannot be guessed by trying.
-        // Spending it is the check: of two requests with the same code, only
-        // one gets past here. It is put back when the new address's code is
-        // refused, so a typo there does not cost a new email.
+        // The code sent to the current address. Spending it is the check: of
+        // two requests with the same code, only one gets past here, and
+        // wrong entries count against this code until it stops working. It
+        // is put back when the new address's code is refused, so a typo
+        // there does not cost a new email.
         const codeScope = {
           userId,
           purpose: "EMAIL_CHANGE" as const,
           binding: newEmail,
         };
-        const reservation = await reserveCodeAttempt(userId);
-        if (!reservation.allowed) {
-          throw new ShelfError({
-            cause: null,
-            message: "Too many wrong codes. Try again later.",
-            additionalData: { userId },
-            label: "Auth",
-            shouldBeCaptured: false,
-            status: 429,
-          });
-        }
         const spent = await consumeConfirmationCode(codeScope, currentCode);
         if (!spent) {
           throw new ShelfError({
@@ -526,13 +511,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
             status: 400,
           });
         }
-        // A right emailed code gives back only its own attempt. It never
-        // clears the count, which also guards authenticator codes.
-        await runBestEffort(
-          () => releaseCodeAttempt(userId, reservation.reserved),
-          "Could not give back the attempt of a correct email change code",
-          userId
-        );
 
         try {
           // Attempt to verify the OTP

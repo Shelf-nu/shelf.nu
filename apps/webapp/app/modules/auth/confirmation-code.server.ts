@@ -16,10 +16,15 @@
  *   (such as the new email address), so a code answers for nothing else.
  * - A new code is issued at most once a minute per user and purpose. The
  *   claim is one atomic statement, so parallel requests cannot both send.
- * - Accepting a code deletes it in the same statement, so it works once.
- *
- * Wrong entries are limited by the caller through the shared wrong-code limit
- * (`~/modules/auth/mfa/attempts.server`).
+ *   A spent code keeps its row, so the minute counts from the last send
+ *   whether or not the code was used.
+ * - Checking a code is one statement that either marks it spent or counts a
+ *   wrong entry against it, so a code works once and of two requests with
+ *   it only one gets past.
+ * - Each code takes {@link CONFIRMATION_CODE_MAX_ATTEMPTS} wrong entries;
+ *   after that it is refused even when right, and the user asks for a new
+ *   one. This count belongs to the code alone: it never touches the
+ *   wrong-code lock that guards authenticator codes.
  *
  * @see {@link file://./../../routes/_layout+/account-details.security.tsx}
  * @see {@link file://./../../routes/_layout+/account-details.general.tsx}
@@ -35,6 +40,9 @@ export const CONFIRMATION_CODE_MINUTES = 10;
 
 /** The shortest wait between two codes for the same purpose, in seconds. */
 export const CONFIRMATION_CODE_RESEND_SECONDS = 60;
+
+/** Wrong entries a code takes before it stops working. */
+export const CONFIRMATION_CODE_MAX_ATTEMPTS = 5;
 
 /** Digits in a code. */
 const CODE_LENGTH = 6;
@@ -115,7 +123,9 @@ export async function issueConfirmationCode(
       ON CONFLICT ("userId", "purpose") DO UPDATE SET
         "codeHash" = EXCLUDED."codeHash",
         "expiresAt" = EXCLUDED."expiresAt",
-        "sentAt" = EXCLUDED."sentAt"
+        "sentAt" = EXCLUDED."sentAt",
+        "failedAttempts" = 0,
+        "spentAt" = NULL
       WHERE "AccountConfirmationCode"."sentAt"
         <= timezone('UTC', now()) - make_interval(secs => ${CONFIRMATION_CODE_RESEND_SECONDS}::int)
       RETURNING "sentAt"
@@ -166,19 +176,24 @@ export async function withdrawConfirmationCode(
   });
 }
 
-/** A code that {@link consumeConfirmationCode} spent, as it was stored. */
+/** A code that {@link consumeConfirmationCode} spent. */
 export type SpentConfirmationCode = {
-  /** When the code stops working */
-  expiresAt: Date;
-  /** When the code was emailed */
-  sentAt: Date;
+  /**
+   * When this request spent it. It names this one spending, so only this
+   * request can put the code back.
+   */
+  spentAt: Date;
 };
 
 /**
- * Accepts a code and uses it up in one statement: of two requests with the
- * same code, only one gets it. This is the decision: a caller acts only on a
- * code this returned, and puts it back with {@link restoreConfirmationCode}
- * when the change then fails.
+ * Checks a code, in one statement that either marks the live code spent
+ * (right code) or counts a wrong entry against it (anything else). Of two
+ * requests with the same code, only one gets it. This is the decision: a
+ * caller acts only on a code this returned, and puts it back with
+ * {@link restoreConfirmationCode} when the change then fails.
+ *
+ * A code already spent, expired, or out of wrong entries is refused, and a
+ * refusal then counts nothing.
  *
  * @param scope - The user, purpose and binding of the code
  * @param code - What the user typed
@@ -188,21 +203,28 @@ export async function consumeConfirmationCode(
   scope: CodeScope,
   code: string
 ): Promise<SpentConfirmationCode | null> {
-  const [spent] = await db.$queryRaw<SpentConfirmationCode[]>`
-    DELETE FROM "AccountConfirmationCode"
+  const typedHash = hashCode(scope, code.trim());
+  const [row] = await db.$queryRaw<{ spentAt: Date | null }[]>`
+    UPDATE "AccountConfirmationCode" SET
+      "spentAt" = CASE WHEN "codeHash" = ${typedHash}
+        THEN timezone('UTC', now()) END,
+      "failedAttempts" = "failedAttempts"
+        + CASE WHEN "codeHash" = ${typedHash} THEN 0 ELSE 1 END
     WHERE "userId" = ${scope.userId}
       AND "purpose" = ${scope.purpose}::"AccountConfirmationPurpose"
-      AND "codeHash" = ${hashCode(scope, code.trim())}
+      AND "spentAt" IS NULL
       AND "expiresAt" > timezone('UTC', now())
-    RETURNING "expiresAt", "sentAt"
+      AND "failedAttempts" < ${CONFIRMATION_CODE_MAX_ATTEMPTS}::int
+    RETURNING "spentAt"
   `;
-  return spent ?? null;
+  return row?.spentAt ? { spentAt: row.spentAt } : null;
 }
 
 /**
- * Puts back a code spent by a change that then failed, with its original
- * expiry and send time, so the user can try again without a new email. A
- * code issued in the meantime wins: nothing is written over it.
+ * Makes a code spent by a change that then failed usable again, so the user
+ * can retry without a new email. It keeps its expiry and its count of wrong
+ * entries. Only the spending named by `spent` is undone: a code issued in
+ * the meantime has replaced the row, and is left alone.
  *
  * @param scope - The user, purpose and binding of the code
  * @param code - The code as the user typed it
@@ -213,16 +235,13 @@ export async function restoreConfirmationCode(
   code: string,
   spent: SpentConfirmationCode
 ): Promise<void> {
-  await db.accountConfirmationCode.createMany({
-    data: [
-      {
-        userId: scope.userId,
-        purpose: scope.purpose,
-        codeHash: hashCode(scope, code.trim()),
-        expiresAt: spent.expiresAt,
-        sentAt: spent.sentAt,
-      },
-    ],
-    skipDuplicates: true,
+  await db.accountConfirmationCode.updateMany({
+    where: {
+      userId: scope.userId,
+      purpose: scope.purpose,
+      codeHash: hashCode(scope, code.trim()),
+      spentAt: spent.spentAt,
+    },
+    data: { spentAt: null },
   });
 }

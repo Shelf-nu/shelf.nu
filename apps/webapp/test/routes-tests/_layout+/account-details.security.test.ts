@@ -220,11 +220,8 @@ const RESERVED = { attempt: 1, at: new Date("2026-12-18T12:00:00.000Z") };
 /** The code the fake confirmation-code table issues and accepts. */
 const EMAILED_CODE = "482913";
 
-/** What spending EMAILED_CODE returns: its stored expiry and send time. */
-const SPENT = {
-  expiresAt: new Date("2026-12-18T12:10:00.000Z"),
-  sentAt: new Date("2026-12-18T12:00:00.000Z"),
-};
+/** What spending EMAILED_CODE returns: the moment it was spent. */
+const SPENT = { spentAt: new Date("2026-12-18T12:01:00.000Z") };
 
 /** The scope of the setup code. */
 const SETUP_SCOPE = { userId: USER_ID, purpose: "MFA_SETUP" };
@@ -380,18 +377,18 @@ describe("account-details.security action: start-enrollment", () => {
       emailCode: EMAILED_CODE,
     });
 
-    // No authenticator yet: the emailed code is the proof, counted like any
-    // other code, and no authenticator code is checked.
-    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    // No authenticator yet: the emailed code is the proof, and no
+    // authenticator code is checked.
     expect(verifyAnyFactorCode).not.toHaveBeenCalled();
     // Spending the code is the check.
     expect(consumeConfirmationCode).toHaveBeenCalledWith(
       SETUP_SCOPE,
       EMAILED_CODE
     );
-    // A right emailed code gives back only its own attempt; earlier wrong
-    // codes stay counted.
-    expect(releaseCodeAttempt).toHaveBeenCalledWith(USER_ID, RESERVED);
+    // The emailed code keeps its own count; the lock that guards
+    // authenticator codes is left alone.
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(releaseCodeAttempt).not.toHaveBeenCalled();
     expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
     expect(restoreConfirmationCode).not.toHaveBeenCalled();
     expect(startEnrollment).toHaveBeenCalledWith({
@@ -426,7 +423,7 @@ describe("account-details.security action: start-enrollment", () => {
     expect(startEnrollment).not.toHaveBeenCalled();
   });
 
-  it("starts nothing for a code the database does not hold (wrong, expired, spent or never sent), and counts the attempt", async () => {
+  it("starts nothing for a code the database refuses (wrong, expired, spent, out of tries or never sent)", async () => {
     const { result } = await post({
       intent: "start-enrollment",
       friendlyName: "Phone",
@@ -435,30 +432,24 @@ describe("account-details.security action: start-enrollment", () => {
 
     const { status, body } = read(result);
     expect(status).toBe(400);
-    expect(body.error?.message).toMatch(/not valid or has expired/i);
+    expect(body.error?.message).toMatch(/not valid, has expired/i);
+    // The refusal counts against the emailed code itself, not the lock that
+    // guards authenticator codes.
     expect(consumeConfirmationCode).toHaveBeenCalledWith(SETUP_SCOPE, "000000");
-    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
-    expect(releaseCodeAttempt).not.toHaveBeenCalled();
-    expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
     expect(startEnrollment).not.toHaveBeenCalled();
   });
 
-  it("refuses the emailed code with 429 while code entry is locked, without reading it", async () => {
-    const lockEnd = new Date(Date.now() + 15 * 60 * 1000);
-    vi.mocked(reserveCodeAttempt).mockResolvedValue({
-      allowed: false,
-      lockedUntil: lockEnd,
-    });
+  it("does not let a failure to read the emailed code lock authenticator codes", async () => {
+    vi.mocked(consumeConfirmationCode).mockRejectedValue(new Error("db down"));
     const { result } = await post({
       intent: "start-enrollment",
       friendlyName: "Phone",
       emailCode: EMAILED_CODE,
     });
 
-    const { status, body } = read(result);
-    expect(status).toBe(429);
-    expect(body.lockedUntil).toBe(lockEnd.toISOString());
-    expect(consumeConfirmationCode).not.toHaveBeenCalled();
+    expect(read(result).status).toBe(500);
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
     expect(startEnrollment).not.toHaveBeenCalled();
   });
 

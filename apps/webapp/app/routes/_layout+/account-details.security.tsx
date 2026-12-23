@@ -186,12 +186,15 @@ function lockedError() {
   });
 }
 
-/** A 400 answer for an emailed code that is wrong, expired or was never sent. */
+/**
+ * A 400 answer for an emailed code that is wrong, expired, already used, out
+ * of tries, or was never sent.
+ */
 function rejectedSetupCode() {
   return new ShelfError({
     cause: null,
     message:
-      "That code is not valid or has expired. Check the email, or send a new code.",
+      "That code is not valid, has expired, or was entered wrong too many times. Check the email, or send a new code.",
     label: "Auth",
     shouldBeCaptured: false,
     status: 400,
@@ -450,26 +453,15 @@ export async function action({ context, request }: ActionFunctionArgs) {
         if (hasAuthenticator) {
           sessionForEnrollment = await verifyCurrentCode(currentCode ?? "");
         } else {
-          // Counted like any other code, so the emailed code cannot be
-          // guessed by trying. Spending it is the check: of two requests
-          // with the same code, only one gets past here.
-          const reserved = await reserveAttempt();
+          // Spending the code is the check: of two requests with the same
+          // code, only one gets past here. Wrong entries count against this
+          // code alone, so they never lock authenticator codes.
           spentSetupCode = await consumeConfirmationCode(
             setupCodeScope,
             emailCode ?? ""
           );
           if (!spentSetupCode) {
             throw rejectedSetupCode();
-          }
-          // A right emailed code gives back only its own attempt. It never
-          // clears the count, which also guards authenticator codes.
-          const lock = await runBestEffort(
-            () => releaseCodeAttempt(userId, reserved),
-            "Could not give back the attempt of a correct setup code",
-            userId
-          );
-          if (lock !== undefined) {
-            lockedUntil = lock?.toISOString() ?? null;
           }
         }
 

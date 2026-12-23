@@ -29,14 +29,20 @@ The emailed code is asked for only when the user has no authenticator yet. It
 proves that the person adding the first authenticator can read the account's
 mailbox, so an unattended or copied browser session is not enough to take over
 sign-in. The code works once, for 10 minutes, and a new one can be sent once a
-minute. Wrong entries count towards the [wrong-code limit](#wrong-code-limit).
-It needs working outgoing email, as sign-up does.
+minute. It needs working outgoing email, as sign-up does.
 
 Emailed codes live in the `AccountConfirmationCode` table, one row per user and
-purpose, never in the session cookie: the database enforces the once-a-minute
-limit and spends a code when it is used, so replaying an old cookie can neither
-send more emails nor reuse a code. Only a keyed hash of each code is stored. See
-`app/modules/auth/confirmation-code.server.ts`.
+purpose, never in the session cookie, so replaying an old cookie can neither
+send more emails nor reuse a code. Only a keyed hash of each code is stored.
+
+- The minute between two codes counts from the last send, whether or not that
+  code was used: a used code keeps its row, marked spent.
+- Each code takes five wrong entries. After that it is refused even when
+  right, and the user asks for a new one. This count belongs to the code: it
+  is separate from the [wrong-code limit](#wrong-code-limit) on authenticator
+  codes, so a mistyped emailed code never locks two-factor sign-in.
+
+See `app/modules/auth/confirmation-code.server.ts`.
 
 ### Changing the account email
 
@@ -46,8 +52,8 @@ address, which Shelf generates. Shelf sends both emails through its own mail
 setup. So a signed-in session alone cannot move an account to an address its
 owner does not hold, and from there take it over with a password reset. The
 current-address code is bound to the requested new address, works for 10
-minutes, counts towards the [wrong-code limit](#wrong-code-limit), and new codes
-can be requested once a minute. Once the change is done, the old address gets a
+minutes, takes five wrong entries like the setup code, and new codes can be
+requested once a minute. Once the change is done, the old address gets a
 notice naming the new one. The emails are in
 `app/emails/account-email-change.tsx`.
 
@@ -105,8 +111,10 @@ live in `factors.server.ts` in the same folder.
 
 Five wrong codes on Shelf's web code screens (the sign-in code page and the
 Security tab) lock code entry on those screens for that user for 15 minutes.
-The count is shared by authenticator codes, backup codes and the emailed
-setup code, is reset by a correct code, and is taken before the code is checked. A check that fails
+The count is shared by authenticator codes and backup codes, is reset by a
+correct one, and is taken before the code is checked. Codes Shelf emails (for a
+first authenticator or an email change) have their own count on the code
+instead, so they neither add to this one nor reset it. A check that fails
 without an answer (Supabase down or rate limited) gives its attempt back, so an
 outage does not lock anyone out. The count is stored in the
 database, so it holds across browsers and server instances: the `MfaCodeLock`

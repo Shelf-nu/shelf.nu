@@ -53,7 +53,7 @@ export const CURRENT_CODE_REQUIRED_MESSAGE =
 
 /** Shown when the code sent to the current address is wrong or expired. */
 export const CURRENT_CODE_REJECTED_MESSAGE =
-  "The code for your current address is not valid or has expired. Check the email, or resend the codes.";
+  "The code for your current address is not valid, has expired, or was entered wrong too many times. Check the email, or resend the codes.";
 
 /**
  * Verification step: the code Supabase sent to the new address (`otp`) and

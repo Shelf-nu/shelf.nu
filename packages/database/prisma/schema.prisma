@@ -2574,8 +2574,9 @@ model MfaCodeLock {
 /// A 6-digit code Shelf emailed to a user's current address to confirm a
 /// sensitive change to their account: adding a first authenticator, or moving
 /// the account to a new email address. One row per user and purpose; a new
-/// code replaces the row, and a code that is accepted deletes it. Only a keyed
-/// hash of the code is stored.
+/// code replaces the row. A code that is accepted is marked spent, not
+/// deleted, so the row keeps the send time the resend limit reads. Only a
+/// keyed hash of the code is stored.
 /// @see apps/webapp/app/modules/auth/confirmation-code.server.ts
 model AccountConfirmationCode {
   user    User                       @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
@@ -2588,6 +2589,12 @@ model AccountConfirmationCode {
   expiresAt DateTime
   // When the code was emailed; another code is sent at most once a minute.
   sentAt    DateTime
+
+  // Wrong codes entered against this code. At five it is refused even when
+  // right, and the user asks for a new one.
+  failedAttempts Int       @default(0)
+  // When the code was accepted. A spent code is refused.
+  spentAt        DateTime?
 
   @@id([userId, purpose])
 }

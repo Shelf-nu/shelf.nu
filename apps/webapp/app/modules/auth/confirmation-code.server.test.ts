@@ -1,12 +1,13 @@
 /**
  * Emailed confirmation codes: one live code per user and purpose, at most one
- * new code a minute, each code accepted once, and only for the user, purpose
- * and binding it was issued for.
+ * new code a minute, each code accepted once, a few wrong entries per code,
+ * and only for the user, purpose and binding it was issued for.
  *
  * @see {@link file://./confirmation-code.server.ts}
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CONFIRMATION_CODE_MAX_ATTEMPTS,
   consumeConfirmationCode,
   issueConfirmationCode,
   restoreConfirmationCode,
@@ -19,31 +20,32 @@ type Row = {
   codeHash: string;
   expiresAt: Date;
   sentAt: Date;
+  failedAttempts: number;
+  spentAt: Date | null;
 };
 
 type Where = {
   userId: string;
   purpose: string;
   codeHash: string;
-  expiresAt?: { gt: Date };
+  spentAt?: Date;
 };
 
 // why: the database is replaced by a small in-memory table that follows the
-// three raw statements (the claim, the wait and the spend) and the two Prisma
+// three raw statements (the claim, the wait and the check) and the two Prisma
 // calls this module makes, against a clock the tests move.
 const fake = vi.hoisted(() => ({
   rows: [] as Row[],
   clock: new Date("2026-12-23T12:00:00.000Z"),
 }));
 const dbMocks = vi.hoisted(() => {
-  const key = (userId: string, purpose: string) => `${userId}:${purpose}`;
   const find = (userId: string, purpose: string) =>
-    fake.rows.find((r) => key(r.userId, r.purpose) === key(userId, purpose));
+    fake.rows.find((r) => r.userId === userId && r.purpose === purpose);
   const matches = (r: Row, w: Where) =>
     r.userId === w.userId &&
     r.purpose === w.purpose &&
     r.codeHash === w.codeHash &&
-    (!w.expiresAt || r.expiresAt > w.expiresAt.gt);
+    (!w.spentAt || r.spentAt?.getTime() === w.spentAt.getTime());
   return {
     $queryRaw: vi.fn((sql: TemplateStringsArray, ...values: unknown[]) => {
       const text = sql.join("?");
@@ -63,30 +65,41 @@ const dbMocks = vi.hoisted(() => {
         ) {
           return Promise.resolve([]);
         }
-        const row = {
+        const row: Row = {
           userId,
           purpose,
           codeHash,
           expiresAt: new Date(now + minutes * 60_000),
           sentAt: new Date(now),
+          failedAttempts: 0,
+          spentAt: null,
         };
         fake.rows = fake.rows.filter((r) => r !== existing).concat(row);
         return Promise.resolve([{ sentAt: row.sentAt }]);
       }
-      if (text.includes("DELETE FROM")) {
-        const [userId, purpose, codeHash] = values as [string, string, string];
-        const hit = fake.rows.find((r) =>
-          matches(r, {
-            userId,
-            purpose,
-            codeHash,
-            expiresAt: { gt: fake.clock },
-          })
-        );
-        fake.rows = fake.rows.filter((r) => r !== hit);
-        return Promise.resolve(
-          hit ? [{ expiresAt: hit.expiresAt, sentAt: hit.sentAt }] : []
-        );
+      if (text.includes("UPDATE")) {
+        const [typedHash, , userId, purpose, maxAttempts] = values as [
+          string,
+          string,
+          string,
+          string,
+          number,
+        ];
+        const row = find(userId, purpose);
+        if (
+          !row ||
+          row.spentAt ||
+          row.expiresAt.getTime() <= now ||
+          row.failedAttempts >= maxAttempts
+        ) {
+          return Promise.resolve([]);
+        }
+        if (row.codeHash === typedHash) {
+          row.spentAt = new Date(now);
+        } else {
+          row.failedAttempts += 1;
+        }
+        return Promise.resolve([{ spentAt: row.spentAt }]);
       }
       const [resendSeconds, userId, purpose] = values as [
         number,
@@ -107,13 +120,13 @@ const dbMocks = vi.hoisted(() => {
       );
     }),
     accountConfirmationCode: {
-      // Follows `skipDuplicates`: a row already held for the user and
-      // purpose is left alone.
-      createMany: vi.fn(({ data }: { data: Row[] }) => {
-        const fresh = data.filter((d) => !find(d.userId, d.purpose));
-        fake.rows = fake.rows.concat(fresh);
-        return Promise.resolve({ count: fresh.length });
-      }),
+      updateMany: vi.fn(
+        ({ where, data }: { where: Where; data: Partial<Row> }) => {
+          const hits = fake.rows.filter((r) => matches(r, where));
+          hits.forEach((r) => Object.assign(r, data));
+          return Promise.resolve({ count: hits.length });
+        }
+      ),
       deleteMany: vi.fn(({ where }: { where: Where }) => {
         const before = fake.rows.length;
         fake.rows = fake.rows.filter((r) => !matches(r, where));
@@ -139,6 +152,11 @@ async function issue(scope: Parameters<typeof issueConfirmationCode>[0]) {
   const result = await issueConfirmationCode(scope);
   if (!result.issued) throw new Error("expected a code to be issued");
   return result.code;
+}
+
+/** A code that is surely not `code`. */
+function wrongFor(code: string) {
+  return code === "000000" ? "000001" : "000000";
 }
 
 /** Moves the database clock and the app clock forward together. */
@@ -174,6 +192,13 @@ describe("issueConfirmationCode", () => {
     expect((await issueConfirmationCode(SETUP)).issued).toBe(true);
   });
 
+  it("still makes the next code wait a minute after the last one was used", async () => {
+    const code = await issue(SETUP);
+    await consumeConfirmationCode(SETUP, code);
+
+    expect((await issueConfirmationCode(SETUP)).issued).toBe(false);
+  });
+
   it("keeps purposes apart: an email change code does not wait on a setup code", async () => {
     await issue(SETUP);
 
@@ -185,6 +210,8 @@ describe("issueConfirmationCode", () => {
 
     const sql = dbMocks.$queryRaw.mock.calls[0][0].join("?");
     expect(sql).toMatch(/ON CONFLICT \("userId", "purpose"\) DO UPDATE/);
+    expect(sql).toMatch(/"failedAttempts" = 0/);
+    expect(sql).toMatch(/"spentAt" = NULL/);
     expect(sql).toMatch(/WHERE "AccountConfirmationCode"\."sentAt"/);
   });
 
@@ -212,26 +239,47 @@ describe("consumeConfirmationCode", () => {
     expect(await spends(SETUP, ` ${code} `)).toBe(true);
     expect(await spends(SETUP, code)).toBe(false);
     const sql = dbMocks.$queryRaw.mock.calls.at(-1)?.[0].join("?");
-    expect(sql).toMatch(
-      /DELETE FROM "AccountConfirmationCode"[\s\S]*RETURNING/
-    );
+    expect(sql).toMatch(/UPDATE "AccountConfirmationCode"[\s\S]*RETURNING/);
   });
 
-  it("returns the stored expiry and send time of the code it spent", async () => {
+  it("names the moment this request spent the code", async () => {
     const code = await issue(SETUP);
+    advance(30);
 
     expect(await consumeConfirmationCode(SETUP, code)).toEqual({
-      expiresAt: new Date("2026-12-23T12:10:00.000Z"),
-      sentAt: new Date("2026-12-23T12:00:00.000Z"),
+      spentAt: new Date("2026-12-23T12:00:30.000Z"),
     });
   });
 
   it("refuses a wrong code and keeps the live one", async () => {
     const code = await issue(SETUP);
-    const wrong = code === "000000" ? "000001" : "000000";
 
-    expect(await spends(SETUP, wrong)).toBe(false);
+    expect(await spends(SETUP, wrongFor(code))).toBe(false);
     expect(await spends(SETUP, code)).toBe(true);
+  });
+
+  it(`stops accepting a code after ${CONFIRMATION_CODE_MAX_ATTEMPTS} wrong entries, until a new one is sent`, async () => {
+    const code = await issue(SETUP);
+    for (let i = 0; i < CONFIRMATION_CODE_MAX_ATTEMPTS; i++) {
+      expect(await spends(SETUP, wrongFor(code))).toBe(false);
+    }
+
+    expect(await spends(SETUP, code)).toBe(false);
+
+    advance(61);
+    const next = await issue(SETUP);
+    expect(await spends(SETUP, next)).toBe(true);
+  });
+
+  it("counts wrong entries on the code only, never on the shared lock", async () => {
+    const code = await issue(SETUP);
+
+    await spends(SETUP, wrongFor(code));
+
+    expect(fake.rows[0].failedAttempts).toBe(1);
+    expect(dbMocks.$queryRaw.mock.calls.at(-1)?.[0].join("?")).not.toMatch(
+      /MfaCodeLock/
+    );
   });
 
   it("refuses an expired code", async () => {
@@ -268,7 +316,7 @@ describe("consumeConfirmationCode", () => {
 });
 
 describe("restoreConfirmationCode", () => {
-  it("puts a spent code back with its original expiry", async () => {
+  it("makes a spent code usable again, until its original expiry", async () => {
     const code = await issue(EMAIL);
     const spent = await consumeConfirmationCode(EMAIL, code);
     if (!spent) throw new Error("expected the code to be spent");
@@ -277,9 +325,24 @@ describe("restoreConfirmationCode", () => {
 
     advance(9 * 60);
     expect(await spends(EMAIL, code)).toBe(true);
+    advance(60);
+    expect(await spends(EMAIL, code)).toBe(false);
   });
 
-  it("never writes over a code issued in the meantime", async () => {
+  it("never brings back a code once a newer one was sent and used", async () => {
+    const first = await issue(SETUP);
+    const spent = await consumeConfirmationCode(SETUP, first);
+    if (!spent) throw new Error("expected the code to be spent");
+    advance(61);
+    const second = await issue(SETUP);
+    expect(await spends(SETUP, second)).toBe(true);
+
+    await restoreConfirmationCode(SETUP, first, spent);
+
+    expect(await spends(SETUP, first)).toBe(false);
+  });
+
+  it("never touches a code issued in the meantime", async () => {
     const first = await issue(SETUP);
     const spent = await consumeConfirmationCode(SETUP, first);
     if (!spent) throw new Error("expected the code to be spent");
