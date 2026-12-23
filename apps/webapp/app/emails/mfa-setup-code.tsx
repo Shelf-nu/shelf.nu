@@ -69,8 +69,7 @@ function MfaSetupCodeEmailTemplate({ firstName, code }: MfaSetupCodeProps) {
           </Text>
 
           <Text style={{ ...styles.p }}>
-            The code works for {VALID_MINUTES} minutes and only in the browser
-            you requested it from.
+            The code works once, for {VALID_MINUTES} minutes.
           </Text>
 
           <Text
@@ -114,7 +113,7 @@ You are adding an authenticator app to your Shelf account. Enter this code on th
 
 ${code}
 
-The code works for ${VALID_MINUTES} minutes and only in the browser you requested it from.
+The code works once, for ${VALID_MINUTES} minutes.
 
 Was this not you? ${NOT_YOU_NOTICE}
 

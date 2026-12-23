@@ -30,23 +30,6 @@ export type PendingAuthSession = {
   createdAt: number;
 };
 
-/** Cookie-session key of the slot holding the emailed code for a first authenticator. */
-export const mfaSetupCodeSessionKey = "mfaSetupCode";
-
-/**
- * The emailed code a signed-in user must enter before adding a first
- * authenticator. Only a keyed hash of the code is kept; the code itself
- * exists in the email alone.
- */
-export type MfaSetupCodeSlot = {
-  /** Keyed hash of the code, bound to the user it was sent to. */
-  hash: string;
-  /** When the code stops working, in milliseconds since the epoch. */
-  expiresAt: number;
-  /** When the code was sent, in milliseconds since the epoch. */
-  sentAt: number;
-};
-
 /**
  * Cookie-session key of the factor the user is adding: set when Shelf starts
  * an enrollment, required to confirm it. A factor created anywhere else (for
@@ -129,7 +112,6 @@ export function buildSessionContext(session: SessionSlots) {
     destroySession: () => {
       session.unset(authSessionKey);
       session.unset(pendingAuthSessionKey);
-      session.unset(mfaSetupCodeSessionKey);
       session.unset(mfaEnrollmentSessionKey);
     },
     /** Remembers the factor Shelf started adding for the user. */
@@ -144,18 +126,6 @@ export function buildSessionContext(session: SessionSlots) {
     /** Forgets the factor being added. */
     clearEnrollingFactor: () => {
       session.unset(mfaEnrollmentSessionKey);
-    },
-    /** Remembers the emailed code for a first authenticator. */
-    setMfaSetupCode: (slot: MfaSetupCodeSlot) => {
-      session.set(mfaSetupCodeSessionKey, slot);
-    },
-    /** The remembered emailed code, or `null`. Expiry is the reader's check. */
-    getMfaSetupCode: (): MfaSetupCodeSlot | null =>
-      (session.get(mfaSetupCodeSessionKey) as MfaSetupCodeSlot | undefined) ??
-      null,
-    /** Forgets the emailed code. */
-    clearMfaSetupCode: () => {
-      session.unset(mfaSetupCodeSessionKey);
     },
     setPendingSession: (pending: PendingAuthSession) => {
       session.set(pendingAuthSessionKey, pending);

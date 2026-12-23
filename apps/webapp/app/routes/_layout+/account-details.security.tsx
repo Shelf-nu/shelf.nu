@@ -58,6 +58,12 @@ import {
 import { Button } from "~/components/shared/button";
 import { Card } from "~/components/shared/card";
 import {
+  consumeConfirmationCode,
+  isConfirmationCodeValid,
+  issueConfirmationCode,
+  withdrawConfirmationCode,
+} from "~/modules/auth/confirmation-code.server";
+import {
   clearFailedCodeAttempts,
   releaseCodeAttempt,
   reserveCodeAttempt,
@@ -80,12 +86,6 @@ import {
   sendMfaChangedEmail,
   sendMfaSetupCodeEmail,
 } from "~/modules/auth/mfa/notify.server";
-import {
-  createSetupCode,
-  isSetupCodePending,
-  matchesSetupCode,
-  secondsUntilResend,
-} from "~/modules/auth/mfa/setup-code.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
@@ -403,22 +403,29 @@ export async function action({ context, request }: ActionFunctionArgs) {
           });
         }
 
-        const waitSeconds = secondsUntilResend(context.getMfaSetupCode());
-        if (waitSeconds > 0) {
+        const scope = { userId, purpose: "MFA_SETUP" as const };
+        const issued = await issueConfirmationCode(scope);
+        if (!issued.issued) {
           throw new ShelfError({
             cause: null,
-            message: `We just emailed you a code. You can ask for another in ${waitSeconds} seconds.`,
+            message: `We just emailed you a code. You can ask for another in ${issued.waitSeconds} seconds.`,
             label: "Auth",
             shouldBeCaptured: false,
             status: 429,
           });
         }
 
-        const { code, slot } = createSetupCode(userId);
-        // The slot is stored only once the email is on its way, so a failed
-        // send does not start the wait for the next one.
-        await sendMfaSetupCodeEmail({ userId, code });
-        context.setMfaSetupCode(slot);
+        try {
+          await sendMfaSetupCodeEmail({ userId, code: issued.code });
+        } catch (cause) {
+          // A code that never arrived must not hold up the next one.
+          await runBestEffort(
+            () => withdrawConfirmationCode(scope, issued.code),
+            "Could not take back a setup code that was not sent",
+            userId
+          );
+          throw cause;
+        }
 
         return payload({ setupCodeSent: true });
       }
@@ -435,17 +442,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
         // user's existing authenticators, or the emailed code for a first
         // one, can satisfy it. The schema already requires the right code
         // for this user.
+        const hasAuthenticator = factors.length > 0;
+        const setupCodeScope = { userId, purpose: "MFA_SETUP" as const };
         let sessionForEnrollment = authSession;
-        if (factors.length > 0) {
+        if (hasAuthenticator) {
           sessionForEnrollment = await verifyCurrentCode(currentCode ?? "");
         } else {
           // Counted like any other code, so the emailed code cannot be
           // guessed by trying.
           await reserveAttempt();
-          const slot = context.getMfaSetupCode();
           if (
-            !isSetupCodePending(slot) ||
-            !matchesSetupCode({ slot, userId, code: emailCode ?? "" })
+            !(await isConfirmationCodeValid(setupCodeScope, emailCode ?? ""))
           ) {
             throw rejectedSetupCode();
           }
@@ -459,11 +466,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
           clientIp,
           onSessionRestored: keepRestoredSession,
         });
+        // The emailed code is spent once the enrollment exists, not before,
+        // so a failed start can be tried again with the same code.
+        if (!hasAuthenticator) {
+          await consumeConfirmationCode(setupCodeScope, emailCode ?? "");
+        }
         // Restoring the session may have refreshed it.
         context.setSession(enrollment.authSession);
-        // The emailed code is spent once the enrollment exists. It is kept
-        // until then, so a failed start can be tried again with the same code.
-        context.clearMfaSetupCode();
         // Only this factor can be confirmed. A factor created outside Shelf
         // never passed the checks above.
         context.setEnrollingFactor(enrollment.factorId);
