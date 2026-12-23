@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { Prisma } from "@prisma/client";
 import { Roles } from "@prisma/client";
 import { useAtom } from "jotai";
@@ -19,6 +20,7 @@ import { useHydrated } from "remix-utils/use-hydrated";
 import { AtomsResetHandler } from "~/atoms/atoms-reset-handler";
 import { feedbackModalOpenAtom } from "~/atoms/feedback";
 import { AssetImportNotice } from "~/components/assets/assets-index/asset-import-notice";
+import { keepMentionCandidatesFor } from "~/components/editor-v2/mention-candidate-cache";
 import { ErrorContent } from "~/components/errors";
 
 import FeedbackModal from "~/components/feedback/feedback-modal";
@@ -464,6 +466,7 @@ export default function App() {
     user,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
+  useEffect(() => keepMentionCandidatesFor(user.id), [user.id]);
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
   // call `userHasPermission` from `permission.validator.client` during their
   // component render. That module is `.client.ts`, so RR7's vite plugin

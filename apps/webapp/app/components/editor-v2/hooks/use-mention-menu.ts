@@ -53,6 +53,7 @@ import {
   MAX_MENTIONS_PER_NOTE,
   MENTION_ROLE_PICK_PREFIX,
 } from "~/utils/mention-markdoc";
+import { candidateCache, candidateListeners } from "../mention-candidate-cache";
 import {
   describeMentionMenu,
   mentionMenuEmptyText,
@@ -69,14 +70,6 @@ import type {
 
 /** How long loaded people are reused by the next editor on the page. */
 const CANDIDATES_FRESH_MS = 60_000;
-
-const candidateCache = new Map<
-  string,
-  { loadedAt: number; request: Promise<MentionCandidate[]> }
->();
-
-/** Editors showing a list, told to load it again when it is forgotten. */
-const candidateListeners = new Map<string, Set<() => void>>();
 
 /**
  * The people and groups a picker route offers, loaded once and reused for
