@@ -375,8 +375,9 @@ export type AssetDisplayState =
  * Small labelled chips drawn beside a status badge: `OUT_OF_SERVICE` beside a
  * held asset that is out of service, `NOT_BOOKABLE` for `availableToBook =
  * false` (not drawn when the asset is out of service), and
- * `KIT_HAS_OUT_OF_SERVICE_ASSET` beside a held kit with an out-of-service
- * member (see {@link kitDisplayState}).
+ * `KIT_HAS_OUT_OF_SERVICE_ASSET` beside a kit with an out-of-service member. A
+ * badge that follows {@link kitDisplayState} draws that one only for a held
+ * kit.
  */
 export declare const ASSET_CHIP_LABELS: {
   readonly OUT_OF_SERVICE: "Out of service";
@@ -453,7 +454,7 @@ export type KitDisplayState =
     };
 
 /**
- * Which state a kit's status badge shows. An available kit with an
+ * Which state the website's kit status badge shows. An available kit with an
  * out-of-service member reads "Out of service"; a kit in custody, checked out
  * or partly checked in keeps its status and gets `outOfServiceChip: true`;
  * otherwise the status.

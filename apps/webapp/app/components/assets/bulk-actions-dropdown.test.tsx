@@ -238,6 +238,28 @@ describe("assets index bulk menu: custody of out-of-service assets", () => {
     });
   });
 
+  it("tells the reader of a single out-of-service asset how it gets back", () => {
+    const lens = row({
+      id: "zz-lens",
+      title: "ZZ Lens",
+      outOfServiceAt: "2026-12-01T09:30:00.000Z",
+    });
+
+    // An Administrator can put it back; a Self service member asks for it.
+    renderWithSelection([lens]);
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason:
+        '"ZZ Lens" is out of service and cannot be put into custody. Put it back in service first.',
+    });
+
+    caller.roles = [OrganizationRoles.SELF_SERVICE];
+    renderWithSelection([lens]);
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason:
+        '"ZZ Lens" is out of service and cannot be put into custody. Ask an admin or manager to put it back in service.',
+    });
+  });
+
   it("names the out-of-service asset beside the kit-member reason", () => {
     renderWithSelection([
       row({

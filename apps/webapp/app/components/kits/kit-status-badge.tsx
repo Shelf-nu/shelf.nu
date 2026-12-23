@@ -7,12 +7,11 @@
  * member assets' own status badges.
  *
  * A kit has no out-of-service column; its state comes from its members, by the
- * rule `kitDisplayState` in `@shelf/labels` holds for both apps. An available
- * kit with an out-of-service member reads "Out of service" in red, since it
- * cannot be booked, checked out or given custody. A held kit keeps its status
- * and gets a red "Has out-of-service asset" chip. Either way the red badge's
- * tooltip names the members, and the "Not bookable" chip, which says less, is
- * left out.
+ * rule `kitDisplayState` in `@shelf/labels` holds. An available kit with an
+ * out-of-service member reads "Out of service" in red, since it cannot be
+ * booked, checked out or given custody. A held kit keeps its status and gets a
+ * red "Has out-of-service asset" chip. Either way the red badge's tooltip names
+ * the members, and the "Not bookable" chip, which says less, is left out.
  *
  * @see {@link file://./../assets/asset-status-badge/status-labels.ts} the
  *   asset-side pair of the same two mappings

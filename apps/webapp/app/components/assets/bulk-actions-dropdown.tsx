@@ -14,7 +14,7 @@ import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu"
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useUserData } from "~/hooks/use-user-data";
-import { getRowKitStatus, isIndividualKitMember } from "~/modules/asset/utils";
+import { getRowKitStatus } from "~/modules/asset/utils";
 import { getPrimaryCustody } from "~/modules/custody/utils";
 import { isFormProcessing } from "~/utils/form";
 import { isSelectingAllItems } from "~/utils/list";
@@ -222,10 +222,6 @@ function ConditionalDropdown() {
     allSelected ||
     selectedAssets.every((asset) => asset.status === "IN_CUSTODY");
 
-  const allAssetsAreAvailable =
-    allSelected ||
-    selectedAssets.every((asset) => asset.status === "AVAILABLE");
-
   const someAssetCheckedOut = selectedAssets.some(
     (asset) => asset.status === "CHECKED_OUT"
   );
@@ -241,25 +237,12 @@ function ConditionalDropdown() {
   });
 
   /**
-   * An individually tracked kit member takes custody through its kit, so bulk
-   * "Assign custody" is disabled while one is selected. Reads both index row
-   * shapes (`assetKits` in simple mode, `kit` in advanced mode). Advisory: the
-   * server refuses the same request (`assertNotKitMembers`), including for a
-   * "select all" whose rows are not loaded here.
-   */
-  const someAssetIsIndividualKitMember = selectedAssets.some((asset) =>
-    isIndividualKitMember(asset)
-  );
-
-  /**
    * Every reason bulk "Assign custody" is refused for this selection, the
    * out-of-service assets named among them.
    */
   const assignCustodyDisabled = resolveAssignCustodyDisabledReason({
     selectedRows: selectedAssets,
-    allAvailable: allAssetsAreAvailable,
-    someCustodyViaKit: someAssetPartOfUnavailableKit,
-    someIndividualKitMember: someAssetIsIndividualKitMember,
+    canPutBack: canTakeOutOfService,
   });
 
   const selfUserCustody = selectedAssets.some((a) => {

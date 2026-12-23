@@ -2,11 +2,14 @@
  * Why the asset index's bulk "Assign custody" (or "Take custody") item is
  * disabled for the current selection, if it is.
  *
- * Every reason that applies is named, in one string, so a selection blocked
- * twice (a kit member that is also out of service) says both at once instead
- * of revealing the second only after the first is fixed. The checks are
- * advisory: the server refuses the same requests, including under "select
- * all", whose rows are not loaded here.
+ * Every selected row is judged on its own and every reason that applies is
+ * named once, in one string: a selection blocked twice (a kit member that is
+ * also out of service, or a kit's asset next to a checked-out one) says both
+ * at once instead of revealing the second only after the first is fixed.
+ *
+ * The checks are advisory: the server refuses the same requests. Under
+ * "select all" the selection holds this page's rows beside the marker, so the
+ * rows here are judged and the server judges the rest of the list.
  *
  * @see {@link file://./bulk-actions-dropdown.tsx} the menu
  * @see {@link file://./assets-index/book-selected-disabled-reason.ts} the
@@ -16,7 +19,12 @@ import {
   KIT_MEMBERS_CUSTODY_BLOCKED_REASON,
   outOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { outOfServiceTitlesOf } from "./assets-index/book-selected-disabled-reason";
+import { getRowKitStatus, isIndividualKitMember } from "~/modules/asset/utils";
+import { ALL_SELECTED_KEY } from "~/utils/list";
+import {
+  outOfServiceFixFor,
+  outOfServiceTitlesOf,
+} from "./assets-index/book-selected-disabled-reason";
 
 /** Shown when a selected asset's custody belongs to its kit. */
 export const CUSTODY_VIA_KIT_REASON =
@@ -26,57 +34,66 @@ export const CUSTODY_VIA_KIT_REASON =
 export const NOT_AVAILABLE_FOR_CUSTODY_REASON =
   "Some of the selected assets are not available.";
 
+/** The fields of a selected index row the checks read, in either index mode. */
+export type AssignCustodyRow = {
+  status?: string;
+} & Parameters<typeof outOfServiceTitlesOf>[0][number] &
+  NonNullable<Parameters<typeof getRowKitStatus>[0]> &
+  NonNullable<Parameters<typeof isIndividualKitMember>[0]>;
+
 /**
  * The reason bulk "Assign custody" is disabled, or `false` when it is enabled.
  *
- * @param args.selectedRows - The selected index rows; under "select all" the
- *   marker carries no `outOfServiceAt` and adds nothing
- * @param args.allAvailable - Every selected asset has status AVAILABLE (true
- *   under "select all", which the server checks)
- * @param args.someCustodyViaKit - A selected asset's kit is in custody or
- *   checked out
- * @param args.someIndividualKitMember - A selected asset is an individually
- *   tracked kit member, which takes custody through its kit
+ * @param args.selectedRows - The selection, possibly holding the
+ *   `ALL_SELECTED_KEY` marker beside this page's rows
+ * @param args.canPutBack - Whether the reader holds the asset
+ *   `out-of-service` permission, which words the way out for a single asset
  * @returns `{ reason }` naming every reason that applies, or `false`
  */
 export function resolveAssignCustodyDisabledReason({
   selectedRows,
-  allAvailable,
-  someCustodyViaKit,
-  someIndividualKitMember,
+  canPutBack,
 }: {
-  selectedRows: Parameters<typeof outOfServiceTitlesOf>[0];
-  allAvailable: boolean;
-  someCustodyViaKit: boolean;
-  someIndividualKitMember: boolean;
+  selectedRows: readonly AssignCustodyRow[];
+  canPutBack: boolean;
 }): { reason: string } | false {
-  const reasons: string[] = [];
+  const rows = selectedRows.filter((row) => row.id !== ALL_SELECTED_KEY);
+  const allSelected = rows.length < selectedRows.length;
 
-  if (someCustodyViaKit) {
-    reasons.push(CUSTODY_VIA_KIT_REASON);
-  } else if (someIndividualKitMember) {
-    reasons.push(KIT_MEMBERS_CUSTODY_BLOCKED_REASON);
+  let someCustodyViaKit = false;
+  let someKitMember = false;
+  let someNotAvailable = false;
+  for (const row of rows) {
+    const kitStatus = getRowKitStatus(row);
+    if (kitStatus !== null && kitStatus !== "AVAILABLE") {
+      // The kit holds this asset, which is also why the asset itself is not
+      // available: one reason covers the row.
+      someCustodyViaKit = true;
+      continue;
+    }
+    if (isIndividualKitMember(row)) someKitMember = true;
+    // Under "select all" the statuses are the server's to judge.
+    if (!allSelected && row.status !== "AVAILABLE") someNotAvailable = true;
   }
 
-  const outOfServiceTitles = outOfServiceTitlesOf(selectedRows);
+  const reasons: string[] = [];
+  if (someCustodyViaKit) reasons.push(CUSTODY_VIA_KIT_REASON);
+  if (someKitMember) reasons.push(KIT_MEMBERS_CUSTODY_BLOCKED_REASON);
+
+  const outOfServiceTitles = outOfServiceTitlesOf(rows);
   if (outOfServiceTitles.length > 0) {
-    // "Remove them from the list" is the way out for every role, so the
-    // sentence never depends on who may put an asset back.
+    // The sentence the server refuses the same selection with.
     reasons.push(
       outOfServiceAssetsRefusal({
         titles: outOfServiceTitles,
         action: "custody",
-        fix: "remove-from-list",
-        canPutBack: false,
+        fix: outOfServiceFixFor(selectedRows),
+        canPutBack,
       })
     );
   }
 
-  // An asset held by someone already says why; the kit reasons above cover a
-  // member whose kit holds it.
-  if (!allAvailable && !someCustodyViaKit) {
-    reasons.push(NOT_AVAILABLE_FOR_CUSTODY_REASON);
-  }
+  if (someNotAvailable) reasons.push(NOT_AVAILABLE_FOR_CUSTODY_REASON);
 
   return reasons.length > 0 ? { reason: reasons.join(" ") } : false;
 }

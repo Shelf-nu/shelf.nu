@@ -7,8 +7,8 @@
  * switch comes back with its stored setting once the asset is put back.
  *
  * The card leads with the reason (folded to three lines with "Show more" when
- * longer), then says who took the asset out and when, and offers a small
- * "Put back in service" to
+ * longer), then says who took the asset out and when, and whether it comes
+ * back available for bookings, and offers a small "Put back in service" to
  * members holding `asset: out-of-service`. Every role that can see the asset
  * sees the card. The expected-back date and its "Overdue" mark are on the
  * header line beside the status badge, which every tab shows.
@@ -46,13 +46,25 @@ export type OutOfServiceCardAsset = OutOfServiceColumns & {
 };
 
 /**
- * The card's read-only line for the stored "Available for bookings" switch,
- * by its value. The "off" line warns that the asset returns not bookable.
+ * The card's read-only line for the stored "Available for bookings" switch.
+ * With the switch off it warns that the asset returns not bookable. With it on
+ * the line says how the asset can be booked: a kit member is booked only
+ * through its kit (`isIndividualKitMember`), any other asset on its own.
+ *
+ * @param availableToBook - The stored switch
+ * @param isKitMember - Whether the asset belongs to a kit
  */
-export const OUT_OF_SERVICE_CARD_BOOKABLE_LINE = {
-  on: "Comes back available for bookings.",
-  off: 'Comes back not bookable: "Available for bookings" is off.',
-} as const;
+function outOfServiceBookableLine(
+  availableToBook: boolean,
+  isKitMember: boolean
+): string {
+  if (!availableToBook) {
+    return 'Comes back not bookable: "Available for bookings" is off.';
+  }
+  return isKitMember
+    ? "Comes back available for bookings as part of its kit."
+    : "Comes back available for bookings.";
+}
 
 /** Props for {@link OutOfServiceCard}. */
 type OutOfServiceCardProps = {
@@ -65,9 +77,11 @@ type OutOfServiceCardProps = {
   /**
    * The asset's stored "Available for bookings" switch, shown read-only: the
    * switch is hidden while the asset is out of service, and putting it back
-   * leaves the switch as it is. Omitted, the card leaves the line out.
+   * leaves the switch as it is.
    */
-  availableToBook?: boolean;
+  availableToBook: boolean;
+  /** Whether the asset belongs to a kit, which is what gets booked then. */
+  isKitMember: boolean;
 };
 
 /**
@@ -77,7 +91,7 @@ type OutOfServiceCardProps = {
  */
 export type OutOfServiceOutletContext = Omit<
   OutOfServiceCardProps,
-  "availableToBook"
+  "availableToBook" | "isKitMember"
 >;
 
 /**
@@ -111,6 +125,7 @@ export function OutOfServiceCard({
   asset,
   focusAfterPutBack,
   availableToBook,
+  isKitMember,
 }: OutOfServiceCardProps) {
   if (!showsOutOfServiceCard(asset)) return null;
   return (
@@ -118,6 +133,7 @@ export function OutOfServiceCard({
       asset={asset}
       focusAfterPutBack={focusAfterPutBack}
       availableToBook={availableToBook}
+      isKitMember={isKitMember}
     />
   );
 }
@@ -134,16 +150,13 @@ function OutOfServiceCardShown({
   asset,
   focusAfterPutBack,
   availableToBook,
+  isKitMember,
 }: OutOfServiceCardProps) {
   const canPutBack = useCanTakeAssetsOutOfService();
   const [isPutBackOpen, setIsPutBackOpen] = useState(false);
   const putBackButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const byName = resolveUserDisplayName(asset.outOfServiceBy);
-  const bookableLine =
-    availableToBook === undefined
-      ? null
-      : OUT_OF_SERVICE_CARD_BOOKABLE_LINE[availableToBook ? "on" : "off"];
   const since = asset.outOfServiceAt ? (
     <DateS date={asset.outOfServiceAt} />
   ) : null;
@@ -173,9 +186,9 @@ function OutOfServiceCardShown({
               <>Since {since}</>
             )}
           </p>
-          {bookableLine ? (
-            <p className="text-xs text-gray-500">{bookableLine}</p>
-          ) : null}
+          <p className="text-xs text-gray-500">
+            {outOfServiceBookableLine(availableToBook, isKitMember)}
+          </p>
           {canPutBack ? (
             <Button
               ref={putBackButtonRef}

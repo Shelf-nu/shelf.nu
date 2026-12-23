@@ -35,8 +35,15 @@ vi.mock("./put-back-in-service-dialog", () => ({
     open ? <div role="dialog" aria-label="Put back in service dialog" /> : null,
 }));
 
-/** The card's focus target after a put-back, unused by these cases. */
-const noTarget = () => null;
+/**
+ * The props these cases do not vary: no focus target after a put-back, the
+ * bookings switch on, and an asset in no kit.
+ */
+const CARD_PROPS = {
+  focusAfterPutBack: () => null,
+  availableToBook: true,
+  isKitMember: false,
+};
 
 /** An asset taken out on 1 December, expected back on 4 December. */
 const OUT_OF_SERVICE_ASSET = {
@@ -67,12 +74,7 @@ describe("OutOfServiceCard", () => {
   it("prints the reason, by whom and since when to a Base member, with no button", () => {
     caller.roles = [OrganizationRoles.BASE];
 
-    render(
-      <OutOfServiceCard
-        asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
-      />
-    );
+    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} {...CARD_PROPS} />);
 
     const card = screen.getByRole("region", { name: "Out of service" });
     expect(card).toHaveTextContent(
@@ -89,7 +91,7 @@ describe("OutOfServiceCard", () => {
     render(
       <OutOfServiceCard
         asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
+        {...CARD_PROPS}
         availableToBook={false}
       />
     );
@@ -104,16 +106,26 @@ describe("OutOfServiceCard", () => {
   it("says an asset whose bookings switch is on comes back bookable", () => {
     caller.roles = [OrganizationRoles.BASE];
 
+    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} {...CARD_PROPS} />);
+
+    expect(
+      screen.getByText("Comes back available for bookings.")
+    ).toBeInTheDocument();
+  });
+
+  it("says a kit member comes back bookable through its kit", () => {
+    caller.roles = [OrganizationRoles.BASE];
+
     render(
       <OutOfServiceCard
         asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
-        availableToBook
+        {...CARD_PROPS}
+        isKitMember
       />
     );
 
     expect(
-      screen.getByText("Comes back available for bookings.")
+      screen.getByText("Comes back available for bookings as part of its kit.")
     ).toBeInTheDocument();
   });
 
@@ -122,12 +134,7 @@ describe("OutOfServiceCard", () => {
       managersCanEditAssets: false,
     });
 
-    render(
-      <OutOfServiceCard
-        asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
-      />
-    );
+    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} {...CARD_PROPS} />);
     fireEvent.click(
       screen.getByRole("button", { name: "Put back in service" })
     );
@@ -148,10 +155,7 @@ describe("OutOfServiceCard", () => {
     };
 
     const { rerender } = render(
-      <OutOfServiceCard
-        asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
-      />
+      <OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} {...CARD_PROPS} />
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Put back in service" })
@@ -162,12 +166,10 @@ describe("OutOfServiceCard", () => {
 
     // The put-back lands: the page reloads the asset in service, the card
     // goes, and a later take-out brings it back.
-    rerender(
-      <OutOfServiceCard asset={inService} focusAfterPutBack={noTarget} />
-    );
+    rerender(<OutOfServiceCard asset={inService} {...CARD_PROPS} />);
     rerender(
       <OutOfServiceCard
-        focusAfterPutBack={noTarget}
+        {...CARD_PROPS}
         asset={{
           ...OUT_OF_SERVICE_ASSET,
           outOfServiceAt: "2026-12-05T10:00:00.000Z",
@@ -188,7 +190,7 @@ describe("OutOfServiceCard", () => {
 
     render(
       <OutOfServiceCard
-        focusAfterPutBack={noTarget}
+        {...CARD_PROPS}
         asset={{ ...OUT_OF_SERVICE_ASSET, outOfServiceReason: reason }}
       />
     );
@@ -201,12 +203,7 @@ describe("OutOfServiceCard", () => {
   it("offers no Show more for a reason that fits in three lines", () => {
     caller.roles = [OrganizationRoles.BASE];
 
-    render(
-      <OutOfServiceCard
-        asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
-      />
-    );
+    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} {...CARD_PROPS} />);
 
     expect(screen.getByText("Lens cracked")).toHaveClass("line-clamp-3");
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
@@ -216,12 +213,7 @@ describe("OutOfServiceCard", () => {
     caller.roles = [OrganizationRoles.BASE];
     reasonRunsPastThreeLines();
 
-    render(
-      <OutOfServiceCard
-        asset={OUT_OF_SERVICE_ASSET}
-        focusAfterPutBack={noTarget}
-      />
-    );
+    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} {...CARD_PROPS} />);
     const reason = screen.getByText("Lens cracked");
     const showMore = screen.getByRole("button", { name: "Show more" });
     expect(showMore).toHaveAttribute("aria-expanded", "false");
@@ -242,7 +234,7 @@ describe("OutOfServiceCard", () => {
 
     render(
       <OutOfServiceCard
-        focusAfterPutBack={noTarget}
+        {...CARD_PROPS}
         asset={{ ...OUT_OF_SERVICE_ASSET, outOfServiceBy: null }}
       />
     );
@@ -257,7 +249,7 @@ describe("OutOfServiceCard", () => {
 
     const { container, rerender } = render(
       <OutOfServiceCard
-        focusAfterPutBack={noTarget}
+        {...CARD_PROPS}
         asset={{
           ...OUT_OF_SERVICE_ASSET,
           outOfServiceAt: null,
@@ -271,7 +263,7 @@ describe("OutOfServiceCard", () => {
 
     rerender(
       <OutOfServiceCard
-        focusAfterPutBack={noTarget}
+        {...CARD_PROPS}
         asset={{ ...OUT_OF_SERVICE_ASSET, archivedAt: "2026-12-02" }}
       />
     );

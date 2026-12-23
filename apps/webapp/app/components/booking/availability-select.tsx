@@ -5,7 +5,8 @@
  * `hideUnavailable` search param.
  *
  * "Hide unavailable" leaves out what another booking or custody holds and what
- * is not bookable, but keeps out-of-service assets (and kits holding one)
+ * is not bookable. Being out of service is not one of its reasons: an
+ * out-of-service asset (or a kit holding one) that is otherwise free stays
  * listed, marked and not selectable, so the reader sees why it cannot be
  * added. The option says so under its name.
  *
@@ -31,8 +32,8 @@ import {
  */
 export function hideUnavailableNote(label: string) {
   return label === "kits"
-    ? "Kits with an out-of-service asset stay listed, so you can see why they can't be added."
-    : "Out-of-service assets stay listed, so you can see why they can't be added.";
+    ? "Kits with an out-of-service asset stay listed if they are otherwise free, so you can see why they can't be added."
+    : "Out-of-service assets stay listed if they are otherwise free, so you can see why they can't be added.";
 }
 
 /**
@@ -74,8 +75,9 @@ export function AvailabilitySelect({ label = "assets" }: { label?: string }) {
         <SelectValue placeholder="Select availability" />
       </SelectTrigger>
 
+      {/* Capped so the note wraps: on one line it runs off a phone's screen. */}
       <SelectContent
-        className=" w-full min-w-[250px] p-0"
+        className="w-full min-w-[250px] max-w-[min(320px,var(--radix-select-content-available-width))] p-0"
         position="popper"
         align="end"
         sideOffset={4}

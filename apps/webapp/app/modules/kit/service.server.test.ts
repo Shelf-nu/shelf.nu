@@ -10697,6 +10697,72 @@ describe("getPaginatedAndFilterableKits: list order", () => {
   });
 });
 
+describe("getPaginatedAndFilterableKits: status filter", () => {
+  const OUT_OF_SERVICE_MEMBER = {
+    asset: { archivedAt: null, outOfServiceAt: { not: null } },
+  };
+
+  beforeEach(() => {
+    vitest.mocked(db.kit.findMany).mockResolvedValue([]);
+    vitest.mocked(db.kit.count).mockResolvedValue(0);
+    vitest.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
+    vitest.mocked(db.assetKit.findMany).mockResolvedValue([]);
+  });
+
+  /** The `where` the list query ran with for a query string. */
+  async function whereFor(query: string, currentBookingId?: string) {
+    await getPaginatedAndFilterableKits({
+      request: new Request(`https://app.shelf.nu/kits?${query}`),
+      organizationId: "org-1",
+      currentBookingId,
+      canSeeAllCustody: true,
+      userId: "user-1",
+    });
+    // why: the db is mocked module-wide; the `where` handed to it is the
+    // filter's whole decision, so it is what these tests read.
+    return vitest.mocked(db.kit.findMany).mock.calls.at(-1)![0]!.where!;
+  }
+
+  it("lists under Available only kits whose members are all in service", async () => {
+    expect(await whereFor("status=AVAILABLE")).toEqual({
+      organizationId: "org-1",
+      status: "AVAILABLE",
+      assetKits: { none: OUT_OF_SERVICE_MEMBER },
+    });
+  });
+
+  it("lists every kit with an out-of-service member under Out of service", async () => {
+    expect(await whereFor("status=OUT_OF_SERVICE")).toEqual({
+      organizationId: "org-1",
+      assetKits: { some: OUT_OF_SERVICE_MEMBER },
+    });
+  });
+
+  it("lists every kit for a status it does not know", async () => {
+    expect(await whereFor("status=ALL")).toEqual({ organizationId: "org-1" });
+    expect(await whereFor("status=BROKEN")).toEqual({
+      organizationId: "org-1",
+    });
+  });
+
+  it("keeps the status filter when a booking picker also hides unavailable kits", async () => {
+    const where = await whereFor(
+      new URLSearchParams({
+        status: "AVAILABLE",
+        hideUnavailable: "true",
+        bookingFrom: "2026-10-08T09:00:00.000Z",
+        bookingTo: "2026-10-08T17:00:00.000Z",
+      }).toString(),
+      "booking-current"
+    );
+
+    expect(where.assetKits).toEqual({
+      none: OUT_OF_SERVICE_MEMBER,
+      every: expect.any(Object),
+    });
+  });
+});
+
 describe("getPaginatedAndFilterableKits: booking kit picker availability", () => {
   const BOOKING_ID = "booking-current";
   const FROM = "2026-10-08T09:00:00.000Z";

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { useMemo } from "react";
 import type { Prisma } from "@prisma/client";
-import { KitStatus } from "@prisma/client";
 import type {
   MetaFunction,
   LoaderFunctionArgs,
@@ -54,6 +53,10 @@ import {
   getPaginatedAndFilterableKits,
   updateKitsWithBookingCustodians,
 } from "~/modules/kit/service.server";
+import {
+  KIT_STATUS_FILTER_ITEMS,
+  KIT_STATUS_FILTER_LABELS,
+} from "~/modules/kit/status-filter";
 import type { KITS_INCLUDE_FIELDS } from "~/modules/kit/types";
 import { LIST_DETAIL_PATH } from "~/modules/list-navigation/list-context";
 import calendarStyles from "~/styles/layout/calendar.css?url";
@@ -377,9 +380,11 @@ export default function KitsIndexPage() {
             "left-of-search": (
               <StatusFilter
                 statusItems={{
-                  [KitStatus.AVAILABLE]: KitStatus.AVAILABLE,
-                  [KitStatus.IN_CUSTODY]: KitStatus.IN_CUSTODY,
+                  AVAILABLE: KIT_STATUS_FILTER_ITEMS.AVAILABLE,
+                  IN_CUSTODY: KIT_STATUS_FILTER_ITEMS.IN_CUSTODY,
+                  OUT_OF_SERVICE: KIT_STATUS_FILTER_ITEMS.OUT_OF_SERVICE,
                 }}
+                labels={KIT_STATUS_FILTER_LABELS}
               />
             ),
             "right-of-search": <AvailabilityViewToggle />,

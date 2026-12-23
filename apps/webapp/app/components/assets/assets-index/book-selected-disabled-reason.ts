@@ -12,6 +12,7 @@
  * @see {@link file://../../../../../docs/select-all-pattern.md}
  */
 import { isOutOfService, outOfServiceAssetsRefusal } from "@shelf/labels";
+import type { OutOfServiceFix } from "@shelf/labels";
 import { isDirectBookingBlockedByKit } from "~/modules/asset/utils";
 import { isSelectingAllItems } from "~/utils/list";
 
@@ -43,6 +44,19 @@ export function outOfServiceTitlesOf(
     .map((row) => String(row.title));
 }
 
+/**
+ * The way out an out-of-service refusal ends with, as the server picks it
+ * (`assertAssetsAreInService`): a single asset has no list to be removed from,
+ * so it is put back in service; a larger selection drops the rows.
+ *
+ * @param selection - The selection, the select-all marker included
+ */
+export function outOfServiceFixFor(
+  selection: readonly { id: string }[]
+): Extract<OutOfServiceFix, "put-back" | "remove-from-list"> {
+  return selection.length > 1 ? "remove-from-list" : "put-back";
+}
+
 /** Shown on the menu under "select all". */
 export const BOOK_UNDER_SELECT_ALL_REASON =
   'Booking works on the assets you select on this page. Clear "select all" and pick the assets to book.';
@@ -67,8 +81,8 @@ export function resolveBookSelectedDisabledReason({
     return { reason: "You must select at least 1 asset to book." };
   }
 
-  // Under "select all" the selection holds only the marker, so none of the
-  // per-asset checks below could see the rest of the list anyway.
+  // Under "select all" the selection holds this page's rows beside the marker,
+  // so the per-asset checks below could not see the rest of the list.
   if (isSelectingAllItems([...selectedAssets])) {
     return { reason: BOOK_UNDER_SELECT_ALL_REASON };
   }
@@ -104,7 +118,7 @@ export function resolveBookSelectedDisabledReason({
       reason: outOfServiceAssetsRefusal({
         titles: outOfServiceTitles,
         action: "booking",
-        fix: "remove-from-list",
+        fix: outOfServiceFixFor(selectedAssets),
         canPutBack,
       }),
     };

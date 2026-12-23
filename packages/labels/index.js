@@ -620,9 +620,10 @@ export const ASSET_DISPLAY_STATE_LABELS = Object.freeze({
  * - `NOT_BOOKABLE`: an asset whose "Available for bookings" switch
  *   (`availableToBook`) is off. Not drawn for an asset that is out of service,
  *   whose state already says it cannot be used.
- * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: beside a held kit's status when at least
- *   one member is out of service ({@link kitDisplayState} returns
- *   `outOfServiceChip: true`). A kit has no out-of-service column of its own.
+ * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: beside a kit's status when at least one
+ *   member is out of service. A kit has no out-of-service column of its own. A
+ *   badge that follows {@link kitDisplayState}, as the website's does, draws
+ *   it only for a held kit (`outOfServiceChip: true`).
  */
 export const ASSET_CHIP_LABELS = Object.freeze({
   OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
@@ -716,8 +717,9 @@ export function assetDisplayState(asset) {
 
 /**
  * Which state a kit's status badge shows, and whether the "Has out-of-service
- * asset" chip sits beside it. The kit form of {@link assetDisplayState}: a kit
- * has no out-of-service column, so the state comes from its members.
+ * asset" chip sits beside it, for the website's kit badge. The kit form of
+ * {@link assetDisplayState}: a kit has no out-of-service column, so the state
+ * comes from its members.
  *
  * - An available kit with an out-of-service member reads "Out of service": it
  *   cannot be booked, checked out or given custody, so the badge never calls it
