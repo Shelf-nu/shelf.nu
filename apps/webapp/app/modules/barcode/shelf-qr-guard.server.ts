@@ -27,9 +27,11 @@ export const SHELF_QR_AS_BARCODE_MESSAGE =
   "This is a Shelf QR code. It cannot be added as an extra code.";
 
 /**
- * A link without its query string, fragment and trailing slash. `getShelfQrId`
- * matches the exact link only, which the scanner relies on, so the looser
- * reading lives here.
+ * A link in the form that opens the same page: no query string, fragment or
+ * trailing slash, percent escapes decoded, and the `/qr/` segment lowercased,
+ * since the router matches routes case-insensitively. The id keeps its case:
+ * a QR is looked up by its exact id. `getShelfQrId` matches the exact link
+ * only, which the scanner relies on, so the looser reading lives here.
  *
  * @param value - The trimmed value
  * @returns The bare link, or the value unchanged when it is not a link
@@ -41,7 +43,13 @@ function withoutLinkExtras(value: string): string {
   } catch {
     return value;
   }
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  let path = url.pathname.replace(/\/+$/, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A malformed escape stays as typed; it then matches no Shelf QR link.
+  }
+  return `${url.origin}${path.replace(/^\/qr\//i, "/qr/")}`;
 }
 
 /**

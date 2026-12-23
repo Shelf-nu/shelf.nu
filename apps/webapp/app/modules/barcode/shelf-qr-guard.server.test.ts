@@ -43,6 +43,14 @@ describe("findShelfQrValues", () => {
     ["a link", QR_LINK],
     ["a link with a trailing slash", `${QR_LINK}/`],
     ["a link with a query string", `${QR_LINK}?utm_source=x`],
+    [
+      "a link with an upper-case /QR/ segment",
+      `http://localhost:3000/QR/${QR_ID}`,
+    ],
+    [
+      "a link with a percent-encoded id",
+      "http://localhost:3000/qr/cm4%61bc1234",
+    ],
     ["an id with stray whitespace", ` ${QR_ID}\n`],
   ])("finds %s", async (_label, value) => {
     const found = await findShelfQrValues([value]);
