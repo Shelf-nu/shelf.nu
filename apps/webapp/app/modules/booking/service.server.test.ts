@@ -5540,12 +5540,18 @@ describe("reserveBooking", () => {
     describe("an asset another draft reserved after the outer conflict read", () => {
       /**
        * Hands the transaction a client whose conflict read (the one selecting
-       * conflicting slices) finds `holder` on the asset. Every other asset
-       * read keeps the outer mock's answer.
+       * conflicting slices) finds `holder` on `asset`, when it asks about that
+       * asset. Every other asset read keeps the outer mock's answer.
        */
-      function assetHeldUnderTheLockBy(holder: { id: string } | null) {
+      function assetHeldUnderTheLockBy(
+        holder: { id: string } | null,
+        {
+          asset = { id: "asset-1", title: "Asset 1" },
+          slices = healthyOuterRead.bookingAssets,
+        }: { asset?: { id: string; title: string }; slices?: unknown[] } = {}
+      ) {
         const tx = installTxEligibility({
-          slices: healthyOuterRead.bookingAssets,
+          slices,
           unavailableSlice: null,
           modelRequestCount: 0,
         });
@@ -5555,26 +5561,30 @@ describe("reserveBooking", () => {
         // why: the reservation another request committed meanwhile exists only
         // for a read made inside the transaction.
         const findMany = vitest.fn(
-          (args?: { select?: { bookingAssets?: unknown } }) =>
+          (args?: {
+            where?: { id?: { in?: string[] } };
+            select?: { bookingAssets?: unknown };
+          }) =>
             args?.select?.bookingAssets
-              ? Promise.resolve([
-                  {
-                    id: "asset-1",
-                    title: "Asset 1",
-                    status: "AVAILABLE",
-                    type: "INDIVIDUAL",
-                    bookingAssets: holder
-                      ? [
-                          {
-                            booking: {
-                              id: holder.id,
-                              status: BookingStatus.RESERVED,
+              ? Promise.resolve(
+                  [
+                    {
+                      ...asset,
+                      status: "AVAILABLE",
+                      type: "INDIVIDUAL",
+                      bookingAssets: holder
+                        ? [
+                            {
+                              booking: {
+                                id: holder.id,
+                                status: BookingStatus.RESERVED,
+                              },
                             },
-                          },
-                        ]
-                      : [],
-                  },
-                ])
+                          ]
+                        : [],
+                    },
+                  ].filter((row) => args.where?.id?.in?.includes(row.id))
+                )
               : outerFindMany(args)
         );
         Object.assign(tx, { asset: { ...db.asset, findMany } });
@@ -5595,6 +5605,34 @@ describe("reserveBooking", () => {
         expect(db.booking.update).not.toHaveBeenCalled();
         // Confirmations go out only after the reservation commits.
         expect(sendEmail).not.toHaveBeenCalled();
+      });
+
+      it("is refused when it joined the draft after the outer read", async () => {
+        const [first] = healthyOuterRead.bookingAssets;
+        const joined = { id: "asset-2", title: "Asset 2" };
+        stageReservation(healthyOuterRead);
+        assetHeldUnderTheLockBy(
+          { id: "other-draft" },
+          {
+            asset: joined,
+            slices: [
+              first,
+              {
+                ...first,
+                id: "ba-2",
+                assetId: joined.id,
+                asset: { ...first.asset, ...joined },
+              },
+            ],
+          }
+        );
+
+        await expect(reserveBooking(mockReserveParams)).rejects.toMatchObject({
+          status: 400,
+          title: "Booking conflict",
+          additionalData: expect.objectContaining({ assetIds: [joined.id] }),
+        });
+        expect(db.booking.update).not.toHaveBeenCalled();
       });
 
       it("reserves and confirms when nobody holds it (control for the email check)", async () => {
@@ -6441,6 +6479,26 @@ describe("reserveBooking", () => {
         });
         expect(db.booking.update).not.toHaveBeenCalled();
         expect(sendEmail).not.toHaveBeenCalled();
+      });
+
+      it("is refused when the kit joined the draft after the outer read", async () => {
+        // The outer read still has the asset on its own, outside any kit.
+        stageReservation({
+          ...draftHoldingKit,
+          bookingAssets: draftHoldingKit.bookingAssets.map((slice) => ({
+            ...slice,
+            assetKitId: null,
+            sourceKitId: null,
+          })),
+        });
+        kitHeldUnderTheLockBy({ id: "booking-reserved-meanwhile" });
+
+        await expect(reserveBooking(mockReserveParams)).rejects.toMatchObject({
+          status: 400,
+          title: "Booking conflict",
+          additionalData: expect.objectContaining({ kitIds: [HELD_KIT.id] }),
+        });
+        expect(db.booking.update).not.toHaveBeenCalled();
       });
 
       it("reserves and confirms when nobody holds it (control for the email check)", async () => {
