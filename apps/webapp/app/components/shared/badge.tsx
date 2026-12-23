@@ -13,7 +13,9 @@ export const Badge = ({
   children: string | ReactNode;
   color: string;
   /**
-   * Optional text color. If not provided, will automatically darken the background color.
+   * Optional text color. If not provided, the color is treated as a user colour:
+   * the text takes a darker shade of it on light pages and a lighter one on
+   * dark pages (see `userColorChipStyle`).
    * Use this for predefined status badges where you want full control over the color combination.
    * When textColor is provided, the background color is used as-is without opacity.
    */

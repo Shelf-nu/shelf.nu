@@ -3,9 +3,10 @@
  *
  * Shows how a category or tag badge will look while its color is being
  * chosen, with one line explaining why the badge is not the exact picked
- * color. Badges draw their background as the color at 20% and their text as
- * the color at half brightness, so the name stays readable on any color; the
- * picked color itself is what gets saved.
+ * color. Badges draw their background as the color at 20%, and their text as
+ * a darker shade of it on light pages and a lighter shade on dark pages (see
+ * `userColorChipStyle`), so the name stays readable on any color; the picked
+ * color itself is what gets saved.
  *
  * Rendered below a form's field row, not inside `ColorInput`: the category and
  * tag forms align their fields to the bottom of one row, and anything stacked

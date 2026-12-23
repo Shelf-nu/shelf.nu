@@ -38,7 +38,7 @@ describe("ColorBadgePreview", () => {
   it("shows the plain gray badge and no tint explanation when there is no color", () => {
     render(<ColorBadgePreview name="Spare" color={null} />);
     expect(screen.getByText("Spare")).not.toHaveAttribute("style");
-    expect(screen.queryByText(/light tint of your color/)).toBeNull();
+    expect(screen.queryByText(/soft tint of your color/)).toBeNull();
   });
 });
 
