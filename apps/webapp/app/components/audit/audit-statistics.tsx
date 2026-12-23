@@ -101,13 +101,20 @@ export function AuditStatistics({
     <>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         {auditResultFigures(result, { isAuditCompleted }).map((figure) => {
-          const filterType = STAT_FILTERS[figure.key];
+          // Without quantities every located line is found in full, so the
+          // Found card opens plain Found (every located line); a link to the
+          // fully found list still lights it.
+          const plainFound = figure.key === "found" && !result.units;
+          const filterType = plainFound ? "FOUND" : STAT_FILTERS[figure.key];
           return (
             <StatCard
               key={figure.key}
               label={figure.label}
               value={figure.value}
-              isActive={currentFilter === filterType}
+              isActive={
+                currentFilter === filterType ||
+                (plainFound && currentFilter === "FULLY_FOUND")
+              }
               onClick={() => onSelectFilter(filterType)}
             />
           );

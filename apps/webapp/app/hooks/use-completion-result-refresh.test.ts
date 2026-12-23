@@ -4,6 +4,7 @@
  *
  * @see {@link file://./use-completion-result-refresh.ts}
  */
+import { startTransition, useCallback, useState } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useCompletionResultRefresh } from "./use-completion-result-refresh";
@@ -134,5 +135,49 @@ describe("useCompletionResultRefresh", () => {
     pendingScanCount = 1;
     rerender();
     expect(revalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it("never shows the old result once the hold ends: both land in one render", async () => {
+    // why: React Router delivers a revalidation's data in a transition and
+    // then settles its promise; this stand-in does the same, so the test sees
+    // every render the dialog would.
+    let settle: () => void = () => {};
+    const renders: Array<{ isRefreshing: boolean; data: string }> = [];
+    const { result } = renderHook(() => {
+      const [data, setData] = useState("before the scans");
+      const revalidate = useCallback(
+        () =>
+          new Promise<void>((resolve) => {
+            settle = () => {
+              startTransition(() => setData("after the scans"));
+              resolve();
+            };
+          }),
+        []
+      );
+      const refresh = useCompletionResultRefresh({
+        pendingScanCount: 0,
+        revalidate,
+      });
+      renders.push({ isRefreshing: refresh.isRefreshing, data });
+      return refresh;
+    });
+
+    act(() => result.current.onDialogOpenChange(true));
+    const opened = renders.length;
+    await act(async () => {
+      settle();
+      await Promise.resolve();
+    });
+
+    const afterOpen = renders.slice(opened);
+    expect(afterOpen.at(-1)).toEqual({
+      isRefreshing: false,
+      data: "after the scans",
+    });
+    // No render released the hold while still holding the old result.
+    expect(
+      afterOpen.filter((r) => !r.isRefreshing && r.data === "before the scans")
+    ).toEqual([]);
   });
 });

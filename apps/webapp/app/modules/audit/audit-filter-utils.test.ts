@@ -21,6 +21,15 @@ import {
 
 describe("audit filter utils", () => {
   describe("getAuditFilterMetadata", () => {
+    it("reads FOUND as plain Found Assets for an audit without quantities", () => {
+      expect(getAuditFilterMetadata("FOUND", false, false).label).toBe(
+        "Found Assets"
+      );
+      expect(getAuditFilterMetadata("FOUND", false, true).label).toBe(
+        "Found Assets (any count)"
+      );
+    });
+
     it("returns correct metadata for ALL filter", () => {
       const metadata = getAuditFilterMetadata("ALL");
 
@@ -417,6 +426,30 @@ describe("getAuditFilterMetadata, the split of the located lines", () => {
 });
 
 describe("auditStatusFilterOptions", () => {
+  it("offers plain Found and no split for an audit without quantity-tracked assets", () => {
+    expect(auditStatusFilterOptions(false, { hasQuantities: false })).toEqual({
+      EXPECTED: "Expected",
+      FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+  });
+
+  it("keeps a split filter a link already applies, so the control names the list", () => {
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "COUNTED_SHORT",
+      })
+    ).toMatchObject({ COUNTED_SHORT: "Counted short", FOUND: "Found" });
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "COUNTED_SHORT",
+      })
+    ).not.toHaveProperty("NOT_COUNTED");
+  });
+
   it("offers every statistics card's filter, so the control names the list on screen", () => {
     expect(auditStatusFilterOptions(false)).toEqual({
       EXPECTED: "Expected",

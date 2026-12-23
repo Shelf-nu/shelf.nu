@@ -12,7 +12,13 @@
  * @see {@link file://./../components/audit/audit-drawer.tsx}
  * @see {@link file://./../routes/_layout+/audits.$auditId.tsx}
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 /**
  * Refreshes the Complete Audit dialog's result and says when to hold
@@ -42,7 +48,11 @@ export function useCompletionResultRefresh({
     const thisRead = latestReadRef.current;
     setIsReading(true);
     void revalidate().finally(() => {
-      if (latestReadRef.current === thisRead) setIsReading(false);
+      if (latestReadRef.current !== thisRead) return;
+      // In a transition, as the router delivers the new data: an urgent
+      // update would render the end of the hold first, with the old result
+      // still on screen.
+      startTransition(() => setIsReading(false));
     });
   }, [revalidate]);
 

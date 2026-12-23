@@ -46,12 +46,24 @@ export const AUDIT_FILTER_TYPES: [AuditFilterType, ...AuditFilterType[]] = [
  * missing once the audit is completed. Keys stay the enum names so existing
  * filtered links keep working.
  *
+ * An audit without quantity-tracked assets has nothing to count short, so
+ * Found is every located line: it offers a plain "Found" (FOUND) and leaves
+ * out the split's filters, except one a link already applies, so the control
+ * still names the list on screen.
+ *
  * @param isAuditCompleted - whether the audit is completed
+ * @param options.hasQuantities - the audit holds quantity-tracked rows (its
+ *   result has units)
+ * @param options.currentFilter - the filter applied now (`?auditStatus=`)
  */
 export function auditStatusFilterOptions(
-  isAuditCompleted: boolean
-): Record<Exclude<AuditFilterType, "ALL">, string> {
-  return {
+  isAuditCompleted: boolean,
+  {
+    hasQuantities = true,
+    currentFilter = null,
+  }: { hasQuantities?: boolean; currentFilter?: string | null } = {}
+): Partial<Record<Exclude<AuditFilterType, "ALL">, string>> {
+  const all: Record<Exclude<AuditFilterType, "ALL">, string> = {
     EXPECTED: "Expected",
     FULLY_FOUND: AUDIT_ASSET_STATUS_LABELS.FOUND,
     COUNTED_SHORT: AUDIT_RESULT_LABELS.countedShort,
@@ -60,7 +72,26 @@ export function auditStatusFilterOptions(
     MISSING: auditAssetStatusLabel("PENDING", isAuditCompleted),
     UNEXPECTED: AUDIT_ASSET_STATUS_LABELS.UNEXPECTED,
   };
+  if (hasQuantities) return all;
+  const options: Partial<Record<Exclude<AuditFilterType, "ALL">, string>> = {
+    ...all,
+    FOUND: AUDIT_ASSET_STATUS_LABELS.FOUND,
+  };
+  for (const split of QUANTITY_SPLIT_FILTERS) {
+    if (split !== currentFilter) delete options[split];
+  }
+  return options;
 }
+
+/**
+ * The filters that only split a quantity-tracked line (and the fully found
+ * one, which equals Found without quantities).
+ */
+const QUANTITY_SPLIT_FILTERS = [
+  "FULLY_FOUND",
+  "COUNTED_SHORT",
+  "NOT_COUNTED",
+] as const;
 
 interface EmptyStateContent {
   title: string;
@@ -134,14 +165,24 @@ const FILTER_METADATA: Record<AuditFilterType, AuditFilterMetadata> = {
 /**
  * Get filter metadata (label and empty state) for a given audit filter type.
  * Falls back to ALL metadata if invalid filter type is provided.
+ *
+ * @param filterType - `?auditStatus=`
+ * @param isAuditCompleted - whether the audit is completed
+ * @param hasQuantities - the audit holds quantity-tracked rows; without them
+ *   FOUND is plain "Found Assets", every located line being found in full
  */
 export function getAuditFilterMetadata(
   filterType: string | null,
-  isAuditCompleted: boolean = false
+  isAuditCompleted: boolean = false,
+  hasQuantities: boolean = true
 ): AuditFilterMetadata {
   // If no filter is provided, default to "ALL" (show all assets)
   const normalizedFilter = (filterType || "ALL") as AuditFilterType;
   const metadata = FILTER_METADATA[normalizedFilter] || FILTER_METADATA.ALL;
+
+  if (normalizedFilter === "FOUND" && !hasQuantities) {
+    return { ...metadata, label: FILTER_METADATA.FULLY_FOUND.label };
+  }
 
   // why: the MISSING filter is reached by clicking the statistics tile, and
   // that tile reads "Not scanned" until the audit is completed. Leaving this

@@ -244,9 +244,9 @@ export const AuditPDFContent = ({
   // once the audit is complete.
   const auditIsCompleted = isAuditCompleted(session);
 
-  // The statistics: the audit's line counts, with the located lines split by
-  // what was counted on each quantity-tracked row, both from one read of the
-  // rows.
+  // The statistics: the audit's line counts (an open audit's from its rows, a
+  // completed audit's from its counters, see `auditResultLines`), with the
+  // located lines split by what was counted on each quantity-tracked row.
   const result = summarizeAudit({
     lines: lineCounts,
     rows: assets.map((asset) => ({

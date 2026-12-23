@@ -161,6 +161,45 @@ describe("AuditStatistics", () => {
     );
   });
 
+  /** Individual assets only: no units, nothing to count short. */
+  const INDIVIDUAL_ONLY = summarizeAudit({
+    isAuditCompleted: false,
+    lines: { expected: 2, found: 1, missing: 1, unexpected: 0 },
+    rows: [],
+  });
+
+  it("opens plain Found from the Found card of an audit without quantities, and lights it for Found", () => {
+    // why: the route applies the filter to the URL; the spy records which
+    // filter the card asks for.
+    const onSelectFilter = vi.fn();
+    const { rerender } = render(
+      <AuditStatistics
+        result={INDIVIDUAL_ONLY}
+        isAuditCompleted={false}
+        currentFilter="FOUND"
+        onSelectFilter={onSelectFilter}
+      />
+    );
+    const found = screen.getByRole("button", { name: /Found/ });
+    expect(found).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(found);
+    expect(onSelectFilter).toHaveBeenCalledWith("FOUND");
+
+    // A link to the fully found list lights the same card.
+    rerender(
+      <AuditStatistics
+        result={INDIVIDUAL_ONLY}
+        isAuditCompleted={false}
+        currentFilter="FULLY_FOUND"
+        onSelectFilter={onSelectFilter}
+      />
+    );
+    expect(screen.getByRole("button", { name: /Found/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+  });
+
   it("prints the units line under the cards when the audit has units", () => {
     const { container } = render(
       <AuditStatistics
