@@ -24,6 +24,10 @@
  * act on has an empty left slot, the same as an asset row in that state has no
  * tick box, and a tap on the row opens and closes it.
  *
+ * A kit has no out-of-service state of its own. When a member is out of
+ * service, a red "Has out-of-service asset" chip sits under the badge, as on
+ * the kits list.
+ *
  * @see ../../lib/booking-kit-rows.ts — the rules this renders
  * @see ../../../webapp/app/components/booking/kit-row.tsx — the web row
  */
@@ -31,6 +35,13 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { Text, TouchableOpacity, View } from "react-native";
 
+import { ASSET_CHIP_LABELS } from "@shelf/labels";
+
+import {
+  OutOfServiceChip,
+  StatusChipStack,
+} from "@/components/asset-status-badge";
+import { StatusPill } from "@/components/status-pill";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import { useTheme } from "@/lib/theme-context";
@@ -50,6 +61,11 @@ type BookingKitHeaderProps = {
   name: string;
   /** How many of the kit's assets this booking holds. */
   memberCount: number;
+  /**
+   * Whether an active member is out of service. Required, so the booking
+   * screen says what it knows; the header then carries the red chip.
+   */
+  hasOutOfServiceMember: boolean;
   /** The status badge to show, or null when there is nothing to say. */
   badge: BookingKitBadge | null;
   expanded: boolean;
@@ -101,6 +117,7 @@ export function BookingKitHeader({
   kit,
   name,
   memberCount,
+  hasOutOfServiceMember,
   badge,
   expanded,
   selectionState,
@@ -144,6 +161,9 @@ export function BookingKitHeader({
     `Kit: ${name}`,
     `${memberCount} ${memberCount === 1 ? "asset" : "assets"}`,
     badge ? badge.label : "no status",
+    hasOutOfServiceMember
+      ? ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()
+      : null,
     expanded ? "expanded" : "collapsed",
     selectionState === "all"
       ? "selected"
@@ -242,19 +262,31 @@ export function BookingKitHeader({
         ) : null}
       </View>
 
-      {badge && badgeColors ? (
-        <View style={[styles.statusBadge, { backgroundColor: badgeColors.bg }]}>
-          {badge.tone === "returned" ? (
-            <Ionicons name="checkmark" size={10} color={badgeColors.text} />
-          ) : (
-            <View
-              style={[styles.statusDot, { backgroundColor: badgeColors.text }]}
-            />
-          )}
-          <Text style={[styles.statusText, { color: badgeColors.text }]}>
-            {badge.label}
-          </Text>
-        </View>
+      {badge && badgeColors && hasOutOfServiceMember ? (
+        <StatusChipStack variant="row">
+          <StatusPill
+            variant="row"
+            leading={badge.tone === "returned" ? "check" : "dot"}
+            colors={badgeColors}
+            label={badge.label}
+          />
+          <OutOfServiceChip
+            variant="row"
+            label={ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET}
+          />
+        </StatusChipStack>
+      ) : badge && badgeColors ? (
+        <StatusPill
+          variant="row"
+          leading={badge.tone === "returned" ? "check" : "dot"}
+          colors={badgeColors}
+          label={badge.label}
+        />
+      ) : hasOutOfServiceMember ? (
+        <OutOfServiceChip
+          variant="row"
+          label={ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET}
+        />
       ) : null}
 
       {isSelecting ? (
@@ -318,23 +350,6 @@ const useStyles = createStyles((colors) => ({
   location: {
     fontSize: fontSize.xs,
     color: colors.mutedLight,
-  },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
   checkbox: {
     width: 22,

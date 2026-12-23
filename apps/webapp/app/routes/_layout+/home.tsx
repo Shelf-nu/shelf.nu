@@ -45,6 +45,7 @@ import {
   buildAssetsByStatusChart,
   buildMonthlyGrowthData,
   checklistOptions,
+  countActiveAssetsByDisplayStatus,
   getCustodiansOrderedByTotalCustodies,
   resolveOnboardingChecklist,
 } from "~/utils/dashboard.server";
@@ -81,7 +82,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       assetAggregation,
       valueKnownAssets,
       // 1b. Assets by status
-      statusGroups,
+      statusCounts,
       // 1c. Monthly growth data
       monthlyRows,
       baselineCount,
@@ -164,12 +165,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         where: { organizationId, valuation: { not: null }, archivedAt: null },
       }),
 
-      // 1b. Assets grouped by status
-      db.asset.groupBy({
-        by: ["status"],
-        where: { organizationId, archivedAt: null },
-        _count: { _all: true },
-      }),
+      // 1b. Assets by status under the display rule, in one query.
+      countActiveAssetsByDisplayStatus({ organizationId, bookableScope: null }),
 
       // 1c. Monthly asset creation counts (last 12 months)
       // Archived assets count here (issue #382): the chart says when assets
@@ -432,7 +429,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         directCustodians,
         bookings: ongoingAndOverdueBookings as any,
       }),
-      assetsByStatus: buildAssetsByStatusChart(statusGroups),
+      assetsByStatus: buildAssetsByStatusChart(statusCounts),
       assetGrowthData: buildMonthlyGrowthData(monthlyRows, baselineCount),
       announcement: announcement
         ? {

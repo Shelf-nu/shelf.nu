@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import { BarcodeType } from "@prisma/client";
+import { PUT_BACK_IN_SERVICE_RESULT } from "@shelf/labels";
 import type {
   ActionFunctionArgs,
   LinksFunction,
@@ -11,8 +13,13 @@ import { createSetReminderSchema } from "~/components/asset-reminder/set-or-edit
 import ActionsDropdown from "~/components/assets/actions-dropdown";
 import { canOpenAssetActionsMenu } from "~/components/assets/actions-menu-access";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import BookingActionsDropdown from "~/components/assets/booking-actions-dropdown";
+import type { OutOfServiceOutletContext } from "~/components/assets/out-of-service-card";
+import { OutOfServiceSince } from "~/components/assets/out-of-service-since";
 
 import Header from "~/components/layout/header";
 import { RecordNavigation } from "~/components/layout/header/record-navigation";
@@ -23,7 +30,10 @@ import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { useRecordNavigation } from "~/hooks/use-list-context";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
-import { draftBookingsNote } from "~/modules/asset/archive-messages";
+import {
+  draftBookingsNote,
+  reinstateMessage,
+} from "~/modules/asset/archive-messages";
 import {
   CONFIRM_MODEL_SHORTFALL_FIELD,
   isModelShortfallMessage,
@@ -31,6 +41,16 @@ import {
 import { getAssetAvailability } from "~/modules/asset/availability.server";
 import { getCustodySourceSummary } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { takeOutOfServiceMessage } from "~/modules/asset/out-of-service-messages";
+import {
+  PUT_BACK_IN_SERVICE_INTENT,
+  TAKE_OUT_OF_SERVICE_INTENT,
+  TakeOutOfServiceSchema,
+} from "~/modules/asset/out-of-service-schema";
+import {
+  putAssetBackInService,
+  takeAssetOutOfService,
+} from "~/modules/asset/out-of-service.server";
 import { toStillOutBookingRows } from "~/modules/asset/quantity-breakdown.server";
 import {
   archiveAsset,
@@ -43,14 +63,12 @@ import {
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { createAssetReminder } from "~/modules/asset-reminder/service.server";
 import { resolveReminderPayloadDates } from "~/modules/asset-reminder/utils.server";
-import { createBarcode } from "~/modules/barcode/service.server";
-import {
-  validateBarcodeValue,
-  normalizeBarcodeValue,
-} from "~/modules/barcode/validation";
+import { addBarcodeToItem } from "~/modules/barcode/add-barcode.server";
 import { computeCheckedOutByBookingForAsset } from "~/modules/booking/checked-out.server";
+import { withReservedSourceSummaries } from "~/modules/booking/sources/reserved-source-summaries.server";
 import { getTeamMembersForQuantityCustody } from "~/modules/team-member/service.server";
 import { getOrganizationTierLimit } from "~/modules/tier/service.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
 import assetCss from "~/styles/asset.css?url";
 
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -182,6 +200,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           },
         },
         qrCodes: true,
+        // Who took the asset out of service, for the out-of-service card.
+        // Every role that sees the asset sees who did it.
+        outOfServiceBy: { select: { id: true, ...USER_NAME_SELECT } },
         bookingAssets: {
           where: {
             booking: { status: { in: ["RESERVED", "ONGOING", "OVERDUE"] } },
@@ -266,13 +287,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           null,
         ];
 
+    // Reserved bookings with planned sources list them in the header
+    // tooltip, the same lines the lazy-fetch endpoint adds.
     const assetWithEffectiveBookingAssets = stillOutByBooking
       ? {
           ...asset,
-          bookingAssets: toStillOutBookingRows(
-            asset.bookingAssets ?? [],
-            stillOutByBooking
-          ),
+          bookingAssets: await withReservedSourceSummaries(db, {
+            organizationId,
+            assetId: asset.id,
+            rows: toStillOutBookingRows(
+              asset.bookingAssets ?? [],
+              stillOutByBooking
+            ),
+          }),
           freeNow,
         }
       : asset;
@@ -334,6 +361,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           "delete",
           "archive",
           "reinstate",
+          TAKE_OUT_OF_SERVICE_INTENT,
+          PUT_BACK_IN_SERVICE_INTENT,
           "relink-qr-code",
           "set-reminder",
           "add-barcode",
@@ -362,6 +391,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         entity: PermissionEntity.asset,
         action: PermissionAction.archive,
       },
+      // Taking out of service and putting back share one grant, held by
+      // managers through the matrix (not the "Managers can edit assets"
+      // switch).
+      [TAKE_OUT_OF_SERVICE_INTENT]: {
+        entity: PermissionEntity.asset,
+        action: PermissionAction.outOfService,
+      },
+      [PUT_BACK_IN_SERVICE_INTENT]: {
+        entity: PermissionEntity.asset,
+        action: PermissionAction.outOfService,
+      },
       "relink-qr-code": {
         entity: PermissionEntity.asset,
         action: PermissionAction.update,
@@ -383,7 +423,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     // Archived assets are frozen (issue #382): only delete + reinstate are
-    // allowed. Block the other mutating intents server-side.
+    // allowed. Block the other mutating intents server-side; the
+    // out-of-service services refuse an archived asset themselves.
     if (
       intent === "relink-qr-code" ||
       intent === "set-reminder" ||
@@ -440,7 +481,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       }
 
       case "reinstate": {
-        const { availableToBook } = await unarchiveAsset({
+        const { availableToBook, outOfServiceAt } = await unarchiveAsset({
           id,
           organizationId,
           actorUserId: userId,
@@ -448,11 +489,46 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
         sendNotification({
           title: "Asset reinstated",
-          // Archiving never changed availability, so an asset marked
-          // unavailable before it was archived is still unavailable now.
-          message: availableToBook
-            ? "The asset is active again and available to book."
-            : "The asset is active again. It is still marked as unavailable for bookings.",
+          // Archiving changes neither availability nor the out-of-service
+          // state, so the message names whichever still holds the asset back.
+          message: reinstateMessage({
+            availableToBook,
+            outOfService: outOfServiceAt !== null,
+          }),
+          icon: { name: "success", variant: "success" },
+          senderId: authSession.userId,
+        });
+
+        return payload({ success: true });
+      }
+
+      case TAKE_OUT_OF_SERVICE_INTENT: {
+        const { reason, until } = parseData(formData, TakeOutOfServiceSchema, {
+          shouldBeCaptured: false,
+        });
+
+        const { modelReservationsShort } = await takeAssetOutOfService({
+          assetId: id,
+          organizationId,
+          userId,
+          reason,
+          until,
+        });
+
+        sendNotification({
+          ...takeOutOfServiceMessage({ modelReservationsShort }),
+          icon: { name: "success", variant: "success" },
+          senderId: authSession.userId,
+        });
+
+        return payload({ success: true });
+      }
+
+      case PUT_BACK_IN_SERVICE_INTENT: {
+        await putAssetBackInService({ assetId: id, organizationId, userId });
+
+        sendNotification({
+          ...PUT_BACK_IN_SERVICE_RESULT,
           icon: { name: "success", variant: "success" },
           senderId: authSession.userId,
         });
@@ -548,27 +624,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           })
         );
 
-        // Validate barcode value
-        const normalizedValue = normalizeBarcodeValue(
-          barcodeType,
-          barcodeValue
-        );
-        const validationError = validateBarcodeValue(
-          barcodeType,
-          normalizedValue
-        );
-
-        if (validationError) {
-          return data(payload({ error: validationError }), { status: 400 });
-        }
-
         try {
-          await createBarcode({
+          await addBarcodeToItem({
             type: barcodeType,
-            value: normalizedValue,
+            value: barcodeValue,
             organizationId,
             userId,
-            assetId: id,
+            target: { assetId: id },
           });
 
           sendNotification({
@@ -580,21 +642,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
           return payload({ success: true });
         } catch (cause) {
-          // Handle constraint violations and other barcode creation errors
+          // The form shows `error`; a refusal's message is already readable.
           const reason = makeShelfError(cause);
-
-          // Extract specific validation errors if they exist
-          const validationErrors = reason.additionalData
-            ?.validationErrors as any;
-          if (validationErrors && validationErrors["barcodes[0].value"]) {
-            return data(
-              payload({ error: validationErrors["barcodes[0].value"].message }),
-              {
-                status: reason.status,
-              }
-            );
-          }
-
           return data(payload({ error: reason.message }), {
             status: reason.status,
           });
@@ -629,6 +678,11 @@ export const links: LinksFunction = () => [
 
 export default function AssetDetailsPage() {
   const { asset } = useLoaderData<typeof loader>();
+  /**
+   * Where focus goes once a put-back from the Overview tab's out-of-service
+   * card removes it: the page title, which every tab keeps.
+   */
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   const roles = useOrganizationRoles();
 
@@ -654,6 +708,12 @@ export default function AssetDetailsPage() {
       : []),
   ];
 
+  /** The Overview tab draws the out-of-service card from this asset. */
+  const outletContext: OutOfServiceOutletContext = {
+    asset,
+    focusAfterPutBack: () => titleRef.current,
+  };
+
   const recordNavigation = useRecordNavigation({
     entity: "asset",
     id: asset.id,
@@ -662,6 +722,7 @@ export default function AssetDetailsPage() {
   return (
     <div className="relative">
       <Header
+        titleRef={titleRef}
         slots={{
           "left-of-title": (
             <AssetImage
@@ -689,6 +750,7 @@ export default function AssetDetailsPage() {
               availableToBook={asset.availableToBook}
               asset={asset}
               isArchived={!!asset.archivedAt}
+              outOfService={outOfServiceFieldsOf(asset)}
             />
             {/* When it left service; who did it is on the Activity tab. */}
             {asset.archivedAt ? (
@@ -696,6 +758,7 @@ export default function AssetDetailsPage() {
                 Archived on <DateS date={asset.archivedAt} />
               </span>
             ) : null}
+            <OutOfServiceSince asset={asset} />
           </div>
         }
       >
@@ -707,7 +770,7 @@ export default function AssetDetailsPage() {
       </Header>
       <HorizontalTabs items={items} />
       <div>
-        <Outlet />
+        <Outlet context={outletContext} />
       </div>
     </div>
   );

@@ -73,7 +73,8 @@ vi.mock("~/components/shared/button", () => ({
 
 // why: isolating the sidebar's own badge-wiring logic from the real status
 // badge's rendering/tooltip internals, which have their own test coverage.
-vi.mock("../assets/asset-status-badge", () => ({
+vi.mock("../assets/asset-status-badge", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   AssetStatusBadge: ({ status }: { status: string }) => (
     <div data-testid="asset-status-badge">{status}</div>
   ),
@@ -133,6 +134,11 @@ function makeQtAsset(overrides: Record<string, unknown> = {}) {
     availableToBook: true,
     custody: null,
     status: "AVAILABLE",
+    // The status badge requires what BOOKINGS_LIST_ASSETS_INCLUDE selects
+    archivedAt: null,
+    outOfServiceAt: null,
+    outOfServiceReason: null,
+    outOfServiceUntil: null,
     mainImage: null,
     thumbnailImage: null,
     mainImageExpiration: null,

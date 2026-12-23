@@ -32,6 +32,7 @@ import {
 } from "@shelf/labels";
 
 import type { BookingAsset, BookingKit } from "./api/types";
+import { outOfServiceStillToGoOut } from "./out-of-service";
 
 /** The booking statuses in which assets are out and can come back. */
 const LIVE_BOOKING_STATUSES = ["ONGOING", "OVERDUE"];
@@ -462,11 +463,13 @@ export type BookingSelectMode = "checkin" | "checkout" | "remove" | null;
  * individual asset is AVAILABLE again too, so check-out excludes the ones
  * already checked in rather than re-offering them.
  *
- * The two directions read different counters, and swapping them is the bug
- * this comment exists to prevent. Check-out asks what is still reserved and has
- * not gone out ({@link BookingAsset.remainingToCheckOut}); check-in asks what
+ * The two directions read different counters. Check-out asks what is still
+ * reserved and has not gone out ({@link BookingAsset.remainingToCheckOut}); check-in asks what
  * went out and is not back ({@link unitsStillOut}). Booked-but-never-dispatched
  * units belong to the first question and not the second.
+ *
+ * An out-of-service asset is never offered for check-out: nothing new may
+ * start on it, and the server refuses it. Check-in and removal are unchanged.
  *
  * @param item - the asset
  * @param selectMode - the active mode, or null when not selecting
@@ -490,9 +493,130 @@ export function isBookingAssetSelectable(
       ? unitsStillOut(item) > 0
       : isCheckedOut && !isCheckedIn;
   }
+  if (outOfServiceStillToGoOut(item)) return false;
   return isQuantityTracked
     ? (item.remainingToCheckOut ?? 0) > 0
     : !isCheckedOut && !isCheckedIn;
+}
+
+/**
+ * The members of a kit one tick of its header picks in the current mode.
+ *
+ * In check-out mode a member still to go out that is out of service holds the
+ * whole kit back: a kit goes out whole, so none of it is offered until that
+ * member is put back in service or the kit is removed.
+ *
+ * @param members - the kit's members on this booking
+ * @param selectMode - the active mode
+ * @param checkedInAssetIds - assets already checked back in
+ * @returns the members the header picks, empty when it picks none
+ */
+export function selectableKitMembers(
+  members: readonly BookingAsset[],
+  selectMode: BookingSelectMode,
+  checkedInAssetIds: readonly string[]
+): BookingAsset[] {
+  if (selectMode === "checkout" && members.some(outOfServiceStillToGoOut)) {
+    return [];
+  }
+  return members.filter((member) =>
+    isBookingAssetSelectable(member, selectMode, checkedInAssetIds)
+  );
+}
+
+/**
+ * Whether check-out selection has any row to offer: a standalone row that can
+ * go out, or a kit whose header picks at least one member. A booking whose
+ * only rows left are out of service, or already out, offers none, so
+ * "Select to Check Out" would open a list where nothing can be ticked.
+ *
+ * @param assets - the booking's assets
+ * @param checkedInAssetIds - assets already checked back in
+ * @returns true when at least one row can be picked for check-out
+ */
+export function hasRowsSelectableForCheckout(
+  assets: readonly BookingAsset[],
+  checkedInAssetIds: readonly string[]
+): boolean {
+  const membersByKitId = new Map<string, BookingAsset[]>();
+  for (const item of assets) {
+    if (!item.kitId) {
+      if (isBookingAssetSelectable(item, "checkout", checkedInAssetIds)) {
+        return true;
+      }
+      continue;
+    }
+    membersByKitId.set(item.kitId, [
+      ...(membersByKitId.get(item.kitId) ?? []),
+      item,
+    ]);
+  }
+  for (const members of membersByKitId.values()) {
+    if (selectableKitMembers(members, "checkout", checkedInAssetIds).length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The part of a selection that is still selectable once the booking reloads.
+ *
+ * A reload after an asset changed elsewhere, or after the server refused a
+ * check-out, keeps what the operator picked unless the row can no longer be
+ * acted on: a row gone from the booking, checked out or back already, or taken
+ * out of service. A kit stays picked only while exactly the members its header
+ * offers are picked, so a kit is never left half picked.
+ *
+ * @param selected - the ids picked before the reload
+ * @param assets - the booking's assets as reloaded
+ * @param selectMode - the mode after the reload
+ * @param checkedInAssetIds - assets checked back in, as reloaded
+ * @returns the ids still picked
+ */
+export function keepSelectableSelection(
+  selected: ReadonlySet<string>,
+  assets: readonly BookingAsset[],
+  selectMode: BookingSelectMode,
+  checkedInAssetIds: readonly string[]
+): Set<string> {
+  const kept = new Set<string>();
+  if (selectMode === null || selected.size === 0) return kept;
+
+  const membersByKitId = new Map<string, BookingAsset[]>();
+  for (const item of assets) {
+    if (!item.kitId) continue;
+    membersByKitId.set(item.kitId, [
+      ...(membersByKitId.get(item.kitId) ?? []),
+      item,
+    ]);
+  }
+  for (const item of assets) {
+    if (!selected.has(item.id) || item.kitId) continue;
+    if (isBookingAssetSelectable(item, selectMode, checkedInAssetIds)) {
+      kept.add(item.id);
+    }
+  }
+  // A kit stays picked only whole: when its header now offers a member that
+  // was not picked (one added to the kit, or back from elsewhere), or no
+  // longer offers one that was, the kit's picks are dropped and the operator
+  // picks the kit again.
+  for (const members of membersByKitId.values()) {
+    const offered = selectableKitMembers(
+      members,
+      selectMode,
+      checkedInAssetIds
+    );
+    const picked = members.filter((member) => selected.has(member.id));
+    if (picked.length === 0 || offered.length === 0) continue;
+    const pickedWhole =
+      picked.length === offered.length &&
+      offered.every((member) => selected.has(member.id));
+    if (pickedWhole) {
+      for (const member of offered) kept.add(member.id);
+    }
+  }
+  return kept;
 }
 
 /** How much of a kit's selectable membership is currently picked. */
@@ -518,8 +642,10 @@ export function resolveKitSelectionState({
   selectedAssetIds: ReadonlySet<string>;
   checkedInAssetIds: readonly string[];
 }): KitSelectionState {
-  const selectable = members.filter((member) =>
-    isBookingAssetSelectable(member, selectMode, checkedInAssetIds)
+  const selectable = selectableKitMembers(
+    members,
+    selectMode,
+    checkedInAssetIds
   );
   if (selectable.length === 0) return "unselectable";
   const picked = selectable.filter((member) =>

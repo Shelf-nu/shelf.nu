@@ -9,6 +9,7 @@ import {
   validateBarcodeValue,
   normalizeBarcodeValue,
 } from "~/modules/barcode/validation";
+import { tw } from "~/utils/tw";
 import Input from "../forms/input";
 
 interface AddBarcodeFormProps {
@@ -20,6 +21,15 @@ interface AddBarcodeFormProps {
   hideFields?: boolean;
   initialBarcodeType?: BarcodeType;
   initialBarcodeValue?: string;
+  /**
+   * Pins the form (its error and the Cancel / Add Barcode buttons) to the
+   * bottom of the nearest scroll container. For hosts with a capped height
+   * (the scanner's paused overlay), where the buttons would otherwise scroll
+   * out of view. The form itself is the sticky box, not the button row: a
+   * sticky element only travels inside its parent, so the parent has to be
+   * the host's content, which is taller than the scroll container.
+   */
+  stickyActions?: boolean;
 }
 
 export function AddBarcodeForm({
@@ -30,6 +40,7 @@ export function AddBarcodeForm({
   hideFields = false,
   initialBarcodeType = BarcodeType.Code128,
   initialBarcodeValue = "",
+  stickyActions = false,
 }: AddBarcodeFormProps) {
   const fetcher = useFetcher<{ error?: string; success?: boolean }>();
   const disabled = useDisabled(fetcher);
@@ -102,7 +113,16 @@ export function AddBarcodeForm({
   }, [barcodeType]);
 
   return (
-    <fetcher.Form method="post" action={action} className="space-y-4">
+    <fetcher.Form
+      method="post"
+      action={action}
+      className={tw(
+        "space-y-4",
+        // -mb-4 pb-4: covers the host card's bottom padding, so no content
+        // shows under the pinned buttons.
+        stickyActions && "sticky bottom-0 -mb-4 bg-white pb-4"
+      )}
+    >
       <input type="hidden" name="intent" value="add-barcode" />
       <input type="hidden" name="barcodeType" value={barcodeType} />
       <input type="hidden" name="barcodeValue" value={barcodeValue} />

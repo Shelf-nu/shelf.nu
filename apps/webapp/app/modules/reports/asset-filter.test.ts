@@ -40,16 +40,54 @@ describe("buildReportAssetFilter", () => {
       AND: [
         { categoryId: { in: ["c1", "c2"] } },
         { assetModelId: { in: ["m1"] } },
-        { status: { in: ["AVAILABLE"] } },
+        // Available leaves out out-of-service assets (the display rule).
+        { status: "AVAILABLE", outOfServiceAt: null },
       ],
     });
     const text = sqlText(filter.sql);
     expect(text).toContain('"categoryId" IN');
     expect(text).toContain('"assetModelId" IN');
-    expect(text).toContain("status::text IN");
+    expect(text).toContain('(status::text = ? AND "outOfServiceAt" IS NULL)');
     // Values travel as parameters, never as text inside the SQL.
     expect(text).not.toContain("c1");
     expect(text).not.toContain("m1");
+  });
+
+  it("keeps a held status one IN comparison that includes out-of-service assets", () => {
+    const filter = buildReportAssetFilter({
+      statuses: ["IN_CUSTODY", "CHECKED_OUT"],
+    });
+
+    expect(filter.where).toEqual({
+      status: { in: ["IN_CUSTODY", "CHECKED_OUT"] },
+    });
+    expect(sqlText(filter.sql)).toBe("status::text IN (?,?)");
+  });
+
+  it("reads Out of service as every out-of-service asset, in both forms", () => {
+    const filter = buildReportAssetFilter({ statuses: ["OUT_OF_SERVICE"] });
+
+    expect(filter.where).toEqual({ outOfServiceAt: { not: null } });
+    expect(sqlText(filter.sql)).toBe('"outOfServiceAt" IS NOT NULL');
+    expect(filter.sql[0]?.values).toEqual([]);
+  });
+
+  it("ORs the held statuses, Available and Out of service, in both forms", () => {
+    const filter = buildReportAssetFilter({
+      statuses: ["IN_CUSTODY", "AVAILABLE", "OUT_OF_SERVICE"],
+    });
+
+    expect(filter.where).toEqual({
+      OR: [
+        { status: { in: ["IN_CUSTODY"] } },
+        { status: "AVAILABLE", outOfServiceAt: null },
+        { outOfServiceAt: { not: null } },
+      ],
+    });
+    expect(sqlText(filter.sql)).toBe(
+      '(status::text IN (?) OR (status::text = ? AND "outOfServiceAt" IS NULL) OR "outOfServiceAt" IS NOT NULL)'
+    );
+    expect(filter.sql[0]?.values).toEqual(["IN_CUSTODY", "AVAILABLE"]);
   });
 
   it("reads 'without location' as no placement rows, alone or with locations", () => {

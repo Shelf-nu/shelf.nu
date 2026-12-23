@@ -29,12 +29,16 @@ import { db } from "~/database/db.server";
 import { useRecordNavigation } from "~/hooks/use-list-context";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { usePosition } from "~/hooks/use-position";
-import { createBarcode } from "~/modules/barcode/service.server";
+import { addBarcodeToItem } from "~/modules/barcode/add-barcode.server";
 import {
-  validateBarcodeValue,
-  normalizeBarcodeValue,
-} from "~/modules/barcode/validation";
+  LockSetChangedError,
+  lockOrderedTransaction,
+} from "~/modules/booking/out-of-service-guard.server";
 import { getCustodyCardHolderUserId } from "~/modules/custody/utils";
+import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
 import {
   assertKitDeleteConfirmed,
   deleteKit,
@@ -60,7 +64,7 @@ import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import { DeleteConfirmationSchema } from "~/utils/delete-confirmation";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
-import { makeShelfError } from "~/utils/error";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import { payload, error, getParams, parseData } from "~/utils/http.server";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import { userCanViewSpecificCustody } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
@@ -129,7 +133,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
               id: true,
               asset: {
                 select: {
-                  id: true,
+                  // `id`, plus what names the members behind the header's
+                  // out-of-service chip.
+                  ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                   status: true,
                   // `type` powers the qty-aware unavailability guard in
                   // ActionsDropdown — QUANTITY_TRACKED assets don't block
@@ -382,10 +388,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
          * `BookingAsset_manual_unique`. Detachment notes get the kit /
          * asset names from a snapshot taken before the merge.
          */
-        const { kit, detachmentImpact, slice } = await db.$transaction(
+        const { kit, detachmentImpact, slice } = await lockOrderedTransaction(
           async (tx) => {
             const assetKitRows = await tx.assetKit.findMany({
-              where: { kitId, assetId },
+              // `kitId` comes from the URL: scoped to the workspace, so a
+              // foreign kit id reads nothing and the helpers below touch
+              // nothing.
+              where: { kitId, assetId, organizationId },
               // type + unitOfMeasure label the qty-tracked unit count in
               // the membership-remove note ("removed 50 units from …");
               // quantity is the per-row AssetKit.quantity actually being
@@ -401,21 +410,62 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
               },
             });
             const assetKitIds = assetKitRows.map((ak: { id: string }) => ak.id);
+            // Nothing to remove: the asset left the kit since the page
+            // loaded. Refused before any write, so the delete, the custody
+            // cleanup and the note below only ever run for a membership that
+            // went through the cleanup under the kit lock.
+            if (assetKitIds.length === 0) {
+              throw new ShelfError({
+                cause: null,
+                message:
+                  "This asset is no longer in this kit. Please refresh the page.",
+                additionalData: { kitId, assetId, userId },
+                label: "Kit",
+                status: 400,
+                shouldBeCaptured: false,
+              });
+            }
             // Runs FIRST: a booking that hasn't started tracks the kit's
             // contents, so its slice is deleted rather than demoted to
             // standalone. Neither the impact snapshot nor the collision merge
             // should see a row that is about to disappear.
+            //
+            // Its first lock in this transaction: it locks the planning
+            // bookings that lose the slice, then the kit and the asset, in
+            // the lock order (`out-of-service-guard.server.ts`).
             await removeKitSlicesFromPlanningBookings(tx, assetKitIds, {
               actorUserId: userId,
               organizationId,
             });
+            // The delete below matches by asset, so it must remove exactly
+            // the memberships that went through the cleanup above. Read again
+            // after that call's locks, the kit row among them: a membership
+            // that changed in between runs the whole transaction again.
+            const membershipsUnderLock = await tx.assetKit.findMany({
+              where: { kitId, assetId },
+              select: { id: true },
+            });
+            const cleanedIds = new Set(assetKitIds);
+            if (
+              membershipsUnderLock.length !== assetKitIds.length ||
+              membershipsUnderLock.some(
+                (ak: { id: string }) => !cleanedIds.has(ak.id)
+              )
+            ) {
+              throw new LockSetChangedError();
+            }
             const impact = await fetchAssetKitDetachmentImpact(tx, assetKitIds);
-            await mergeStandaloneCollisionsForKitDetachment(tx, assetKitIds);
+            await mergeStandaloneCollisionsForKitDetachment(
+              tx,
+              assetKitIds,
+              organizationId
+            );
             // `AssetLocation.assetKit` is `onDelete: Cascade`, so the
-            // `assetKits: { deleteMany }` below would take the kit-driven
-            // placement with it and silently unplace the asset. Every sibling
-            // detach path already converts those rows to manual placements
-            // first; this one was missing the call.
+            // `assetKits: { deleteMany }` below takes the kit-driven placement
+            // with it. An INDIVIDUAL member keeps its placement: this call
+            // converts its kit-driven row to a manual placement first. A
+            // QUANTITY_TRACKED member's kit-driven row goes by the cascade, and
+            // those units become unplaced.
             await preserveKitDrivenPlacements(tx, assetKitIds);
 
             const updatedKit = await tx.kit.update({
@@ -527,27 +577,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           })
         );
 
-        // Validate barcode value
-        const normalizedValue = normalizeBarcodeValue(
-          barcodeType,
-          barcodeValue
-        );
-        const validationError = validateBarcodeValue(
-          barcodeType,
-          normalizedValue
-        );
-
-        if (validationError) {
-          return data(payload({ error: validationError }), { status: 400 });
-        }
-
         try {
-          await createBarcode({
+          await addBarcodeToItem({
             type: barcodeType,
-            value: normalizedValue,
+            value: barcodeValue,
             organizationId,
             userId,
-            kitId,
+            target: { kitId },
           });
 
           sendNotification({
@@ -559,21 +595,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
           return payload({ success: true });
         } catch (cause) {
-          // Handle constraint violations and other barcode creation errors
+          // The form shows `error`; a refusal's message is already readable.
           const reason = makeShelfError(cause);
-
-          // Extract specific validation errors if they exist
-          const validationErrors = reason.additionalData
-            ?.validationErrors as any;
-          if (validationErrors && validationErrors["barcodes[0].value"]) {
-            return data(
-              payload({ error: validationErrors["barcodes[0].value"].message }),
-              {
-                status: reason.status,
-              }
-            );
-          }
-
           return data(payload({ error: reason.message }), {
             status: reason.status,
           });
@@ -655,6 +678,9 @@ export default function KitDetails() {
           <KitStatusBadge
             status={kit.status}
             availableToBook={!kitHasUnavailableAssets}
+            outOfServiceMembers={outOfServiceKitMembers(
+              kit.assetKits.map((ak) => ak.asset)
+            )}
           />
         }
         slots={{

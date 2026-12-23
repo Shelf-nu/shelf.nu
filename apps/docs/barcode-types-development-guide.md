@@ -43,9 +43,33 @@ pnpm --filter @shelf/webapp exec prisma migrate dev --name add-new-barcode-type
 
 ### 2. Validation Layer Updates
 
+The value rules live in the shared package `@shelf/barcodes`
+(`packages/barcodes/`), which the webapp and the companion app both import, so
+a rule added there applies to both. The package has no Prisma dependency: it
+names types as string literals (`"Code128"`), and its own list of types is
+`BARCODE_TYPES` in `packages/barcodes/src/types.ts`. Add the new type to that
+list too. A webapp test (`app/modules/barcode/validation.test.ts`) fails while
+the list and the Prisma `BarcodeType` enum differ. The webapp's
+`app/modules/barcode/validation.ts` re-exports the package and holds only the
+zod `BarcodeSchema`.
+
+For the new type to be scannable when adding a code on the phone, the companion
+needs two edits:
+
+1. `apps/companion/lib/add-barcode.ts`: add the camera's name for the symbology
+   to the `CAMERA_TYPES` map behind `barcodeTypeFromCamera`, with a case in
+   `add-barcode.test.ts`.
+2. `apps/companion/components/add-barcode/scan-code-tab.tsx`: add the same
+   camera name to `CAMERA_BARCODE_TYPES`. The camera only looks for the
+   symbologies in that list, so without it the map above is never reached.
+
+In the shared package `BarcodeType` is a type, not an enum, so its code switches
+on string literals (`case "Code128":`). Webapp files keep using the Prisma enum
+(`BarcodeType.Code128`).
+
 #### 2.1 Add Length Constants
 
-**File:** `app/modules/barcode/validation.ts`
+**File:** `packages/barcodes/src/validation.ts`
 
 ```typescript
 export const BARCODE_LENGTHS = {
@@ -64,7 +88,7 @@ export const BARCODE_LENGTHS = {
 
 #### 2.2 Create Validation Function
 
-**File:** `app/modules/barcode/validation.ts`
+**File:** `packages/barcodes/src/validation.ts`
 
 ```typescript
 /**
@@ -96,7 +120,7 @@ const validateYourNewType = (value: string) => {
 
 #### 2.3 Update Validation Switch Statement
 
-**File:** `app/modules/barcode/validation.ts`
+**File:** `packages/barcodes/src/validation.ts`
 
 ```typescript
 export function validateBarcodeValue(
@@ -104,13 +128,13 @@ export function validateBarcodeValue(
   value: string
 ): string | null {
   switch (type) {
-    case BarcodeType.Code128:
+    case "Code128":
       return validateCode128(value);
-    case BarcodeType.Code39:
+    case "Code39":
       return validateCode39(value);
-    case BarcodeType.DataMatrix:
+    case "DataMatrix":
       return validateDataMatrix(value);
-    case BarcodeType.YourNewType:
+    case "YourNewType":
       return validateYourNewType(value);
     default:
       return "Unknown barcode type";
@@ -120,7 +144,7 @@ export function validateBarcodeValue(
 
 #### 2.4 Update Normalization Function
 
-**File:** `app/modules/barcode/validation.ts`
+**File:** `packages/barcodes/src/validation.ts`
 
 ⚠️ **CRITICAL**: The `normalizeBarcodeValue` function handles case conversion for different barcode types. This is essential for consistent database storage and validation.
 
@@ -134,12 +158,12 @@ export function normalizeBarcodeValue(
   value: string
 ): string {
   switch (type) {
-    case BarcodeType.ExternalQR:
+    case "ExternalQR":
       return value; // Preserve original case for URLs and flexible content
-    case BarcodeType.Code128:
-    case BarcodeType.Code39:
-    case BarcodeType.DataMatrix:
-    case BarcodeType.YourNewType: // Add your new type here
+    case "Code128":
+    case "Code39":
+    case "DataMatrix":
+    case "YourNewType": // Add your new type here
       return value.toUpperCase(); // Convert to uppercase for consistency
     default:
       return value.toUpperCase(); // Default to uppercase
@@ -151,10 +175,7 @@ export function normalizeBarcodeValue(
 
 ```typescript
 // Before storing in database
-const normalizedValue = normalizeBarcodeValue(
-  BarcodeType.YourNewType,
-  userInput
-);
+const normalizedValue = normalizeBarcodeValue("YourNewType", userInput);
 
 // Before validation
 const normalizedValue = normalizeBarcodeValue(type, value);

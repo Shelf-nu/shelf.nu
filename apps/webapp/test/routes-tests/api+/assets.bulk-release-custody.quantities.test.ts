@@ -55,7 +55,9 @@ vi.mock("~/database/db.server", () => ({
 
 // why: exercising the route's split, not the custody writes themselves
 vi.mock("~/modules/asset/service.server", () => ({
-  bulkCheckInAssets: vi.fn().mockResolvedValue({ skippedQuantityTracked: 0 }),
+  bulkCheckInAssets: vi
+    .fn()
+    .mockResolvedValue({ skippedQuantityTracked: 0, releasedAssetIds: [] }),
   releaseQuantity: vi.fn().mockResolvedValue({
     consumed: 0,
     returned: 4,

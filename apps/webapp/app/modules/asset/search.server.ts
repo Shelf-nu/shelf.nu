@@ -1,6 +1,11 @@
 import { AssetStatus, type Prisma } from "@prisma/client";
 
 import { ShelfError } from "~/utils/error";
+import { getShelfQrId } from "~/utils/qr-code";
+import {
+  OUT_OF_SERVICE_STATUS_FILTER,
+  type AssetStatusFilterValue,
+} from "./status-filter";
 
 /**
  * JSON paths inside `AssetCustomFieldValue.value` that hold searchable text.
@@ -50,16 +55,22 @@ export const MAX_ASSET_SEARCH_TERMS = 10;
  * commas (comma = "match any of these"), trim each term, drop empties —
  * capped at {@link MAX_ASSET_SEARCH_TERMS} terms as a query-cost guard.
  *
+ * A term that is a Shelf label link (`<app>/qr/<id>` or the shortener link)
+ * becomes its QR id, so a barcode scanner that types a scanned label into a
+ * search box finds the asset: the search matches `Qr.id`, never the link.
+ * The link is read before lowercasing because {@link getShelfQrId} matches
+ * the app origin exactly.
+ *
  * @param search - Raw search string from the request
  * @returns Normalized terms; empty array when nothing searchable remains
  */
 export function splitAssetSearchTerms(search: string): string[] {
   return search
-    .toLowerCase()
     .trim()
     .split(",")
     .map((term) => term.trim())
     .filter(Boolean)
+    .map((term) => (getShelfQrId(term) ?? term).toLowerCase())
     .slice(0, MAX_ASSET_SEARCH_TERMS);
 }
 
@@ -73,18 +84,29 @@ export function splitAssetSearchTerms(search: string): string[] {
  * any QUANTITY_TRACKED row; every other status keeps raw equality (already
  * truthful for QT rows).
  *
- * Callers compose it per their local convention: the AVAILABLE form is an
- * `OR` group meant to be appended to a `where.AND` (so it cannot collide
- * with search `OR`s); the equality form can be spread at the top level.
+ * Filters follow the display rule (`status-filter.ts`): AVAILABLE leaves out
+ * out-of-service assets, quantity-tracked rows included, and
+ * `OUT_OF_SERVICE` matches every out-of-service asset whatever its status.
  *
- * @param status - A validated `AssetStatus` enum value
+ * Callers compose it per their local convention: the AVAILABLE form is ONE
+ * object with a top-level `OR`, meant to be appended to a `where.AND` (so it
+ * cannot collide with search `OR`s). The mobile list relies on that shape: it
+ * moves any fragment carrying `OR` into its `AND` list beside the role's list
+ * scope, and spreads the others at the top level. The equality and
+ * `OUT_OF_SERVICE` forms can be spread at the top level.
+ *
+ * @param status - A validated status filter value
  * @returns A `Prisma.AssetWhereInput` fragment for the status filter
  */
 export function buildAssetStatusWhere(
-  status: AssetStatus
+  status: AssetStatusFilterValue
 ): Prisma.AssetWhereInput {
+  if (status === OUT_OF_SERVICE_STATUS_FILTER) {
+    return { outOfServiceAt: { not: null } };
+  }
   if (status === AssetStatus.AVAILABLE) {
     return {
+      outOfServiceAt: null,
       OR: [
         { type: "INDIVIDUAL", status: AssetStatus.AVAILABLE },
         { type: "QUANTITY_TRACKED" },
@@ -123,10 +145,9 @@ export const ASSET_SEARCH_CEILING_MESSAGE =
  * `getParamsValues` (`~/utils/list`) — a noted follow-up, not needed for a case
  * that already requires a 100k+ asset org.
  *
- * Only a ~100k+ asset organization searching a very broad term can reach this;
- * the largest org today holds ~14k assets, so in practice it never trips. It
- * exists to turn a latent hard-500 into graceful degradation for a future
- * mega-org. The advanced index is unaffected — it inlines the UNION as a raw
+ * Only a very large organization searching a very broad term can reach this.
+ * The ceiling turns what would be a hard 500 into a 400 the user can act on.
+ * The advanced index is unaffected: it inlines the UNION as a raw
  * `id IN (subquery)` and never materializes an id list.
  */
 export const MAX_MATCHED_ASSET_SEARCH_IDS = 50_000;
@@ -150,10 +171,10 @@ export function assertAssetSearchIdCeiling(count: number): void {
       label: "Assets",
       status: 400,
       shouldBeCaptured: false,
-      additionalData: {
-        matchedCount: count,
-        ceiling: MAX_MATCHED_ASSET_SEARCH_IDS,
-      },
+      // Only the fixed ceiling: additional data reaches the client, and the
+      // match count is a fact about the workspace's assets that the caller
+      // was never shown.
+      additionalData: { ceiling: MAX_MATCHED_ASSET_SEARCH_IDS },
     });
   }
 }

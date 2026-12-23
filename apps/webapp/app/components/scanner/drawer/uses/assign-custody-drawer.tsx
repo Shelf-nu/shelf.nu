@@ -66,6 +66,10 @@ import {
 } from "../availability-label-factory";
 import { createBlockers } from "../blockers-factory";
 import { buildAssignCustodyBlockers } from "./custody-blockers";
+import {
+  isOutOfServiceNotArchived,
+  outOfServiceMemberTitlesOf,
+} from "./scan-blocker-helpers";
 import ConfigurableDrawer from "../configurable-drawer";
 import {
   GenericItemRow,
@@ -463,6 +467,7 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // Use predefined presets to create label configurations
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset)),
     assetLabelPresets.inCustody(
       showStateBadges && asset.status === AssetStatus.IN_CUSTODY
     ),
@@ -558,6 +563,7 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     kitLabelPresets.hasAssetsInCustody(
       kit.assetKits.some((ak) => ak.asset.status === AssetStatus.IN_CUSTODY)
     ),
+    kitLabelPresets.containsOutOfServiceAssets(outOfServiceMemberTitlesOf(kit)),
   ];
 
   // Create the availability labels component with default options

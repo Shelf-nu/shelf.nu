@@ -6,15 +6,19 @@
  * table of every asset in the workspace. Used by the report renderer in
  * `~/routes/_layout+/reports.$reportId.tsx` for the `asset-inventory` report.
  *
- * The status helpers (`getAssetStatusVariant`, `formatAssetStatus`) are kept
- * private to this module on purpose. Other report content components that
- * need the same behaviour copy these helpers locally so each extracted file
- * stays independent during the parallel refactor (Phase A). Once all content
- * components are extracted, we can promote them to a shared module.
+ * The status column follows the display rule (`assetDisplayState` in
+ * `@shelf/labels`): "Out of service" replaces "Available", and a held asset
+ * that is out of service keeps its status with a red chip beside it.
  *
  * @see {@link file://./../../routes/_layout+/reports.$reportId.tsx}
  */
 
+import {
+  ASSET_CHIP_LABELS,
+  ASSET_DISPLAY_STATE_LABELS,
+  assetDisplayState,
+  type AssetDisplayStateKey,
+} from "@shelf/labels";
 import type { ColumnDef } from "@tanstack/react-table";
 
 import { ReportEmptyState } from "~/components/reports/report-empty-state";
@@ -31,38 +35,36 @@ import { useHints } from "~/utils/client-hints";
 import { formatCurrency } from "~/utils/currency";
 
 /**
- * Map asset status to badge variant.
- * Matches the colors used in asset-status-badge.tsx:
- * - AVAILABLE → green (success)
- * - IN_CUSTODY → blue
- * - CHECKED_OUT → violet
+ * Badge variant per display state, matching the colours of the asset status
+ * badge: Available green, In custody blue, Checked out violet, Out of
+ * service red.
  */
-function getAssetStatusVariant(
-  status: string
-): "success" | "blue" | "violet" | "neutral" {
-  switch (status) {
-    case "AVAILABLE":
-      return "success";
-    case "IN_CUSTODY":
-      return "blue";
-    case "CHECKED_OUT":
-      return "violet";
-    default:
-      return "neutral";
-  }
-}
+const STATUS_VARIANTS: Record<
+  AssetDisplayStateKey,
+  "success" | "blue" | "violet" | "error" | "neutral"
+> = {
+  AVAILABLE: "success",
+  IN_CUSTODY: "blue",
+  CHECKED_OUT: "violet",
+  OUT_OF_SERVICE: "error",
+  ARCHIVED: "neutral",
+};
 
-/**
- * Format asset status for display.
- * Matches the labels from asset-status-badge.tsx.
- */
-function formatAssetStatus(status: string): string {
-  const labels: Record<string, string> = {
-    AVAILABLE: "Available",
-    IN_CUSTODY: "In custody",
-    CHECKED_OUT: "Checked out",
-  };
-  return labels[status] || status;
+/** The inventory row's status under the display rule, with its chip. */
+function InventoryStatusCell({ row }: { row: AssetInventoryRow }) {
+  const { state, label, outOfServiceChip } = assetDisplayState(row);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <StatusCell status={label} variant={STATUS_VARIANTS[state]} />
+      {outOfServiceChip ? (
+        <StatusCell
+          status={ASSET_CHIP_LABELS.OUT_OF_SERVICE}
+          variant="error"
+          withDot={false}
+        />
+      ) : null}
+    </span>
+  );
 }
 
 /**
@@ -85,14 +87,12 @@ const ASSET_INVENTORY_COLUMNS: ColumnDef<AssetInventoryRow>[] = [
     ),
   },
   {
-    accessorKey: "status",
+    // Sorts by the state the cell shows, not the raw status, so an
+    // out-of-service asset sorts with the out-of-service rows.
+    id: "status",
+    accessorFn: (row) => assetDisplayState(row).state,
     header: "Status",
-    cell: ({ row }) => (
-      <StatusCell
-        status={formatAssetStatus(row.original.status)}
-        variant={getAssetStatusVariant(row.original.status)}
-      />
-    ),
+    cell: ({ row }) => <InventoryStatusCell row={row.original} />,
   },
   {
     accessorKey: "category",
@@ -131,7 +131,7 @@ const ASSET_INVENTORY_COLUMNS: ColumnDef<AssetInventoryRow>[] = [
 type Props = {
   /** All asset inventory rows to render in the table. */
   rows: AssetInventoryRow[];
-  /** KPI summary values powering the hero section (total/value/avail/in-custody). */
+  /** KPI summary values powering the hero section (total, value, available, in custody, out of service). */
   kpis: ReportKpi[];
   /** Total row count for the badge next to the table title. */
   totalRows: number;
@@ -143,7 +143,8 @@ type Props = {
  * Asset Inventory report content.
  *
  * Renders a hero summary (total assets, total value, available count,
- * in-custody count) plus a sortable data table of every asset. Designed
+ * in-custody count, out-of-service count) plus a sortable data table of
+ * every asset. Designed
  * to be rendered by the report renderer in `reports.$reportId.tsx`.
  */
 export function AssetInventoryContent({
@@ -168,6 +169,9 @@ export function AssetInventoryContent({
     (kpis.find((k) => k.id === "available_count")?.rawValue as number) || 0;
   const inCustodyCount =
     (kpis.find((k) => k.id === "in_custody_count")?.rawValue as number) || 0;
+  const outOfServiceCount =
+    (kpis.find((k) => k.id === "out_of_service_count")?.rawValue as number) ||
+    0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -189,7 +193,7 @@ export function AssetInventoryContent({
           </div>
 
           {/* Supporting stats */}
-          <div className="flex gap-6 border-t border-gray-100 pt-3 md:border-l md:border-t-0 md:pl-6 md:pt-0">
+          <div className="flex flex-wrap gap-x-6 gap-y-3 border-t border-gray-100 pt-3 md:border-l md:border-t-0 md:pl-6 md:pt-0">
             <div className="flex flex-col">
               <span className="text-xs text-gray-500">Total Value</span>
               <span className="text-lg font-medium text-gray-900">
@@ -212,6 +216,14 @@ export function AssetInventoryContent({
               <span className="text-xs text-gray-500">Assigned</span>
               <span className="text-lg font-medium text-gray-900">
                 {inCustodyCount}
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="text-xs text-gray-500">
+                {ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE}
+              </span>
+              <span className="text-lg font-medium text-gray-900">
+                {outOfServiceCount}
               </span>
             </div>
           </div>

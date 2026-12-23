@@ -4,6 +4,17 @@ import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 import { USER_NAME_SELECT } from "../user/fields";
 
 /**
+ * Interactive-transaction options for the bulk booking writes that act on a
+ * whole selection (bulk delete, bulk cancel).
+ *
+ * The locks, the booking write, the asset and kit releases and the notes all
+ * grow with the selection, so a select-all over a large workspace outlasts
+ * Prisma's 5s interactive-transaction default on a remote database and rolls
+ * back with `P2028`, changing nothing.
+ */
+export const BULK_BOOKING_TX_OPTIONS = { timeout: 15_000 };
+
+/**
  * The bookings list's "Expired" status option: RESERVED bookings whose end
  * date has passed with no check-out. A view over RESERVED, not a stored
  * status, so it lives beside the enum rather than in it. `getParamsValues`
@@ -251,6 +262,18 @@ export const BOOKING_COMMON_INCLUDE = {
 } as Prisma.BookingInclude;
 
 /**
+ * The out-of-service state of an asset as booking surfaces show it: the stamp
+ * that says it is out of service, why, and when it is expected back. Spread
+ * into every booking asset select, so no booking surface carries the stamp
+ * without the reason and the date that explain it.
+ */
+export const ASSET_OUT_OF_SERVICE_SELECT = {
+  outOfServiceAt: true,
+  outOfServiceReason: true,
+  outOfServiceUntil: true,
+} satisfies Prisma.AssetSelect;
+
+/**
  * Per-booking `bookingAssets` payload for the bookings LIST surfaces.
  *
  * Single source of truth for the row shape the bookings-list assets drawer
@@ -280,6 +303,9 @@ export const BOOKINGS_LIST_ASSETS_INCLUDE = {
       // out with the Check out button from these, as it writes no session.
       checkedOutAt: true,
       checkedOutQuantity: true,
+      // A converted slice's departures are its counter alone (see
+      // `computeDepartedUnitsBySlice`).
+      sourceAllocation: true,
       asset: {
         select: {
           title: true,
@@ -290,8 +316,11 @@ export const BOOKINGS_LIST_ASSETS_INCLUDE = {
           availableToBook: true,
           status: true,
           // Drives the calm "Archived" signal in the assets sidebar
-          // (issue #382) — the sidebar's BookingWithAssets type requires it.
+          // (issue #382): the sidebar's BookingWithAssets type requires it.
           archivedAt: true,
+          // The out-of-service state, for the same sidebar: the stamp decides
+          // the badge, the reason and expected-back date explain it.
+          ...ASSET_OUT_OF_SERVICE_SELECT,
           mainImage: true,
           thumbnailImage: true,
           // Model cover image for assets with no image of their own
@@ -374,6 +403,10 @@ export const BOOKING_WITH_ASSETS_INCLUDE = {
           // Archived assets keep showing in bookings they're already part of,
           // flagged with the "Archived" badge (issue #382).
           archivedAt: true,
+          // Out-of-service assets keep showing too. The booking page badges
+          // them, names them (`buildOutOfServiceAssets`) and holds Reserve and
+          // Check out while one is still to go out.
+          ...ASSET_OUT_OF_SERVICE_SELECT,
           valuation: true,
           // `Asset.quantity` is the workspace stock pool — surfaced for QT
           // availability/headroom math, NOT for booking-value totals.

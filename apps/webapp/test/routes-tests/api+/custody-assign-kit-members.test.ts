@@ -75,7 +75,15 @@ const dbMocks = vi.hoisted(() => ({
 vi.mock("~/database/db.server", () => {
   const db = {
     asset: {
-      findMany: dbMocks.assetFindMany,
+      // why: the fake ignores `where`, so two guard reads are answered apart:
+      // none of these fixtures is out of service, and none stopped being
+      // AVAILABLE before the row lock (`status: { not: AVAILABLE }`).
+      findMany: (args?: {
+        where?: { outOfServiceAt?: unknown; status?: unknown };
+      }) =>
+        args?.where?.outOfServiceAt || args?.where?.status
+          ? Promise.resolve([])
+          : dbMocks.assetFindMany(args),
       updateMany: dbMocks.assetUpdateMany,
       // why: the archived-asset guard (issue #382) counts archived rows in the
       // selection; none of these fixtures are archived.

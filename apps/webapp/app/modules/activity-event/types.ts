@@ -41,6 +41,7 @@ export type FieldChangeAction =
   | "ASSET_AVAILABLE_TO_BOOK_CHANGED"
   | "BOOKING_STATUS_CHANGED"
   | "BOOKING_DATES_CHANGED"
+  | "BOOKING_ASSET_SOURCES_CHANGED"
   | "BOOKING_MODEL_REQUEST_CHANGED"
   | "AUDIT_DUE_DATE_CHANGED"
   // Not named `*_CHANGED`, but shaped like one on purpose: this is a per-field
@@ -103,6 +104,8 @@ export type AssetLifecycleAction =
   | "ASSET_CREATED"
   | "ASSET_ARCHIVED"
   | "ASSET_UNARCHIVED"
+  | "ASSET_OUT_OF_SERVICE"
+  | "ASSET_BACK_IN_SERVICE"
   | "ASSET_DELETED";
 
 export type AssetLifecycleEventInput = BaseEventInput & {

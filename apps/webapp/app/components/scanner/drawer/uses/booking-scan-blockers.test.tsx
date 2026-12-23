@@ -28,6 +28,8 @@ const EXPECTED_IDS = [
   "kits-with-unavailable-assets",
   "assets-archived",
   "kits-only-archived",
+  "assets-out-of-service",
+  "kits-with-out-of-service-assets",
   "invalid-codes",
 ];
 
@@ -54,7 +56,11 @@ function kitItem(
     members = [{}],
   }: {
     status?: string;
-    members?: { availableToBook?: boolean; archivedAt?: string | null }[];
+    members?: {
+      availableToBook?: boolean;
+      archivedAt?: string | null;
+      outOfServiceAt?: string | null;
+    }[];
   } = {}
 ) {
   return {
@@ -67,8 +73,10 @@ function kitItem(
         asset: {
           id: `${id}-m${i}`,
           status: "AVAILABLE",
+          title: `${id} member ${i}`,
           availableToBook: m.availableToBook ?? true,
           archivedAt: m.archivedAt ?? null,
+          outOfServiceAt: m.outOfServiceAt ?? null,
         },
       })),
     } as never,
@@ -263,5 +271,50 @@ describe("buildAddToBookingBlockers", () => {
   it("invalid-codes: a code that resolved to nothing", () => {
     const built = build({ qr1: { error: "No such code" } });
     expect(activeIds(built)).toEqual(["invalid-codes"]);
+  });
+
+  it("assets-out-of-service: an out-of-service asset, which still reads AVAILABLE", () => {
+    const built = build({
+      qr1: assetItem({
+        id: "a1",
+        outOfServiceAt: new Date("2026-11-20T09:00:00.000Z"),
+      }),
+      qr2: assetItem({ id: "a2" }),
+    });
+    expect(activeIds(built)).toEqual(["assets-out-of-service"]);
+    built.blockerConfigs
+      .find((b) => b.id === "assets-out-of-service")
+      ?.onResolve();
+    expect(removedBy(built.removeAssetsFromList)).toEqual(["a1"]);
+  });
+
+  it("kits-with-out-of-service-assets: one member out of service refuses the whole kit", () => {
+    // A kit is booked whole: the drawer must not book the rest of it.
+    const built = build({
+      qr1: kitItem("k1", {
+        members: [{}, { outOfServiceAt: "2026-11-20T09:00:00.000Z" }],
+      }),
+      qr2: kitItem("k2", { members: [{}, {}] }),
+    });
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
+    built.blockerConfigs
+      .find((b) => b.id === "kits-with-out-of-service-assets")
+      ?.onResolve();
+    expect(removedBy(built.removeItemsFromList)).toEqual(["qr1"]);
+  });
+
+  it("kits-with-out-of-service-assets: an archived out-of-service member is left out", () => {
+    const built = build({
+      qr1: kitItem("k1", {
+        members: [
+          {},
+          {
+            archivedAt: "2026-10-01T00:00:00Z",
+            outOfServiceAt: "2026-10-01T00:00:00Z",
+          },
+        ],
+      }),
+    });
+    expect(activeIds(built)).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import type { ReactNode, FC } from "react";
+import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
 import { AvailabilityBadge } from "~/components/booking/availability-label";
 
 /**
@@ -79,6 +80,30 @@ export function createAvailabilityLabels(
 }
 
 /**
+ * The out-of-service label's tooltip, by what the drawer does with the asset.
+ * Nothing new may start on an out-of-service asset; whatever is already
+ * running on it may end, and it may still move, be audited, or join a kit
+ * that holds nothing running.
+ */
+const OUT_OF_SERVICE_TOOLTIPS = {
+  /** Custody, booking and check-out drawers, which refuse it. */
+  refused:
+    "Nothing new can start on an out-of-service asset. Remove it from the list to continue.",
+  /** Check-in and custody release, which take it back. */
+  returning: "This asset is out of service. It can still be returned.",
+  /** Location drawers, which move it. */
+  moving: "This asset is out of service. It can still be moved.",
+  /** The add-to-kit drawer: refused only while the kit is in use. */
+  "joining-kit":
+    "This asset is out of service. It can join a kit that is not in custody or on an active booking.",
+  /** Audits, where it still counts. */
+  audit: "This asset is out of service, but it still counts in this audit.",
+} as const;
+
+/** What a drawer does with an out-of-service asset; keys the label's tooltip. */
+export type OutOfServiceLabelUse = keyof typeof OUT_OF_SERVICE_TOOLTIPS;
+
+/**
  * Predefined label configurations for common asset states
  */
 export const assetLabelPresets = {
@@ -100,22 +125,22 @@ export const assetLabelPresets = {
 
   /**
    * The audit counterpart of {@link archived}. An archived asset still counts
-   * in an audit (it is physically somewhere), so the badge only says it is out
-   * of service and asks for nothing.
+   * in an audit (it is physically somewhere), so the badge only says it is
+   * archived and asks for nothing.
    */
   archivedInAudit: (isArchived: boolean = false): AvailabilityLabelConfig => ({
     condition: isArchived,
     badgeText: "Archived",
     tooltipTitle: "Asset is archived",
     tooltipContent:
-      "This asset is archived and out of service, but it still counts in this audit.",
+      "This asset is archived, but it still counts in this audit.",
     priority: 120,
   }),
 
   /**
    * The counterpart of {@link archived} for drawers that bring an asset back:
    * check-in and custody release. Neither refuses an archived asset, so the
-   * badge only says it is out of service and asks for nothing.
+   * badge only says it is archived and asks for nothing.
    */
   archivedReturning: (
     isArchived: boolean = false
@@ -123,9 +148,26 @@ export const assetLabelPresets = {
     condition: isArchived,
     badgeText: "Archived",
     tooltipTitle: "Asset is archived",
-    tooltipContent:
-      "This asset is archived and out of service. It can still be returned.",
+    tooltipContent: "This asset is archived. It can still be returned.",
     priority: 120,
+  }),
+
+  /**
+   * An asset that is out of service (and not archived: archived wins, with its
+   * own label). The badge is the same everywhere; the tooltip follows what the
+   * drawer does with the asset, from {@link OUT_OF_SERVICE_TOOLTIPS}. Use
+   * `"refused"` only where the drawer raises the `assets-out-of-service`
+   * blocker.
+   */
+  outOfService: (
+    isOutOfService: boolean = false,
+    use: OutOfServiceLabelUse = "refused"
+  ): AvailabilityLabelConfig => ({
+    condition: isOutOfService,
+    badgeText: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+    tooltipTitle: "Asset is out of service",
+    tooltipContent: OUT_OF_SERVICE_TOOLTIPS[use],
+    priority: 115,
   }),
 
   inCustody: (isInCustody: boolean = false): AvailabilityLabelConfig => ({
@@ -221,6 +263,23 @@ export const kitLabelPresets = {
     tooltipContent:
       "Some assets in this kit are already in custody. Release them first before assigning the kit.",
     priority: 85,
+  }),
+
+  /**
+   * A kit with an out-of-service member, named. The kit goes whole, so the
+   * drawers that put a kit into custody, on a booking or out on one refuse it
+   * (`kits-with-out-of-service-assets`); use it only there.
+   */
+  containsOutOfServiceAssets: (
+    memberTitles: string[] = []
+  ): AvailabilityLabelConfig => ({
+    condition: memberTitles.length > 0,
+    badgeText: "Contains out-of-service assets",
+    tooltipTitle: "Kit holds an out-of-service asset",
+    tooltipContent: `${memberTitles.map((title) => `"${title}"`).join(", ")} ${
+      memberTitles.length === 1 ? "is" : "are"
+    } out of service. The kit goes whole, so remove it from the list to continue.`,
+    priority: 115,
   }),
 
   containsUnavailableAssets: (

@@ -137,6 +137,7 @@ function bookingHoldsKitMemberships(assetKitIds: string[]) {
   findFirstMock.mockResolvedValue({
     id: BOOKING_ID,
     status: "DRAFT",
+    creatorId: "user-1",
     from: new Date("2026-01-01T00:00:00.000Z"),
     to: new Date("2026-01-02T00:00:00.000Z"),
     custodianUserId: "user-1",
@@ -168,9 +169,12 @@ beforeEach(() => {
   vi.mocked(getMobileUserContext).mockResolvedValue(
     mobileUserContext({ roles: [OrganizationRoles.ADMIN] })
   );
-  // The service runs the caller's in-transaction hook with its transaction.
+  // The service runs the caller's in-transaction hook with its transaction,
+  // and with what it learned of the sources probe (here: never asked).
   addScannedAssetsToBookingMock.mockImplementation(async (args) => {
-    await args.inSameTransaction?.(ADD_TX as never);
+    await args.inSameTransaction?.(ADD_TX as never, {
+      sourcesInPlay: undefined,
+    });
     return undefined as never;
   });
   // An empty booking that nothing has been scanned onto — each test states
@@ -575,22 +579,37 @@ describe("POST /api/mobile/bookings/add-scanned-assets — reads are scoped to t
  * restricted role is judged as ADMIN, whatever order the roles are stored in.
  */
 describe("POST /api/mobile/bookings/add-scanned-assets: who may add", () => {
-  /** The booking under test, held by `custodianUserId`, in `status`. */
-  function bookingIs(status: string, custodianUserId: string) {
+  /**
+   * The booking under test, held by `custodianUserId`, in `status`, created by
+   * `creatorId` (the caller unless a case says otherwise).
+   */
+  function bookingIs(
+    status: string,
+    custodianUserId: string,
+    creatorId = "user-1"
+  ) {
     findFirstMock.mockResolvedValue({
       id: BOOKING_ID,
       status,
+      creatorId,
       from: new Date("2026-01-01T00:00:00.000Z"),
       to: new Date("2026-01-02T00:00:00.000Z"),
       custodianUserId,
+      // The custodian holds it through both links.
+      custodianTeamMember: { userId: custodianUserId },
       bookingAssets: [],
     } as never);
   }
 
   /** Posts one scanned asset as a caller holding `roles`. */
-  function postAs(roles: OrganizationRoles[]) {
+  function postAs(
+    roles: OrganizationRoles[],
+    workspace?: NonNullable<
+      Parameters<typeof mobileUserContext>[0]
+    >["workspace"]
+  ) {
     vi.mocked(getMobileUserContext).mockResolvedValue(
-      mobileUserContext({ roles })
+      mobileUserContext({ roles, workspace })
     );
     assetsExist(["asset-9"]);
     return post({ assetIds: ["asset-9"] });
@@ -604,7 +623,29 @@ describe("POST /api/mobile/bookings/add-scanned-assets: who may add", () => {
     expect(serviceCall().assetIds).toEqual(["asset-9"]);
   });
 
-  it("refuses SELF_SERVICE on someone else's booking with a 403", async () => {
+  it("refuses SELF_SERVICE on a booking someone else created and holds with a 403", async () => {
+    bookingIs("DRAFT", "someone-else", "someone-else");
+
+    const response = await postAs([OrganizationRoles.SELF_SERVICE]);
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(addScannedAssetsToBookingMock).not.toHaveBeenCalled();
+  });
+
+  it("lets SELF_SERVICE add to a draft it created for someone else while it sees it, as on web", async () => {
+    bookingIs("DRAFT", "someone-else");
+
+    // The creator writes the booking while they still see it: here through
+    // the workspace see-toggle, since the custody is someone else's.
+    await postAs([OrganizationRoles.SELF_SERVICE], {
+      selfServiceCanSeeBookings: true,
+    });
+
+    expect(addScannedAssetsToBookingMock).toHaveBeenCalled();
+  });
+
+  it("refuses SELF_SERVICE a draft it created for someone else once it no longer sees it", async () => {
     bookingIs("DRAFT", "someone-else");
 
     const response = await postAs([OrganizationRoles.SELF_SERVICE]);
@@ -618,6 +659,19 @@ describe("POST /api/mobile/bookings/add-scanned-assets: who may add", () => {
     bookingIs("RESERVED", "user-1");
 
     const response = await postAs([OrganizationRoles.SELF_SERVICE]);
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(addScannedAssetsToBookingMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ADMIN", [OrganizationRoles.ADMIN]],
+    ["its custodian", [OrganizationRoles.SELF_SERVICE]],
+  ])("refuses %s a draft someone else created", async (_label, roles) => {
+    bookingIs("DRAFT", "user-1", "someone-else");
+
+    const response = await postAs(roles);
 
     assertIsDataWithResponseInit(response);
     expect(response.init?.status).toBe(403);
@@ -748,10 +802,10 @@ describe("POST /api/mobile/bookings/add-scanned-assets: quantities", () => {
       organizationId: "org-1",
       // Who makes the change, for the approval rule on a raised amount.
       actorUserId: "user-1",
-      window: {
-        from: new Date("2026-01-01T00:00:00.000Z"),
-        to: new Date("2026-01-02T00:00:00.000Z"),
-      },
+      // Their access, for the write rule asked under the booking lock.
+      actorAccess: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
       changes: [
         {
           bookingAssetId: "slice-asset-9",
@@ -772,10 +826,28 @@ describe("POST /api/mobile/bookings/add-scanned-assets: quantities", () => {
     );
     // Never re-inserted: the service gets no standalone id for it.
     expect(serviceCall().assetIds).toEqual([]);
+    // Locked in the add's first sorted asset lock, not in a second batch.
+    expect(serviceCall().alsoLockAssetIds).toEqual(["asset-9"]);
     const body = successBody(response);
     expect(body.updated).toBe(1);
     expect(body.added.assets).toBe(0);
     expect(body.skipped.assets).toBe(0);
+  });
+
+  it("hands the resize the add's sources probe answer, so it is not asked twice", async () => {
+    assetsExist(["asset-9"]);
+    bookingHoldsSlice("asset-9");
+    addScannedAssetsToBookingMock.mockImplementation(async (args) => {
+      await args.inSameTransaction?.(ADD_TX as never, { sourcesInPlay: false });
+      return undefined as never;
+    });
+
+    await post({ assetIds: ["asset-9"], quantities: { "asset-9": 5 } });
+
+    expect(setQuantitiesMock).toHaveBeenCalledWith(
+      ADD_TX,
+      expect.objectContaining({ sourcesInPlay: false })
+    );
   });
 
   it("leaves the booked amount alone when the named quantity is unchanged", async () => {

@@ -24,6 +24,10 @@ export enum PermissionAction {
   export = "export",
   import = "import",
   archive = "archive",
+  // Taking an asset out of service and putting it back in service. MANAGER
+  // holds it through the matrix; ADMIN/OWNER through the resolver
+  // short-circuit. No workspace switch grants it.
+  outOfService = "out-of-service",
   cancel = "cancel",
   extend = "extend",
   manageAssets = "manage-assets",

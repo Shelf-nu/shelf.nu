@@ -586,3 +586,92 @@ describe("GET /api/mobile/kits/:kitId — display code", () => {
     );
   });
 });
+
+/**
+ * Each member row carries the out-of-service state the phone's kit screen
+ * badges (`KitDetailAsset` in `apps/companion/lib/api/types.ts`), with the
+ * expected-back date as a bare `YYYY-MM-DD`.
+ */
+describe("GET /api/mobile/kits/:kitId: out-of-service members", () => {
+  it("selects the three columns per member and sends them, the date bare", async () => {
+    const member = (
+      id: string,
+      outOfService: {
+        at: Date | null;
+        reason: string | null;
+        until: Date | null;
+      }
+    ) => ({
+      quantity: 1,
+      asset: {
+        id,
+        title: id,
+        status: "AVAILABLE",
+        archivedAt: null,
+        outOfServiceAt: outOfService.at,
+        outOfServiceReason: outOfService.reason,
+        outOfServiceUntil: outOfService.until,
+        valuation: 100,
+        quantity: null,
+        unitOfMeasure: null,
+        type: "INDIVIDUAL",
+        mainImage: null,
+        thumbnailImage: null,
+        category: null,
+        assetLocations: [],
+      },
+    });
+    findFirstMock.mockResolvedValueOnce(
+      buildKitFixture([
+        member("asset-broken", {
+          at: new Date("2026-11-30T09:00:00.000Z"),
+          reason: "Cracked housing",
+          // why: Prisma hands a `@db.Date` over as UTC midnight
+          until: new Date("2026-12-20T00:00:00.000Z"),
+        }),
+        member("asset-fine", { at: null, reason: null, until: null }),
+      ]) as never
+    );
+
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request(
+          `http://localhost:3000/api/mobile/kits/kit-1?orgId=${FAKE_ORG_ID}`
+        ),
+        params: { kitId: "kit-1" },
+      })
+    );
+    assertIsDataWithResponseInit(response);
+    const body = response.data as { kit: { assets: unknown[] } };
+
+    expect(findFirstMock.mock.calls[0][0]).toMatchObject({
+      select: {
+        assetKits: {
+          select: {
+            asset: {
+              select: {
+                outOfServiceAt: true,
+                outOfServiceReason: true,
+                outOfServiceUntil: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(body.kit.assets).toMatchObject([
+      {
+        id: "asset-broken",
+        outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+        outOfServiceReason: "Cracked housing",
+        outOfServiceUntil: "2026-12-20",
+      },
+      {
+        id: "asset-fine",
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
+      },
+    ]);
+  });
+});

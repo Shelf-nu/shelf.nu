@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { useLoaderData } from "react-router";
 import Heading from "~/components/shared/heading";
 import SubHeading from "~/components/shared/sub-heading";
@@ -18,6 +18,7 @@ export default function Header({
   hideBreadcrumbs = false,
   classNames,
   slots,
+  titleRef,
 }: {
   /** Pass a title to replace the default route title set in the loader
    * This is very useful for interactive adjustments of the title
@@ -32,6 +33,11 @@ export default function Header({
   slots?: {
     [key in SlotKeys]?: ReactNode;
   };
+  /**
+   * The page title's heading, for a page that moves focus to it. The heading
+   * then takes focus from a script, not from Tab.
+   */
+  titleRef?: Ref<HTMLHeadingElement>;
 }) {
   const data = useLoaderData<{ header?: HeaderData }>();
   const header = data?.header;
@@ -78,7 +84,12 @@ export default function Header({
               )
             )}
             <div className="flex items-center gap-2">
-              <Heading as="h2" className="break-all text-[20px] font-semibold">
+              <Heading
+                as="h2"
+                className="break-all text-[20px] font-semibold"
+                ref={titleRef}
+                tabIndex={titleRef ? -1 : undefined}
+              >
                 {title || header?.title}
               </Heading>
               {slots?.["append-to-title"] || null}

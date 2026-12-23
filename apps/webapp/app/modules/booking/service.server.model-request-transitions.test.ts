@@ -21,17 +21,31 @@
  * @see {@link file://./../booking-model-request/service.server.ts} for
  *   `assertOutstandingModelRequestsFit`
  */
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import {
+  AssetStatus,
+  AssetType,
+  BookingStatus,
+  OrganizationRoles,
+} from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 
+import { accessFor } from "@helpers/role-access";
+import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
 import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
+  lockModelsForOutstandingRequests,
 } from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
 
 import { checkoutBooking, reserveBooking } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -55,7 +69,9 @@ vitest.mock("~/database/db.server", () => ({
     // status both suites are about, and the reserve path refuses anything else.
     // A string literal, not `BookingStatus.DRAFT`, because this factory is hoisted
     // above the imports.
-    $queryRaw: vitest.fn().mockResolvedValue([{ status: "DRAFT" }]),
+    $queryRaw: vitest
+      .fn()
+      .mockResolvedValue([{ status: "DRAFT", creatorId: "user-1" }]),
     booking: {
       findUniqueOrThrow: vitest.fn(),
       update: vitest.fn(),
@@ -105,6 +121,31 @@ vitest.mock("~/database/db.server", () => ({
   },
 }));
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). Its asset read would otherwise answer from this suite's
+// `asset.findMany` stub, which ignores `where` and is staged for the reads the
+// paths under test make themselves.
+vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The module's constants stay real: the service spreads them into queries.
+  ...(await vitest.importActual<object>(
+    "~/modules/booking/out-of-service-guard.server"
+  )),
+  assertBookingStartIsInService: vitest.fn(),
+  // why: the locked guard is the same check behind the row locks every
+  // booking start takes; its lock order is pinned in its own suite. Here it
+  // only takes the caller's model locks, so the model guards see them.
+  lockAndAssertBookingStartIsInService: vitest.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
+}));
+
 // why: the reservation guards are the collaborators under observation. Their
 // pool arithmetic is covered in booking-model-request/service.server.test.ts;
 // here the tests assert which window and models each transition hands them, and
@@ -115,6 +156,13 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
     .fn()
     .mockResolvedValue(undefined),
   assertReservationBatchWithinLimit: vitest.fn(),
+  // why: a draft check-out takes its model locks through this before any
+  // asset lock; the locks themselves are covered in the service's own suite.
+  lockModelsForOutstandingRequests: vitest.fn().mockResolvedValue(undefined),
+  // why: the booking writes lock the models they measure before their asset
+  // rows; the locks themselves are covered in the service's own suite.
+  lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   claimUnstampedBookingRows: vitest.fn().mockResolvedValue(new Map()),
   fulfilModelRequestsForAssets: vitest.fn().mockResolvedValue(new Map()),
   materializeModelRequestForAsset: vitest
@@ -273,6 +321,7 @@ function firstCallOrder(mock: unknown) {
 }
 
 const reserveParams = {
+  access: ADMIN_ACCESS,
   id: BOOKING_ID,
   name: "Reserved Booking",
   organizationId: ORG_ID,
@@ -284,14 +333,21 @@ const reserveParams = {
   alertsOrgOnReservation: false,
   actorApprovalSetting: "none" as const,
   tags: [],
+  userId: "user-1",
 };
 
 beforeEach(() => {
   vitest.clearAllMocks();
   // `clearAllMocks` clears calls, not implementations, so the defaults the
   // factory set survive. The two that a case routinely changes are restated.
+  // The booking lock answers with the staged row's window: check-out refuses
+  // a window that moved since its earlier read.
   // @ts-expect-error mocked
-  db.$queryRaw.mockResolvedValue([{ status: BookingStatus.DRAFT }]);
+  // The lock answers the status and window, and the draft re-check the
+  // creator: the member reserving.
+  db.$queryRaw.mockResolvedValue([
+    { status: BookingStatus.DRAFT, from, to, creatorId: "user-1" },
+  ]);
   // @ts-expect-error mocked
   db.booking.findUniqueOrThrow.mockResolvedValue(
     bookingRow(BookingStatus.DRAFT)
@@ -402,6 +458,7 @@ describe("reserveBooking", () => {
 
 describe("checkoutBooking", () => {
   const checkoutParams = {
+    access: ADMIN_ACCESS,
     id: BOOKING_ID,
     organizationId: ORG_ID,
     hints: hints as never,
@@ -414,16 +471,26 @@ describe("checkoutBooking", () => {
     expect.assertions(3);
     const tx = openTx();
     tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    // why: the booking starts in 30 days, so the check-out is ahead of its
+    // start; a fixed clock pins that, and the guard must still get the stored
+    // start.
+    const checkedOutAt = new Date(from.getTime() - 30 * 24 * 60 * 60 * 1000);
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(checkedOutAt);
 
-    await checkoutBooking(checkoutParams);
+    try {
+      await checkoutBooking(checkoutParams);
+    } finally {
+      vitest.useRealTimers();
+    }
 
     expect(assertOutstandingModelRequestsFit).toHaveBeenCalledWith(
       expect.objectContaining({
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         action: "check out booking",
-        // The booking's own committed window, as the quantity-tracked guard
-        // beside it is scoped.
+        // The stored window: unassigned reservations stay promised there;
+        // the units leaving early are measured by the early model guard.
         from,
         to,
         tx,
@@ -432,6 +499,36 @@ describe("checkoutBooking", () => {
     expect(tx.booking.update).toHaveBeenCalled();
     expect(firstCallOrder(assertOutstandingModelRequestsFit)).toBeLessThan(
       firstCallOrder(tx.booking.update)
+    );
+  });
+
+  it("measures a draft checked out early with an adjusted date from now, the start it writes", async () => {
+    expect.assertions(4);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    const before = Date.now();
+
+    await checkoutBooking({
+      ...checkoutParams,
+      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    });
+
+    const [args] = vitest.mocked(assertOutstandingModelRequestsFit).mock
+      .calls[0];
+    const writtenFrom = args.from;
+    if (!writtenFrom) throw new Error("Expected the guard to get a start");
+    // The written start is now, cut to the minute: a reservation between now
+    // and the planned start competes for the same units.
+    expect(writtenFrom.getTime()).toBeLessThan(from.getTime());
+    expect(Math.abs(writtenFrom.getTime() - before)).toBeLessThan(
+      5 * 60 * 1000
+    );
+    expect(args.to).toEqual(to);
+    // The same start the status write commits.
+    expect(tx.booking.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ from: args.from }),
+      })
     );
   });
 
@@ -474,7 +571,9 @@ describe("checkoutBooking", () => {
       bookingRow(BookingStatus.RESERVED)
     );
     // @ts-expect-error mocked
-    db.$queryRaw.mockResolvedValue([{ status: BookingStatus.RESERVED }]);
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
     const tx = openTx();
     tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
 
@@ -485,6 +584,98 @@ describe("checkoutBooking", () => {
     // not cause, and the units stay open on the ongoing booking either way.
     expect(assertOutstandingModelRequestsFit).not.toHaveBeenCalled();
     expect(tx.booking.update).toHaveBeenCalled();
+  });
+
+  it("measures a reserved booking checked out early over the time before its start only", async () => {
+    expect.assertions(4);
+    // @ts-expect-error mocked
+    db.booking.findUniqueOrThrow.mockResolvedValue(
+      bookingRow(BookingStatus.RESERVED)
+    );
+    // @ts-expect-error mocked
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    const before = Date.now();
+
+    await checkoutBooking({
+      ...checkoutParams,
+      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    });
+
+    // The reserved window was measured on the way into RESERVED. The time
+    // from now to that start is new, and another booking's reservation there
+    // competes for the units this one still owes.
+    expect(assertOutstandingModelRequestsFit).toHaveBeenCalledTimes(1);
+    const [args] = vitest.mocked(assertOutstandingModelRequestsFit).mock
+      .calls[0];
+    const measuredFrom = args.from;
+    if (!measuredFrom) throw new Error("Expected the guard to get a start");
+    expect(Math.abs(measuredFrom.getTime() - before)).toBeLessThan(
+      5 * 60 * 1000
+    );
+    expect(args.to).toEqual(from);
+    expect(firstCallOrder(assertOutstandingModelRequestsFit)).toBeLessThan(
+      firstCallOrder(tx.booking.update)
+    );
+  });
+
+  it("locks the models of a reserved booking checked out early before measuring", async () => {
+    expect.assertions(1);
+    // @ts-expect-error mocked
+    db.booking.findUniqueOrThrow.mockResolvedValue(
+      bookingRow(BookingStatus.RESERVED)
+    );
+    // @ts-expect-error mocked
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+
+    await checkoutBooking({
+      ...checkoutParams,
+      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    });
+
+    expect(firstCallOrder(lockModelsForOutstandingRequests)).toBeLessThan(
+      firstCallOrder(assertOutstandingModelRequestsFit)
+    );
+  });
+
+  it("sends nothing out when a reserved booking's open units do not fit the time before its start", async () => {
+    expect.assertions(3);
+    // @ts-expect-error mocked
+    db.booking.findUniqueOrThrow.mockResolvedValue(
+      bookingRow(BookingStatus.RESERVED)
+    );
+    // @ts-expect-error mocked
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    vitest.mocked(assertOutstandingModelRequestsFit).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 400,
+        shouldBeCaptured: false,
+        message:
+          "Cannot check out booking. Some model reservations no longer fit",
+      })
+    );
+
+    await expect(
+      checkoutBooking({
+        ...checkoutParams,
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      })
+    ).rejects.toThrow("Some model reservations no longer fit");
+    expect(tx.booking.update).not.toHaveBeenCalled();
+    expect(tx.asset.updateMany).not.toHaveBeenCalled();
   });
 
   it("sends nothing out when a draft's reservation no longer fits", async () => {

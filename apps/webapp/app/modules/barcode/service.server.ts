@@ -23,7 +23,13 @@ import {
   assertAssetsBelongToOrg,
   assertKitsBelongToOrg,
 } from "~/utils/org-validation.server";
+import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
 import { MAX_BARCODES_PER_ITEM } from "./constants";
+import {
+  assertNoShelfQrBarcodes,
+  findShelfQrValues,
+} from "./shelf-qr-guard.server";
+import type { ShelfQrClient } from "./shelf-qr-guard.server";
 import { validateBarcodeValue, normalizeBarcodeValue } from "./validation";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
@@ -174,7 +180,8 @@ async function lockBarcodeTarget(
  * Create a single barcode
  *
  * @throws {ShelfError} 400 when the target asset or kit is not in
- *   `organizationId`, or already holds {@link MAX_BARCODES_PER_ITEM} barcodes
+ *   `organizationId`, the asset is archived, the item already holds
+ *   {@link MAX_BARCODES_PER_ITEM} barcodes, or the value is already in use
  */
 export async function createBarcode({
   type,
@@ -204,6 +211,15 @@ export async function createBarcode({
       // The item's row is locked first, so two adds to one item count and
       // insert one after the other and cannot both pass the ceiling.
       await lockBarcodeTarget(tx, { assetId, kitId, organizationId });
+
+      // Archived assets are frozen. Read under the row lock, so an archive
+      // that commits while this add is waiting is still refused.
+      if (assetId) {
+        await assertAssetsAreNotArchived(
+          { assetIds: [assetId], organizationId },
+          tx
+        );
+      }
 
       // The same ceiling the asset and kit forms apply when they add barcodes.
       const heldCount = await tx.barcode.count({
@@ -262,6 +278,7 @@ export async function createBarcode({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { type, value, organizationId, userId, assetId, kitId },
     });
   }
@@ -288,6 +305,8 @@ export async function createBarcodes({
   }
 
   await assertBarcodeTargetBelongsToOrg({ assetId, kitId, organizationId });
+  // Outside the try: the catch below rewrites errors into a generic message.
+  await assertNoShelfQrBarcodes(barcodes);
 
   try {
     // Validate all barcode values first (preserve case for ExternalQR)
@@ -346,6 +365,7 @@ export async function createBarcodes({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { barcodes, organizationId, userId, assetId, kitId },
     });
   }
@@ -426,6 +446,7 @@ export async function updateBarcode({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { id, type, value, organizationId, assetId, kitId },
     });
   }
@@ -927,6 +948,18 @@ export async function assertBarcodeIdsBelongToItem({
   assertBarcodeIdsAreHeld(barcodes, new Set(held.map((barcode) => barcode.id)));
 }
 
+/**
+ * The status for an error about to be reported as a unique-constraint
+ * violation. A value already in use is the caller's mistake (400) even when
+ * the item holding it can no longer be named; anything else keeps the default.
+ *
+ * @param cause - The error caught from the write
+ * @returns `{ status: 400 }` for a barcode value conflict, otherwise nothing
+ */
+function valueConflictStatus(cause: unknown): { status?: 400 } {
+  return isBarcodeValueConflict(cause) ? { status: 400 } : {};
+}
+
 /** Whether an error is Prisma's unique-constraint error on a barcode value. */
 function isBarcodeValueConflict(cause: unknown): boolean {
   if (
@@ -1001,7 +1034,7 @@ export async function explainBarcodeValueConflict(
  * @param params.tx - The caller's open transaction, when there is one
  * @throws {ShelfError} 400 for an invalid value or a barcode id the item does
  *   not hold; a validation error naming the field for a value another item
- *   holds
+ *   holds or a new value that is a Shelf QR code
  */
 export async function updateBarcodes({
   barcodes,
@@ -1016,7 +1049,7 @@ export async function updateBarcodes({
   kitId?: Kit["id"];
   organizationId: Organization["id"];
   userId: User["id"];
-  tx?: BarcodeReleaseClient;
+  tx?: BarcodeReleaseClient & ShelfQrClient;
 }): Promise<void> {
   const client = tx ?? db;
   try {
@@ -1051,6 +1084,11 @@ export async function updateBarcodes({
     // Barcodes whose value this item does not hold yet: new ones, and
     // existing ones whose value changes.
     const heldValueById = new Map(existingBarcodes.map((b) => [b.id, b.value]));
+
+    // A Shelf QR is refused on the barcodes taking a value only: a row the
+    // item already holds unchanged does not block the save.
+    await assertNoShelfQrBarcodes(barcodes, heldValueById, client);
+
     const barcodesTakingAValue = barcodes.filter(
       (barcode) =>
         !barcode.id ||
@@ -1131,8 +1169,8 @@ export async function updateBarcodes({
       await db.$transaction(operations);
     }
   } catch (cause) {
-    // A refusal raised above (an invalid value, a barcode id the item does
-    // not hold) already says what is wrong; keep it.
+    // A refusal raised above (an invalid value, a Shelf QR code, a barcode
+    // id the item does not hold) already says what is wrong; keep it.
     if (isLikeShelfError(cause) && cause.status === 400) {
       throw cause;
     }
@@ -1337,6 +1375,41 @@ export async function parseBarcodesFromImportData({
         message:
           "Some barcodes appear multiple times in the import data. Each barcode must be unique.",
         additionalData: { duplicateBarcodes },
+        label,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // A Shelf QR code is never matched as an ExternalQR barcode, so it is
+    // refused here as it is in the forms.
+    const shelfQrValues = await findShelfQrValues(
+      barcodePerAsset.flatMap((asset) =>
+        asset.barcodes
+          .filter((barcode) => barcode.type === BarcodeType.ExternalQR)
+          .map((barcode) => barcode.value)
+      )
+    );
+    if (shelfQrValues.size > 0) {
+      const details = barcodePerAsset.flatMap((asset) =>
+        asset.barcodes
+          .filter(
+            (barcode) =>
+              barcode.type === BarcodeType.ExternalQR &&
+              shelfQrValues.has(barcode.value)
+          )
+          .map(
+            (barcode) =>
+              `"${barcode.value}" for asset "${asset.title}" (row ${asset.row})`
+          )
+      );
+      throw new ShelfError({
+        cause: null,
+        title: "Shelf QR code used as a barcode",
+        message: `Some ExternalQR barcodes are Shelf QR codes, which cannot be added as extra codes. To link a Shelf QR code to an asset, use the qrId column: ${details.join(
+          ", "
+        )}`,
+        additionalData: { shelfQrBarcodes: details },
+        status: 400,
         label,
         shouldBeCaptured: false,
       });

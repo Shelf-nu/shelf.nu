@@ -19,6 +19,7 @@ import { Role2PermissionMap } from "./matrix";
 import type { OrganizationRole } from "./roles";
 import { roleHasPermission } from "./resolver";
 import { PermissionAction, PermissionEntity } from "./vocabulary";
+import type { WorkspaceGrantSettings } from "./workspace-grants";
 
 describe("roleHasPermission — ADMIN/OWNER short-circuit", () => {
   test("grants an action that appears in NO role's matrix entry", () => {
@@ -387,6 +388,61 @@ describe("MANAGER matrix row", () => {
     ]) {
       assert.equal(can(entity, "read"), false, entity);
     }
+  });
+});
+
+describe("roleHasPermission: taking an asset out of service", () => {
+  const ON: WorkspaceGrantSettings = { managersCanEditAssets: true };
+  const OFF: WorkspaceGrantSettings = { managersCanEditAssets: false };
+  const mayTakeOutOfService = (
+    roles: OrganizationRole[],
+    workspace?: WorkspaceGrantSettings | null
+  ) =>
+    roleHasPermission({
+      roles,
+      entity: PermissionEntity.asset,
+      action: PermissionAction.outOfService,
+      workspace,
+    });
+
+  test("a Manager may, whatever the 'Managers can edit assets' switch says", () => {
+    assert.equal(mayTakeOutOfService(["MANAGER"], OFF), true);
+    assert.equal(mayTakeOutOfService(["MANAGER"], ON), true);
+    assert.equal(mayTakeOutOfService(["MANAGER"], null), true);
+  });
+
+  test("an Owner or an Administrator may", () => {
+    for (const role of ["OWNER", "ADMIN"] as const) {
+      assert.equal(mayTakeOutOfService([role], OFF), true, role);
+    }
+  });
+
+  test("Base and Self service members may not, with the switch on or off", () => {
+    for (const role of ["BASE", "SELF_SERVICE"] as const) {
+      assert.equal(mayTakeOutOfService([role], OFF), false, role);
+      assert.equal(mayTakeOutOfService([role], ON), false, role);
+    }
+  });
+
+  test("is asked by its wire value, on assets only", () => {
+    // The companion passes the action as its string value.
+    assert.equal(
+      roleHasPermission({
+        roles: ["MANAGER"],
+        entity: "asset",
+        action: "out-of-service",
+      }),
+      true
+    );
+    // A kit has no out-of-service state of its own.
+    assert.equal(
+      roleHasPermission({
+        roles: ["MANAGER"],
+        entity: "kit",
+        action: "out-of-service",
+      }),
+      false
+    );
   });
 });
 

@@ -146,6 +146,13 @@ export const KIT_INCLUDE = {
           // Archived members are left out of kit custody and bookings; the
           // drawers flag a kit whose members are all archived.
           archivedAt: true,
+          // An out-of-service member refuses the whole kit for custody and
+          // bookings. The drawers name it, so they need its title, and show
+          // why it is out and until when.
+          title: true,
+          outOfServiceAt: true,
+          outOfServiceReason: true,
+          outOfServiceUntil: true,
           custody: true,
           // Which `AssetModel` the member is an instance of. The fulfil
           // drawer matches a kit's members against the booking's

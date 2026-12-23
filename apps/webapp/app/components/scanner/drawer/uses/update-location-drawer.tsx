@@ -53,6 +53,7 @@ import {
   TextLoader,
 } from "../generic-item-row";
 import { buildUpdateLocationBlockers } from "./location-scan-blockers";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 import type { LocationState } from "./update-location-result";
 import { sendLocationParts } from "./update-location-result";
 
@@ -306,6 +307,8 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // Use predefined presets to create label configurations for asset rows
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    // Moving stays open: the label informs and blocks nothing.
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset), "moving"),
     ...(primaryLocation
       ? [
           {

@@ -10,7 +10,10 @@ import {
 import { useZorm } from "react-zorm";
 import { z } from "zod";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { Form } from "~/components/custom-form";
 import Input from "~/components/forms/input";
 import Icon from "~/components/icons/icon";
@@ -226,6 +229,7 @@ export default function DuplicateAsset() {
                   availableToBook={asset.availableToBook}
                   asset={asset}
                   isArchived={isArchived}
+                  outOfService={outOfServiceFieldsOf(asset)}
                 />
               </div>
             </div>
@@ -248,6 +252,13 @@ export default function DuplicateAsset() {
               )?.amountOfDuplicates?.message
             }
           />
+
+          {/* A copy is a new, working asset: it never inherits the state. */}
+          {asset.outOfServiceAt && !isArchived ? (
+            <p className="w-full text-sm text-gray-600">
+              This asset is out of service. The copies start in service.
+            </p>
+          ) : null}
 
           {isArchived ? (
             <p

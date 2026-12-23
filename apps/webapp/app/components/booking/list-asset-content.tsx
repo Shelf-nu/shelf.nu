@@ -14,6 +14,12 @@ import type {
   PartialCheckinDetailsType,
   PartialCheckoutDetailsType,
 } from "~/modules/booking/service.server";
+import {
+  resolveSliceRowAttribution,
+  rowWasCheckedOut,
+} from "~/modules/booking/slice-attribution";
+import type { BookingSliceAttribution } from "~/modules/booking/slice-attribution";
+import type { PoolSourceCell } from "~/modules/booking/sources/pool-source-cell";
 import type { BookingWithCustodians } from "~/modules/booking/types";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import {
@@ -34,16 +40,21 @@ import {
   InsufficientStockBadge,
   PendingReturnBadge,
 } from "./availability-label";
+import { BookingSourceCell } from "./booking-source-cell";
 import { FulfilsModelBadge } from "./fulfils-model-badge";
 import { NextReservationBadge } from "./next-reservation-badge";
 import { RemovedFromKitBadge } from "./removed-from-kit-badge";
 import { ArchivedBadge } from "../assets/archived-badge";
 import { AssetCodeBadge } from "../assets/asset-code-badge";
 import { AssetImage } from "../assets/asset-image";
-import { AssetStatusBadge } from "../assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "../assets/asset-status-badge";
 import { ListItemTagsColumn } from "../assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "../assets/category-badge";
 import { ConsumptionTypeBadge } from "../assets/consumption-type-badge";
+import { OutOfServiceChip } from "../assets/out-of-service-chip";
 import BulkListItemCheckbox from "../list/bulk-actions/bulk-list-item-checkbox";
 import { Button } from "../shared/button";
 import { DateS } from "../shared/date";
@@ -66,6 +77,14 @@ type ListAssetContentProps = {
   shouldShowCheckinColumns: boolean;
   /** Per-asset partial check-OUT details (date + user) keyed by asset id. */
   partialCheckoutDetails: PartialCheckoutDetailsType;
+  /**
+   * Whether the booking has any progressive check-out session. Decides how an
+   * empty `partialCheckoutDetails` reads: with sessions it means the item never
+   * went out by scan; without, the booking checked out all at once and every
+   * item went out. Never infer it from that map, which holds only assets
+   * whose slice left.
+   */
+  hasCheckoutSessions: boolean;
   /** Whether the "Checked out on/by" columns should render. */
   shouldShowCheckoutColumns: boolean;
 };
@@ -76,6 +95,7 @@ export default function ListAssetContent({
   partialCheckinDetails,
   shouldShowCheckinColumns,
   partialCheckoutDetails,
+  hasCheckoutSessions,
   shouldShowCheckoutColumns,
 }: ListAssetContentProps) {
   const { category, tags } = item;
@@ -93,13 +113,43 @@ export default function ListAssetContent({
    * working — the lookup just returns `undefined` and both the badge
    * condition and the dialog fall back to their pre-existing behavior.
    */
-  const { booking, availableUnitsByAsset } = useLoaderData<{
+  const {
+    booking,
+    availableUnitsByAsset,
+    poolSourcesBySlice,
+    sourceLocationsBySlice,
+    sliceAttribution,
+  } = useLoaderData<{
     booking: BookingWithCustodians;
     availableUnitsByAsset?: Record<
       string,
       { bookable: number; physicalNow: number; reserved: number }
     >;
+    /**
+     * Location cell sources for standalone pool slices, keyed by
+     * `bookingAssetId`. Only slices that show their sources are present
+     * (see `selectPoolSourceCell`); every other row keeps its primary
+     * location. Absent on surfaces that do not ship it.
+     */
+    poolSourcesBySlice?: Record<string, PoolSourceCell>;
+    /**
+     * Where each checked-out `LEGACY` pool slice's units left from, keyed by
+     * `bookingAssetId`, for the "from <Location>" line under the title.
+     * Absent on surfaces that do not ship it.
+     */
+    sourceLocationsBySlice?: Record<string, { id: string; name: string }>;
+    /** Who moved each slice and when, and the users they name. */
+    sliceAttribution?: BookingSliceAttribution;
   }>();
+  const sourceCell = item.bookingAssetId
+    ? poolSourcesBySlice?.[item.bookingAssetId] ?? null
+    : null;
+  // A row that shows its sources in the Location cell never also gets the
+  // "from <Location>" line.
+  const sourceLocation =
+    !sourceCell && item.bookingAssetId
+      ? sourceLocationsBySlice?.[item.bookingAssetId] ?? null
+      : null;
   const currentOrganization = useCurrentOrganization();
   const roles = useOrganizationRoles();
   const roleAccess = useRoleAccess();
@@ -281,22 +331,58 @@ export default function ListAssetContent({
     isKitDriven: Boolean(item.isKitDriven),
   });
 
-  // Per-asset partial check-OUT record (if any). Presence of a record drives
-  // the "Checked out on/by" cell content for this asset.
+  /**
+   * This row's moves from its slice's own markers, which every check-out and
+   * check-in path writes; the check-out takes a later progressive session
+   * that names the slice, which dates a trip the marker does not (see
+   * `buildSliceAttribution`). `undefined` when the markers do not answer for the
+   * slice (it never moved and is its asset's only slice on the booking, or
+   * the surface does not load them); the row then reads the progressive
+   * session records, which are keyed by asset.
+   */
+  const sliceRow = resolveSliceRowAttribution(
+    sliceAttribution,
+    item.bookingAssetId
+  );
+
+  // Per-asset partial check-OUT session record (if any).
   const checkoutDetails = partialCheckoutDetails[item.id];
 
-  // An asset only "returned" if it was actually checked out. When the booking
-  // used progressive checkout, partialCheckoutDetails identifies the checked-out
-  // assets; when it has no checkout records (quick/all-at-once checkout), every
-  // asset was checked out.
-  const hasProgressiveCheckout = Object.keys(partialCheckoutDetails).length > 0;
-  const wasCheckedOut =
-    !hasProgressiveCheckout || Boolean(partialCheckoutDetails[item.id]);
+  // An asset only "returned" if it was actually checked out. Without markers,
+  // the session records identify the checked-out assets when the booking used
+  // progressive checkout; when it has no session (quick/all-at-once
+  // checkout), every asset was checked out.
+  const wasCheckedOut = rowWasCheckedOut({
+    sliceRow,
+    hasCheckoutSessions,
+    hasSessionRecord: Boolean(checkoutDetails),
+  });
 
   const isPartiallyCheckedIn =
     isQtyFullyCheckedIn ||
     isQtyPartiallyCheckedIn ||
     isAssetPartiallyCheckedIn(item, partialCheckinDetails, booking.status);
+
+  /**
+   * The "Checked out on/by" and "Checked in on/by" cells. When the markers
+   * answer for the slice they answer both sides: a slice sent out again has
+   * its check-in marker cleared, and an older session check-in must not sit
+   * beside the new check-out.
+   */
+  const checkinDetails =
+    isPartiallyCheckedIn && partialCheckinDetails[item.id]
+      ? partialCheckinDetails[item.id]
+      : undefined;
+  const checkedOutCell = sliceRow
+    ? sliceRow.checkedOut
+    : checkoutDetails
+    ? { at: checkoutDetails.checkoutDate, by: checkoutDetails.checkedOutBy }
+    : null;
+  const checkedInCell = sliceRow
+    ? sliceRow.checkedIn
+    : checkinDetails
+    ? { at: checkinDetails.checkinDate, by: checkinDetails.checkedInBy }
+    : null;
 
   return (
     <>
@@ -358,9 +444,14 @@ export default function ListAssetContent({
                 {isFinished && wasCheckedOut ? (
                   <>
                     <ReturnedBadge />
-                    {/* The asset may have been archived after it came back;
-                        the row still says so (issue #382). */}
-                    {item.archivedAt ? <ArchivedBadge /> : null}
+                    {/* The asset may have been archived or taken out of
+                        service after it came back; the row still says so,
+                        archived first as everywhere (issue #382). */}
+                    {item.archivedAt ? (
+                      <ArchivedBadge />
+                    ) : item.outOfServiceAt ? (
+                      <OutOfServiceChip />
+                    ) : null}
                   </>
                 ) : (
                   <AssetStatusBadge
@@ -369,6 +460,7 @@ export default function ListAssetContent({
                     availableToBook={item.availableToBook}
                     asset={item}
                     isArchived={!!item.archivedAt}
+                    outOfService={outOfServiceFieldsOf(item)}
                     // For QT rows the resolved `contextStatus` already encodes
                     // the booking-context truth (AVAILABLE via
                     // `getBookingContextAssetStatus` for DRAFT/RESERVED, or
@@ -405,12 +497,13 @@ export default function ListAssetContent({
                     the slice goes out, so its presence alone means it went
                     out (the row's unit counter is session-derived and reads 0
                     after a one-click check-out). Resolved in the overview
-                    loader, only for pools at two or more placements. It is
-                    also what check-in takes used-up units off, so a location
-                    picked by default is never a silent guess. */}
-                {item.sourceLocation ? (
+                    loader, only for LEGACY slices of pools at two or more
+                    placements. It is also what check-in takes used-up units
+                    off, so a location picked by default is never a silent
+                    guess. */}
+                {sourceLocation ? (
                   <span className="text-xs text-gray-500">
-                    from {item.sourceLocation.name}
+                    from {sourceLocation.name}
                   </span>
                 ) : null}
               </div>
@@ -620,7 +713,9 @@ export default function ListAssetContent({
           isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
         )}
       >
-        {item.location ? (
+        {sourceCell ? (
+          <BookingSourceCell cell={sourceCell} rowLocation={item.location} />
+        ) : item.location ? (
           <LocationBadge
             location={{
               id: item.location.id,
@@ -642,9 +737,9 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {checkoutDetails ? (
+            {checkedOutCell ? (
               <span className="text-sm text-gray-600">
-                <DateS date={checkoutDetails.checkoutDate} includeTime />
+                <DateS date={checkedOutCell.at} includeTime />
               </span>
             ) : (
               <EmptyTableValue />
@@ -657,9 +752,9 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {checkoutDetails ? (
+            {checkedOutCell?.by ? (
               <span className="text-sm text-gray-600">
-                <UserBadge user={checkoutDetails.checkedOutBy} />
+                <UserBadge user={checkedOutCell.by} />
               </span>
             ) : (
               <EmptyTableValue />
@@ -676,19 +771,12 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {/* Only INDIVIDUAL partials populate `partialCheckinDetails`
-                (qty-tracked partials live in ConsumptionLog across
-                multiple sessions and don't have a single "checked in
-                at" timestamp to show). Guard on the lookup rather than
-                `isPartiallyCheckedIn` alone — the latter is also true
-                for qty-tracked partials, where the lookup is
-                undefined. */}
-            {isPartiallyCheckedIn && partialCheckinDetails[item.id] ? (
+            {/* A quantity-tracked slice returned in part has no marker and
+                no single check-in instant (its returns live in
+                ConsumptionLog across sessions), so it stays empty. */}
+            {checkedInCell ? (
               <span className="text-sm text-gray-600">
-                <DateS
-                  date={partialCheckinDetails[item.id].checkinDate}
-                  includeTime
-                />
+                <DateS date={checkedInCell.at} includeTime />
               </span>
             ) : (
               <EmptyTableValue />
@@ -701,13 +789,9 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {isPartiallyCheckedIn && partialCheckinDetails[item.id] ? (
+            {checkedInCell?.by ? (
               <span className="text-sm text-gray-600">
-                {(() => {
-                  const details = partialCheckinDetails[item.id];
-
-                  return <UserBadge user={details.checkedInBy} />;
-                })()}
+                <UserBadge user={checkedInCell.by} />
               </span>
             ) : (
               <EmptyTableValue />

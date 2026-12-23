@@ -62,7 +62,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
     // in another org must not be reachable through it.
     const booking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { id: true, name: true, creatorId: true, custodianUserId: true },
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        creatorId: true,
+        custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
+      },
     });
 
     if (!booking) {
@@ -101,6 +108,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       additions: models,
     });
 

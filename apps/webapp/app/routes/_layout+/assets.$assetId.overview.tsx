@@ -19,6 +19,11 @@ import { AssetReminderCards } from "~/components/assets/asset-reminder-cards";
 import { AssetsFilterLink } from "~/components/assets/assets-filter-link";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import { MoveUnitsDialog } from "~/components/assets/move-units-dialog";
+import {
+  OutOfServiceCard,
+  showsOutOfServiceCard,
+  useOutOfServiceOutletContext,
+} from "~/components/assets/out-of-service-card";
 import { QuantityCustodyList } from "~/components/assets/quantity-custody-list";
 import { QuantityOverviewCard } from "~/components/assets/quantity-overview-card";
 import { BarcodeCard } from "~/components/barcode/barcode-card";
@@ -286,28 +291,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     > | null = null;
 
     if (isQuantityTracked(asset)) {
-      // Sum each location's slice — the asset's pool that has a physical
-      // placement. Not part of `getAssetAvailability` (placements are
-      // orthogonal to custody/bookings), so it's computed here from the
-      // already-loaded `asset.assetLocations`, same as before.
-      const inLocations = (asset.assetLocations ?? []).reduce(
-        (sum: number, al) => sum + (al.quantity ?? 0),
-        0
-      );
-
-      // Manual rows only (`assetKitId === null`). This is the sum
-      // `enforce_asset_location_sum_within_total` actually bounds — since
-      // `20260602100000_assetlocation_sum_exclude_kit_driven` the trigger
-      // ignores kit-driven rows, which are bounded on their own axis by
-      // `enforce_asset_kit_sum_within_total`. Deriving "over-placed" from the
-      // combined `inLocations` would flag a perfectly valid asset (80 manual +
-      // 50 kit-driven of 100) as over-allocated.
-      const inLocationsManual = (asset.assetLocations ?? []).reduce(
-        (sum: number, al) =>
-          sum + (al.assetKitId === null ? al.quantity ?? 0 : 0),
-        0
-      );
-
       // Run together: both availability reads and the booking lookup are
       // independent, and each walks the asset's active bookings.
       const [availability, overCommitment] = await Promise.all([
@@ -321,8 +304,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
       quantityData = buildQuantityData({
         availability,
-        inLocations,
-        inLocationsManual,
+        placements: asset.assetLocations ?? [],
       });
     }
 
@@ -391,6 +373,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             select: {
               name: true,
               custodianUserId: true,
+              status: true,
+              creatorId: true,
               custodianTeamMember: { select: { userId: true } },
             },
           })
@@ -1011,6 +995,8 @@ export default function AssetOverview() {
   });
 
   const location = asset ? getPrimaryLocation(asset) : null;
+  /** The asset page layout's asset, for the out-of-service card. */
+  const outOfService = useOutOfServiceOutletContext();
   usePosition();
   const fetcher = useFetcher();
   const zo = useZorm(
@@ -1508,7 +1494,20 @@ export default function AssetOverview() {
         </div>
 
         <div className="w-full md:w-[360px] lg:ml-4">
-          <When truthy={canUpdateAvailability}>
+          {/* While out of service, the out-of-service card stands in for the
+              availability switch: the asset can't be booked whatever the
+              switch says, and the switch returns with its stored setting
+              once the asset is put back. */}
+          <OutOfServiceCard
+            asset={outOfService.asset}
+            focusAfterPutBack={outOfService.focusAfterPutBack}
+          />
+          <When
+            truthy={
+              canUpdateAvailability &&
+              !showsOutOfServiceCard(outOfService.asset)
+            }
+          >
             <Card className="my-3">
               <fetcher.Form
                 ref={zo.ref}

@@ -25,11 +25,17 @@ import {
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
 import {
+  computeAssetIdsStillOut,
+  computeUnitsStillOutByAsset,
+} from "~/modules/booking/checkout-attribution";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import {
   checkinAssets,
   getBooking,
   getDetailedPartialCheckinData,
 } from "~/modules/booking/service.server";
 import { calculatePartialCheckinProgress } from "~/modules/booking/utils.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 
@@ -88,15 +94,18 @@ async function assertUserCanCheckinBooking({
     request,
   });
 
-  const canCheckin = canPartialCheckInOut({
-    access,
-    booking: {
-      status: booking.status,
-      custodianUserId: booking.custodianUserId,
-    },
-    userId,
-    direction: "checkin",
-  });
+  // Someone else's draft is out of reach for every role, as in the lists.
+  const canCheckin =
+    !isOthersDraft({ booking, userId }) &&
+    canPartialCheckInOut({
+      access,
+      booking: {
+        status: booking.status,
+        custodianUserId: booking.custodianUserId,
+      },
+      userId,
+      direction: "checkin",
+    });
 
   if (!canCheckin) {
     throw new ShelfError({
@@ -177,6 +186,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIds.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIds },
               category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },
@@ -193,13 +203,23 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // The booking's progressive check-out sessions. Together with each
     // slice's own markers they say how many units the slice has sent out
     // over all its trips.
-    const checkoutSessions =
-      qtyAssetIds.length > 0
-        ? await db.partialBookingCheckout.findMany({
-            where: { bookingId: booking.id },
-            select: { assetIds: true, quantities: true, bookingAssetIds: true },
-          })
-        : [];
+    // The timestamps date each session against the departure it answers,
+    // which is how an INDIVIDUAL slice is judged still out.
+    const [checkoutSessions, checkinSessions] = await Promise.all([
+      db.partialBookingCheckout.findMany({
+        where: { bookingId: booking.id },
+        select: {
+          assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
+        },
+      }),
+      db.partialBookingCheckin.findMany({
+        where: { bookingId: booking.id },
+        select: { assetIds: true, checkinTimestamp: true },
+      }),
+    ]);
 
     const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
     for (const ba of qtyTrackedAssets) {
@@ -210,6 +230,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId ?? null,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(ba.assetId, rows);
     }
@@ -223,6 +244,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * with its own Booked/Returned/Consumed/Lost/Remaining tooltip.
      */
     const {
+      checkedOutByBookingAsset: checkedOutByBookingAssetId,
       dispositionedByBookingAsset: loggedByBookingAssetId,
       breakdownByBookingAsset: breakdownByBookingAssetId,
     } = computeBookingSliceUnitCounts({
@@ -233,7 +255,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     /**
      * Shape consumed by `partial-checkin-drawer.tsx`:
-     *   { [bookingAssetId]: { booked, logged, remaining, consumptionType } }
+     *   { [bookingAssetId]: { booked, logged, remaining, out, consumptionType } }
+     * `remaining` is what the slice still has to reconcile (booked minus
+     * logged), and decides whether the drawer lists it as pending. `out` is
+     * the units it has out right now (checked out minus logged): the most a
+     * check-in may claim on it, so the drawer seeds and caps its inputs with
+     * it, the same bound the server enforces. The two differ on a slice
+     * checked out in part.
      * `consumptionType` lets the drawer pick between "Returned" (TWO_WAY)
      * and "Consumed" (ONE_WAY) as the primary input label.
      */
@@ -243,6 +271,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: number;
         logged: number;
         remaining: number;
+        out: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     > = {};
@@ -253,7 +282,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * validation, "all units of this asset still pending" checks).
      * For QUANTITY_TRACKED assets with multiple slices, `booked` and
      * `logged` are summed across rows; `remaining` is the asset's
-     * total outstanding. The new per-bookingAssetId map below is the
+     * total outstanding, and `out` its units out across its slices. The new per-bookingAssetId map below is the
      * source of truth for per-row UI.
      */
     const qtyRemainingByAssetId: Record<
@@ -262,6 +291,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: number;
         logged: number;
         remaining: number;
+        out: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     > = {};
@@ -269,10 +299,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     for (const ba of qtyTrackedAssets) {
       const booked = ba.quantity ?? 0;
       const logged = loggedByBookingAssetId.get(ba.id) ?? 0;
+      const out = Math.max(
+        0,
+        (checkedOutByBookingAssetId.get(ba.id) ?? 0) - logged
+      );
       qtyRemainingByBookingAssetId[ba.id] = {
         booked,
         logged,
         remaining: Math.max(0, booked - logged),
+        out,
         consumptionType:
           (ba.asset.consumptionType as "ONE_WAY" | "TWO_WAY" | null) ?? null,
       };
@@ -281,14 +316,52 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: 0,
         logged: 0,
         remaining: 0,
+        out: 0,
         consumptionType:
           (ba.asset.consumptionType as "ONE_WAY" | "TWO_WAY" | null) ?? null,
       };
       aggregate.booked += booked;
       aggregate.logged += logged;
       aggregate.remaining = Math.max(0, aggregate.booked - aggregate.logged);
+      aggregate.out += out;
       qtyRemainingByAssetId[ba.assetId] = aggregate;
     }
+
+    /**
+     * Units each quantity-tracked asset still has out on the booking, keyed
+     * by `assetId`: sent out minus already accounted for, across all of its
+     * slices. The drawer compares the units an operator enters against this
+     * to tell whether a check-in completes the booking, so it reads the same
+     * figure the server's completion rule reads. A slice's `remaining` above
+     * is booked minus logged and also counts units that never left.
+     */
+    const unitsOutByAssetId = computeUnitsStillOutByAsset({
+      slices: qtyTrackedAssets.map((ba) => ({
+        id: ba.id,
+        assetId: ba.assetId,
+        quantity: ba.quantity,
+        assetKitId: ba.assetKitId ?? null,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
+      })),
+      checkoutSessions,
+      dispositionLogs,
+    });
+    const qtyUnitsOutByAssetId = Object.fromEntries(unitsOutByAssetId);
+
+    /**
+     * The assets the booking still has out, each counted once however many
+     * slices it has, judged by the server's completion rule. A check-in that
+     * covers all of them, with every unit accounted for, completes the
+     * booking, which is when the drawer offers the early check-in dialog.
+     */
+    const assetIdsStillOut = computeAssetIdsStillOut({
+      slices: booking.bookingAssets,
+      checkinSessions,
+      checkoutSessions,
+      unitsOutByAssetId,
+    });
 
     /**
      * Drawer "expected assets" list — one entry per BookingAsset row.
@@ -413,6 +486,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       partialCheckinDetails,
       qtyRemainingByAssetId,
       qtyRemainingByBookingAssetId,
+      qtyUnitsOutByAssetId,
+      assetIdsStillOut,
       expectedAssets,
       expectedKits,
     });

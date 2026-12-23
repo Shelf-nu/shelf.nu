@@ -1,4 +1,19 @@
-import type { SVGProps } from "react";
+/**
+ * Not Bookable Chip
+ *
+ * The small gray "Not bookable" chip drawn beside a status badge when the
+ * owner switched an asset (or a member of a kit) off for bookings. The words
+ * carry the fact; the tooltip says why, on hover or keyboard focus. Callers leave it out where the row
+ * already says the same in its own words (the booking pickers), and the asset
+ * status badge leaves it out when the asset is out of service, which says
+ * more.
+ *
+ * @see {@link file://../assets/asset-status-badge/asset-status-badge.tsx}
+ * @see {@link file://../kits/kit-status-badge.tsx}
+ */
+import { ASSET_CHIP_LABELS } from "@shelf/labels";
+import { BADGE_COLORS } from "~/utils/badge-colors";
+import { Badge } from "./badge";
 import {
   Tooltip,
   TooltipContent,
@@ -6,48 +21,30 @@ import {
   TooltipTrigger,
 } from "./tooltip";
 
-type UnavailableBadgeProps = SVGProps<SVGSVGElement> & {
-  title: string;
-};
-
-export function UnavailableBadge({
-  title,
-  ...svgProps
-}: UnavailableBadgeProps) {
+/**
+ * Renders the "Not bookable" chip with its explanation in a tooltip.
+ *
+ * @param props.title - The tooltip's explanation
+ */
+export function UnavailableBadge({ title }: { title: string }) {
   return (
     <TooltipProvider delayDuration={100}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width={22}
-            height={22}
-            fill="none"
-            {...svgProps}
+          {/* Focusable so a keyboard user can open the explanation too. */}
+          <span
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: the tooltip opens on focus, and the chip never sits inside a link
+            tabIndex={0}
+            className="inline-flex rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1"
           >
-            <g
-              style={{
-                mixBlendMode: "multiply",
-              }}
+            <Badge
+              color={BADGE_COLORS.gray.bg}
+              textColor={BADGE_COLORS.gray.text}
+              withDot={false}
             >
-              <rect width={22} height={22} fill="#F2F4F7" rx={11} />
-              <rect width={22} height={22} stroke="#EAECF0" rx={11} />
-              <g clipPath="url(#a)">
-                <path
-                  stroke="#667085"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={1.5}
-                  d="M15.5 10.75V9.4c0-.84 0-1.26-.164-1.581a1.5 1.5 0 0 0-.655-.656C14.361 7 13.941 7 13.1 7H8.9c-.84 0-1.26 0-1.581.163a1.5 1.5 0 0 0-.656.656c-.163.32-.163.74-.163 1.581v4.2c0 .84 0 1.26.163 1.581a1.5 1.5 0 0 0 .656.655c.32.164.74.164 1.581.164h2.35m4.25-6h-9M13 6v2M9 6v2m6.5 7.5L13 13m.1 2.5 2.4-2.5"
-                />
-              </g>
-            </g>
-            <defs>
-              <clipPath id="a">
-                <path fill="#fff" d="M5 5h12v12H5z" />
-              </clipPath>
-            </defs>
-          </svg>
+              {ASSET_CHIP_LABELS.NOT_BOOKABLE}
+            </Badge>
+          </span>
         </TooltipTrigger>
         <TooltipContent side="bottom">
           <p>{title}</p>

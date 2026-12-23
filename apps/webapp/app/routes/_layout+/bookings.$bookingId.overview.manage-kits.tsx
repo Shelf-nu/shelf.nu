@@ -1,10 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  AssetStatus,
-  BookingStatus,
-  KitStatus,
-  type Prisma,
-} from "@prisma/client";
+import { BookingStatus, KitStatus, type Prisma } from "@prisma/client";
 import { archivedAssetsLeftOut } from "@shelf/labels";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
@@ -30,15 +25,13 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
-import {
-  getKitAvailabilityStatus,
-  KitAvailabilityLabel,
-} from "~/components/booking/availability-label";
+import { getKitAvailabilityStatus } from "~/components/booking/availability-label";
 import { AvailabilitySelect } from "~/components/booking/availability-select";
+import { KitPickerStatus } from "~/components/booking/kit-picker-status";
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
+import { PickerSaveError } from "~/components/booking/picker-save-error";
 import styles from "~/components/booking/styles.css?url";
 import KitImage from "~/components/kits/kit-image";
-import { KitStatusBadge } from "~/components/kits/kit-status-badge";
 import LineBreakText from "~/components/layout/line-break-text";
 import { List } from "~/components/list";
 import { Filters } from "~/components/list/filters";
@@ -54,20 +47,24 @@ import {
 } from "~/components/shared/tabs";
 import { Td, Th } from "~/components/table";
 import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
-import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import {
+  assertPickerRemovalKeepsOutSlices,
+  refusalAfterSavedChanges,
+} from "~/modules/booking/picker-removal-guard.server";
 import {
   buildKitSlicesForBooking,
   countArchivedKitMembers,
   getBooking,
-  getDetailedPartialCheckinData,
   getKitIdsByBookingSlices,
+  getPartialCheckinDetails,
   removeAssets,
   updateBookingAssets,
   createKitBookingNote,
@@ -138,6 +135,15 @@ export type KitForBooking = Prisma.KitGetPayload<{
             type: true;
             status: true;
             availableToBook: true;
+            // A kit holding an out-of-service member cannot be added to a
+            // booking: the row is shown disabled, naming the member. An
+            // archived member is left out of a kit booking, so it must not
+            // count; `archivedAt` lets the row tell.
+            title: true;
+            archivedAt: true;
+            outOfServiceAt: true;
+            outOfServiceReason: true;
+            outOfServiceUntil: true;
             custody: true;
             bookingAssets: {
               include: {
@@ -190,7 +196,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -273,6 +279,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
                   type: true,
                   status: true,
                   availableToBook: true,
+                  // The member's out-of-service state, with what the row
+                  // needs to name it and to leave archived members out.
+                  title: true,
+                  archivedAt: true,
+                  ...ASSET_OUT_OF_SERVICE_SELECT,
                   custody: true,
                   bookingAssets: {
                     /**
@@ -423,9 +434,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           // of {asset} via {kit} to {booking}"). Cheap scalar pull.
           name: true,
           status: true,
-          // Both custody links, needed by the ownership check below.
+          // The creator and both custody links, needed by the ownership
+          // check below.
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           bookingAssets: {
             // `assetKitId` is needed by the kit-add logic below — it
             // checks "is this kit's AssetKit already represented in this
@@ -451,7 +464,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -475,6 +488,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         shouldBeCaptured: false,
       });
     }
+
+    // Refused before any write, so a refused save adds nothing either.
+    await assertPickerRemovalKeepsOutSlices({
+      bookingId,
+      organizationId,
+      kitIds: removedKitIds,
+    });
 
     const user = await getUserByID(userId, {
       select: {
@@ -565,9 +585,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       kitIdsAddingSlices.has(kit.id)
     );
 
-    // Get partial check-in details to determine actual availability using context-aware status
-    const { partialCheckinDetails } =
-      await getDetailedPartialCheckinData(bookingId);
+    // Check-in dates, read for the context-aware availability status
+    const partialCheckinDetails = await getPartialCheckinDetails(bookingId);
 
     const bookingAssetIds = new Set<string>(
       booking.bookingAssets.map((ba) => ba.asset.id)
@@ -704,6 +723,14 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       );
     }
 
+    /**
+     * What the removal threw, if it failed. The kits added above are already
+     * written; they stay and their update email still goes out. A refusal (a
+     * 400) then says they were saved; any other error is rethrown as it is
+     * (see `refusalAfterSavedChanges`).
+     */
+    let removalError: unknown = null;
+
     /** If some kits were removed, we also need to handle those */
     if (removedKitIds.length > 0) {
       const removedKits = await db.kit.findMany({
@@ -720,16 +747,23 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         k.assetKits.map((ak) => ak.asset.id)
       );
 
-      await removeAssets({
-        booking: { id: bookingId, assetIds: allRemovedAssetIds },
-        firstName: user?.firstName || "",
-        lastName: user?.lastName || "",
-        displayName: user?.displayName ?? null,
-        userId,
-        kitIds: removedKitIds,
-        kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
-        organizationId,
-      });
+      try {
+        await removeAssets({
+          booking: { id: bookingId, assetIds: allRemovedAssetIds },
+          firstName: user?.firstName || "",
+          lastName: user?.lastName || "",
+          displayName: user?.displayName ?? null,
+          userId,
+          access,
+          kitIds: removedKitIds,
+          kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
+          organizationId,
+          // A slice that is out stays: unticking it here is not a removal.
+          refuseOutSlices: true,
+        });
+      } catch (cause) {
+        removalError = cause;
+      }
     }
 
     // Send email to custodian about kit changes
@@ -737,7 +771,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     if (newAssetIds.length > 0) {
       kitChanges.push("Kits were added to the booking");
     }
-    if (removedKitIds.length > 0) {
+    if (removedKitIds.length > 0 && !removalError) {
       kitChanges.push("Kits were removed from the booking");
     }
     if (kitChanges.length > 0) {
@@ -749,6 +783,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         changes: kitChanges,
         hints: getClientHint(request),
       });
+    }
+
+    if (removalError) {
+      throw refusalAfterSavedChanges(removalError, newAssetIds.length > 0);
     }
 
     /**
@@ -875,7 +913,8 @@ export default function AddKitsToBooking() {
     const _disabledBulkItems = items.reduce<ListItemData[]>((acc, kit) => {
       const { isKitUnavailable } = getKitAvailabilityStatus(
         kit as unknown as KitForBooking,
-        booking.id
+        booking.id,
+        { alreadyOnBooking: bookingKitIds.includes(kit.id) }
       );
       if (isKitUnavailable) {
         acc.push(kit);
@@ -885,7 +924,7 @@ export default function AddKitsToBooking() {
     }, []);
 
     setDisabledBulkItems(_disabledBulkItems);
-  }, [booking.id, items, setDisabledBulkItems]);
+  }, [booking.id, bookingKitIds, items, setDisabledBulkItems]);
 
   return (
     <Tabs
@@ -968,7 +1007,8 @@ export default function AddKitsToBooking() {
           navigate={(_kitId, kit) => {
             const { isKitUnavailable } = getKitAvailabilityStatus(
               kit as KitForBooking,
-              booking.id
+              booking.id,
+              { alreadyOnBooking: bookingKitIds.includes(kit.id) }
             );
             if (isKitUnavailable) {
               return;
@@ -1029,8 +1069,9 @@ export default function AddKitsToBooking() {
         )}
       >
         {activeTab === "kits" ? (
-          <div className="flex flex-col justify-center gap-1">
-            {selectedBulkItems.length} kits selected
+          <div className="flex min-w-0 flex-col justify-center gap-1 pr-3">
+            <p>{selectedBulkItems.length} kits selected</p>
+            <PickerSaveError />
           </div>
         ) : null}
         <div className="flex gap-3">
@@ -1138,30 +1179,10 @@ function Row({ item: kit }: { item: KitForBooking }) {
                 {kit.name}
               </span>
               <div className="flex flex-col items-start gap-2 lg:flex-row lg:items-center">
-                {/* Case 1: Show KitStatusBadge if checked out in current booking */}
-                <When truthy={isCheckedOutInCurrentBooking}>
-                  <KitStatusBadge
-                    status={KitStatus.CHECKED_OUT}
-                    availableToBook={
-                      !kit.assetKits.some((ak) => !ak.asset.availableToBook)
-                    }
-                  />
-                </When>
-                {/* Show regular status badge for other available kits */}
-                <When
-                  truthy={
-                    kit.status === AssetStatus.AVAILABLE &&
-                    !isCheckedOutInCurrentBooking
-                  }
-                >
-                  <KitStatusBadge
-                    status={kit.status}
-                    availableToBook={
-                      !kit.assetKits.some((ak) => !ak.asset.availableToBook)
-                    }
-                  />
-                </When>
-                <KitAvailabilityLabel kit={kit} />
+                <KitPickerStatus
+                  kit={kit}
+                  isCheckedOutInCurrentBooking={isCheckedOutInCurrentBooking}
+                />
                 {/* Kit's display code chip — same identifier surface as assets. */}
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

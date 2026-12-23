@@ -24,6 +24,7 @@ import {
   Prisma,
   TagUseFor,
 } from "@prisma/client";
+import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { withPrismaRetry } from "@shelf/database";
 import {
   archivedAssetsRefusal,
@@ -38,6 +39,7 @@ import type {
   SortingDirection,
   SortingOptions,
 } from "~/components/list/filters/sort-by";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
@@ -78,6 +80,7 @@ import {
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
+import { attachUnitsOutOnHolderBookings } from "~/modules/asset/quantity-breakdown.server";
 import {
   canDuplicateAsset,
   getPrimaryLocation,
@@ -100,17 +103,23 @@ import {
   releaseUnattachedBarcodes,
   importDataHasBarcodes,
 } from "~/modules/barcode/service.server";
+import { assertNoShelfQrBarcodes } from "~/modules/barcode/shelf-qr-guard.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
 import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
 import {
   createCategoriesIfNotExists,
   getCategory,
 } from "~/modules/category/service.server";
+import { custodyOnCreateRecords } from "~/modules/custody/custody-on-create";
 import {
   assertNoKitDerivedCustody,
   assertNotKitMembers,
 } from "~/modules/custody/service.server";
-import { getPrimaryCustody, hasCustody } from "~/modules/custody/utils";
+import {
+  getPrimaryCustody,
+  hasCustody,
+  holderNameForViewer,
+} from "~/modules/custody/utils";
 import {
   createCustomFieldsIfNotExists,
   getActiveCustomFields,
@@ -180,6 +189,7 @@ import { isValidImageUrl } from "~/utils/misc";
 import { threeDaysFromNow } from "~/utils/one-week-from-now";
 import {
   assertAssetModelBelongsToOrg,
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
   assertCategoryBelongsToOrg,
@@ -285,6 +295,7 @@ import {
 import {
   buildAssetModelChangeNote,
   buildAvailableToBookChangeNote,
+  buildCategoryChangeNote,
   resolveUserLink,
 } from "../note/helpers.server";
 import {
@@ -296,6 +307,7 @@ import {
   createAssetValuationChangeNote,
   createNote,
   createNotes,
+  createNotesPerAsset,
   createTagChangeNoteIfNeeded,
   type TagSummary,
 } from "../note/service.server";
@@ -303,6 +315,16 @@ import { USER_NAME_SELECT } from "../user/fields";
 import { getUserByID } from "../user/service.server";
 
 const label: ErrorLabel = "Assets";
+
+/**
+ * Options for the write transaction of a bulk asset action (archive,
+ * reinstate, custody, location, category).
+ *
+ * The locks, checks and writes inside those transactions all grow with the
+ * selection, so a select-all over a large workspace needs more than Prisma's
+ * 5s interactive-transaction default.
+ */
+const BULK_ASSET_TX_OPTIONS = { timeout: 15000 };
 
 const ASSET_BEFORE_UPDATE_SELECT = Prisma.validator<Prisma.AssetSelect>()({
   title: true,
@@ -1114,6 +1136,8 @@ export async function createAsset({
   writeLocationNote?: boolean;
 }) {
   assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+  // A Shelf QR code offered as an ExternalQR is refused on its own field.
+  await assertNoShelfQrBarcodes(barcodes ?? []);
 
   // Server-side validation for quantity-tracked assets
   if (isQuantityTracked(type)) {
@@ -1553,6 +1577,36 @@ export async function createAsset({
           },
           tx
         );
+
+        // A custodian given at creation gets the records an assignment
+        // writes: the CUSTODY_ASSIGNED event and, for a quantity-tracked
+        // asset, the CHECKOUT log of the units handed out.
+        if (custodian && !hasKit) {
+          const custodianMember = await tx.teamMember.findFirst({
+            where: { id: custodian, organizationId },
+            select: { userId: true },
+          });
+          const isPool = type === AssetType.QUANTITY_TRACKED;
+          const { events, checkoutLogs } = custodyOnCreateRecords({
+            organizationId,
+            userId,
+            custodies: [
+              {
+                assetId: created.id,
+                type: type ?? AssetType.INDIVIDUAL,
+                teamMemberId: custodian,
+                targetUserId: custodianMember?.userId,
+                // The same units and source as the nested custody create.
+                quantity: isPool && quantity ? quantity : 1,
+                locationId: isPool && locationId ? locationId : null,
+              },
+            ],
+          });
+          await recordEvents(events, tx);
+          if (checkoutLogs.length > 0) {
+            await tx.consumptionLog.createMany({ data: checkoutLogs });
+          }
+        }
 
         // The first placement, in the same shape as a move from nowhere, so
         // the Activity Summary shows where the asset arrived.
@@ -2829,13 +2883,17 @@ export async function updateAsset({
 
         /**
          * The rewrite collapses every manual placement into at most one.
-         * Custody from a dropped location follows the units to the new
-         * location (as far as it holds them), and becomes unplaced when the
-         * location is cleared. Never refused.
+         * Booking units out on converted slices follow first, then custody:
+         * from a dropped location both follow the units to the new location
+         * (as far as it holds them), and become unplaced when the location
+         * is cleared (booking units with no room there go to UNKNOWN).
+         * Pending booking holds stay at their sources and may become short.
+         * Never refused.
          */
         if (custodyBefore) {
           placementRehome = await rehomeCustodyForPlacementChange(tx, {
             assetId: id,
+            organizationId,
             total: updated.quantity ?? 0,
             before: custodyBefore,
             destinationLocationId: newLocationId ?? null,
@@ -4136,13 +4194,16 @@ const NOT_IN_AN_IN_USE_KIT = {
  * Reinstates (un-archives) a single asset, clearing `archivedAt`.
  *
  * Because archiving is only allowed from the AVAILABLE state, the asset's
- * `status` is never changed, so reinstating simply makes it visible,
- * bookable and custody-able again with no status restoration needed.
+ * `status` is never changed, so reinstating simply makes it visible again
+ * with no status restoration needed. It is bookable and custody-able again
+ * unless it is out of service, which reinstating leaves as it was.
  *
  * @param args.id - The asset to reinstate.
  * @param args.organizationId - The caller's workspace (org-scopes the write).
  * @param args.actorUserId - Optional user the ASSET_UNARCHIVED event and note are attributed to.
- * @returns The reinstated asset id and whether it is marked available to book.
+ * @returns The reinstated asset id, whether it is marked available to book,
+ *   and `outOfServiceAt` as the reinstate left it: reinstating leaves an
+ *   out-of-service asset out of service, and the caller's message says so.
  * @throws {ShelfError} If the asset is missing, not archived, or on a DB error.
  */
 export async function unarchiveAsset({
@@ -4204,10 +4265,12 @@ export async function unarchiveAsset({
 
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
-    await db.$transaction(async (tx) => {
+    const reinstated = await db.$transaction(async (tx) => {
       // The kit check above is a read; the WHERE re-asserts it, so a kit that
-      // goes into use in between still blocks the reinstate.
-      const { count } = await tx.asset.updateMany({
+      // goes into use in between still blocks the reinstate. The row comes
+      // back as written, so the message reads the out-of-service state the
+      // reinstate left, not the one read before it.
+      const [row] = await tx.asset.updateManyAndReturn({
         where: {
           id,
           organizationId,
@@ -4215,9 +4278,10 @@ export async function unarchiveAsset({
           ...NOT_IN_AN_IN_USE_KIT,
         },
         data: { archivedAt: null },
+        select: { outOfServiceAt: true },
       });
 
-      if (count === 0) {
+      if (!row) {
         throw new ShelfError({
           cause: null,
           title: "Not reinstated",
@@ -4247,9 +4311,15 @@ export async function unarchiveAsset({
         actorLink,
         verb: "reinstated",
       });
+
+      return row;
     });
 
-    return { id, availableToBook: asset.availableToBook };
+    return {
+      id,
+      availableToBook: asset.availableToBook,
+      outOfServiceAt: reinstated.outOfServiceAt,
+    };
   } catch (cause) {
     if (isLikeShelfError(cause)) {
       throw cause;
@@ -4456,7 +4526,7 @@ export async function bulkArchiveAssets({
         assetIds: archivedIds,
         organizationId,
       });
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     return {
       archivedCount: archivedIds.length,
@@ -4485,7 +4555,9 @@ export async function bulkArchiveAssets({
  * ({@link NOT_IN_AN_IN_USE_KIT}).
  * Emits one ASSET_UNARCHIVED event per asset actually reinstated.
  *
- * @returns Counts of assets reinstated and skipped, for the success message.
+ * @returns Counts of assets reinstated and skipped, and how many of the
+ *   reinstated ones are still out of service (reinstating leaves that state
+ *   as it was), for the success message.
  * @throws {ShelfError} On a database error.
  */
 export async function bulkUnarchiveAssets({
@@ -4522,7 +4594,11 @@ export async function bulkUnarchiveAssets({
    * off-by-one for non-UTC users). Defaults to "UTC".
    */
   timeZone?: string;
-}): Promise<{ unarchivedCount: number; skippedCount: number }> {
+}): Promise<{
+  unarchivedCount: number;
+  skippedCount: number;
+  stillOutOfServiceCount: number;
+}> {
   try {
     const resolvedIds = await resolveAssetIdsForBulkOperation({
       assetIds,
@@ -4553,7 +4629,11 @@ export async function bulkUnarchiveAssets({
     const eligibleIds = eligible.map((a) => a.id);
 
     if (eligibleIds.length === 0) {
-      return { unarchivedCount: 0, skippedCount: resolvedIds.length };
+      return {
+        unarchivedCount: 0,
+        skippedCount: resolvedIds.length,
+        stillOutOfServiceCount: 0,
+      };
     }
 
     /**
@@ -4566,6 +4646,7 @@ export async function bulkUnarchiveAssets({
      * one that starts later waits on the lock.
      */
     let unarchivedIds: string[] = [];
+    let stillOutOfServiceCount = 0;
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
     await db.$transaction(async (tx) => {
@@ -4580,9 +4661,12 @@ export async function bulkUnarchiveAssets({
           archivedAt: { not: null },
           ...NOT_IN_AN_IN_USE_KIT,
         },
-        select: { id: true },
+        select: { id: true, outOfServiceAt: true },
       });
       unarchivedIds = stillArchived.map((a) => a.id);
+      stillOutOfServiceCount = stillArchived.filter(
+        (a) => a.outOfServiceAt
+      ).length;
 
       if (unarchivedIds.length === 0) return;
 
@@ -4614,11 +4698,12 @@ export async function bulkUnarchiveAssets({
         actorLink,
         verb: "reinstated",
       });
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     return {
       unarchivedCount: unarchivedIds.length,
       skippedCount: resolvedIds.length - unarchivedIds.length,
+      stillOutOfServiceCount,
     };
   } catch (cause) {
     // Keep an upstream error's own message (e.g. an invalid advanced filter);
@@ -5046,13 +5131,16 @@ export async function replaceAssetPlacements({
       }
 
       /**
-       * A location shrunk or removed below what is in custody from it: that
-       * excess custody becomes unplaced (the editor names no single
-       * destination). Never refused.
+       * A location shrunk or removed below what is out from it: booking units
+       * out on converted slices follow first, then custody, and the excess
+       * becomes unplaced (the editor names no single destination; booking
+       * units with no room there go to UNKNOWN). Pending booking holds stay
+       * at their sources and may become short. Never refused.
        */
       if (custodyBefore) {
         rehome = await rehomeCustodyForPlacementChange(tx, {
           assetId,
+          organizationId,
           total: locked.quantity ?? 0,
           before: custodyBefore,
         });
@@ -6077,6 +6165,7 @@ export async function getPaginatedAndFilterableAssets({
   locationIdsOverride,
   honorArchivedView = false,
   honorLowStockFilter = false,
+  honorIdFilter = false,
 }: {
   request: LoaderFunctionArgs["request"];
   organizationId: Organization["id"];
@@ -6129,6 +6218,12 @@ export async function getPaginatedAndFilterableAssets({
    * never narrows to low-stock items on a param it cannot show.
    */
   honorLowStockFilter?: boolean;
+  /**
+   * Honour the `?id=matchesAny:` filter (see `id-filter.ts`). Off by default:
+   * only the asset index offers "Clear all filters" for it, so a picker or
+   * another list never narrows to ids on a param it cannot clear.
+   */
+  honorIdFilter?: boolean;
 }) {
   const currentFilterParams = new URLSearchParams(filters || "");
   const searchParams = filters
@@ -6217,6 +6312,7 @@ export async function getPaginatedAndFilterableAssets({
           locationIdsOverride,
           honorArchivedView,
           honorLowStockFilter,
+          honorIdFilter,
         }),
         page,
         perPage,
@@ -7697,6 +7793,91 @@ export async function bulkDeleteAssets({
 }
 
 /**
+ * Refuses a custody assignment when any of its assets stopped being AVAILABLE.
+ *
+ * Call it inside the assignment's transaction, after the asset rows are
+ * locked (`lockAssetsForArchiveGuard`), so the statuses it reads cannot change
+ * before the custody write. The message names each asset and what took it:
+ * the new custodian when the caller may see everyone's custody or holds it
+ * themselves, "another team member" otherwise.
+ *
+ * @param tx - The assignment's transaction client, holding the row locks
+ * @param args.assetIds - Individually tracked assets about to be assigned
+ * @param args.organizationId - The caller's organization
+ * @param args.userId - The caller, to name their own custody to them
+ * @param args.custodySearchScope - Whose custody the caller may see
+ * @throws {ShelfError} 409 naming the assets that were taken, with
+ *   `additionalData.assetIds` listing them
+ */
+async function assertStillAvailableForCustody(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    assetIds,
+    organizationId,
+    userId,
+    custodySearchScope,
+  }: {
+    assetIds: Asset["id"][];
+    organizationId: Asset["organizationId"];
+    userId: User["id"];
+    custodySearchScope: CustodySearchScope;
+  }
+) {
+  const taken = await tx.asset.findMany({
+    where: {
+      id: { in: assetIds },
+      organizationId,
+      archivedAt: null,
+      status: { not: AssetStatus.AVAILABLE },
+    },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      custody: {
+        select: {
+          custodian: {
+            select: {
+              name: true,
+              user: { select: { id: true, ...USER_NAME_SELECT } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { title: "asc" },
+  });
+  if (taken.length === 0) return;
+
+  const whatTook = (asset: (typeof taken)[number]) => {
+    if (asset.status === AssetStatus.CHECKED_OUT) {
+      return `"${asset.title}" was checked out on a booking`;
+    }
+    return `"${asset.title}" was assigned to ${holderNameForViewer({
+      custodian: asset.custody[0]?.custodian,
+      viewerUserId: userId,
+      canSeeAllCustody: custodySearchScope === "all",
+    })}`;
+  };
+
+  throw new ShelfError({
+    cause: null,
+    title: "Asset no longer available",
+    message: `${taken
+      .map(whatTook)
+      .join(
+        "; "
+      )} while this action was in progress. No custody was assigned. Remove ${
+      taken.length === 1 ? "it" : "them"
+    } from the list and try again.`,
+    additionalData: { userId, assetIds: taken.map((asset) => asset.id) },
+    label: "Assets",
+    status: 409,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
  * Assigns custody of multiple assets to a team member.
  *
  * Sets each asset's status to IN_CUSTODY, creates custody records linking
@@ -7713,7 +7894,11 @@ export async function bulkDeleteAssets({
  * @param params.organizationId - The caller's validated organization ID
  * @throws {ShelfError} If the custodian does not belong to `organizationId`,
  *   if any selected asset is not AVAILABLE, or 400 if any selected
- *   individually tracked asset belongs to a kit
+ *   individually tracked asset belongs to a kit, is archived or is out of
+ *   service (`additionalData.reason` "out-of-service", naming the assets)
+ * @throws {ShelfError} 409 when an asset stopped being AVAILABLE between the
+ *   status read and the row lock (another assignment or a checkout committed
+ *   first). Nothing is written; `additionalData.assetIds` names those assets.
  */
 export async function bulkCheckOutAssets({
   userId,
@@ -7853,6 +8038,14 @@ export async function bulkCheckOutAssets({
       organizationId,
       actorUserId: userId,
     });
+    // Nothing new starts on an out-of-service asset. One in the selection
+    // refuses the whole of it, naming each one so it can be deselected.
+    await assertAssetsAreInService({
+      assetIds: resolvedIds,
+      organizationId,
+      action: "custody",
+      actorUserId: userId,
+    });
 
     /**
      * Filter out QUANTITY_TRACKED assets — they require per-asset
@@ -7910,6 +8103,17 @@ export async function bulkCheckOutAssets({
         { assetIds: resolvedIds, organizationId, actorUserId: userId },
         tx
       );
+      // Re-read under the same lock: taking an asset out of service updates
+      // its row, so it cannot commit between this check and the custody write.
+      await assertAssetsAreInService(
+        {
+          assetIds: resolvedIds,
+          organizationId,
+          action: "custody",
+          actorUserId: userId,
+        },
+        tx
+      );
       // why: hard cross-org guard inside the tx. Mirrors the org-scoped
       // validation pattern used by `updateBookingAssets`. This throws before
       // any custody row is written if `custodianId` belongs to another
@@ -7923,6 +8127,18 @@ export async function bulkCheckOutAssets({
       // This one call covers every caller: the web assets index bulk action,
       // the mobile bulk route and the mobile single-asset route.
       await assertNotKitMembers(tx, assetIdsToCustody, organizationId);
+
+      // The `assetsNotAvailable` check above read the statuses before this
+      // transaction took the row locks, so another assignment or a checkout
+      // may have committed since. Re-read under the locks; the stale-custody
+      // cleanup below must only ever see an asset that is still AVAILABLE,
+      // or it would delete the custody row another request just granted.
+      await assertStillAvailableForCustody(tx, {
+        assetIds: assetIdsToCustody,
+        organizationId,
+        userId,
+        custodySearchScope,
+      });
 
       /** Clean up any stale custody records that may exist despite AVAILABLE status.
        * This prevents P2002 unique constraint violations when a previous
@@ -7941,21 +8157,14 @@ export async function bulkCheckOutAssets({
       await assertNoKitDerivedCustody(tx, assetIdsToCustody, organizationId);
 
       /**
-       * Updating status of assets to IN_CUSTODY — BEFORE the custody rows.
+       * Updating status of assets to IN_CUSTODY, before the custody rows.
        *
-       * Routed through the shared guard so it cannot disturb `CHECKED_OUT`.
-       * The `assetsNotAvailable` pre-check above already rejects checked-out
-       * assets, but that read happens OUTSIDE this transaction — a checkout
-       * committing in between would be silently overwritten. Guarding the
-       * write closes that window and keeps every custody-driven status write
-       * uniform.
-       *
-       * It runs FIRST because its return count gates everything after it. The
-       * guard skipping a row is not a no-op we can absorb: writing the custody
-       * row, note and CUSTODY_ASSIGNED event anyway would assert in the audit
-       * trail that custody was granted over an asset that is physically out on
-       * a booking. A shortfall means the world moved under the pre-check, so
-       * the whole batch rolls back rather than half-applying.
+       * Routed through the shared guard so it cannot disturb `CHECKED_OUT`,
+       * like every custody-driven status write. The under-lock re-check above
+       * has already refused any asset that is no longer AVAILABLE, so the
+       * count below is a backstop: if it ever falls short, writing the custody
+       * row, note and CUSTODY_ASSIGNED event anyway would record a grant over
+       * an asset that is out on a booking, so the whole batch rolls back.
        *
        * @see {@link file://./custody-status.server.ts}
        */
@@ -7966,11 +8175,9 @@ export async function bulkCheckOutAssets({
         AssetStatus.IN_CUSTODY
       );
 
-      // This is the RACE path only — the common case is caught by the
-      // `assetsNotAvailable` pre-check, which names the offending assets and
-      // reads better. 409 rather than the ShelfError default of 500: the world
-      // moved under a valid request, which is the client's cue to refresh, not
-      // a server fault worth capturing.
+      // Backstop for the guard above. 409 rather than the ShelfError default
+      // of 500: the world moved under a valid request, which is the client's
+      // cue to refresh, not a server fault worth capturing.
       if (statusUpdatedCount !== assetIdsToCustody.length) {
         throw new ShelfError({
           cause: null,
@@ -8028,10 +8235,14 @@ export async function bulkCheckOutAssets({
         })),
         tx
       );
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     return { success: true, skippedQuantityTracked };
   } catch (cause) {
+    // A refusal of the selection (4xx) reaches the caller as thrown, so its
+    // `additionalData` (for a 409, the assets that were taken) survives.
+    rethrowIfClientError(cause);
+
     const message =
       cause instanceof ShelfError
         ? cause.message
@@ -8055,6 +8266,9 @@ export async function bulkCheckOutAssets({
  *
  * Supports both explicit asset IDs and the ALL_SELECTED filter pattern
  * (via `currentSearchParams` + `settings`).
+ *
+ * @returns How many quantity-tracked assets were skipped, and the ids of the
+ *   assets whose custody was released
  */
 export async function bulkCheckInAssets({
   userId,
@@ -8313,7 +8527,11 @@ export async function bulkCheckInAssets({
       );
     });
 
-    return { success: true, skippedQuantityTracked };
+    return {
+      success: true,
+      skippedQuantityTracked,
+      releasedAssetIds: assets.map((asset) => asset.id),
+    };
   } catch (cause) {
     const message =
       cause instanceof ShelfError
@@ -8549,10 +8767,13 @@ export async function bulkUpdateAssetLocation({
     await db.$transaction(async (tx) => {
       // The archived check above is a read; an archive committing before this
       // write would still be modified. Re-checked under the row lock the
-      // archive paths take, so the two serialize (issue #382).
-      await lockAssetsForArchiveGuard(tx, resolvedIds, organizationId);
+      // archive paths take, so the two serialize (issue #382). Only the rows
+      // this call writes need the lock: an asset already at the target
+      // location is not written, so an archive racing it changes nothing.
+      const idsToUpdate = assetsToUpdate.map((asset) => asset.id);
+      await lockAssetsForArchiveGuard(tx, idsToUpdate, organizationId);
       await assertAssetsAreNotArchived(
-        { assetIds: resolvedIds, organizationId, actorUserId: userId },
+        { assetIds: idsToUpdate, organizationId, actorUserId: userId },
         tx
       );
       if (assetsToUpdate.length > 0) {
@@ -8632,22 +8853,27 @@ export async function bulkUpdateAssetLocation({
           })),
           tx
         );
-      }
-    });
 
-    /**
-     * Location activity reads the rows the transaction above actually wrote:
-     * quantity-tracked assets are filtered out of this path, and an asset
-     * already at the target moves nowhere.
-     */
-    await createAssetLocationMoveNotes({
-      moves: assetsToUpdate.map((asset) => ({
-        asset,
-        from: getPrimaryLocation(asset),
-        to: newLocation,
-      })),
-      actor: { ...user, id: userId },
-    });
+        /**
+         * The location's Activity tab commits with the move, like the asset
+         * notes and events above: a line lost after the commit could never
+         * be recreated, because a retry finds the assets already at the
+         * target. Quantity-tracked assets are filtered out of this path, and
+         * an asset already at the target moves nowhere.
+         */
+        await createAssetLocationMoveNotes(
+          {
+            moves: assetsToUpdate.map((asset) => ({
+              asset,
+              from: getPrimaryLocation(asset),
+              to: newLocation,
+            })),
+            actor: { ...user, id: userId },
+          },
+          tx
+        );
+      }
+    }, BULK_ASSET_TX_OPTIONS);
 
     // The count of quantity-tracked assets left where they were, so a caller
     // that let them be skipped can tell the user how many.
@@ -8930,52 +9156,68 @@ export async function bulkUpdateAssetCategory({
       });
     }
 
-    await db.$transaction(async (tx) => {
-      // The archived check above is a read; an archive committing before this
-      // write would still be modified. Re-checked under the row lock the
-      // archive paths take, so the two serialize (issue #382).
-      await lockAssetsForArchiveGuard(tx, resolvedIds, organizationId);
-      await assertAssetsAreNotArchived(
-        { assetIds: resolvedIds, organizationId, actorUserId: userId },
-        tx
-      );
-      await tx.asset.updateMany({
-        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: assetsThatChange is derived from assetsBeforeUpdate fetched on lines 4322-4326 with where { id in resolvedIds, organizationId }; every id is already org-proven
-        where: { id: { in: assetsThatChange.map((a) => a.id) } },
-        data: { categoryId: newCategoryId },
-      });
+    const changedIds = assetsThatChange.map((asset) => asset.id);
 
-      // Activity events — one ASSET_CATEGORY_CHANGED per asset that changed.
-      await recordEvents(
-        assetsThatChange.map((asset) => ({
-          organizationId,
-          actorUserId: userId,
-          action: "ASSET_CATEGORY_CHANGED" as const,
-          entityType: "ASSET" as const,
-          entityId: asset.id,
-          assetId: asset.id,
-          field: "categoryId",
-          fromValue: asset.category?.id ?? null,
-          toValue: newCategoryId,
-        })),
-        tx
-      );
+    // Built before the transaction so the user lookup does not run inside it.
+    const userLink = await resolveUserLink({
+      userId,
+      loadUserForNotes: createLoadUserForNotes(userId),
+    });
+    const notes = assetsThatChange.flatMap((asset) => {
+      const content = buildCategoryChangeNote({
+        userLink,
+        previous: asset.category,
+        next: newCategory,
+      });
+      return content ? [{ assetId: asset.id, content }] : [];
     });
 
-    // Notes can be created outside the transaction (not critical for atomicity).
-    // Mirrors the singular `updateAsset` flow.
-    const loadUserForNotes = createLoadUserForNotes(userId);
-    await Promise.all(
-      assetsThatChange.map((asset) =>
-        createAssetCategoryChangeNote({
-          assetId: asset.id,
-          userId,
-          organizationId,
-          previousCategory: asset.category,
-          newCategory,
-          loadUserForNotes,
-        })
-      )
+    await db.$transaction(
+      async (tx) => {
+        // The archived check above is a read; an archive committing before
+        // this write would still be modified. Re-checked under the row lock
+        // the archive paths take, so the two serialize (issue #382). Only the
+        // rows this call writes need the lock: an asset already in the target
+        // category is not written, so an archive racing it changes nothing.
+        await lockAssetsForArchiveGuard(tx, changedIds, organizationId);
+        await assertAssetsAreNotArchived(
+          { assetIds: changedIds, organizationId, actorUserId: userId },
+          tx
+        );
+        await tx.asset.updateMany({
+          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: changedIds come from assetsBeforeUpdate, read with where { id in resolvedIds, organizationId }; every id is already org-proven
+          where: { id: { in: changedIds } },
+          data: { categoryId: newCategoryId },
+        });
+
+        // Activity events, one ASSET_CATEGORY_CHANGED per asset that changed.
+        await recordEvents(
+          assetsThatChange.map((asset) => ({
+            organizationId,
+            actorUserId: userId,
+            action: "ASSET_CATEGORY_CHANGED" as const,
+            entityType: "ASSET" as const,
+            entityId: asset.id,
+            assetId: asset.id,
+            field: "categoryId",
+            fromValue: asset.category?.id ?? null,
+            toValue: newCategoryId,
+          })),
+          tx
+        );
+
+        // Notes commit with the change: a note lost after the commit could
+        // never be recreated, because a retry finds nothing left to change.
+        // One insert for the whole batch keeps this to a fixed number of
+        // statements whatever the selection size.
+        await createNotesPerAsset(
+          { notes, type: "UPDATE", userId, organizationId },
+          tx
+        );
+      },
+      // Writing `categoryId` (an indexed column) rewrites every index entry
+      // of each changed row, so this transaction grows with the selection.
+      BULK_ASSET_TX_OPTIONS
     );
 
     return true;
@@ -10019,6 +10261,12 @@ export async function getUserAssetsTabLoaderData({
         userId: viewerId,
       }),
       filters: filtersSearchParams.toString(),
+    });
+
+    await attachUnitsOutOnHolderBookings(db, {
+      assets,
+      organizationId,
+      holderUserId: userId,
     });
 
     const modelName = {
@@ -11789,13 +12037,16 @@ export async function moveAssetLocationUnits(
       );
 
       /**
-       * Step 10b: Custody follows the units. Units not in custody leave the
+       * Step 10b: Booking units out on converted slices follow the units
+       * first, then custody. Units neither out nor in custody leave the
        * source first; only when the source ends up holding fewer units than
-       * are in custody from it does that excess custody move to the
-       * destination. Never refused.
+       * are out from it does that excess move to the destination. Pending
+       * booking holds stay at their sources and may become short. Never
+       * refused.
        */
       const rehome = await rehomeCustodyForPlacementChange(tx, {
         assetId,
+        organizationId,
         total: asset.quantity ?? 0,
         before: custodyBefore,
         destinationLocationId: toLocationId,
@@ -12124,13 +12375,16 @@ export async function placeUnplacedUnits(
       );
 
       /**
-       * Unplaced units not in custody are placed first. Once the unplaced
-       * pile holds fewer units than are in custody from it, that excess
-       * custody now belongs at the destination: it is the only place the
-       * unplaced units went.
+       * Unplaced units neither out nor in custody are placed first. Once the
+       * unplaced pile holds fewer units than are out from it, that excess
+       * (booking units out on converted slices first, then custody) belongs
+       * at the destination: it is the only place the unplaced units went.
+       * Pending booking holds stay at their sources and may become short.
+       * Never refused.
        */
       const rehome = await rehomeCustodyForPlacementChange(tx, {
         assetId,
+        organizationId,
         total: totalQuantity,
         before: custodyBefore,
         destinationLocationId: toLocationId,

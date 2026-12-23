@@ -145,13 +145,40 @@ type CustomFieldColumnKey = `cf_${string}`;
 // after `qrId` whenever the QR ID column is exported (unless a workspace
 // custom field already uses the "QR URL" header), so label printers get the
 // exact URL each code encodes.
+//
+// The three `OUT_OF_SERVICE_EXPORT_COLUMNS` are export-only too: they follow
+// `status` whenever it is exported, carrying the out-of-service details the
+// raw Status value cannot.
 export type ColumnLabelKey =
   | FixedField
   | BarcodeField
   | "name"
   | "total_value"
   | "qrUrl"
+  | OutOfServiceExportColumn
   | CustomFieldColumnKey;
+
+/**
+ * Export-only columns the asset CSV writes right after `status`: when the
+ * asset went out of service, why, and when it is expected back.
+ */
+export const OUT_OF_SERVICE_EXPORT_COLUMNS = [
+  "outOfServiceAt",
+  "outOfServiceReason",
+  "outOfServiceUntil",
+] as const;
+
+/** One of {@link OUT_OF_SERVICE_EXPORT_COLUMNS}. */
+export type OutOfServiceExportColumn =
+  (typeof OUT_OF_SERVICE_EXPORT_COLUMNS)[number];
+
+/**
+ * Export-only columns that give way to a workspace custom field with the same
+ * header. The export leaves such a column out, and the update importer reads
+ * the header as the custom field, so neither writes one into the other.
+ */
+export const CUSTOM_FIELD_YIELDING_EXPORT_COLUMNS: ReadonlySet<string> =
+  new Set<ColumnLabelKey>(["qrUrl", ...OUT_OF_SERVICE_EXPORT_COLUMNS]);
 
 export const columnsLabelsMap: { [key in ColumnLabelKey]: string } = {
   id: "ID",
@@ -161,6 +188,10 @@ export const columnsLabelsMap: { [key in ColumnLabelKey]: string } = {
   qrUrl: "QR URL",
   name: "Name",
   status: "Status",
+  // Export-only synthetic columns (see `ColumnLabelKey` comment above).
+  outOfServiceAt: "Out of service since",
+  outOfServiceReason: "Out of service reason",
+  outOfServiceUntil: "Expected back",
   description: "Description",
   valuation: "Value",
   // Export-only synthetic column (see `ColumnLabelKey` comment above).
@@ -493,6 +524,34 @@ export const generateColumnsSchema = (customFields: string[]) => {
     columns: z.array(columnSchema).max(MAX_LIST_ITEMS),
   });
 };
+
+/**
+ * Sets each column's `cfType` from the workspace's custom fields.
+ *
+ * The type decides how a filter on the column is parsed and queried, so it is
+ * read from the custom field, never taken from what a request submits: a
+ * custom field column gets its field's real type, and every other column gets
+ * none.
+ *
+ * @param columns - The submitted columns, already validated by name
+ * @param customFields - The workspace's active custom fields
+ * @returns The same columns, in order, with a server-decided `cfType`
+ */
+export function withCustomFieldTypes(
+  columns: Pick<Column, "name" | "visible" | "position">[],
+  customFields: { name: string; type: CustomFieldType }[]
+): Column[] {
+  const typeByColumnName = new Map(
+    customFields.map((field) => [`cf_${field.name}`, field.type])
+  );
+
+  return columns.map(({ name, visible, position }) => ({
+    name,
+    visible,
+    position,
+    cfType: typeByColumnName.get(name),
+  }));
+}
 
 export function parseColumnName(name: string) {
   /** For custom fields, strip the CF */

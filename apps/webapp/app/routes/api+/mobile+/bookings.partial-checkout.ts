@@ -2,6 +2,7 @@ import { data, type ActionFunctionArgs } from "react-router";
 import { z } from "zod";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
+import { clientHasCapability } from "~/modules/api/capabilities.server";
 import {
   getMobileUserContext,
   requireMobileAuth,
@@ -10,13 +11,20 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
 import { CLIENT_DECLARED_BOOKING_METHODS } from "~/modules/booking/checkout-method";
 import {
+  mobileDispatchSummary,
   mobileSourceLocationsSchema,
   sourceSubmissionFromRecord,
 } from "~/modules/booking/checkout-source-location";
 import { partialCheckoutBooking } from "~/modules/booking/service.server";
+import type { DispatchedSlice } from "~/modules/booking/sources/booking-sources.server";
 import { validateBookingOwnership } from "~/utils/booking-authorization.server";
+import { BOOKING_WRITE_RULE_SELECT } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { makeShelfError } from "~/utils/error";
 import {
@@ -43,8 +51,13 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
  *   driven by `assetIds` alone. `method` says how the app collected the rows;
  *   the server cannot tell a scan from a tick on this route, so a bundle that
  *   sends nothing is recorded with `method: null`.
- * @returns JSON `{ success, checkedOutCount, remainingCount, isComplete, booking }`
- *   on success, or `{ error: { message } }` with the appropriate status on failure.
+ *   The `X-Shelf-Capabilities: booking-sources` header says the app can answer
+ *   the source question for a slice split across sources; without it, a pick
+ *   for such a slice is ignored and it goes out by its allocation.
+ * @returns JSON `{ success, checkedOutCount, remainingCount, isComplete, booking,
+ *   slices }` on success, `slices` listing the real sources each pool slice
+ *   with planned sources sent its units from; or `{ error: { message } }` with
+ *   the appropriate status on failure.
  * @throws Never throws to the caller — errors are normalized via
  *   {@link makeShelfError} into the JSON error response.
  */
@@ -133,7 +146,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Org-scoped, so a foreign-org id 404s before the ownership check runs.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { creatorId: true, custodianUserId: true },
+      select: BOOKING_WRITE_RULE_SELECT,
     });
 
     if (!existingBooking) {
@@ -145,8 +158,9 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // Cross-user IDOR guard: SELF_SERVICE holds `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id in the
-    // organization. They may only check out bookings they created or are
-    // custodian of. No-op when `access.bookings.writeAll`.
+    // organization. They may only check out bookings they hold, or
+    // created and still see; `writeAll` skips only that check, and someone else's draft
+    // is refused to every role.
     // `partialCheckoutBooking` does not check ownership itself, so without this
     // the route is more permissive than web. Mirrors the guard on
     // bookings.fulfil-and-checkout.ts.
@@ -158,12 +172,15 @@ export async function action({ request }: ActionFunctionArgs) {
       action: "check out",
     });
 
+    /** Where converted pool slices' units left from, reported after commit. */
+    const dispatched: DispatchedSlice[] = [];
     const result = await partialCheckoutBooking({
       id: bookingId,
       organizationId,
       assetIds,
       checkouts,
       userId: user.id,
+      access,
       hints,
       // The phone keeps the stored dates: an expired reservation's first scan
       // goes out as overdue, since the app has no reschedule prompt (see
@@ -172,6 +189,10 @@ export async function action({ request }: ActionFunctionArgs) {
       // Never guessed: a bundle that declared no method is recorded as null.
       provenance: { surface: "phone", method: method ?? null },
       sourceLocations: sourceSubmissionFromRecord(sourceLocations),
+      // An older build cannot answer the source question for a split slice;
+      // the server dispatches those by allocation.
+      clientSupportsSources: clientHasCapability(request, "booking-sources"),
+      onDispatched: (slices) => dispatched.push(...slices),
     });
 
     return data({
@@ -184,8 +205,18 @@ export async function action({ request }: ActionFunctionArgs) {
         name: result.booking.name,
         status: result.booking.status,
       },
+      slices: mobileDispatchSummary(dispatched),
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause);
     return data(
       { error: { message: reason.message } },

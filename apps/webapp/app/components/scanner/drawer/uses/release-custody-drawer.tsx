@@ -55,6 +55,7 @@ import {
 } from "../availability-label-factory";
 import { createBlockers } from "../blockers-factory";
 import { buildReleaseCustodyBlockers } from "./custody-blockers";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 import ConfigurableDrawer from "../configurable-drawer";
 import {
   GenericItemRow,
@@ -367,6 +368,11 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // Use predefined presets to create label configurations with appropriate conditions for release custody
   const availabilityConfigs = [
     assetLabelPresets.archivedReturning(!!asset.archivedAt),
+    // Release stays open: the label informs and blocks nothing.
+    assetLabelPresets.outOfService(
+      isOutOfServiceNotArchived(asset),
+      "returning"
+    ),
     {
       condition: asset.status === AssetStatus.IN_CUSTODY,
       badgeText: `In custody of: ${getPrimaryCustody(asset.custody)?.custodian

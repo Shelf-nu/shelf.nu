@@ -23,8 +23,11 @@ const dbMocks = vi.hoisted(() => {
       update: vi.fn(),
       // why: action counts archived assets to block custody on them (issue #382).
       count: vi.fn().mockResolvedValue(0),
-      // why: the status guard now rides on the UPDATE itself
-      // (`status: { not: CHECKED_OUT }`), so the action claims the asset with
+      // why: the action reads which assets are out of service, before and
+      // inside its transaction, to refuse custody on them; none here.
+      findMany: vi.fn().mockResolvedValue([]),
+      // why: the status guard rides on the UPDATE itself
+      // (`status: AVAILABLE`), so the action claims the asset with
       // `updateMany` and branches on the returned count. Default to a hit.
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       // why: the action reads the asset's live status inside the tx and
@@ -72,6 +75,7 @@ vi.mock("~/database/db.server", () => ({
       update: dbMocks.asset.update,
       count: dbMocks.asset.count,
       findFirst: dbMocks.asset.findFirst,
+      findMany: dbMocks.asset.findMany,
       updateMany: dbMocks.asset.updateMany,
     },
     teamMember: {
@@ -100,6 +104,7 @@ vi.mock("~/database/db.server", () => ({
           // why: `findFirst` runs only on the rejection path, to name the
           // asset in the conflict message.
           findFirst: dbMocks.asset.findFirst,
+          findMany: dbMocks.asset.findMany,
           updateMany: dbMocks.asset.updateMany,
         },
       })
@@ -486,15 +491,14 @@ describe("assets.$assetId.overview.assign-custody action", () => {
       },
     });
 
-    // The status write moved onto its own guarded `updateMany`
-    // (`status: { not: CHECKED_OUT }`) so it is atomic against a concurrent
-    // checkout; the `update` below now only creates the custody row.
-    // Asserting both keeps that split visible to the next reader.
+    // The status write is its own guarded `updateMany` (`status: AVAILABLE`),
+    // so it is atomic against a concurrent assignment or checkout; the
+    // `update` below only creates the custody row.
     expect(dbMocks.asset.updateMany).toHaveBeenCalledWith({
       where: {
         id: "asset-123",
         organizationId: "org-1",
-        status: { not: AssetStatus.CHECKED_OUT },
+        status: AssetStatus.AVAILABLE,
         // The archived guard rides the claim itself, so an archive that lands
         // between the pre-check and this write cannot slip through (issue #382).
         archivedAt: null,
@@ -552,15 +556,14 @@ describe("assets.$assetId.overview.assign-custody action", () => {
 });
 
 /**
- * A custody claim must never overwrite `CHECKED_OUT`, and when it is refused the
- * operator must be told why.
+ * A custody claim succeeds only on an AVAILABLE asset, and when it is refused
+ * the operator is told why.
  *
- * The guard rides on the UPDATE (`status: { not: CHECKED_OUT }`) rather than a
- * preceding `findFirst`: Postgres runs at READ COMMITTED, so a plain SELECT
- * takes no row lock and a checkout committing between read and write would be
- * silently overwritten — the exact bug this PR closes. These tests therefore
- * drive the `updateMany` count, which is what the database would actually
- * return, instead of stubbing a status read.
+ * The guard rides on the UPDATE (`status: AVAILABLE`) rather than a preceding
+ * `findFirst`: Postgres runs at READ COMMITTED, so a plain SELECT takes no row
+ * lock and an assignment or checkout committing between read and write would
+ * be overwritten. These tests therefore drive the `updateMany` count, which is
+ * what the database would actually return, instead of stubbing a status read.
  */
 /** Ids shared by this suite, so a rename cannot silently desync an assertion. */
 const TEST_ORG_ID = "org-1";
@@ -602,16 +605,16 @@ describe("assign-custody — CHECKED_OUT conflict", () => {
   });
 
   it("refuses the claim and keeps the specific message when the row is filtered out", async () => {
-    // count === 0 is what Postgres returns when the `not: CHECKED_OUT`
-    // predicate excludes the row.
-    // why: `count: 0` is exactly what Postgres returns when the
-    // `not: CHECKED_OUT` predicate excludes the row — the signal the action
-    // branches on. Driving the count keeps this test on real DB behaviour
-    // rather than on a stubbed status read.
+    // why: `count: 0` is what Postgres returns when the `status: AVAILABLE`
+    // predicate excludes the row, the signal the action branches on.
     dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
-    // why: the rejection path re-reads only the title, to name the asset in
-    // the conflict message.
-    dbMocks.asset.findFirst.mockResolvedValue({ title: "Drill" });
+    // why: the rejection path re-reads the row to say what took the asset.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Drill",
+      archivedAt: null,
+      status: AssetStatus.CHECKED_OUT,
+      custody: [],
+    });
 
     const formData = new FormData();
     formData.set(
@@ -640,6 +643,182 @@ describe("assign-custody — CHECKED_OUT conflict", () => {
     expect(dbMocks.asset.update).not.toHaveBeenCalled();
   });
 
+  /** Posts the assignment form for `custodianId` and returns the response. */
+  async function postAssignment(custodianId = TEST_TEAM_MEMBER_ID) {
+    const formData = new FormData();
+    formData.set(
+      "custodian",
+      JSON.stringify({ id: custodianId, name: "Test Team Member" })
+    );
+    return (await action(
+      createActionArgs({
+        request: new Request(
+          "https://example.com/assets/asset-123/overview/assign-custody",
+          { method: "POST", body: formData }
+        ),
+      })
+    )) as Response;
+  }
+
+  it("refuses an asset another custodian already holds and names them", async () => {
+    // why: `count: 0`, the row is IN_CUSTODY so the claim matched nothing.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
+    // why: the rejection path re-reads the row to say who holds the asset.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Standby Pump",
+      archivedAt: null,
+      status: AssetStatus.IN_CUSTODY,
+      custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+    });
+
+    const response = await postAssignment();
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toBe(
+      '"Standby Pump" is already in the custody of ZZ First Borrower. Release it first to give it to someone else.'
+    );
+    expect(dbMocks.custody.deleteMany).not.toHaveBeenCalled();
+    expect(dbMocks.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("does not name the holder to a caller who may not see others' custody", async () => {
+    requirePermissionMock.mockResolvedValue({
+      organizationId: TEST_ORG_ID,
+      role: OrganizationRoles.SELF_SERVICE,
+      access: accessFor([OrganizationRoles.SELF_SERVICE]),
+      userOrganizations: [{ organizationId: TEST_ORG_ID }],
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+    // why: a self-service caller may only assign to their own team member.
+    mockGetTeamMember.mockResolvedValue({
+      ...createTeamMember({
+        id: TEST_TEAM_MEMBER_ID,
+        organizationId: TEST_ORG_ID,
+      }),
+      userId: "user-123",
+      user: { id: "user-123", firstName: "Self", lastName: "Service" },
+    });
+    // why: `count: 0`, the row is IN_CUSTODY so the claim matched nothing.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
+    // why: the rejection path re-reads the row to say who holds the asset.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Standby Pump",
+      archivedAt: null,
+      status: AssetStatus.IN_CUSTODY,
+      custody: [
+        {
+          custodian: {
+            name: "ZZ First Borrower",
+            user: { id: "user-999", firstName: "ZZ", lastName: "First" },
+          },
+        },
+      ],
+    });
+
+    const response = await postAssignment();
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toBe(
+      '"Standby Pump" is already in the custody of another team member. Release it first to give it to someone else.'
+    );
+  });
+
+  it("names a self-service caller's own custody back to them", async () => {
+    requirePermissionMock.mockResolvedValue({
+      organizationId: TEST_ORG_ID,
+      role: OrganizationRoles.SELF_SERVICE,
+      access: accessFor([OrganizationRoles.SELF_SERVICE]),
+      userOrganizations: [{ organizationId: TEST_ORG_ID }],
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+    // why: a self-service caller may only assign to their own team member.
+    mockGetTeamMember.mockResolvedValue({
+      ...createTeamMember({
+        id: TEST_TEAM_MEMBER_ID,
+        organizationId: TEST_ORG_ID,
+      }),
+      userId: "user-123",
+      user: { id: "user-123", firstName: "Self", lastName: "Service" },
+    });
+    // why: `count: 0`, the row is IN_CUSTODY so the claim matched nothing.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
+    // why: the rejection path re-reads the row; the caller holds it.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Standby Pump",
+      archivedAt: null,
+      status: AssetStatus.IN_CUSTODY,
+      custody: [
+        {
+          custodian: {
+            name: "ZZ Self Service",
+            user: { id: "user-123", firstName: "ZZ", lastName: "Self" },
+          },
+        },
+      ],
+    });
+
+    const response = await postAssignment();
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toBe(
+      '"Standby Pump" is already in the custody of ZZ Self. Release it first to give it to someone else.'
+    );
+  });
+
+  it("assigns an asset marked in custody that nobody holds", async () => {
+    // why: `count: 0`, the row's status is IN_CUSTODY, not AVAILABLE.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
+    // why: the re-read finds no custody row at all, so nobody holds it.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Standby Pump",
+      archivedAt: null,
+      status: AssetStatus.IN_CUSTODY,
+      custody: [],
+    });
+
+    const response = await postAssignment();
+
+    expect(response.status).not.toBe(409);
+    expect(dbMocks.asset.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          custody: {
+            create: { custodian: { connect: { id: TEST_TEAM_MEMBER_ID } } },
+          },
+        },
+      })
+    );
+  });
+
+  it("writes the custody note inside the assignment's transaction", async () => {
+    // why: `count: 1` means the claim landed.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });
+
+    await postAssignment();
+
+    // The second argument is the transaction client the claim ran on, so the
+    // note commits or rolls back with the custody row.
+    expect(createNoteMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "UPDATE", assetId: TEST_ASSET_ID }),
+      expect.objectContaining({ custody: expect.anything() })
+    );
+  });
+
+  it("fails the assignment when its note cannot be written", async () => {
+    // why: `count: 1` means the claim landed.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });
+    // why: a note write failing inside the transaction rolls the claim back.
+    createNoteMock.mockRejectedValueOnce(new Error("note write failed"));
+
+    const response = await postAssignment();
+
+    expect(response.status).toBe(500);
+    // No "now in custody" success toast for an assignment that rolled back.
+    expect(sendNotificationMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        icon: { name: "success", variant: "success" },
+      })
+    );
+  });
+
   it("claims the asset atomically rather than reading its status first", async () => {
     // why: `count: 1` means the guard matched and the claim landed.
     dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });
@@ -663,7 +842,7 @@ describe("assign-custody — CHECKED_OUT conflict", () => {
       where: {
         id: TEST_ASSET_ID,
         organizationId: TEST_ORG_ID,
-        status: { not: AssetStatus.CHECKED_OUT },
+        status: AssetStatus.AVAILABLE,
         archivedAt: null,
       },
       data: { status: AssetStatus.IN_CUSTODY },

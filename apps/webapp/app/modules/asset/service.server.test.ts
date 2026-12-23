@@ -51,6 +51,7 @@ import {
   createAssetModelChangeNote,
   createNotes,
   createNote,
+  createNotesPerAsset,
 } from "~/modules/note/service.server";
 import { getQr } from "~/modules/qr/service.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
@@ -59,6 +60,7 @@ import { Logger } from "~/utils/logger";
 import { createSignedUrl, parseFileFormData } from "~/utils/storage.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 import { bookableListScopeWhere } from "./list-scope.server";
+import type { CustodySearchScope } from "./search-union.server";
 import {
   ASSET_SEARCH_CEILING_MESSAGE,
   MAX_MATCHED_ASSET_SEARCH_IDS,
@@ -141,6 +143,9 @@ vitest.mock("~/database/db.server", () => ({
       count: vitest.fn().mockResolvedValue(0),
       update: vitest.fn().mockResolvedValue({}),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // why: unarchiveAsset writes through it and reads back the state the
+      // write left.
+      updateManyAndReturn: vitest.fn().mockResolvedValue([]),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
       // why: duplicateAsset deletes the copies it already created through
       // deleteAsset when a later copy fails; deleteAsset reads the removed
@@ -188,6 +193,8 @@ vitest.mock("~/database/db.server", () => ({
     },
     qr: {
       update: vitest.fn().mockResolvedValue({}),
+      // Which Shelf QR ids exist, asked for ExternalQR barcodes; none by default.
+      findMany: vitest.fn().mockResolvedValue([]),
     },
     // why: createAsset retypes the orphaned barcodes it reuses, and frees the
     // unattached ones holding a value it writes, inside its create
@@ -281,6 +288,10 @@ vitest.mock("~/database/db.server", () => ({
     },
     assetCustomFieldValue: {
       findMany: vitest.fn().mockResolvedValue([]),
+    },
+    // why: createAsset logs the units handed to a custodian given at creation.
+    consumptionLog: {
+      createMany: vitest.fn().mockResolvedValue({ count: 1 }),
     },
     customField: {
       findMany: vitest.fn().mockResolvedValue([]),
@@ -505,6 +516,7 @@ vitest.mock("~/modules/user/service.server", () => ({
 vitest.mock("~/modules/note/service.server", () => ({
   createNote: vitest.fn().mockResolvedValue({}),
   createNotes: vitest.fn().mockResolvedValue({}),
+  createNotesPerAsset: vitest.fn().mockResolvedValue({ count: 0 }),
   createAssetCategoryChangeNote: vitest.fn().mockResolvedValue({}),
   createAssetModelChangeNote: vitest.fn().mockResolvedValue({}),
   createAssetDescriptionChangeNote: vitest.fn().mockResolvedValue({}),
@@ -637,9 +649,8 @@ describe("relinkAssetQrCode (asset)", () => {
   });
 
   it("claims an UNCLAIMED QR inline, pinning the still-unclaimed state", async () => {
-    // why: this is the branch the mobile link flow now depends on — the
-    // separate claimQrCode step was removed, so an unclaimed code is claimed
-    // as part of the link. Nothing covered it before.
+    // why: the mobile link flow relies on this branch: an unclaimed QR code
+    // is claimed as part of the link, with no separate claim step.
     //@ts-expect-error mock setup
     getQr.mockResolvedValue({
       id: "qr-1",
@@ -823,6 +834,30 @@ describe("duplicateAsset", () => {
       ]);
     }
   );
+
+  it("creates the copy of an out-of-service asset in service", async () => {
+    // The copy is a new, working asset: the source's broken state, reason,
+    // expected-back date and who took it out stay with the source.
+    await duplicateAsset({
+      asset: makeSource({
+        outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+        outOfServiceReason: "Cracked lens",
+        outOfServiceUntil: new Date("2026-12-15T00:00:00Z"),
+        outOfServiceById: "user-2",
+      } as Partial<SourceAsset>),
+      userId: "user-1",
+      amountOfDuplicates: 1,
+      organizationId: "org-1",
+    });
+
+    const [row] = createdRows();
+    expect(row).toMatchObject({ title: "Boxes (copy)" });
+    expect(row).not.toHaveProperty("outOfServiceAt");
+    expect(row).not.toHaveProperty("outOfServiceReason");
+    expect(row).not.toHaveProperty("outOfServiceUntil");
+    expect(row).not.toHaveProperty("outOfServiceById");
+    expect(row).not.toHaveProperty("outOfServiceBy");
+  });
 
   it("leaves a quantity-tracked copy unplaced", async () => {
     // A pool split across two locations must not be collapsed into one
@@ -2947,6 +2982,7 @@ describe("createAsset custody for a custodian", () => {
     // connecting it; a hit is how the org-scoped lookup says it does.
     vi.mocked(db.teamMember.findFirst).mockResolvedValue({
       id: "tm-sam",
+      userId: "user-sam",
     } as never);
   });
 
@@ -2978,6 +3014,24 @@ describe("createAsset custody for a custodian", () => {
       custodian: { connect: { id: "tm-sam" } },
       quantity: 40,
     });
+    // The units come from the unplaced pool: no source on the log or event.
+    expect(db.consumptionLog.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          category: "CHECKOUT",
+          quantity: 40,
+          locationId: null,
+        }),
+      ],
+    });
+    const custodyEvent = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events)
+      .find((event) => event.action === "CUSTODY_ASSIGNED");
+    expect(custodyEvent).toMatchObject({
+      meta: { quantity: 40, viaQuantity: true },
+    });
+    expect(custodyEvent).not.toHaveProperty("locationId");
   });
 
   it("takes the units from the location the asset is created at", async () => {
@@ -3009,6 +3063,34 @@ describe("createAsset custody for a custodian", () => {
       quantity: 40,
       location: { connect: { id: "loc-store" } },
     });
+    // The hand-out is logged and recorded as an assignment would be, so a
+    // later release has units to return.
+    expect(db.consumptionLog.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          assetId: "asset-new",
+          category: "CHECKOUT",
+          quantity: 40,
+          userId: "user-1",
+          custodianId: "tm-sam",
+          locationId: "loc-store",
+          stockChange: 0,
+        },
+      ],
+    });
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          action: "CUSTODY_ASSIGNED",
+          assetId: "asset-new",
+          teamMemberId: "tm-sam",
+          targetUserId: "user-sam",
+          locationId: "loc-store",
+          meta: { quantity: 40, viaQuantity: true },
+        }),
+      ],
+      expect.anything()
+    );
   });
 
   it("gives no direct custody to an asset created into a kit", async () => {
@@ -3036,6 +3118,12 @@ describe("createAsset custody for a custodian", () => {
     // The kit slice holds all 40 units; a second hold on them would leave
     // the pool 40 units short.
     expect(createdCustody()).toBeUndefined();
+    // The kit's custody, when it has one, is recorded by the kit.
+    expect(db.consumptionLog.createMany).not.toHaveBeenCalled();
+    const actions = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events.map((e) => e.action));
+    expect(actions).not.toContain("CUSTODY_ASSIGNED");
   });
 
   it("refuses a custodian from outside the workspace", async () => {
@@ -3077,6 +3165,23 @@ describe("createAsset custody for a custodian", () => {
     expect(createdCustody()).toEqual({
       custodian: { connect: { id: "tm-sam" } },
     });
+    // Recorded with no unit count, and no consumption log.
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        {
+          organizationId: "org-1",
+          actorUserId: "user-1",
+          action: "CUSTODY_ASSIGNED",
+          entityType: "ASSET",
+          entityId: "asset-new",
+          assetId: "asset-new",
+          teamMemberId: "tm-sam",
+          targetUserId: "user-sam",
+        },
+      ],
+      expect.anything()
+    );
+    expect(db.consumptionLog.createMany).not.toHaveBeenCalled();
   });
 });
 
@@ -3208,6 +3313,26 @@ describe("createAsset cross-org guards", () => {
 describe("createAsset reused barcodes", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("refuses a Shelf QR code offered as an ExternalQR barcode and creates nothing", async () => {
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
+
+    const error = await createAsset({
+      title: "ZZ Test Asset",
+      userId: "user-1",
+      organizationId: "org-A",
+      barcodes: [
+        { type: "ExternalQR", value: "http://localhost:3000/qr/cm4abc1234" },
+      ],
+    } as any).catch((e) => e);
+
+    expect(error).toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(db.asset.create).not.toHaveBeenCalled();
   });
 
   it("gives a reused orphaned barcode the type the import asked for", async () => {
@@ -5405,6 +5530,25 @@ const ASSET_INDEX_SETTINGS: AssetIndexSettings = {
  * uncaptured does not set its status, which defaults to 500, so each refusal
  * has to carry its 400 explicitly.
  */
+/**
+ * A fake `asset.findMany` that answers with `rows`, except the out-of-service
+ * guard's read (`where.outOfServiceAt`), which finds nothing: no fixture that
+ * uses this is out of service. A `where.status.not` filter is applied, so the
+ * under-lock availability re-check sees the fixtures' own statuses; every
+ * other part of `where` is ignored.
+ */
+function assetRowsInService<Row extends { status?: string }>(rows: Row[]) {
+  return (args?: {
+    where?: { outOfServiceAt?: unknown; status?: { not?: string } };
+  }) => {
+    if (args?.where?.outOfServiceAt) return Promise.resolve([]);
+    const excluded = args?.where?.status?.not;
+    return Promise.resolve(
+      excluded ? rows.filter((row) => row.status !== excluded) : rows
+    );
+  };
+}
+
 describe("bulk custody — refusals of the selection answer 400", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -5489,9 +5633,10 @@ describe("bulk custody — refusals of the selection answer 400", () => {
       message: "All selected assets are quantity-tracked",
     },
   ])("refuses $label with a 400", async ({ run, asset, message }) => {
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      { id: "asset-1", title: "Drill", ...asset },
-    ]);
+    // why: the assign path also asks which assets are out of service; none.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([{ id: "asset-1", title: "Drill", ...asset }])
+    );
 
     const error = await refusal(run);
 
@@ -6189,6 +6334,111 @@ describe("bulkUpdateAssetCategory", () => {
       title: "Category not found",
       message: expect.stringContaining("does not exist"),
     });
+  });
+});
+
+describe("bulkUpdateAssetCategory, large selections", () => {
+  /** One asset moving off another category, one already in the target, one uncategorized. */
+  const SELECTION = [
+    { id: "asset-1", category: { id: "cat-old", name: "Old", color: "#000" } },
+    { id: "asset-2", category: { id: "cat-new", name: "New", color: "#fff" } },
+    { id: "asset-3", category: null },
+  ];
+
+  /**
+   * The client the transaction hands its callback. Distinct from the global
+   * `db`, so a write that goes through it is proven to run inside the
+   * transaction, not on the global client before or after it.
+   */
+  let transactionClient: typeof db;
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    transactionClient = { ...db };
+    // why: the file default hands the callback the global `db`, which cannot
+    // tell a write inside the transaction from one made after the commit.
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      (callback: (tx: unknown) => unknown) => callback(transactionClient)
+    );
+    //@ts-expect-error mock setup
+    db.asset.findMany.mockResolvedValue(SELECTION);
+    //@ts-expect-error mock setup
+    db.category.findFirst.mockResolvedValue({
+      id: "cat-new",
+      name: "New",
+      color: "#fff",
+    });
+  });
+
+  /** Runs the bulk update over {@link SELECTION}, moving it to `cat-new`. */
+  function moveSelectionToNewCategory() {
+    return bulkUpdateAssetCategory({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      userId: "user-1",
+      assetIds: SELECTION.map((asset) => asset.id),
+      organizationId: "org-1",
+      categoryId: "cat-new",
+      // @ts-expect-error settings not relevant for this test
+      settings: {},
+    });
+  }
+
+  it("locks only the assets whose category changes", async () => {
+    await moveSelectionToNewCategory();
+
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      expect.anything(),
+      ["asset-1", "asset-3"],
+      "org-1"
+    );
+    // Identity, not equality: the copy deep-equals the global `db`.
+    expect(vitest.mocked(lockAssetsForArchiveGuard).mock.calls[0][0]).toBe(
+      transactionClient
+    );
+  });
+
+  it("runs the write transaction with more than Prisma's 5s default", async () => {
+    await moveSelectionToNewCategory();
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
+  });
+
+  it("writes one note per changed asset in a single insert, inside the transaction", async () => {
+    const john = '{% link to="/settings/team/users/user-1" text="John Doe" /%}';
+    const oldBadge = '{% category_badge name="Old" color="#000" /%}';
+    const newBadge = '{% category_badge name="New" color="#fff" /%}';
+
+    await moveSelectionToNewCategory();
+
+    expect(createNotesPerAsset).toHaveBeenCalledTimes(1);
+    expect(createNotesPerAsset).toHaveBeenCalledWith(
+      {
+        notes: [
+          {
+            assetId: "asset-1",
+            content: `${john} changed the asset category from ${oldBadge} to ${newBadge}.`,
+          },
+          {
+            assetId: "asset-3",
+            content: `${john} set the asset category to ${newBadge}.`,
+          },
+        ],
+        type: "UPDATE",
+        userId: "user-1",
+        organizationId: "org-1",
+      },
+      expect.anything()
+    );
+    // Written through the transaction client (identity, not equality: the
+    // copy deep-equals the global `db`). A note lost after the commit could
+    // never be recreated, because a retry finds nothing left to change.
+    expect(vitest.mocked(createNotesPerAsset).mock.calls[0][1]).toBe(
+      transactionClient
+    );
+    expect(createNote).not.toHaveBeenCalled();
   });
 });
 
@@ -7040,15 +7290,23 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
         },
       }
     );
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      {
-        id: "asset-1",
-        title: "Drill",
-        status: "AVAILABLE",
-        type: "INDIVIDUAL",
-      },
-      { id: "asset-2", title: "Saw", status: "AVAILABLE", type: "INDIVIDUAL" },
-    ]);
+    // why: the assign path also asks which assets are out of service; none.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([
+        {
+          id: "asset-1",
+          title: "Drill",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+        {
+          id: "asset-2",
+          title: "Saw",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+      ])
+    );
   });
 
   it("aborts without writing custody when an asset was checked out mid-flight", async () => {
@@ -7099,6 +7357,180 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
     expect((caught as ShelfError).shouldBeCaptured).toBe(false);
   });
 
+  it("refuses the batch when an asset was assigned to someone else before the lock", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+      },
+    ]);
+
+    const caught = await assignBoth();
+
+    expect(caught).toBeInstanceOf(ShelfError);
+    expect((caught as ShelfError).status).toBe(409);
+    expect((caught as ShelfError).message).toBe(
+      '"Drill" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+    // Only the taken asset is named, not the whole selection.
+    expect((caught as ShelfError).additionalData?.assetIds).toEqual([
+      "asset-1",
+    ]);
+    // The stale-custody cleanup would delete the holder's row: never reached.
+    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+    expect(db.custody.createMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Answers the under-lock re-read (`status: { not: AVAILABLE }`) with
+   * `taken`, and every other asset read with both assets AVAILABLE, the way
+   * Postgres does once a racing write has committed after the pre-check.
+   */
+  function takenUnderLock(taken: unknown[]) {
+    const inService = assetRowsInService([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "AVAILABLE",
+        type: "INDIVIDUAL",
+      },
+      { id: "asset-2", title: "Saw", status: "AVAILABLE", type: "INDIVIDUAL" },
+    ]);
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args?: { where?: { status?: { not?: string } } }) =>
+        args?.where?.status?.not === "AVAILABLE"
+          ? Promise.resolve(taken)
+          : inService(args)
+    );
+  }
+
+  /** Runs a two-asset assignment and returns the refusal it must throw. */
+  function assignBoth(custodySearchScope: CustodySearchScope = "all") {
+    return bulkCheckOutAssets({
+      custodySearchScope,
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      allowedTeamMemberIds: "all" as const,
+      userId: "user-current",
+      assetIds: ["asset-1", "asset-2"],
+      custodianId: "tm-1",
+      custodianName: "Custodian",
+      organizationId: "org-1",
+      settings: ASSET_INDEX_SETTINGS,
+      custodyAssign: "anyone",
+    }).then(
+      () => {
+        throw new Error("expected the assignment to be refused");
+      },
+      (err: unknown) => err as ShelfError
+    );
+  }
+
+  it("does not name another member's custody to a caller who sees only their own", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [
+          {
+            custodian: {
+              name: "ZZ First Borrower",
+              user: { id: "user-other", firstName: "ZZ", lastName: "First" },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const caught = await assignBoth({ userId: "user-current" });
+
+    expect(caught.message).toBe(
+      '"Drill" was assigned to another team member while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+  });
+
+  it("names the caller's own custody to a caller who sees only their own", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [
+          {
+            custodian: {
+              name: "ZZ Me",
+              user: { id: "user-current", firstName: "ZZ", lastName: "Me" },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const caught = await assignBoth({ userId: "user-current" });
+
+    expect(caught.message).toBe(
+      '"Drill" was assigned to ZZ Me while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+  });
+
+  it("names every taken asset, a checkout included, in one refusal", async () => {
+    takenUnderLock([
+      { id: "asset-1", title: "Drill", status: "CHECKED_OUT", custody: [] },
+      {
+        id: "asset-2",
+        title: "Saw",
+        status: "IN_CUSTODY",
+        custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+      },
+    ]);
+
+    const caught = await assignBoth();
+
+    expect(caught.status).toBe(409);
+    expect(caught.message).toBe(
+      '"Drill" was checked out on a booking; "Saw" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove them from the list and try again.'
+    );
+    expect(caught.additionalData?.assetIds).toEqual(["asset-1", "asset-2"]);
+    expect(db.custody.createMany).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the statuses only after locking the asset rows, scoped to the workspace", async () => {
+    takenUnderLock([
+      { id: "asset-1", title: "Drill", status: "CHECKED_OUT", custody: [] },
+    ]);
+
+    await assignBoth();
+
+    const findMany = vitest.mocked(db.asset.findMany);
+    const reRead = findMany.mock.calls.findIndex(
+      ([args]) =>
+        (args as { where?: { status?: { not?: string } } })?.where?.status
+          ?.not === "AVAILABLE"
+    );
+    const lock = vitest.mocked(lockAssetsForArchiveGuard);
+    expect(lock).toHaveBeenCalledWith(
+      expect.anything(),
+      ["asset-1", "asset-2"],
+      "org-1"
+    );
+    // A read before the lock could see AVAILABLE while a racing assignment
+    // commits, and both would write custody.
+    expect(findMany.mock.invocationCallOrder[reRead]).toBeGreaterThan(
+      lock.mock.invocationCallOrder[0]
+    );
+    expect(findMany.mock.calls[reRead][0]).toMatchObject({
+      where: {
+        id: { in: ["asset-1", "asset-2"] },
+        organizationId: "org-1",
+        archivedAt: null,
+        status: { not: AssetStatus.AVAILABLE },
+      },
+    });
+  });
+
   it("proceeds to write custody when every asset survives the guard", async () => {
     (db.asset.updateMany as ReturnType<typeof vitest.fn>).mockResolvedValue({
       count: 2,
@@ -7121,6 +7553,10 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
     }).catch(() => undefined);
 
     expect(db.custody.createMany).toHaveBeenCalled();
+    // The write grows with the selection, so it gets more than Prisma's 5s.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
   });
 });
 
@@ -8501,7 +8937,9 @@ describe("archiveAsset", () => {
 
 describe("unarchiveAsset", () => {
   const mockFindFirst = db.asset.findFirst as ReturnType<typeof vitest.fn>;
-  const mockUpdateMany = db.asset.updateMany as ReturnType<typeof vitest.fn>;
+  const mockUpdateManyAndReturn = db.asset.updateManyAndReturn as ReturnType<
+    typeof vitest.fn
+  >;
   const mockRecordEvent = recordEvent as ReturnType<typeof vitest.fn>;
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -8513,7 +8951,7 @@ describe("unarchiveAsset", () => {
       archivedAt: new Date(),
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     const result = await unarchiveAsset({
       id: "a1",
@@ -8521,7 +8959,7 @@ describe("unarchiveAsset", () => {
       actorUserId: "u1",
     });
 
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           id: "a1",
@@ -8556,11 +8994,65 @@ describe("unarchiveAsset", () => {
       availableToBook: false,
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
     expect(result.availableToBook).toBe(false);
+  });
+
+  it("reports that a reinstated asset is still out of service, without changing it", async () => {
+    const outOfServiceAt = new Date("2026-11-30T09:00:00Z");
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      availableToBook: true,
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt }]);
+
+    const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
+
+    expect(result).toEqual({ id: "a1", availableToBook: true, outOfServiceAt });
+    // Reinstating clears only `archivedAt`.
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { archivedAt: null } })
+    );
+  });
+
+  it("reports the out-of-service state the reinstate left, not the one read before it", async () => {
+    // Read out of service; put back in service before this reinstate's write.
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      availableToBook: true,
+      outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
+
+    const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
+
+    expect(result).toEqual({
+      id: "a1",
+      availableToBook: true,
+      outOfServiceAt: null,
+    });
+  });
+
+  it("refuses with 409 and records nothing when the write finds nothing to reinstate", async () => {
+    // Reinstated by another request, or its kit went into use, since the read.
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([]);
+
+    await expect(
+      unarchiveAsset({ id: "a1", organizationId: "org-1" })
+    ).rejects.toMatchObject({ title: "Not reinstated", status: 409 });
+    expect(mockRecordEvent).not.toHaveBeenCalled();
   });
 
   it("throws 409 when the asset is not archived", async () => {
@@ -8572,7 +9064,7 @@ describe("unarchiveAsset", () => {
     await expect(
       unarchiveAsset({ id: "a1", organizationId: "org-1" })
     ).rejects.toMatchObject({ status: 409 });
-    expect(mockUpdateMany).not.toHaveBeenCalled();
+    expect(mockUpdateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it.each(["IN_CUSTODY", "CHECKED_OUT"])(
@@ -8590,7 +9082,7 @@ describe("unarchiveAsset", () => {
       await expect(
         unarchiveAsset({ id: "a1", organizationId: "org-1" })
       ).rejects.toMatchObject({ title: "Kit in use", status: 400 });
-      expect(mockUpdateMany).not.toHaveBeenCalled();
+      expect(mockUpdateManyAndReturn).not.toHaveBeenCalled();
     }
   );
 
@@ -8600,11 +9092,11 @@ describe("unarchiveAsset", () => {
       archivedAt: new Date(),
       assetKits: [{ kit: { status: "AVAILABLE" } }],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           assetKits: {
@@ -8667,6 +9159,10 @@ describe("bulkArchiveAssets", () => {
         expect.objectContaining({ assetId: "a1", userId: "u1" }),
         expect.objectContaining({ assetId: "a2", userId: "u1" }),
       ],
+    });
+    // The write grows with the selection, so it gets more than Prisma's 5s.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
     });
   });
 
@@ -8770,12 +9266,20 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 2, skippedCount: 0 });
+    expect(result).toEqual({
+      unarchivedCount: 2,
+      skippedCount: 0,
+      stillOutOfServiceCount: 0,
+    });
     const events = mockRecordEvents.mock.calls[0][0];
     expect(events).toEqual([
       expect.objectContaining({ action: "ASSET_UNARCHIVED", assetId: "a1" }),
       expect.objectContaining({ action: "ASSET_UNARCHIVED", assetId: "a2" }),
     ]);
+    // The write grows with the selection, so it gets more than Prisma's 5s.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
   });
 
   it("counts and emits only for rows still archived under the lock", async () => {
@@ -8796,7 +9300,11 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 1, skippedCount: 1 });
+    expect(result).toEqual({
+      unarchivedCount: 1,
+      skippedCount: 1,
+      stillOutOfServiceCount: 0,
+    });
     expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
       expect.anything(),
       ["a1", "a2"],
@@ -8850,9 +9358,45 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 0, skippedCount: 1 });
+    expect(result).toEqual({
+      unarchivedCount: 0,
+      skippedCount: 1,
+      stillOutOfServiceCount: 0,
+    });
     expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(mockRecordEvents).not.toHaveBeenCalled();
+  });
+
+  it("counts the reinstated assets that are still out of service", async () => {
+    // Reinstating leaves the out-of-service state as it was, so the toast
+    // says how many of the reinstated assets are still out of service.
+    // why: eligibility read, then the locked re-read with the state.
+    mockFindMany
+      .mockResolvedValueOnce([{ id: "a1" }, { id: "a2" }, { id: "a3" }])
+      .mockResolvedValueOnce([
+        { id: "a1", outOfServiceAt: new Date("2026-11-30T09:00:00Z") },
+        { id: "a2", outOfServiceAt: null },
+        { id: "a3", outOfServiceAt: new Date("2026-11-29T09:00:00Z") },
+      ]);
+    mockUpdateMany.mockResolvedValue({ count: 3 });
+
+    const result = await bulkUnarchiveAssets({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      organizationId: "org-1",
+      assetIds: ["a1", "a2", "a3"],
+      settings: {} as never,
+    });
+
+    expect(result).toEqual({
+      unarchivedCount: 3,
+      skippedCount: 0,
+      stillOutOfServiceCount: 2,
+    });
+    // The write clears only `archivedAt`: the out-of-service state stays.
+    expect(mockUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { archivedAt: null } })
+    );
   });
 });
 
@@ -9580,14 +10124,17 @@ describe("bulk custody paths — kit-derived custody guard", () => {
     // IN_CUSTODY asset: this cleanup exists precisely for rows whose status and
     // custody have already drifted apart. A kit-derived row on an AVAILABLE
     // asset is exactly that case, and deleting it makes the drift permanent.
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      {
-        id: "asset-1",
-        title: "Drill",
-        status: "AVAILABLE",
-        type: "INDIVIDUAL",
-      },
-    ]);
+    // The out-of-service guard's read finds nothing (see assetRowsInService).
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([
+        {
+          id: "asset-1",
+          title: "Drill",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+      ])
+    );
     (db.teamMember.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
       {
         name: "Custodian",
@@ -9782,6 +10329,112 @@ describe("bulkUpdateAssetLocation — location activity notes", () => {
         `${john} removed ${tripod} from ${oldLoc}. Moved to ${newLoc}.`,
       ],
     ]);
+  });
+
+  it("locks only the assets it moves, with more than Prisma's 5s default", async () => {
+    // why: one asset already at the destination is not written, so it must
+    // not be locked either.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: "asset-moving",
+        title: "Tripod",
+        type: AssetType.INDIVIDUAL,
+        quantity: null,
+        assetLocations: [
+          {
+            locationId: "loc-old",
+            location: { id: "loc-old", name: "Old Location" },
+          },
+        ],
+        assetKits: [],
+      },
+      {
+        id: "asset-staying",
+        title: "Light stand",
+        type: AssetType.INDIVIDUAL,
+        quantity: null,
+        assetLocations: [
+          {
+            locationId: "loc-new",
+            location: { id: "loc-new", name: "New Location" },
+          },
+        ],
+        assetKits: [],
+      },
+    ]);
+    // why: the destination is resolved through an org-scoped lookup.
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-new",
+      name: "New Location",
+      organizationId: "org-1",
+    });
+
+    await bulkUpdateAssetLocation({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      userId: "user-1",
+      assetIds: ["asset-moving", "asset-staying"],
+      organizationId: "org-1",
+      newLocationId: "loc-new",
+      settings: ASSET_INDEX_SETTINGS,
+    });
+
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      db,
+      ["asset-moving"],
+      "org-1"
+    );
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
+  });
+
+  it("writes the location activity inside the move's transaction", async () => {
+    // why: one INDIVIDUAL asset leaving loc-old, so the move writes location
+    // lines that can only land on one of the two clients.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: "asset-moving",
+        title: "Tripod",
+        type: AssetType.INDIVIDUAL,
+        quantity: null,
+        assetLocations: [
+          {
+            locationId: "loc-old",
+            location: { id: "loc-old", name: "Old Location" },
+          },
+        ],
+        assetKits: [],
+      },
+    ]);
+    // why: the destination is resolved through an org-scoped lookup.
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-new",
+      name: "New Location",
+      organizationId: "org-1",
+    });
+    // why: a transaction client with its own `locationNote` delegate, so a
+    // line written on the global client after the commit is told apart.
+    const transactionLocationNotes = {
+      createMany: vitest.fn().mockResolvedValue({ count: 2 }),
+    };
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      (callback: (tx: unknown) => unknown) =>
+        callback({ ...db, locationNote: transactionLocationNotes })
+    );
+
+    await bulkUpdateAssetLocation({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      userId: "user-1",
+      assetIds: ["asset-moving"],
+      organizationId: "org-1",
+      newLocationId: "loc-new",
+      settings: ASSET_INDEX_SETTINGS,
+    });
+
+    expect(transactionLocationNotes.createMany).toHaveBeenCalledTimes(1);
+    expect(db.locationNote.createMany).not.toHaveBeenCalled();
   });
 });
 

@@ -30,6 +30,7 @@ import ConfigurableDrawer from "../configurable-drawer";
 import { GenericItemRow, DefaultLoadingState } from "../generic-item-row";
 import { ScannedAssetQuantityInput } from "../scanned-asset-quantity-input";
 import { buildAddToLocationBlockers } from "./location-scan-blockers";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
 // Export the schema so it can be reused
 export const addScannedAssetsOrKitsToLocationSchema = z.object({
@@ -211,6 +212,8 @@ export function AssetRow({
   // Use a combination of standard presets and custom configurations
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    // Moving stays open: the label informs and blocks nothing.
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset), "moving"),
     // Custom preset for "already in this kit"
     {
       condition: location.assetLocations.some(
