@@ -376,6 +376,32 @@ describe("createBarcodes", () => {
     expect(db.barcode.createMany).not.toHaveBeenCalled();
   });
 
+  it("refuses a Shelf QR code as an ExternalQR with its own message and writes nothing", async () => {
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
+
+    const error = await createBarcodes({
+      barcodes: [
+        {
+          type: BarcodeType.ExternalQR,
+          value: "http://localhost:3000/qr/cm4abc1234",
+        },
+      ],
+      organizationId: "org-1",
+      userId: "user-1",
+      assetId: "asset-1",
+    }).catch((e) => e);
+
+    expect(error).toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(error.additionalData[VALIDATION_ERROR]).toHaveProperty([
+      "barcodes[0].value",
+    ]);
+    expect(db.barcode.createMany).not.toHaveBeenCalled();
+  });
+
   it("should create multiple barcodes successfully", async () => {
     expect.assertions(1);
     //@ts-expect-error missing vitest type
@@ -834,7 +860,7 @@ describe("updateBarcodes", () => {
     //@ts-expect-error missing vitest type
     db.barcode.findMany.mockResolvedValue([]);
     //@ts-expect-error missing vitest type
-    db.qr.findMany.mockResolvedValue([{ id: "cm4abc1234" }]);
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
 
     const error = await updateBarcodes({
       barcodes: [
@@ -865,7 +891,7 @@ describe("updateBarcodes", () => {
       { id: "barcode-1", type: BarcodeType.ExternalQR, value },
     ]);
     //@ts-expect-error missing vitest type
-    db.qr.findMany.mockResolvedValue([{ id: "cm4abc1234" }]);
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
     //@ts-expect-error missing vitest type
     db.$transaction.mockImplementation((operations) =>
       Promise.all(operations.map(() => ({ success: true })))
@@ -1540,7 +1566,7 @@ describe("parseBarcodesFromImportData", () => {
 
   it("refuses an ExternalQR value that is a Shelf QR code, naming the row", async () => {
     //@ts-expect-error missing vitest type
-    db.qr.findMany.mockResolvedValue([{ id: "cm4abc1234" }]);
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
 
     const error = await parseBarcodesFromImportData({
       data: [

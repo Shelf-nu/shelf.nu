@@ -304,6 +304,8 @@ export async function createBarcodes({
   }
 
   await assertBarcodeTargetBelongsToOrg({ assetId, kitId, organizationId });
+  // Outside the try: the catch below rewrites errors into a generic message.
+  await assertNoShelfQrBarcodes(barcodes);
 
   try {
     // Validate all barcode values first (preserve case for ExternalQR)
@@ -326,8 +328,6 @@ export async function createBarcodes({
         });
       }
     }
-
-    await assertNoShelfQrBarcodes(barcodes);
 
     // Let Prisma handle unique constraint violations for performance
 

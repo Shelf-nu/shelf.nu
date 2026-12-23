@@ -16,7 +16,6 @@ import { BarcodeType } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
-import type { ValidationError } from "~/utils/http";
 import { getShelfQrId } from "~/utils/qr-code";
 
 import { normalizeBarcodeValue } from "./validation";
@@ -144,7 +143,8 @@ export async function assertNoShelfQrBarcodes(
     return;
   }
 
-  const validationErrors: ValidationError<any> = {};
+  /** Keyed `barcodes[<index>].value`, the form field each error belongs to. */
+  const validationErrors: Record<string, { message: string }> = {};
   for (const { index, value } of candidates) {
     if (shelfQrValues.has(value)) {
       validationErrors[`barcodes[${index}].value`] = {
