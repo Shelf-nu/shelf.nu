@@ -14,6 +14,9 @@
  * Pages are keyed on `(createdAt, id)`. The cursor the client sends back is
  * opaque to it: base64url JSON of the last comment's `createdAt` and `id`.
  *
+ * `booking` names the booking the comments belong to, so the screen can say
+ * which booking it is.
+ *
  * `mentionNames` maps the user id in a mention tag to the name to show for it.
  * Comments hold no mention tags yet, so it is always empty; it is sent so the
  * phone's reader has one shape to read.
@@ -45,10 +48,10 @@ import {
 import { resolveUserDisplayName } from "~/utils/user";
 
 /** Comments per page when the client names no `limit`. */
-export const BOOKING_COMMENTS_PAGE_SIZE = 20;
+const BOOKING_COMMENTS_PAGE_SIZE = 20;
 
 /** The most comments one page may hold. */
-export const BOOKING_COMMENTS_MAX_PAGE_SIZE = 50;
+const BOOKING_COMMENTS_MAX_PAGE_SIZE = 50;
 
 /** One comment as the phone receives it. */
 export type MobileBookingComment = {
@@ -63,6 +66,8 @@ export type MobileBookingComment = {
 
 /** The answer of `GET /api/mobile/bookings/:bookingId/activity`. */
 export type MobileBookingActivityResponse = {
+  /** The booking the comments belong to. */
+  booking: { id: string; name: string };
   comments: MobileBookingComment[];
   /** Pass back as `cursor` for the next page; null on the last page. */
   nextCursor: string | null;
@@ -82,7 +87,7 @@ const CursorSchema = z.object({
  * @param comment - The last comment of a page
  * @returns The opaque cursor string
  */
-export function encodeBookingCommentsCursor(comment: {
+function encodeBookingCommentsCursor(comment: {
   createdAt: Date;
   id: string;
 }): string {
@@ -183,9 +188,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         // route; the booking override does not widen it.
         AND: [bookingDraftVisibilityClause(user.id)],
       },
-      // Exactly what `canSeeBooking` reads: the draft rule's fields and both
-      // custody links.
+      // Exactly what `canSeeBooking` reads (the draft rule's fields and both
+      // custody links), plus the id and name the answer names the booking by.
       select: {
+        id: true,
+        name: true,
         status: true,
         creatorId: true,
         custodianUserId: true,
@@ -237,6 +244,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       rows.length > limit && last ? encodeBookingCommentsCursor(last) : null;
 
     const response: MobileBookingActivityResponse = {
+      booking: { id: booking.id, name: booking.name },
       comments: page.map((row) => ({
         id: row.id,
         content: row.content,

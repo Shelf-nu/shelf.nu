@@ -63,8 +63,21 @@ export function readBookingActivityPage(
   value: unknown
 ): BookingActivityPage | null {
   if (!isRecord(value)) return null;
-  const { comments, nextCursor, mentionNames } = value;
+  const { booking, comments, nextCursor, mentionNames } = value;
   if (!Array.isArray(comments)) return null;
+  // A server without the field still answers a readable page; one that sends
+  // it in another shape does not.
+  let readBooking: BookingActivityPage["booking"] = null;
+  if (booking !== undefined) {
+    if (
+      !isRecord(booking) ||
+      typeof booking.id !== "string" ||
+      typeof booking.name !== "string"
+    ) {
+      return null;
+    }
+    readBooking = { id: booking.id, name: booking.name };
+  }
   if (nextCursor !== null && typeof nextCursor !== "string") return null;
   if (!isRecord(mentionNames)) return null;
 
@@ -79,7 +92,12 @@ export function readBookingActivityPage(
     if (typeof name !== "string") return null;
     names[userId] = name;
   }
-  return { comments: read, nextCursor, mentionNames: names };
+  return {
+    booking: readBooking,
+    comments: read,
+    nextCursor,
+    mentionNames: names,
+  };
 }
 
 /**
@@ -96,12 +114,52 @@ export function appendBookingActivityPage(
 ): BookingActivityPage {
   const seen = new Set(shown.comments.map((comment) => comment.id));
   return {
+    booking: next.booking ?? shown.booking,
     comments: [
       ...shown.comments,
       ...next.comments.filter((comment) => !seen.has(comment.id)),
     ],
     nextCursor: next.nextCursor,
     mentionNames: { ...shown.mentionNames, ...next.mentionNames },
+  };
+}
+
+/**
+ * Whether comment `a` comes after comment `b` in the list's order: newest
+ * first by `createdAt`, then by `id`, as the server pages them.
+ */
+function comesAfter(a: BookingComment, b: BookingComment): boolean {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt;
+  return a.id < b.id;
+}
+
+/**
+ * Puts a freshly loaded first page on top of the pages already shown, for a
+ * reload that must not take the reader back to the top or drop the older
+ * pages they loaded.
+ *
+ * The fresh page replaces everything it covers: new comments appear, edited
+ * or deleted ones in its range update. Comments older than its last one stay
+ * as they were, and paging goes on from where it was. A fresh page with
+ * nothing after it holds every comment, so it replaces the whole list.
+ *
+ * @param shown - The pages loaded so far, as one page
+ * @param fresh - The first page, just loaded again
+ * @returns The list to show
+ */
+export function mergeReloadedFirstPage(
+  shown: BookingActivityPage,
+  fresh: BookingActivityPage
+): BookingActivityPage {
+  const last = fresh.comments.at(-1);
+  if (fresh.nextCursor === null || !last) return fresh;
+  const older = shown.comments.filter((comment) => comesAfter(comment, last));
+  return {
+    booking: fresh.booking ?? shown.booking,
+    comments: [...fresh.comments, ...older],
+    // Older pages already shown: page on from the last of them.
+    nextCursor: older.length > 0 ? shown.nextCursor : fresh.nextCursor,
+    mentionNames: { ...shown.mentionNames, ...fresh.mentionNames },
   };
 }
 

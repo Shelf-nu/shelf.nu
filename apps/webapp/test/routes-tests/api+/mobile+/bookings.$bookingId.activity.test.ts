@@ -81,6 +81,8 @@ function bookingRow(
   }> = {}
 ) {
   return {
+    id: "booking-1",
+    name: "ZZ Test Shoot",
     status: "RESERVED",
     creatorId: SOMEONE_ELSE,
     custodianUserId: CALLER,
@@ -366,8 +368,11 @@ describe("GET /api/mobile/bookings/:bookingId/activity: who may read", () => {
     const answer = await get();
 
     expect(answer.status).toBe(200);
-    // The rule reads both custody links, so both must be read.
+    // The rule reads both custody links, so both must be read; the id and
+    // name are what the answer names the booking by.
     expect(findBookingMock.mock.calls[0]![0]!.select).toEqual({
+      id: true,
+      name: true,
       status: true,
       creatorId: true,
       custodianUserId: true,

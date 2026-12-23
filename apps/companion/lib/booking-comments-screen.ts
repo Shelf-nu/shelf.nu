@@ -11,8 +11,10 @@
 import {
   appendBookingActivityPage,
   COMMENTS_UNREADABLE_MESSAGE,
+  mergeReloadedFirstPage,
 } from "./api/booking-activity-payload";
 import type { BookingActivityPage } from "./api/types";
+import { BOOKING_FRESH_MS } from "./booking-refresh";
 
 /** What the comments screen shows. */
 export type BookingCommentsState = {
@@ -32,6 +34,8 @@ export type BookingCommentsState = {
 export type BookingCommentsAction =
   | { type: "load_start" }
   | { type: "load_success"; page: BookingActivityPage }
+  /** A reload on focus: the first page again, kept on top of older pages. */
+  | { type: "reload_success"; page: BookingActivityPage }
   | { type: "load_error"; error: string; status?: number }
   | { type: "more_start" }
   | { type: "more_success"; page: BookingActivityPage }
@@ -76,6 +80,14 @@ export function bookingCommentsReducer(
         ...INITIAL_BOOKING_COMMENTS_STATE,
         loading: false,
         page: action.page,
+      };
+    case "reload_success":
+      return {
+        ...INITIAL_BOOKING_COMMENTS_STATE,
+        loading: false,
+        page: state.page
+          ? mergeReloadedFirstPage(state.page, action.page)
+          : action.page,
       };
     case "load_error":
       // A refusal means the reader may no longer see this booking: its
@@ -162,4 +174,62 @@ export function bookingCommentsScreenKey({
   commentId: string | null | undefined;
 }): string {
   return `${workspaceId ?? ""}:${bookingId}:${commentId ?? ""}`;
+}
+
+/**
+ * Whether the comments screen reloads when it comes back into view: once
+ * comments are on screen and they are as old as a booking detail lets its
+ * booking get ({@link BOOKING_FRESH_MS}). Before then the first load is
+ * still the screen's own.
+ *
+ * @param args.loadedAt - When the comments on screen were loaded, or null
+ *   when none are
+ * @param args.now - The current time
+ * @returns Whether to reload
+ */
+export function shouldReloadCommentsOnFocus({
+  loadedAt,
+  now,
+}: {
+  loadedAt: number | null;
+  now: number;
+}): boolean {
+  return loadedAt !== null && now - loadedAt >= BOOKING_FRESH_MS;
+}
+
+/**
+ * Whether opening the booking from its comments goes back instead of
+ * forward: when the screen under the comments is that booking's own screen,
+ * so the stack never holds the same booking twice.
+ *
+ * @param previous - The route under the comments screen in its stack, if any
+ * @param bookingId - The booking the comments belong to
+ * @returns Whether to go back to it
+ */
+export function opensBookingByGoingBack(
+  previous: { name: string; params?: object } | undefined,
+  bookingId: string
+): boolean {
+  if (previous?.name !== "[id]") return false;
+  const params = previous.params as { id?: unknown } | undefined;
+  return params?.id === bookingId;
+}
+
+/**
+ * The identity of a comments screen in the bookings stack: its booking.
+ * Opening another booking's comments then adds a screen instead of
+ * replacing the one shown, so Back returns to the first booking's comments.
+ * The same booking keeps one screen; a second link to it reloads it through
+ * {@link bookingCommentsScreenKey}.
+ *
+ * @param args.params - The route's params
+ * @returns The booking id, or undefined (the stack's default) without one
+ */
+export function bookingCommentsScreenId({
+  params,
+}: {
+  params?: Record<string, unknown>;
+}): string | undefined {
+  const id = params?.id;
+  return typeof id === "string" && id !== "" ? id : undefined;
 }

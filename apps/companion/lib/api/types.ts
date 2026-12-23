@@ -1368,6 +1368,11 @@ export type BookingComment = {
  * `readBookingActivityPage` (`./booking-activity-payload.ts`), never cast.
  */
 export type BookingActivityPage = {
+  /**
+   * The booking the comments belong to. Null from a server that does not
+   * name it, which the screen still reads.
+   */
+  booking: { id: string; name: string } | null;
   comments: BookingComment[];
   /** Send back as `cursor` for the next page; null on the last page. */
   nextCursor: string | null;

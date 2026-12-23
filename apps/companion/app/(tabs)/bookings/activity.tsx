@@ -15,6 +15,11 @@
  * connection; any other failed load offers a retry, and keeps the comments
  * already shown.
  *
+ * The list opens with the booking's name, which opens the booking. Coming
+ * back to the screen once its comments are a minute old reloads the first
+ * page on top of the comments shown, so neither the scroll position nor the
+ * older pages already loaded are lost.
+ *
  * @see {@link file://../../../lib/api/booking-activity-payload.ts} the answer reader
  * @see {@link file://../../../components/bookings/booking-comment-row.tsx} one comment
  * @see {@link file://../../../../webapp/app/routes/api+/mobile+/bookings.$bookingId.activity.ts}
@@ -29,7 +34,13 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { Stack, useLocalSearchParams } from "expo-router";
+import {
+  Stack,
+  useFocusEffect,
+  useLocalSearchParams,
+  useNavigation,
+  useRouter,
+} from "expo-router";
 import { api, type BookingComment } from "@/lib/api";
 import {
   COMMENTS_UNREADABLE_MESSAGE,
@@ -40,6 +51,8 @@ import {
   bookingCommentsRefreshFailed,
   bookingCommentsScreenKey,
   INITIAL_BOOKING_COMMENTS_STATE,
+  opensBookingByGoingBack,
+  shouldReloadCommentsOnFocus,
 } from "@/lib/booking-comments-screen";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
@@ -48,6 +61,7 @@ import { useOrg } from "@/lib/org-context";
 import { useTheme } from "@/lib/theme-context";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { BookingCommentRow } from "@/components/bookings/booking-comment-row";
+import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 
 /** How long a comment named by a push stays highlighted. */
 const HIGHLIGHT_MS = 2500;
@@ -97,6 +111,10 @@ function BookingActivityScreen({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const latestRequest = useRef(createLatestRequest()).current;
+  const router = useRouter();
+  const navigation = useNavigation();
+  // When the comments on screen were loaded; null while none are.
+  const loadedAt = useRef<number | null>(null);
   const listRef = useRef<FlatList<BookingComment>>(null);
   // The named comment is looked for once, in the first page only. One that
   // is not there is not paged in: the list shows from the top, on purpose,
@@ -115,32 +133,66 @@ function BookingActivityScreen({
     []
   );
 
-  const loadFirstPage = useCallback(async () => {
-    if (!orgId) return;
-    dispatch({ type: "load_start" });
-    const signal = latestRequest.beginReset();
-    const { data, error, status } = await api.bookingActivity(id, orgId, {
-      signal,
-    });
-    latestRequest.endReset(signal);
-    // Only a cancelled request is silent: its successor reports. An answer
-    // with neither a page nor an error is an empty body, an error.
-    if (signal.aborted) return;
-    if (!data) {
-      dispatch({
-        type: "load_error",
-        error: error ?? COMMENTS_UNREADABLE_MESSAGE,
-        status,
+  /**
+   * Loads the first page. `replace` shows it alone (the first load, a pull
+   * to refresh, a retry); `keep` puts it on top of the comments shown (a
+   * reload on focus).
+   */
+  const loadFirstPage = useCallback(
+    async (mode: "replace" | "keep" = "replace") => {
+      if (!orgId) return;
+      dispatch({ type: "load_start" });
+      const signal = latestRequest.beginReset();
+      const { data, error, status } = await api.bookingActivity(id, orgId, {
+        signal,
       });
-      return;
-    }
-    dispatch({ type: "load_success", page: data });
-  }, [id, orgId, latestRequest]);
+      latestRequest.endReset(signal);
+      // Only a cancelled request is silent: its successor reports. An answer
+      // with neither a page nor an error is an empty body, an error.
+      if (signal.aborted) return;
+      if (!data) {
+        dispatch({
+          type: "load_error",
+          error: error ?? COMMENTS_UNREADABLE_MESSAGE,
+          status,
+        });
+        return;
+      }
+      loadedAt.current = Date.now();
+      dispatch({
+        type: mode === "keep" ? "reload_success" : "load_success",
+        page: data,
+      });
+    },
+    [id, orgId, latestRequest]
+  );
 
   useEffect(() => {
     void loadFirstPage();
     return () => latestRequest.cancel();
   }, [loadFirstPage, latestRequest]);
+
+  // Back on screen with comments a minute old: reload, keeping the place.
+  useFocusEffect(
+    useCallback(() => {
+      if (
+        shouldReloadCommentsOnFocus({
+          loadedAt: loadedAt.current,
+          now: Date.now(),
+        })
+      ) {
+        void loadFirstPage("keep");
+      }
+    }, [loadFirstPage])
+  );
+
+  // The booking's name opens it: back to it when the screen came from it,
+  // otherwise on top of the comments.
+  const openBooking = useCallback(() => {
+    const routes = navigation.getState()?.routes ?? [];
+    if (opensBookingByGoingBack(routes.at(-2), id)) router.back();
+    else router.push(`/(tabs)/bookings/${id}`);
+  }, [navigation, router, id]);
 
   const onRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -259,19 +311,35 @@ function BookingActivityScreen({
           }, 100)
         );
       }}
+      // New comments a reload puts on top do not move the ones in view.
+      maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
       ListHeaderComponent={
-        bookingCommentsRefreshFailed(state) ? (
+        <>
+          {bookingCommentsRefreshFailed(state) ? (
+            <LoadErrorBanner
+              variant="list"
+              message="The comments could not be refreshed."
+              onRetry={() => void onRefresh()}
+              retryAccessibilityLabel="Retry refreshing comments"
+            />
+          ) : null}
           <TouchableOpacity
-            style={styles.refreshError}
-            onPress={() => void onRefresh()}
-            accessibilityRole="button"
-            accessibilityLabel="Retry refreshing comments"
+            style={styles.bookingRow}
+            onPress={openBooking}
+            accessibilityRole="link"
+            accessibilityLabel={
+              state.page.booking
+                ? `Open booking ${state.page.booking.name}`
+                : "Open booking"
+            }
           >
-            <Text style={styles.footerText}>
-              The comments could not be refreshed. Tap to try again.
+            <Ionicons name="calendar-outline" size={18} color={colors.muted} />
+            <Text style={styles.bookingName} numberOfLines={2}>
+              {state.page.booking?.name ?? "Open booking"}
             </Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.muted} />
           </TouchableOpacity>
-        ) : undefined
+        </>
       }
       ListEmptyComponent={
         <View style={styles.centered}>
@@ -352,12 +420,23 @@ const useStyles = createStyles((colors) => ({
     fontSize: fontSize.base,
   },
   footer: { paddingVertical: spacing.lg, alignItems: "center" },
-  refreshError: {
-    paddingVertical: spacing.md,
-    marginBottom: spacing.sm,
+  bookingRow: {
+    flexDirection: "row",
     alignItems: "center",
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.md,
     borderRadius: borderRadius.md,
-    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+  },
+  bookingName: {
+    flex: 1,
+    fontSize: fontSize.base,
+    fontWeight: "600",
+    color: colors.foreground,
   },
   footerText: {
     fontSize: fontSize.sm,

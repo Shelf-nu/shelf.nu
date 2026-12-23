@@ -3,6 +3,7 @@ import { Stack } from "expo-router";
 import { contentColumnLayout } from "@/components/content-column";
 import { useTheme } from "@/lib/theme-context";
 import { fontSize } from "@/lib/constants";
+import { bookingCommentsScreenId } from "@/lib/booking-comments-screen";
 
 /**
  * Anchor this stack at its list screen so cross-tab / deep-link navigation
@@ -42,6 +43,13 @@ export default function BookingsLayout() {
     >
       <Stack.Screen name="index" options={{ title: "Bookings" }} />
       <Stack.Screen name="[id]" options={{ title: "Booking Details" }} />
+      {/* One comments screen per booking: a link to another booking's
+          comments opens on top, so Back returns to the comments before it. */}
+      <Stack.Screen
+        name="activity"
+        options={{ title: "Comments" }}
+        getId={bookingCommentsScreenId}
+      />
       <Stack.Screen name="new" options={{ title: "New Booking" }} />
       <Stack.Screen name="edit" options={{ title: "Edit Booking" }} />
       <Stack.Screen

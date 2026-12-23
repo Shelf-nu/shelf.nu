@@ -30,6 +30,7 @@ type ContractComment = {
 
 /** One page of comments, as the phone reads it. */
 type ContractPage = {
+  booking: { id: string; name: string };
   comments: ContractComment[];
   nextCursor: string | null;
   mentionNames: Record<string, string>;

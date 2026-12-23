@@ -8,13 +8,18 @@ import {
   bookingCommentsReducer,
   bookingCommentsRefused,
   bookingCommentsRefreshFailed,
+  bookingCommentsScreenId,
   bookingCommentsScreenKey,
   INITIAL_BOOKING_COMMENTS_STATE,
+  opensBookingByGoingBack,
+  shouldReloadCommentsOnFocus,
 } from "./booking-comments-screen";
+import { BOOKING_FRESH_MS } from "./booking-refresh";
 import type { BookingActivityPage } from "./api/types";
 
 const page = (ids: string[], nextCursor: string | null = null) =>
   ({
+    booking: null,
     comments: ids.map((id) => ({
       id,
       content: id,
@@ -199,4 +204,73 @@ test("the screen key changes with the workspace, the booking and the named comme
     key
   );
   assert.equal(bookingCommentsScreenKey({ ...base }), key);
+});
+
+test("a reload on focus keeps the older pages shown and clears a refresh error", () => {
+  const shown = {
+    ...INITIAL_BOOKING_COMMENTS_STATE,
+    loading: true,
+    error: "Network request failed",
+    // Two pages: the second one ended at c1.
+    page: page(["c3", "c2", "c1"], "after-c1"),
+  };
+  // Same minute for every comment, so the order is by id, as the server pages.
+  const next = bookingCommentsReducer(shown, {
+    type: "reload_success",
+    page: page(["c4", "c3"], "after-c3"),
+  });
+  assert.deepEqual(next.page?.comments.map((c) => c.id), [
+    "c4",
+    "c3",
+    "c2",
+    "c1",
+  ]);
+  assert.equal(next.page?.nextCursor, "after-c1");
+  assert.equal(next.loading, false);
+  assert.equal(next.error, null);
+  assert.equal(bookingCommentsRefreshFailed(next), false);
+});
+
+test("the screen reloads on focus once its comments are a minute old", () => {
+  const now = 1_000_000;
+  // Nothing on screen yet: the first load is under way, no second one.
+  assert.equal(shouldReloadCommentsOnFocus({ loadedAt: null, now }), false);
+  assert.equal(
+    shouldReloadCommentsOnFocus({ loadedAt: now - BOOKING_FRESH_MS + 1, now }),
+    false
+  );
+  assert.equal(
+    shouldReloadCommentsOnFocus({ loadedAt: now - BOOKING_FRESH_MS, now }),
+    true
+  );
+  assert.equal(BOOKING_FRESH_MS, 60_000);
+});
+
+test("the booking's name goes back to the booking only when it is the screen below", () => {
+  assert.equal(
+    opensBookingByGoingBack({ name: "[id]", params: { id: "b-1" } }, "b-1"),
+    true
+  );
+  // Another booking below (a link from its comments): open this one on top.
+  assert.equal(
+    opensBookingByGoingBack({ name: "[id]", params: { id: "b-2" } }, "b-1"),
+    false
+  );
+  assert.equal(
+    opensBookingByGoingBack({ name: "index", params: {} }, "b-1"),
+    false
+  );
+  assert.equal(opensBookingByGoingBack(undefined, "b-1"), false);
+});
+
+test("each booking gets its own comments screen in the stack", () => {
+  assert.equal(bookingCommentsScreenId({ params: { id: "b-1" } }), "b-1");
+  // A named comment does not make a second screen for the same booking.
+  assert.equal(
+    bookingCommentsScreenId({ params: { id: "b-1", comment: "c-9" } }),
+    "b-1"
+  );
+  assert.equal(bookingCommentsScreenId({ params: {} }), undefined);
+  assert.equal(bookingCommentsScreenId({ params: { id: "" } }), undefined);
+  assert.equal(bookingCommentsScreenId({}), undefined);
 });

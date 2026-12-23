@@ -10,9 +10,10 @@
  * through {@link matchResourcePath}, so a resource that gains a native screen
  * is added here once and reaches both.
  *
- * The first segment names the resource and the second its id. Any deeper web
- * path (`/assets/:id/overview`) still names that resource's detail, which is
- * what the tapper wants. The claimed-path allowlist outside the app (the iOS
+ * The first segment names the resource and the second its id. A deeper web
+ * path (`/assets/:id/overview`) names that resource's detail, which is what
+ * the tapper wants, with one exception: a booking's `/activity` page opens
+ * its comments ({@link bookingCommentsRoute}). The claimed-path allowlist outside the app (the iOS
  * association file and `android.intentFilters`) must stay in step with this
  * one; see `.claude/rules/companion-deep-link-allowlist.md`.
  *
@@ -137,7 +138,9 @@ export function splitLinkUrl(url: string): {
  *   open the create screen)
  * - `kits/:id` and `assets/kits/:id` name a kit, which lives in the assets
  *   stack
- * - `bookings/:id` and `audits/:id` and deeper name a booking or an audit
+ * - `bookings/:id` and `audits/:id` and deeper name a booking or an audit;
+ *   {@link nativeRouteForLink} opens a booking's `activity` page as its
+ *   comments
  * - `qr/:id` names a scanned code, which only an API call can resolve
  * - `scanner` and `scan` name the scanner
  * - a resource without an id names its list

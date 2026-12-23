@@ -18,6 +18,7 @@ import {
   COMMENTS_UNSUPPORTED_MESSAGE,
   UNKNOWN_AUTHOR_NAME,
   indexOfBookingComment,
+  mergeReloadedFirstPage,
   readBookingActivityPage,
 } from "./booking-activity-payload";
 import { extractErrorDetails } from "./error-details";
@@ -45,7 +46,10 @@ test("both page samples read back whole", () => {
   assert.equal(typeof first.nextCursor, "string");
   assert.deepEqual(first.mentionNames, {});
 
+  assert.deepEqual(first.booking, { id: "booking-1", name: "ZZ Test Shoot" });
+
   assert.deepEqual(readBookingActivityPage(all.lastPage), {
+    booking: { id: "booking-1", name: "ZZ Test Shoot" },
     comments: [],
     nextCursor: null,
     mentionNames: {},
@@ -62,6 +66,8 @@ test("an answer of another shape is unreadable, never an empty list", () => {
     { ...first, nextCursor: 3 },
     { ...first, mentionNames: undefined },
     { ...first, mentionNames: { "user-1": 4 } },
+    { ...first, booking: null },
+    { ...first, booking: { id: "booking-1" } },
     { ...first, comments: [{ ...comment, content: undefined }] },
     { ...first, comments: [{ ...comment, author: { id: "user-2" } }] },
     { ...first, comments: [{ id: "note-1", content: "Hi", author: null }] },
@@ -81,6 +87,7 @@ test("the next page goes under the first, without repeating a comment", () => {
   const first = readBookingActivityPage(all.firstPage);
   assert.ok(first);
   const next = {
+    booking: null,
     comments: [
       first.comments[1]!,
       {
@@ -104,6 +111,8 @@ test("the next page goes under the first, without repeating a comment", () => {
     ["note-2", "note-1", "note-0"]
   );
   assert.equal(combined.nextCursor, null);
+  // A page without the booking keeps the one already read.
+  assert.deepEqual(combined.booking, first.booking);
   // Names from both pages stay, so an earlier mention keeps its name.
   assert.deepEqual(combined.mentionNames, {
     "user-2": "ZZ Test User",
@@ -213,5 +222,116 @@ test("the comments path keeps the booking id one segment and the cursor a query 
   assert.equal(
     mobilePaths.bookingActivity("a/b", "org_a", "x&orgId=evil"),
     "/api/mobile/bookings/a%2Fb/activity?orgId=org_a&cursor=x%26orgId%3Devil"
+  );
+});
+
+test("a server that does not name the booking still answers a page", () => {
+  const { booking: _booking, ...withoutBooking } = samples()
+    .firstPage as Record<string, unknown>;
+  const page = readBookingActivityPage(withoutBooking);
+  assert.ok(page);
+  assert.equal(page.booking, null);
+  assert.equal(page.comments.length, 2);
+});
+
+/** A comment for the merge tests: `n` minutes into the day, newest last. */
+function comment(id: string, minute: number) {
+  return {
+    id,
+    content: id,
+    createdAt: `2026-12-01T10:${String(minute).padStart(2, "0")}:00.000Z`,
+    author: null,
+  };
+}
+
+test("a reloaded first page goes on top of the older pages shown", () => {
+  const shown = {
+    booking: { id: "booking-1", name: "ZZ Old Name" },
+    // Two pages of two, newest first, with more after them.
+    comments: [
+      comment("c4", 4),
+      comment("c3", 3),
+      comment("c2", 2),
+      comment("c1", 1),
+    ],
+    nextCursor: "after-c1",
+    mentionNames: { "user-1": "ZZ One" },
+  };
+  const fresh = {
+    booking: { id: "booking-1", name: "ZZ New Name" },
+    // A new comment, and c4 deleted since.
+    comments: [comment("c5", 5), comment("c3", 3)],
+    nextCursor: "after-c3",
+    mentionNames: { "user-2": "ZZ Two" },
+  };
+
+  const merged = mergeReloadedFirstPage(shown, fresh);
+
+  assert.deepEqual(
+    merged.comments.map((c) => c.id),
+    ["c5", "c3", "c2", "c1"]
+  );
+  // Paging goes on after the oldest comment already shown.
+  assert.equal(merged.nextCursor, "after-c1");
+  assert.equal(merged.booking?.name, "ZZ New Name");
+  assert.deepEqual(merged.mentionNames, {
+    "user-1": "ZZ One",
+    "user-2": "ZZ Two",
+  });
+});
+
+test("a reloaded first page that reaches past the comments shown pages on from itself", () => {
+  const shown = {
+    booking: null,
+    comments: [comment("c2", 2)],
+    nextCursor: "after-c2",
+    mentionNames: {},
+  };
+  const fresh = {
+    booking: null,
+    comments: [comment("c3", 3), comment("c2", 2), comment("c1", 1)],
+    nextCursor: "after-c1",
+    mentionNames: {},
+  };
+  const merged = mergeReloadedFirstPage(shown, fresh);
+  assert.deepEqual(
+    merged.comments.map((c) => c.id),
+    ["c3", "c2", "c1"]
+  );
+  assert.equal(merged.nextCursor, "after-c1");
+});
+
+test("a reloaded first page with nothing after it replaces the whole list", () => {
+  const shown = {
+    booking: null,
+    comments: [comment("c3", 3), comment("c2", 2), comment("c1", 1)],
+    nextCursor: null,
+    mentionNames: {},
+  };
+  const fresh = {
+    booking: null,
+    comments: [comment("c3", 3)],
+    nextCursor: null,
+    mentionNames: {},
+  };
+  assert.deepEqual(mergeReloadedFirstPage(shown, fresh), fresh);
+});
+
+test("comments at the same minute are ordered by id, as the server pages them", () => {
+  const shown = {
+    booking: null,
+    comments: [comment("b", 1), comment("a", 1)],
+    nextCursor: "after-a",
+    mentionNames: {},
+  };
+  const fresh = {
+    booking: null,
+    comments: [comment("c", 1), comment("b", 1)],
+    nextCursor: "after-b",
+    mentionNames: {},
+  };
+  assert.deepEqual(
+    mergeReloadedFirstPage(shown, fresh).comments.map((c) => c.id),
+    ["c", "b", "a"]
   );
 });
