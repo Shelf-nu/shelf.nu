@@ -171,9 +171,12 @@ describe("api/bookings/:bookingId/model-requests — ownership guard", () => {
       permissionContext({ roles: [OrganizationRoles.SELF_SERVICE] }) as never
     );
 
+    // The creator holds the booking through the team-member link, so they
+    // still see it with the workspace see-toggle off.
     dbMocks.bookingFindFirst.mockResolvedValue({
       creatorId: "user-current",
       custodianUserId: null,
+      custodianTeamMember: { userId: "user-current" },
     });
     serviceMocks.upsertBookingModelRequest.mockResolvedValue({
       id: "req-1",

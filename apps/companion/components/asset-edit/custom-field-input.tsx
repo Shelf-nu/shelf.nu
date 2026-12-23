@@ -463,7 +463,8 @@ function OptionDropdown({
 }
 
 /**
- * Native date picker for `DATE` custom fields.
+ * Native date-only picker for `DATE` custom fields, also used for the
+ * expected-back date in the take-out-of-service sheet.
  *
  * Closed state mirrors the `OptionDropdown` look-and-feel (same `pickerButton`
  * style + chevron-equivalent calendar icon) so the form reads consistently.
@@ -484,7 +485,7 @@ function OptionDropdown({
  * the display changes; the stored/submitted value (`value` / `onChange`) stays
  * raw `YYYY-MM-DD`.
  */
-function DateFieldInput({
+export function DateFieldInput({
   fieldId,
   fieldName,
   value,

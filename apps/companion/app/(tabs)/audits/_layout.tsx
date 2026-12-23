@@ -45,6 +45,7 @@ export default function AuditsLayout() {
           returns to it. See lib/asset-routes.ts. */}
       <Stack.Screen name="asset/[id]" options={{ title: "Asset Details" }} />
       <Stack.Screen name="asset/edit" options={{ title: "Edit Asset" }} />
+      <Stack.Screen name="asset/add-barcode" options={{ title: "Add code" }} />
       <Stack.Screen name="kit/[id]" options={{ title: "Kit Details" }} />
     </Stack>
   );

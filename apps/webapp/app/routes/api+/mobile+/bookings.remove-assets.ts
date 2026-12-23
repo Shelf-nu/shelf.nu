@@ -9,9 +9,8 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
-import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { removeAssets } from "~/modules/booking/service.server";
-import { isBookingCustodian } from "~/utils/booking-authorization.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertAssetsBelongToOrg } from "~/utils/org-validation.server";
 import {
@@ -113,10 +112,6 @@ export async function action({ request }: ActionFunctionArgs) {
         creatorId: true,
         from: true,
         to: true,
-        // BOTH custody links are needed. A booking assigned to a team member
-        // before a user was attached to it keeps `custodianUserId = NULL` even
-        // after the invite is accepted, so the user link alone fails closed for
-        // the very users those bookings belong to. See `isBookingCustodian`.
         custodianUserId: true,
         custodianTeamMember: { select: { userId: true } },
       },
@@ -133,21 +128,14 @@ export async function action({ request }: ActionFunctionArgs) {
     // role, so a membership holding ADMIN beside a restricted role is an admin.
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    // A caller who does not write every booking may only modify their own.
-    // BASE holds `booking:update` too, so this applies to it as well as to
-    // SELF_SERVICE. Reuses the shared custody predicate rather than comparing
-    // `custodianUserId` alone: that narrower test 403s a custodian whose
-    // booking is held through the team-member link, which is precisely the
-    // user this endpoint's removal parity is meant to serve.
-    const ownsBooking = isBookingCustodian({
-      booking,
-      userId: user.id,
-    });
-    // Someone else's draft is out of reach for every role.
-    if (
-      isOthersDraft({ booking, userId: user.id }) ||
-      (!access.bookings.writeAll && !ownsBooking)
-    ) {
+    // The booking write rule, as on web and in `add-scanned-assets`: someone
+    // else's draft is out of reach for every role, and a caller who does not
+    // write every booking (BASE and SELF_SERVICE both hold `booking:update`)
+    // may only modify one they hold through the user custody link, or created and still see.
+    // `removeAssets` asks the same rule again under the booking lock, so the
+    // two must stay one predicate: a looser route check only moves the refusal
+    // to the service.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -278,6 +266,7 @@ export async function action({ request }: ActionFunctionArgs) {
       lastName: user.lastName ?? "",
       displayName: user.displayName ?? null,
       userId: user.id,
+      access,
       assets: requestedAssets,
       organizationId,
     });

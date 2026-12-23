@@ -859,6 +859,9 @@ assert_eq "1" "$(printf '%s\n' "$Q1" | grep -c '"event":"QUIESCENT"')" \
   "QUIESCENT fires once every condition is satisfied"
 assert_eq "true" "$(state_read 5016 | jq -r '.quiescent')" \
   "state.quiescent is persisted true"
+assert_eq "Run: bash scripts/pr-ready-banner.sh 5016 --head a3293f170e0000000000000000000000000000. If it prints \"ready\":true, send the PushNotification and end your message with the READY TO MERGE banner (watchdog SKILL.md, Ready-to-merge signal)." \
+  "$(printf '%s\n' "$Q1" | grep '"event":"QUIESCENT"' | jq -r '.next')" \
+  "QUIESCENT names the ready-banner step, so a session without the skill text still runs it"
 
 Q2="$(
   head_sha() { printf 'a3293f170e0000000000000000000000000000'; }

@@ -291,28 +291,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     > | null = null;
 
     if (isQuantityTracked(asset)) {
-      // Sum each location's slice — the asset's pool that has a physical
-      // placement. Not part of `getAssetAvailability` (placements are
-      // orthogonal to custody/bookings), so it's computed here from the
-      // already-loaded `asset.assetLocations`, same as before.
-      const inLocations = (asset.assetLocations ?? []).reduce(
-        (sum: number, al) => sum + (al.quantity ?? 0),
-        0
-      );
-
-      // Manual rows only (`assetKitId === null`). This is the sum
-      // `enforce_asset_location_sum_within_total` actually bounds — since
-      // `20260602100000_assetlocation_sum_exclude_kit_driven` the trigger
-      // ignores kit-driven rows, which are bounded on their own axis by
-      // `enforce_asset_kit_sum_within_total`. Deriving "over-placed" from the
-      // combined `inLocations` would flag a perfectly valid asset (80 manual +
-      // 50 kit-driven of 100) as over-allocated.
-      const inLocationsManual = (asset.assetLocations ?? []).reduce(
-        (sum: number, al) =>
-          sum + (al.assetKitId === null ? al.quantity ?? 0 : 0),
-        0
-      );
-
       // Run together: both availability reads and the booking lookup are
       // independent, and each walks the asset's active bookings.
       const [availability, overCommitment] = await Promise.all([
@@ -326,8 +304,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
       quantityData = buildQuantityData({
         availability,
-        inLocations,
-        inLocationsManual,
+        placements: asset.assetLocations ?? [],
       });
     }
 
