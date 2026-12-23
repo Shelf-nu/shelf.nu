@@ -18,6 +18,12 @@
   <a href="https://twitter.com/ShelfQR/?ref=github"><b>Twitter</b></a>
 </p>
 
+<p align="center">
+  <a href="https://app.shelf.nu/join?utm_source=github&utm_medium=readme&utm_content=readme_top_cta"><b>Start free on Shelf Cloud →</b></a>
+  <br />
+  <sub>No server to run. The Personal plan is free, and Team has a 7-day trial with no credit card. Prefer to self-host? See <a href="#getting-started">Getting Started</a>.</sub>
+</p>
+
 ---
 
 Shelf is a platform for tracking physical assets — equipment, devices, tools, vehicles, props, inventory. It's built for teams that need to know what they have, where it is, and who's using it. Organizations use Shelf to manage thousands of assets across locations with role-based access for their teams.
