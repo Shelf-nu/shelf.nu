@@ -128,10 +128,7 @@ export type FailedRequest = {
 /** How an archive attempt ended. */
 export type ArchiveOutcome<T> =
   | { kind: "archived"; data: T }
-  /**
-   * The user stopped it: "Archive anyway" was declined, or the screen had
-   * already moved when the first confirm was tapped, so nothing was sent.
-   */
+  /** The user declined "Archive anyway". */
   | { kind: "cancelled" }
   | FailedRequest;
 
@@ -141,6 +138,24 @@ export type ArchiveOutcome<T> =
  */
 export const UNCONFIRMED_NOTE =
   "It may still have gone through. Check the asset before you try again.";
+
+/** Said when a confirm is tapped after the screen behind it moved. */
+export const SCREEN_MOVED_MESSAGE =
+  "The screen changed, so nothing was sent. Open the asset and try again.";
+
+/**
+ * Said when an action starts while a change to another asset is still being
+ * sent.
+ */
+export const OTHER_CHANGE_RUNNING_MESSAGE =
+  "Shelf is still saving a change to another asset, so nothing was sent. Try again in a moment.";
+
+/** What a confirm tapped after the screen moved ends as. */
+const SCREEN_MOVED: FailedRequest = {
+  kind: "failed",
+  notSent: true,
+  message: SCREEN_MOVED_MESSAGE,
+};
 
 /**
  * Said instead of "Archive anyway" when the shortfall answer arrives behind
@@ -210,11 +225,13 @@ export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
  * message and resolves `true` to resend as confirmed, `false` to stop with
  * nothing changed. Every other refusal ends the attempt with its message.
  * Nothing is sent when the screen no longer shows the scope captured as the
- * confirm opened. A shortfall that can no longer be asked about there ends as
- * a failure that says so, since the user did ask for the archive.
+ * confirm opened. A confirm or a shortfall that comes too late for that ends
+ * as a failure that says so, since the user did ask for the archive.
  *
  * @param options.send - posts the archive; `true` confirms the shortfall
  * @param options.confirmShortfall - asks the user, with the server's message
+ * @param options.whenInForeground - resolves once the app is on screen; the
+ *   shortfall is asked only then, about the screen shown at that moment
  * @param options.isStillHere - from {@link captureRequestScope}: the screen
  *   still shows the workspace and asset the request was sent for
  * @returns the outcome; never throws for a refusal
@@ -222,16 +239,18 @@ export function archiveFailureMessage(answer: ArchiveAnswer<unknown>): string {
 export async function runArchive<T>({
   send,
   confirmShortfall,
+  whenInForeground,
   isStillHere,
 }: {
   send: (confirmModelShortfall: boolean) => Promise<ArchiveAnswer<T>>;
   confirmShortfall: (message: string) => Promise<boolean>;
+  whenInForeground: () => Promise<void>;
   isStillHere: () => boolean;
 }): Promise<ArchiveOutcome<T>> {
   // The scope was captured when the confirm opened; a screen that moved
   // behind it shows another asset, so the tap is not taken as meant for this
   // one, and nothing is sent.
-  if (!isStillHere()) return { kind: "cancelled" };
+  if (!isStillHere()) return SCREEN_MOVED;
   const first = await send(false);
   if (first.data) return { kind: "archived", data: first.data };
 
@@ -248,6 +267,7 @@ export async function runArchive<T>({
     kind: "failed",
     message: SHORTFALL_ELSEWHERE_MESSAGE,
   };
+  await whenInForeground();
   if (!isStillHere()) return notAsked;
 
   const goAhead = await confirmShortfall(first.errorDetails.message);
@@ -305,7 +325,7 @@ export async function runReinstate({
   send: () => Promise<ArchiveAnswer<unknown>>;
   isStillHere: () => boolean;
 }): Promise<ArchiveChangeResult> {
-  if (!isStillHere()) return { kind: "cancelled" };
+  if (!isStillHere()) return SCREEN_MOVED;
   const answer = await send();
   if (answer.data) return { kind: "changed", archivedAt: null };
   return failedRequest(answer, answer.error ?? "Couldn't reinstate the asset.");
@@ -314,7 +334,7 @@ export async function runReinstate({
 /** How an archive or reinstate request ended, for {@link landArchiveChange}. */
 export type ArchiveChangeResult =
   | FailedRequest
-  /** Nothing was sent, or the server changed nothing. */
+  /** The user stopped it, and the server changed nothing. */
   | { kind: "cancelled" }
   /** The server changed the asset; `archivedAt` is `null` after a reinstate. */
   | { kind: "changed"; archivedAt: string | null };

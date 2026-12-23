@@ -42,8 +42,8 @@ export function isUnconfirmedRequest({
  *
  * The mobile routes answer their own refusals, a 404 for a record the member
  * cannot open included, with an error body. A 404 or 405 without one comes
- * from a server that does not know the path: the web's catch-all route has a
- * loader and no action, so it answers a POST with 405.
+ * from a server that does not know the path: the web's catch-all route has no
+ * action, so it answers a POST with 405.
  *
  * @param answer.status - The HTTP status of the answer
  * @param answer.errorDetails - The parsed error body, if there was one

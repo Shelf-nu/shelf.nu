@@ -23,11 +23,13 @@ import {
   isOutOfService,
 } from "@shelf/labels";
 import { api, type AssetDetail } from "@/lib/api";
+import { whenInForeground } from "@/lib/foreground";
 import {
   archiveBlockedReason,
   captureRequestScope,
   failureTitle,
   landArchiveChange,
+  OTHER_CHANGE_RUNNING_MESSAGE,
   runArchive,
   runReinstate,
   type ArchiveChangeResult,
@@ -63,6 +65,11 @@ type UseArchiveActionsReturn = {
   /** Asks to confirm, then makes the archived asset active again. */
   handleReinstate: () => void;
 };
+
+/** Tells how a request ended, once the app is on screen to show it. */
+function tell(title: string, message: string): void {
+  void whenInForeground().then(() => Alert.alert(title, message));
+}
 
 /** Shows the server's model-reservation warning; resolves the choice. */
 function confirmArchiveAnyway(message: string): Promise<boolean> {
@@ -140,11 +147,27 @@ export function useArchiveActions({
     return () => mounted.current && sameScope();
   };
 
-  // Held until the server answers, so a second confirm in the same tick sends
-  // nothing. Free again before the reload that follows: the screen already
-  // shows the new state, and its button must work. A ref, since state waits
-  // for a render.
-  const inFlight = useRef(false);
+  // The asset a request is running for. Held until the server answers, so a
+  // second confirm in the same tick sends nothing. Free again before the
+  // reload that follows: the screen already shows the new state, and its
+  // button must work. A ref, since state waits for a render.
+  const inFlight = useRef<string | null>(null);
+
+  /**
+   * Whether a request is still running. The screen can show another asset by
+   * then, and its busy state does not say why this action does nothing, so
+   * that case is told.
+   */
+  const isBusy = (action: "archive" | "reinstate", target: AssetDetail) => {
+    if (inFlight.current === null) return false;
+    if (inFlight.current !== target.id) {
+      Alert.alert(
+        `Couldn't ${action} "${target.title}"`,
+        OTHER_CHANGE_RUNNING_MESSAGE
+      );
+    }
+    return true;
+  };
 
   /** Lands how a request ended on the screen; see `landArchiveChange`. */
   const land = (
@@ -153,7 +176,8 @@ export function useArchiveActions({
       changed: AssetDetail;
       isStillHere: () => boolean;
       action: "archive" | "reinstate";
-      onAccepted?: () => void;
+      /** News the screen does not show, told as soon as the server answers. */
+      note?: { title: string; message: string } | null;
     }
   ) =>
     landArchiveChange(result, {
@@ -161,11 +185,13 @@ export function useArchiveActions({
       kitId: options.changed.kit?.id ?? null,
       isStillHere: options.isStillHere,
       showFailure: (failure) =>
-        Alert.alert(
+        tell(
           failureTitle(failure, options.action, options.changed.title),
           failure.message
         ),
-      onAccepted: options.onAccepted,
+      onAccepted: () => {
+        if (options.note) tell(options.note.title, options.note.message);
+      },
       apply: (archivedAt) =>
         setAsset((current) =>
           current?.id === options.changed.id
@@ -175,24 +201,29 @@ export function useArchiveActions({
       refetch: reloadAsset,
       onChanged: (reloaded) => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        if (reloaded === false) alertSavedButNotRefreshed();
+        // One alert at a time: on Android a second one replaces the first
+        // unread. The note says the change was saved, and the screen shows it.
+        if (reloaded === false && !options.note) {
+          void whenInForeground().then(alertSavedButNotRefreshed);
+        }
       },
     });
 
   const performArchive = async (isStillHere: () => boolean) => {
-    if (!currentOrg || !asset || inFlight.current) return;
-    inFlight.current = true;
+    if (!currentOrg || !asset || isBusy("archive", asset)) return;
+    inFlight.current = asset.id;
     setIsActionLoading(true);
     try {
       const outcome = await runArchive({
         send: (confirmModelShortfall) =>
           api.archiveAsset(currentOrg.id, asset.id, { confirmModelShortfall }),
         confirmShortfall: confirmArchiveAnyway,
+        whenInForeground,
         // The shortfall prompt does not name the asset, so it never opens
         // over another screen.
         isStillHere: () => focused.current && isStillHere(),
       }).finally(() => {
-        inFlight.current = false;
+        inFlight.current = null;
       });
       await land(
         outcome.kind === "archived"
@@ -202,16 +233,15 @@ export function useArchiveActions({
           changed: asset,
           isStillHere,
           action: "archive",
-          onAccepted: () => {
-            // The archived badge and notice say the rest; a draft booking
-            // still holding the asset is news the screen does not show.
-            if (
-              outcome.kind === "archived" &&
-              outcome.data.draftBookingCount > 0
-            ) {
-              Alert.alert(`"${asset.title}" archived`, outcome.data.message);
-            }
-          },
+          // The archived badge and notice say the rest; a draft booking still
+          // holding the asset is news the screen does not show.
+          note:
+            outcome.kind === "archived" && outcome.data.draftBookingCount > 0
+              ? {
+                  title: `"${asset.title}" archived`,
+                  message: outcome.data.message,
+                }
+              : null,
         }
       );
     } finally {
@@ -223,9 +253,9 @@ export function useArchiveActions({
   // click; the phone confirms first, because an action sheet is easy to
   // mis-tap. A blocked asset gets the reason instead of the confirm.
   const handleArchive = () => {
-    if (!asset || inFlight.current) return;
+    if (!asset) return;
     const isStillHere = captureScreen();
-    if (!isStillHere) return;
+    if (!isStillHere || isBusy("archive", asset)) return;
     const blocked = archiveBlockedReason(asset, isQuantityTracked(asset));
     if (blocked) {
       Alert.alert("Can't archive this asset", blocked);
@@ -242,15 +272,15 @@ export function useArchiveActions({
   };
 
   const performReinstate = async (isStillHere: () => boolean) => {
-    if (!currentOrg || !asset || inFlight.current) return;
-    inFlight.current = true;
+    if (!currentOrg || !asset || isBusy("reinstate", asset)) return;
+    inFlight.current = asset.id;
     setIsReinstating(true);
     try {
       const result = await runReinstate({
         send: () => api.reinstateAsset(currentOrg.id, asset.id),
         isStillHere,
       }).finally(() => {
-        inFlight.current = false;
+        inFlight.current = null;
       });
       await land(result, {
         changed: asset,
@@ -268,7 +298,7 @@ export function useArchiveActions({
   const handleReinstate = () => {
     if (!asset) return;
     const isStillHere = captureScreen();
-    if (!isStillHere) return;
+    if (!isStillHere || isBusy("reinstate", asset)) return;
     Alert.alert(
       "Reinstate asset?",
       reinstateConfirmMessage({

@@ -17,6 +17,8 @@ import { create, type ReactTestRenderer } from "react-test-renderer";
 import type { AssetDetail } from "../lib/api";
 import { assetChangeVersion } from "../lib/asset-refresh";
 import {
+  OTHER_CHANGE_RUNNING_MESSAGE,
+  SCREEN_MOVED_MESSAGE,
   SHORTFALL_ELSEWHERE_MESSAGE,
   UNCONFIRMED_NOTE,
 } from "../lib/asset-archive";
@@ -45,10 +47,30 @@ const requests: string[] = [];
 /** The fake server's answers, taken in order. */
 const answers: Answer[] = [];
 
-// why: Alert is a native dialog. The mock records it so a test can press a
-// button and read the message.
+/** Whether the app is on screen, and who waits to hear that it is. */
+const app = {
+  currentState: "active",
+  listeners: new Set<(state: string) => void>(),
+};
+const setAppState = (state: string) => {
+  app.currentState = state;
+  for (const listener of [...app.listeners]) listener(state);
+};
+
+// why: Alert is a native dialog, and AppState comes from the phone. The mock
+// records alerts so a test can press a button and read the message, and lets a
+// test send the app to the background.
 mock.module("react-native", {
   namedExports: {
+    AppState: {
+      get currentState() {
+        return app.currentState;
+      },
+      addEventListener: (_type: string, listener: (state: string) => void) => {
+        app.listeners.add(listener);
+        return { remove: () => app.listeners.delete(listener) };
+      },
+    },
     Alert: {
       alert: (
         title: string,
@@ -72,15 +94,20 @@ mock.module("expo-haptics", {
 
 /** Runs when another screen covers this one: the hook's focus cleanup. */
 let blurScreen: () => void = () => {};
+/** Brings the covered screen back: the hook's focus effect runs again. */
+let focusScreen: () => void = () => {};
 
 // why: focus comes from the navigator, which needs native modules. The fake
-// focuses on mount and lets a test blur the screen.
+// focuses on mount and lets a test blur the screen and focus it again.
 mock.module("expo-router", {
   namedExports: {
     useFocusEffect: (effect: () => () => void) => {
       useEffect(() => {
-        blurScreen = effect();
-        return blurScreen;
+        focusScreen = () => {
+          blurScreen = effect();
+        };
+        focusScreen();
+        return () => blurScreen();
       }, [effect]);
     },
   },
@@ -132,6 +159,8 @@ beforeEach(() => {
   alerts.length = 0;
   requests.length = 0;
   answers.length = 0;
+  app.currentState = "active";
+  app.listeners.clear();
 });
 
 /** Lets pending promise callbacks run. */
@@ -339,6 +368,101 @@ describe("archiving an asset", () => {
     assert.equal(screen.reloads, 0);
   });
 
+  it("a failed reload does not put a second alert over the draft note", async () => {
+    answers.push(archived(1));
+    const screen = renderScreen(zzAsset(), async () => false);
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    assert.equal(screen.reloads, 1);
+    assert.deepEqual(
+      alerts.map((alert) => alert.title),
+      ["Archive asset?", '"ZZ Tripod" archived']
+    );
+  });
+
+  it("asks about a shortfall once the member is back in the app", async () => {
+    answers.push(
+      refused("2 bookings fall short.", "model_shortfall"),
+      archived()
+    );
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    setAppState("background");
+    await press("Archive");
+    await act(async () => {
+      setAppState("background");
+      await settle();
+    });
+    assert.equal(alerts.length, 1, "nothing is asked in the background");
+    await act(async () => {
+      setAppState("active");
+      await settle();
+    });
+    assert.equal(alerts.at(-1)!.title, "Model reservations affected");
+    await press("Archive anyway");
+    assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
+    assert.equal(app.listeners.size, 0);
+  });
+
+  it("does not ask about a shortfall when coming back opens another screen", async () => {
+    answers.push(refused("2 bookings fall short.", "model_shortfall"));
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    setAppState("background");
+    await press("Archive");
+    await act(async () => {
+      blurScreen();
+      setAppState("active");
+      await settle();
+    });
+    assert.equal(alerts.at(-1)!.message, SHORTFALL_ELSEWHERE_MESSAGE);
+    assert.equal(requests.length, 1);
+  });
+
+  for (const [what, answer, reloads, title] of [
+    ["a refusal", refused("Refused."), true, `Couldn't archive "ZZ Tripod"`],
+    ["the draft note", archived(1), true, '"ZZ Tripod" archived'],
+    ["a failed reload", archived(), false, "Saved"],
+  ] as const) {
+    it(`${what} waits until the member is back in the app`, async () => {
+      answers.push(answer);
+      const screen = renderScreen(zzAsset(), async () => reloads);
+      act(() => screen.actions!.handleArchive());
+      setAppState("background");
+      await press("Archive");
+      assert.equal(alerts.length, 1, "only the confirm so far");
+      await act(async () => {
+        setAppState("active");
+        await settle();
+      });
+      assert.equal(alerts.length, 2);
+      assert.equal(alerts[1].title, title);
+    });
+  }
+
+  it("says so when a change to another asset is still being sent", async () => {
+    answers.push(archived());
+    const screen = renderScreen(zzAsset());
+    act(() => screen.actions!.handleArchive());
+    const confirm = alerts[0].buttons!.find((b) => b.text === "Archive")!;
+    act(() => confirm.onPress!());
+    screen.asset = zzAsset({ id: "asset_2", title: "ZZ Lamp" });
+    screen.moveTo("asset_2");
+    act(() => screen.actions!.handleArchive());
+    act(() => screen.actions!.handleReinstate());
+    assert.deepEqual(
+      alerts.slice(1).map((alert) => [alert.title, alert.message]),
+      [
+        [`Couldn't archive "ZZ Lamp"`, OTHER_CHANGE_RUNNING_MESSAGE],
+        [`Couldn't reinstate "ZZ Lamp"`, OTHER_CHANGE_RUNNING_MESSAGE],
+      ]
+    );
+    await act(settle);
+    act(() => screen.actions!.handleArchive());
+    assert.equal(alerts.at(-1)!.title, "Archive asset?");
+    assert.deepEqual(requests, ["archive asset_1 confirmed=false"]);
+  });
+
   it("without a draft, a failed reload still says the archive was saved", async () => {
     answers.push(archived());
     const screen = renderScreen(zzAsset(), async () => false);
@@ -361,12 +485,16 @@ describe("archiving an asset", () => {
     assert.equal(requests.length, 1);
   });
 
-  it("a confirm tapped after the screen shows another asset sends nothing", async () => {
+  it("a confirm tapped after the screen shows another asset sends nothing and says so", async () => {
     const screen = renderScreen(zzAsset());
     act(() => screen.actions!.handleArchive());
     screen.moveTo("asset_2");
     await press("Archive");
     assert.deepEqual(requests, []);
+    assert.deepEqual(
+      [alerts.at(-1)!.title, alerts.at(-1)!.message],
+      [`Couldn't archive "ZZ Tripod"`, SCREEN_MOVED_MESSAGE]
+    );
   });
 
   it("closing the shortfall prompt without a button (Android) ends the attempt", async () => {
@@ -479,6 +607,24 @@ describe("archiving an asset", () => {
     );
   });
 
+  it("asks about a shortfall again once the member is back on the screen", async () => {
+    answers.push(
+      refused("2 bookings fall short.", "model_shortfall"),
+      archived()
+    );
+    const screen = renderScreen(zzAsset());
+    act(() => {
+      blurScreen();
+      focusScreen();
+    });
+    act(() => screen.actions!.handleArchive());
+    await press("Archive");
+    assert.equal(alerts.at(-1)!.title, "Model reservations affected");
+    await press("Archive anyway");
+    assert.equal(requests.length, 2);
+    assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
+  });
+
   it("a refusal that arrives once the screen is gone still names the asset", async () => {
     answers.push(refused("Refused."));
     const screen = renderScreen(zzAsset());
@@ -533,12 +679,35 @@ describe("reinstating an asset", () => {
     assert.deepEqual(requests, ["reinstate asset_1"]);
   });
 
-  it("a confirm tapped after the screen shows another asset sends nothing", async () => {
+  it("a confirm tapped after the screen shows another asset sends nothing and says so", async () => {
     const screen = renderScreen(zzAsset({ archivedAt: ARCHIVED_AT }));
     act(() => screen.actions!.handleReinstate());
     screen.moveTo("asset_2");
     await press("Reinstate");
     assert.deepEqual(requests, []);
+    assert.deepEqual(
+      [alerts.at(-1)!.title, alerts.at(-1)!.message],
+      [`Couldn't reinstate "ZZ Tripod"`, SCREEN_MOVED_MESSAGE]
+    );
+  });
+
+  it("shows it is running, and touches nothing after a workspace switch", async () => {
+    answers.push({
+      data: { asset: { id: "asset_1", archivedAt: null } },
+      error: null,
+      status: 200,
+    });
+    const screen = renderScreen(zzAsset({ archivedAt: ARCHIVED_AT }));
+    act(() => screen.actions!.handleReinstate());
+    const confirm = alerts[0].buttons!.find((b) => b.text === "Reinstate")!;
+    act(() => confirm.onPress!());
+    assert.equal(screen.actions!.isReinstating, true);
+    screen.switchWorkspace();
+    await act(settle);
+    assert.equal(requests.length, 1);
+    assert.equal(screen.reloads, 0);
+    assert.equal(screen.asset?.archivedAt, ARCHIVED_AT);
+    assert.equal(screen.actions!.isReinstating, false);
   });
 
   it("a request without an answer does not claim the reinstate failed", async () => {
