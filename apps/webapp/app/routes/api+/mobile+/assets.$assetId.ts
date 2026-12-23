@@ -641,7 +641,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           flattened.imageSource,
           assetData.mainImageExpiration
         ),
-        kit: flattened.kit,
+        // `status` lets the app say why a member of a kit in use cannot be
+        // archived, as the web does; the shared shaper sends id and name.
+        kit: flattened.kit && {
+          ...flattened.kit,
+          status: asset.assetKits[0].kit.status,
+        },
         kitId: flattened.kitId,
         location: flattened.location,
         // why: `assetData` carries the raw `@db.Date` column, which JSON sends

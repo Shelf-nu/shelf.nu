@@ -990,6 +990,21 @@ describe("GET /api/mobile/assets/:assetId — custody through a booking", () => 
     expect(body.asset.quantityBreakdown).not.toHaveProperty("freeNow");
   });
 
+  it("sends the kit's status, which decides whether the app offers to archive", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      assetKits: [{ kit: { id: "kit-1", name: "Kit", status: "IN_CUSTODY" } }],
+    } as never);
+
+    const body = await loadDetail();
+
+    expect(body.asset.kit).toEqual({
+      id: "kit-1",
+      name: "Kit",
+      status: "IN_CUSTODY",
+    });
+  });
+
   it("sends a Free now of zero when every unit sits in a kit and the breakdown is null", async () => {
     // 10 owned, all 10 in a kit, nothing in custody, reserved or out: the
     // breakdown is null (nothing to slice), yet nothing is free to hand over.

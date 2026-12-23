@@ -70,6 +70,7 @@ vi.mock("~/modules/asset/service.server", async (importOriginal) => ({
   bulkUpdateAssetLocation: vi.fn(),
   relinkAssetQrCode: vi.fn(),
   deleteAsset: vi.fn(),
+  archiveAsset: vi.fn(),
   unarchiveAsset: vi.fn(),
 }));
 
@@ -146,6 +147,7 @@ import {
 import {
   bulkUpdateAssetLocation,
   createAsset,
+  archiveAsset,
   deleteAsset,
   relinkAssetQrCode,
   replaceAssetPlacements,
@@ -159,6 +161,7 @@ import { bulkUpdateKitLocation } from "~/modules/kit/service.server";
 import { claimQrCode } from "~/modules/qr/service.server";
 import { createTag } from "~/modules/tag/service.server";
 import { action as adjustQuantityAction } from "~/routes/api+/mobile+/asset.adjust-quantity";
+import { action as archiveAssetAction } from "~/routes/api+/mobile+/asset.archive";
 import { action as createAssetAction } from "~/routes/api+/mobile+/asset.create";
 import { action as deleteAssetAction } from "~/routes/api+/mobile+/asset.delete";
 import { action as managePlacementsAction } from "~/routes/api+/mobile+/asset.manage-placements";
@@ -507,6 +510,24 @@ const CLOSED_TO_MANAGERS: GatedRoute[] = [
         })
       ),
     write: deleteAsset,
+    payload: { id: "asset-1", organizationId: ORG_ID },
+  },
+  {
+    name: "asset/archive",
+    arrange: () => {
+      vi.mocked(archiveAsset).mockResolvedValue({
+        id: "asset-1",
+        archivedAt: new Date(0),
+        draftBookings: [],
+      } as never);
+    },
+    call: () =>
+      archiveAssetAction(
+        createActionArgs({
+          request: post("asset/archive", { assetId: "asset-1" }),
+        })
+      ),
+    write: archiveAsset,
     payload: { id: "asset-1", organizationId: ORG_ID },
   },
   {

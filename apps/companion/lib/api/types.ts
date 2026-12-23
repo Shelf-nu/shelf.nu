@@ -439,7 +439,8 @@ export type AssetDetail = {
     custodianName: string | null;
     canOpen: boolean;
   } | null;
-  kit: { id: string; name: string; status: string } | null;
+  /** `status` is absent on servers that do not send it. */
+  kit: { id: string; name: string; status?: string } | null;
   tags: { id: string; name: string }[];
   qrCodes: { id: string }[];
   /**
@@ -2214,6 +2215,15 @@ export type UpdateAssetResponse = {
 
 export type DeleteAssetResponse = {
   success: boolean;
+};
+
+/** Response of `POST /api/mobile/asset/archive`. */
+export type ArchiveAssetResponse = {
+  asset: { id: string; archivedAt: string };
+  /** How many draft bookings still hold the asset; `message` says the rest. */
+  draftBookingCount: number;
+  /** The web's "Asset archived" message, with the note on those drafts. */
+  message: string;
 };
 
 /** Response of `POST /api/mobile/asset/reinstate`. */

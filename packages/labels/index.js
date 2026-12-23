@@ -412,6 +412,54 @@ function quotedNameList(names, limit = NAMED_IN_REFUSAL) {
 }
 
 /**
+ * Why an active asset cannot be archived yet, or `null` when it can. Both apps
+ * say it before the tap (the web as the disabled Archive item's tooltip, the
+ * phone when the Archive item is tapped). The server (`archiveAsset`) refuses
+ * the first two itself; the kit reason is checked only in the apps. Checked in
+ * this order, so one reason shows.
+ *
+ * @param {{ isQuantityTracked: boolean; isInUse: boolean; isInUnavailableKit: boolean }} state -
+ *   `isInUse` is checked out or held in custody; `isInUnavailableKit` is a
+ *   member of a kit that is not available
+ * @returns {string | null}
+ */
+export function archiveAssetBlockedReason({
+  isQuantityTracked,
+  isInUse,
+  isInUnavailableKit,
+}) {
+  if (isQuantityTracked)
+    return "Quantity-tracked assets can't be archived yet.";
+  if (isInUse) {
+    return "Check the asset in and release any custody before archiving it.";
+  }
+  if (isInUnavailableKit) {
+    return "This asset is part of a kit that's currently in use.";
+  }
+  return null;
+}
+
+/**
+ * The machine-readable `reason` the mobile API sends, beside its `message`,
+ * when archiving would leave a model reservation short: the archive was
+ * refused and rolled back, and may be resent as confirmed.
+ */
+export const MODEL_SHORTFALL_REASON = "model_shortfall";
+
+/**
+ * What archiving does, after "They " (web) or the asset's title (phone) in the
+ * text both apps show before archiving.
+ */
+export const ARCHIVE_EFFECT =
+  "will be hidden from your lists and can't be booked or assigned custody.";
+
+/** Words of the prompt both apps show for a model-reservation shortfall. */
+export const ARCHIVE_SHORTFALL_LABELS = Object.freeze({
+  TITLE: "Model reservations affected",
+  CONFIRM: "Archive anyway",
+});
+
+/**
  * The reason an action on an archived asset is disabled.
  *
  * @param {{ canReinstate: boolean; action?: "change" | "book" }} options -

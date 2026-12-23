@@ -88,17 +88,18 @@ import { AssetStatusBadge } from "@/components/asset-status-badge";
 import { OutOfServiceCard } from "@/components/asset-detail/out-of-service-card";
 import { TakeOutOfServiceSheet } from "@/components/asset-detail/take-out-of-service-sheet";
 import { isArchivedAsset } from "@/lib/archived-assets";
+import { canOfferArchive } from "@/lib/asset-archive";
 import {
   assetMoreMenu,
   outOfServiceActionFor,
   outOfServiceCard,
-  reinstateConfirmMessage,
   type AssetMoreMenuItem,
 } from "@/lib/out-of-service";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { useAssetData } from "@/hooks/use-asset-data";
 import { useCustodyActions } from "@/hooks/use-custody-actions";
 import { useServiceActions } from "@/hooks/use-service-actions";
+import { useArchiveActions } from "@/hooks/use-archive-actions";
 import { useRoleAccess } from "@/hooks/use-role-access";
 import { mayReleaseAssetCustody } from "@/lib/role-access";
 import { useImageUpload } from "@/hooks/use-image-upload";
@@ -142,9 +143,9 @@ export default function AssetDetailScreen() {
     entity: "note",
     action: "create",
   });
-  // Reinstating an archived asset uses the same grant as archiving it on the
-  // web (`asset: archive`: admins and owners).
-  const canReinstate = userHasPermission({
+  // Archiving and reinstating share one grant, as on the web (`asset:
+  // archive`: admins and owners).
+  const canArchive = userHasPermission({
     roles,
     workspace: currentOrg,
     entity: "asset",
@@ -294,7 +295,6 @@ export default function AssetDetailScreen() {
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [showAdjustSheet, setShowAdjustSheet] = useState(false);
   const [showImageZoom, setShowImageZoom] = useState(false);
-  const [isReinstating, setIsReinstating] = useState(false);
   const [showReportSheet, setShowReportSheet] = useState(false);
 
   // Quantity-custody steps (QUANTITY_TRACKED assets only). Non-null values
@@ -503,40 +503,17 @@ export default function AssetDetailScreen() {
     setIsPostingNote(false);
   };
 
-  // ── Reinstate (archived assets) ───────────────────
+  // ── Archive and reinstate ─────────────────────────
 
-  // Same action as the web asset page's "Reinstate", behind a confirm because
-  // it makes the asset active again for everyone in the workspace. It leaves
-  // an out-of-service asset out of service, and the confirm says so.
-  const handleReinstate = () => {
-    if (!asset) return;
-    Alert.alert(
-      "Reinstate asset?",
-      reinstateConfirmMessage({
-        title: asset.title,
-        outOfService: isOutOfService(asset),
-        availableToBook: asset.availableToBook,
-      }),
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Reinstate", onPress: () => void performReinstate() },
-      ]
-    );
-  };
-
-  const performReinstate = async () => {
-    if (!currentOrg || !asset) return;
-    setIsReinstating(true);
-    const { error: err } = await api.reinstateAsset(currentOrg.id, asset.id);
-    if (err) {
-      setIsReinstating(false);
-      Alert.alert("Couldn't reinstate", err);
-      return;
-    }
-    await reloadAssetAfterChange();
-    setIsReinstating(false);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  };
+  // See hooks/use-archive-actions.ts.
+  const { isReinstating, handleArchive, handleReinstate } = useArchiveActions({
+    assetId: id,
+    asset,
+    setAsset,
+    currentOrg,
+    reloadAsset: refetchQuietly,
+    setIsActionLoading,
+  });
 
   // ── Out of service ────────────────────────────────
 
@@ -557,9 +534,14 @@ export default function AssetDetailScreen() {
 
   /** Runs the entry picked from the "More" menu (iOS sheet or Android modal). */
   const handleMoreAction = (key: AssetMoreMenuItem["key"]) => {
-    if (key === "take-out") setShowTakeOutSheet(true);
-    else if (key === "put-back") handlePutBackInService();
-    else handleDeleteAsset();
+    // One handler per key, so the compiler reports an entry without one.
+    const handlers: Record<AssetMoreMenuItem["key"], () => void> = {
+      "take-out": () => setShowTakeOutSheet(true),
+      "put-back": handlePutBackInService,
+      archive: handleArchive,
+      delete: handleDeleteAsset,
+    };
+    handlers[key]();
   };
 
   // ── Delete Asset ──────────────────────────────────
@@ -652,7 +634,7 @@ export default function AssetDetailScreen() {
   // a notice says why, and every change the server would refuse is off.
   const isArchived = isArchivedAsset(asset);
   const archivedReason = isArchived
-    ? archivedAssetBlockedReason({ canReinstate })
+    ? archivedAssetBlockedReason({ canReinstate: canArchive })
     : undefined;
   const canUpdateLiveAsset = canUpdateAsset && !isArchived;
   // Out of service: a card says why and until when, to every role; custody
@@ -670,6 +652,11 @@ export default function AssetDetailScreen() {
   });
   const moreActions = assetMoreMenu({
     serviceAction,
+    offerArchive: canOfferArchive({
+      canUpdate: canUpdateAsset,
+      canArchive,
+      isArchived,
+    }),
     canDelete: canDeleteAsset,
   });
   const outOfServiceReason =
@@ -902,9 +889,9 @@ export default function AssetDetailScreen() {
             <View style={styles.stateNotice}>
               <ArchivedNotice
                 message={archivedReason}
-                actionLabel={canReinstate ? "Reinstate" : undefined}
+                actionLabel={canArchive ? "Reinstate" : undefined}
                 actionAccessibilityLabel="Reinstate asset"
-                onAction={canReinstate ? handleReinstate : undefined}
+                onAction={canArchive ? handleReinstate : undefined}
                 busy={isReinstating}
               />
             </View>
@@ -1369,6 +1356,8 @@ export default function AssetDetailScreen() {
                   name={
                     item.key === "delete"
                       ? "trash-outline"
+                      : item.key === "archive"
+                      ? "archive-outline"
                       : item.key === "take-out"
                       ? "construct-outline"
                       : "checkmark-circle-outline"

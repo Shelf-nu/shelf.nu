@@ -432,20 +432,42 @@ describe("the actions a member is offered", () => {
   test("More lists the out-of-service action before Delete, and only what the member may do", () => {
     // A manager: the out-of-service grant, no delete.
     assert.deepEqual(
-      assetMoreMenu({ serviceAction: "take-out", canDelete: false }),
+      assetMoreMenu({
+        serviceAction: "take-out",
+        offerArchive: false,
+        canDelete: false,
+      }),
       [{ key: "take-out", label: "Take out of service", destructive: false }]
     );
     // An owner on an out-of-service asset.
     assert.deepEqual(
-      assetMoreMenu({ serviceAction: "put-back", canDelete: true }),
+      assetMoreMenu({
+        serviceAction: "put-back",
+        offerArchive: true,
+        canDelete: true,
+      }),
       [
         { key: "put-back", label: "Put back in service", destructive: false },
+        { key: "archive", label: "Archive Asset", destructive: false },
         { key: "delete", label: "Delete Asset", destructive: true },
       ]
     );
+    // An owner on an archived asset: Reinstate sits on its notice instead.
+    assert.deepEqual(
+      assetMoreMenu({
+        serviceAction: null,
+        offerArchive: false,
+        canDelete: true,
+      }),
+      [{ key: "delete", label: "Delete Asset", destructive: true }]
+    );
     // Base and Self service: nothing, so the screen shows no More.
     assert.deepEqual(
-      assetMoreMenu({ serviceAction: null, canDelete: false }),
+      assetMoreMenu({
+        serviceAction: null,
+        offerArchive: false,
+        canDelete: false,
+      }),
       []
     );
   });

@@ -29,6 +29,8 @@
  *   action, with `outOfServiceAssetIds` (the refused assets, a refused kit's
  *   members too) and, when kits were refused, `outOfServiceKitIds`, so the
  *   app can mark exactly those rows.
+ * - `"model_shortfall"` on `asset/archive`, when archiving would leave a model
+ *   reservation short: the app asks, then resends as confirmed.
  */
 export type ApiErrorDetails = {
   message: string;
