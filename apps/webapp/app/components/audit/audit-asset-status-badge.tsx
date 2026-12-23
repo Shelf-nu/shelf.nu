@@ -16,8 +16,8 @@ interface AuditAssetStatusBadgeProps {
  * The tone for each displayed label. The component receives an
  * `AuditStatusLabel` (the words, not the enum): "Not scanned" and "Missing"
  * are the same PENDING row before and after the audit closes, and a located
- * pool counted short reads as a warning, like the statistics card that
- * counts it. The words always differ, so colour is never the only sign.
+ * pool counted short reads as a warning, as its figure does in the Complete
+ * Audit dialog. The words always differ, so colour is never the only sign.
  */
 const TONE_BY_LABEL: Record<
   AuditStatusLabel,
