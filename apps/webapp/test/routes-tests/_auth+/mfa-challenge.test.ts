@@ -276,7 +276,7 @@ describe("mfa-challenge action: verify-code", () => {
     try {
       result = await post(context, {
         intent: "verify-code",
-        code: "123456",
+        otp: "123456",
       });
     } finally {
       vi.unstubAllEnvs();
@@ -308,7 +308,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(redirectTarget(result)).toBe("/assets");
@@ -332,7 +332,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(redirectTarget(result)).toBe("/login?mfa_expired=true");
@@ -355,7 +355,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(dataResult(result).status).toBe(500);
@@ -375,7 +375,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     const { status, body } = dataResult(result);
@@ -391,7 +391,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(redirectTarget(result)).toBe("/");
@@ -403,7 +403,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "000000",
+      otp: "000000",
     });
 
     const { status, body } = dataResult(result);
@@ -435,7 +435,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "000000",
+      otp: "000000",
     });
 
     expect(dataResult(result).status).toBe(400);
@@ -459,7 +459,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "000000",
+      otp: "000000",
     });
 
     expect(dataResult(result).body.lockedUntil).toBe(lockedUntil.toISOString());
@@ -476,7 +476,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     const { status, body } = dataResult(result);
@@ -492,7 +492,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "12ab",
+      otp: "12ab",
     });
 
     expect(dataResult(result).status).toBe(400);
@@ -507,7 +507,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(redirectTarget(result)).toBe("/login?mfa_expired=true");
@@ -520,7 +520,7 @@ describe("mfa-challenge action: verify-code", () => {
 
     const result = await post(context, {
       intent: "verify-code",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(redirectTarget(result)).toBe("/login?mfa_expired=true");

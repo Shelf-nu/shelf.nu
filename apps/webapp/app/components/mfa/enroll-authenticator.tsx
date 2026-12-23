@@ -377,8 +377,8 @@ function ScanStep({
   const validationErrors =
     getValidationErrors<typeof ConfirmEnrollmentSchema>(serverError);
   const codeError =
-    validationErrors?.code?.message ||
-    zo.errors.code()?.message ||
+    validationErrors?.otp?.message ||
+    zo.errors.otp()?.message ||
     (serverError && !validationErrors && !isLocked
       ? serverError.message
       : undefined);
@@ -419,7 +419,7 @@ function ScanStep({
         </p>
         <div className="max-w-xs">
           <ShelfOTP
-            name={zo.fields.code()}
+            name={zo.fields.otp()}
             inputRef={codeRef}
             disabled={disabled || isLocked}
             resetKey={fetcher.data}

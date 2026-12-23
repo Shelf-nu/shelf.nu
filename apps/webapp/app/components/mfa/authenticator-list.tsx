@@ -123,8 +123,8 @@ function RemoveAuthenticatorDialog({
     typeof RemoveAuthenticatorSchema
   >(answer?.error);
   const codeError =
-    validationErrors?.code?.message ||
-    zo.errors.code()?.message ||
+    validationErrors?.otp?.message ||
+    zo.errors.otp()?.message ||
     (!validationErrors && !isLocked ? outcome.message ?? undefined : undefined);
 
   return (
@@ -158,7 +158,7 @@ function RemoveAuthenticatorDialog({
             ref={codeRef}
             id={codeId}
             label="Code"
-            name={zo.fields.code()}
+            name={zo.fields.otp()}
             inputMode="numeric"
             autoComplete="one-time-code"
             maxLength={6}

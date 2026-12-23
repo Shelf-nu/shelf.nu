@@ -93,7 +93,7 @@ const IntentSchema = z.object({
 
 const VerifyCodeSchema = z.object({
   intent: z.literal("verify-code"),
-  code: z
+  otp: z
     .string()
     .trim()
     .regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app."),
@@ -232,7 +232,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         const { userId } = pending.auth;
 
         if (intent === "verify-code") {
-          const { code } = parseData(formData, VerifyCodeSchema, {
+          const { otp: code } = parseData(formData, VerifyCodeSchema, {
             shouldBeCaptured: false,
           });
 
@@ -519,13 +519,13 @@ export default function MfaChallengePage() {
             Enter the 6-digit code from your authenticator app.
           </p>
           <ShelfOTP
-            name={codeZo.fields.code()}
+            name={codeZo.fields.otp()}
             inputRef={codeInputRef}
             disabled={disabled || isLocked}
             resetKey={actionData}
             error={
-              codeErrors?.code?.message ||
-              codeZo.errors.code()?.message ||
+              codeErrors?.otp?.message ||
+              codeZo.errors.otp()?.message ||
               actionMessage
             }
           />

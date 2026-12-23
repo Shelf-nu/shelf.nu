@@ -17,7 +17,11 @@ export const SECURITY_ACTION_PATH = "/account-details/security";
 /** The longest name an authenticator may have. */
 export const FRIENDLY_NAME_MAX_LENGTH = 40;
 
-/** A 6-digit authenticator code, as typed. */
+/**
+ * A 6-digit authenticator code, as typed. Forms name this field `otp`: the
+ * log redactor (`~/utils/redact`) hides that key in logged request data,
+ * while a plain `code` key stays visible because error codes use it too.
+ */
 export const authenticatorCodeField = z
   .string()
   .trim()
@@ -69,20 +73,20 @@ export const StartEnrollmentSchema = z.object({
 export const ConfirmEnrollmentSchema = z.object({
   intent: z.literal("confirm-enrollment"),
   factorId: z.string().min(1),
-  code: authenticatorCodeField,
+  otp: authenticatorCodeField,
 });
 
 /** Removing one of the user's authenticators, confirmed with a code. */
 export const RemoveAuthenticatorSchema = z.object({
   intent: z.literal("remove-authenticator"),
   factorId: z.string().min(1),
-  code: authenticatorCodeField,
+  otp: authenticatorCodeField,
 });
 
 /** Replacing the user's backup codes, confirmed with a code. */
 export const RegenerateBackupCodesSchema = z.object({
   intent: z.literal("regenerate-backup-codes"),
-  code: authenticatorCodeField,
+  otp: authenticatorCodeField,
 });
 
 /** The error part of every answer from the Security action. */

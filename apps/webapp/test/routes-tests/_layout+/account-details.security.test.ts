@@ -604,7 +604,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result, store } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(verifyFactorCode).toHaveBeenCalledWith({
@@ -632,7 +632,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { store } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(store.has(mfaEnrollmentSessionKey)).toBe(false);
@@ -646,7 +646,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result, store } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(store.get(authSessionKey)).toEqual(verifiedSession);
@@ -662,7 +662,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(generateBackupCodes).toHaveBeenCalledWith(USER_ID);
@@ -679,7 +679,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(generateBackupCodes).toHaveBeenCalledWith(USER_ID);
@@ -699,7 +699,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(429);
@@ -719,7 +719,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     const { status, body } = read(result);
@@ -735,7 +735,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result, store } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     // The authenticator is already active: an error here would strand the
@@ -762,7 +762,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     const { status, body } = read(result);
@@ -781,7 +781,7 @@ describe("account-details.security action: confirm-enrollment", () => {
         {
           intent: "confirm-enrollment",
           factorId: "factor-new",
-          code: "123456",
+          otp: "123456",
         },
         seed
       );
@@ -800,7 +800,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
 
     const { result } = await post(
-      { intent: "confirm-enrollment", factorId: phone.id, code: "123456" },
+      { intent: "confirm-enrollment", factorId: phone.id, otp: "123456" },
       { [mfaEnrollmentSessionKey]: phone.id }
     );
 
@@ -825,7 +825,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result, store } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "000000",
+      otp: "000000",
     });
 
     expect(read(result).status).toBe(400);
@@ -838,7 +838,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result, store } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "000000",
+      otp: "000000",
     });
 
     expect(read(result).status).toBe(400);
@@ -859,7 +859,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "123456",
+      otp: "123456",
     });
 
     const { status, body } = read(result);
@@ -872,7 +872,7 @@ describe("account-details.security action: confirm-enrollment", () => {
     const { result } = await post({
       intent: "confirm-enrollment",
       factorId: "factor-new",
-      code: "12ab",
+      otp: "12ab",
     });
 
     expect(read(result).status).toBe(400);
@@ -887,7 +887,7 @@ describe("account-details.security action: remove-authenticator", () => {
     const { result } = await post({
       intent: "remove-authenticator",
       factorId: "someone-elses-factor",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(404);
@@ -903,7 +903,7 @@ describe("account-details.security action: remove-authenticator", () => {
     const { result, store } = await post({
       intent: "remove-authenticator",
       factorId: phone.id,
-      code: "000000",
+      otp: "000000",
     });
 
     expect(read(result).status).toBe(400);
@@ -924,7 +924,7 @@ describe("account-details.security action: remove-authenticator", () => {
     const { result } = await post({
       intent: "remove-authenticator",
       factorId: phone.id,
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(429);
@@ -942,7 +942,7 @@ describe("account-details.security action: remove-authenticator", () => {
     const { result } = await post({
       intent: "remove-authenticator",
       factorId: phone.id,
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(500);
@@ -960,7 +960,7 @@ describe("account-details.security action: remove-authenticator", () => {
     const { result, store } = await post({
       intent: "remove-authenticator",
       factorId: phone.id,
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(200);
@@ -995,7 +995,7 @@ describe("account-details.security action: remove-authenticator", () => {
     await post({
       intent: "remove-authenticator",
       factorId: phone.id,
-      code: "123456",
+      otp: "123456",
     });
 
     expect(removeFactor).toHaveBeenCalled();
@@ -1013,7 +1013,7 @@ describe("account-details.security action: remove-authenticator", () => {
     const { result } = await post({
       intent: "remove-authenticator",
       factorId: phone.id,
-      code: "123456",
+      otp: "123456",
     });
 
     // The codes go first by design; the user still holds the authenticator
@@ -1031,7 +1031,7 @@ describe("account-details.security action: regenerate-backup-codes", () => {
 
     const { result, store } = await post({
       intent: "regenerate-backup-codes",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
@@ -1053,7 +1053,7 @@ describe("account-details.security action: regenerate-backup-codes", () => {
 
     const { result } = await post({
       intent: "regenerate-backup-codes",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(429);
@@ -1067,7 +1067,7 @@ describe("account-details.security action: regenerate-backup-codes", () => {
 
     const { result } = await post({
       intent: "regenerate-backup-codes",
-      code: "000000",
+      otp: "000000",
     });
 
     expect(read(result).status).toBe(400);
@@ -1081,7 +1081,7 @@ describe("account-details.security action: regenerate-backup-codes", () => {
 
     const { result } = await post({
       intent: "regenerate-backup-codes",
-      code: "123456",
+      otp: "123456",
     });
 
     expect(read(result).status).toBe(400);

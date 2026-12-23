@@ -476,7 +476,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       }
 
       case "confirm-enrollment": {
-        const { factorId, code } = parseData(
+        const { factorId, otp: code } = parseData(
           formData,
           ConfirmEnrollmentSchema,
           { shouldBeCaptured: false }
@@ -553,7 +553,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       }
 
       case "remove-authenticator": {
-        const { factorId, code } = parseData(
+        const { factorId, otp: code } = parseData(
           formData,
           RemoveAuthenticatorSchema,
           { shouldBeCaptured: false }
@@ -588,7 +588,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       }
 
       case "regenerate-backup-codes": {
-        const { code } = parseData(formData, RegenerateBackupCodesSchema, {
+        const { otp: code } = parseData(formData, RegenerateBackupCodesSchema, {
           shouldBeCaptured: false,
         });
 
