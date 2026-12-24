@@ -58,7 +58,11 @@ import {
 import { useOrg } from "@/lib/org-context";
 import { markBookingDirty } from "@/lib/booking-refresh";
 import { archivedLeftOutNote } from "@/lib/archived-assets";
-import { ASSET_CHIP_LABELS, isOutOfService } from "@shelf/labels";
+import {
+  ASSET_CHIP_LABELS,
+  isOutOfService,
+  outOfServiceMemberNames,
+} from "@shelf/labels";
 import { OutOfServiceChip } from "@/components/asset-status-badge";
 import {
   heldBackInPicker,
@@ -630,15 +634,15 @@ export default function AddBookingAssetsScreen() {
           )}
           <View style={styles.infoAndChip}>
             <View style={styles.infoBesideChip}>
-              {/* An out-of-service row shows the whole title: cut short, large
-                  text hides which asset it is. */}
+              {/* An out-of-service row shows its whole title and reason: cut
+                  short, large text hides which asset it is and why. */}
               <Text
                 style={[styles.rowAssetTitle, dimmed]}
                 numberOfLines={outOfService ? undefined : 1}
               >
                 {item.title}
               </Text>
-              {/* The code the operator reads off the physical tag — scan it, or
+              {/* The code the operator reads off the physical tag: scan it, or
                   just eyeball this id and toggle the row (web-parity code badge). */}
               {item.displayCode ? (
                 <View style={[styles.rowCodeLine, dimmed]}>
@@ -671,9 +675,7 @@ export default function AddBookingAssetsScreen() {
                 </Text>
               ) : null}
               {outOfService && item.outOfServiceReason ? (
-                <Text style={styles.modelMeta} numberOfLines={1}>
-                  {item.outOfServiceReason}
-                </Text>
+                <Text style={styles.modelMeta}>{item.outOfServiceReason}</Text>
               ) : null}
             </View>
             {outOfService ? (
@@ -706,11 +708,9 @@ export default function AddBookingAssetsScreen() {
     ({ item }: { item: AvailableKit }) => {
       const selected = selectedKitIds.has(item.id);
       // A kit is booked whole, so one out-of-service member holds it back.
-      const outOfServiceTitles = kitOutOfServiceAssets(item).map(
-        (member) => member.title
-      );
+      const outOfServiceMembers = kitOutOfServiceAssets(item);
       // Shown selected or not; only an unselected kit is held back from a tap.
-      const hasOutOfService = outOfServiceTitles.length > 0;
+      const hasOutOfService = outOfServiceMembers.length > 0;
       const blocked = heldBackInPicker({
         selected,
         outOfService: hasOutOfService,
@@ -723,6 +723,9 @@ export default function AddBookingAssetsScreen() {
         status: item.status,
         hasOutOfServiceMember: hasOutOfService,
       });
+      const memberNames = outOfServiceMemberNames(
+        outOfServiceMembers.map((member) => member.title)
+      );
       return (
         <TouchableOpacity
           style={[styles.row, selected && styles.rowSelected]}
@@ -732,9 +735,7 @@ export default function AddBookingAssetsScreen() {
           accessibilityState={{ selected, disabled: blocked }}
           accessibilityLabel={`Kit ${item.name}${selected ? ", selected" : ""}${
             hasOutOfService
-              ? `, ${stateWords.join(", ")}: ${outOfServiceTitles.join(
-                  ", "
-                )}, cannot be booked`
+              ? `, ${stateWords.join(", ")}: ${memberNames}, cannot be booked`
               : ""
           }`}
           testID={`picker-kit-${item.id}`}
@@ -759,14 +760,13 @@ export default function AddBookingAssetsScreen() {
           </View>
           {hasOutOfService ? (
             // The meta line names the members, so the row says it once and
-            // keeps the full width for their names. It has no line limit: cut
-            // short, large text hides which member is out of service.
+            // keeps the full width for their names. Neither line is cut short:
+            // large text would hide which kit it is and which member is out of
+            // service.
             <View style={styles.assetInfo}>
-              <Text style={[styles.rowAssetTitle, dimmed]} numberOfLines={1}>
-                {item.name}
-              </Text>
+              <Text style={[styles.rowAssetTitle, dimmed]}>{item.name}</Text>
               <Text style={styles.modelMeta}>
-                {stateWords.join(" \u2022 ")}: {outOfServiceTitles.join(", ")}
+                {stateWords.join(" \u2022 ")}: {memberNames}
               </Text>
             </View>
           ) : (
@@ -1201,9 +1201,10 @@ const useStyles = createStyles((colors, shadows) => ({
     gap: spacing.sm,
   },
   infoBesideChip: {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: 100,
+    flex: 1,
+    // Not `flexBasis`: Yoga reads the basis of a row's only flexible child as
+    // 0, and the chip would stay beside a squeezed title.
+    minWidth: 120,
     gap: 2,
   },
   rowAssetTitle: {

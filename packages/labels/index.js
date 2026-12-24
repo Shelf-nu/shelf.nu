@@ -758,6 +758,23 @@ export function kitDisplayState({ status, outOfServiceMemberCount }) {
   };
 }
 
+/** How many members {@link outOfServiceMemberNames} names before the count. */
+const OUT_OF_SERVICE_MEMBERS_NAMED = 5;
+
+/**
+ * Names a kit's out-of-service members where the kit's state is shown: the
+ * website's badge tooltip and the phone app's booking picker. Up to five
+ * titles, then "and N more".
+ *
+ * @param {readonly string[]} titles - the members' titles
+ * @returns {string}
+ */
+export function outOfServiceMemberNames(titles) {
+  const named = titles.slice(0, OUT_OF_SERVICE_MEMBERS_NAMED).join(", ");
+  const more = titles.length - OUT_OF_SERVICE_MEMBERS_NAMED;
+  return more > 0 ? `${named} and ${more} more` : named;
+}
+
 /** A calendar date with no time: `YYYY-MM-DD`. */
 const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
 

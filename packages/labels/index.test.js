@@ -78,6 +78,7 @@ import {
   outOfServiceAssetsRefusal,
   outOfServiceBookableLine,
   outOfServiceIsOverdue,
+  outOfServiceMemberNames,
   outOfServiceQuantityTrackedRefusal,
   reinstatedOutOfServiceSentence,
   toOutOfServiceDateString,
@@ -1366,6 +1367,22 @@ test("a kit and an asset that are out of service read the same", () => {
   assert.equal(
     kitDisplayState({ status: "AVAILABLE", outOfServiceMemberCount: 1 }).label,
     assetDisplayState({ status: "AVAILABLE", outOfServiceAt: new Date() }).label
+  );
+});
+
+test("a kit's out-of-service members are named up to five, then counted", () => {
+  assert.equal(outOfServiceMemberNames(["A"]), "A");
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E"]),
+    "A, B, C, D, E"
+  );
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E", "F"]),
+    "A, B, C, D, E and 1 more"
+  );
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E", "F", "G"]),
+    "A, B, C, D, E and 2 more"
   );
 });
 

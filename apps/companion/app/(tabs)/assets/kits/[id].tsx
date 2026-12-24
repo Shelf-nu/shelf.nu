@@ -60,7 +60,7 @@ import {
   isArchivedAsset,
   kitAssignCustodyBlockedReason,
 } from "@/lib/archived-assets";
-import { activeOutOfServiceMembers, kitBadgeState } from "@/lib/out-of-service";
+import { activeOutOfServiceMembers } from "@/lib/out-of-service";
 
 /**
  * Kit detail screen, resolved from the `id` route param scoped to the current
@@ -156,14 +156,6 @@ export default function KitDetailScreen() {
   // and bookings: the badge takes the kit's state from these members, and
   // Assign Custody says which member holds it up.
   const outOfServiceMembers = activeOutOfServiceMembers(members);
-  // A second badge leaves the name too little room beside it, so the two go
-  // under the name.
-  const badgesUnderName = kit
-    ? kitBadgeState({
-        status: kit.status,
-        hasOutOfServiceMember: outOfServiceMembers.length > 0,
-      }).outOfServiceChip
-    : false;
   const assignBlockedReason =
     kitAssignCustodyBlockedReason(members) ??
     (kit && outOfServiceMembers.length > 0
@@ -258,17 +250,8 @@ export default function KitDetailScreen() {
           )}
 
           {/* ── Title + Status ─────────────────────────── */}
-          <View
-            style={[
-              styles.titleSection,
-              badgesUnderName && styles.titleSectionStacked,
-            ]}
-          >
-            <Text
-              style={[styles.title, badgesUnderName && styles.titleStacked]}
-            >
-              {kit.name}
-            </Text>
+          <View style={styles.titleSection}>
+            <Text style={styles.title}>{kit.name}</Text>
             <KitStatusBadge
               variant="header"
               kit={kit}
@@ -551,28 +534,26 @@ const useStyles = createStyles((colors, shadows) => ({
     backgroundColor: colors.backgroundTertiary,
   },
   heroPlaceholder: { justifyContent: "center", alignItems: "center" },
+  // The badges drop under the name when two of them, or large type, leave the
+  // name too little room beside them.
   titleSection: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
-    gap: spacing.md,
+    columnGap: spacing.md,
+    rowGap: spacing.sm,
   },
   title: {
     fontSize: fontSize.xxxl,
     fontWeight: "700",
     color: colors.foreground,
     flex: 1,
-  },
-  titleSectionStacked: {
-    flexDirection: "column",
-    alignItems: "flex-start",
-    gap: spacing.sm,
-  },
-  // In a column `flex: 1` would size the name's height, not its width.
-  titleStacked: {
-    flex: 0,
+    // Not `flexBasis`: Yoga reads the basis of a row's only flexible child as
+    // 0, and the badges would stay beside a squeezed name.
+    minWidth: 160,
   },
   description: {
     fontSize: fontSize.lg,

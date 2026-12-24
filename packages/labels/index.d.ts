@@ -469,6 +469,16 @@ export declare function kitDisplayState(kit: {
 }): KitDisplayState;
 
 /**
+ * Names a kit's out-of-service members where the kit's state is shown: up to
+ * five titles, then "and N more".
+ *
+ * @param titles - the members' titles
+ */
+export declare function outOfServiceMemberNames(
+  titles: readonly string[]
+): string;
+
+/**
  * The expected-back date (`Asset.outOfServiceUntil`, a calendar date Prisma
  * hands over as UTC midnight) as a bare `YYYY-MM-DD`, read from its UTC parts.
  * A bare date passes through.
