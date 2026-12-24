@@ -684,20 +684,20 @@ export default function AddBookingAssetsScreen() {
                 label={ASSET_CHIP_LABELS.OUT_OF_SERVICE}
               />
             ) : null}
+            {qtyTracked && selected && bookedQty ? (
+              <TouchableOpacity
+                style={styles.qtyChip}
+                onPress={() => setActiveQtyAsset(item)}
+                hitSlop={hitSlop.sm}
+                accessibilityRole="button"
+                accessibilityLabel={`Change quantity, currently ${bookedQty} ${unit}`}
+              >
+                <Text style={styles.qtyChipText}>
+                  × {bookedQty} {unit}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
-          {qtyTracked && selected && bookedQty ? (
-            <TouchableOpacity
-              style={styles.qtyChip}
-              onPress={() => setActiveQtyAsset(item)}
-              hitSlop={hitSlop.sm}
-              accessibilityRole="button"
-              accessibilityLabel={`Change quantity, currently ${bookedQty} ${unit}`}
-            >
-              <Text style={styles.qtyChipText}>
-                × {bookedQty} {unit}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
         </TouchableOpacity>
       );
     },
@@ -1191,8 +1191,9 @@ const useStyles = createStyles((colors, shadows) => ({
     flex: 1,
     gap: 2,
   },
-  // Asset row text column with the "Out of service" chip beside it. The chip
-  // drops under the text when large type leaves the text too little room.
+  // Asset row text column with the "Out of service" chip or the quantity button
+  // beside it. Either drops under the text when large type leaves the text too
+  // little room.
   infoAndChip: {
     flex: 1,
     flexDirection: "row",
