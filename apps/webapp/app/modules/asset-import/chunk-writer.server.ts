@@ -37,6 +37,7 @@ import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { db } from "~/database/db.server";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
+import { getCreatedAtStamps } from "~/modules/asset/created-at-stamps.server";
 import { validateQtyTrackedFields } from "~/modules/asset/qty-validation.server";
 import { getNextSequentialIds } from "~/modules/asset/sequential-id.server";
 import type { ShelfAssetCustomFieldValueType } from "~/modules/asset/types";
@@ -346,36 +347,6 @@ function toAssetCreateManyInput(
     // Only a row that gets direct custody is in custody from the start.
     ...(hasDirectCustody(prepared) ? { status: AssetStatus.IN_CUSTODY } : {}),
   };
-}
-
-/**
- * One `createdAt` per row of a chunk, one millisecond apart in file order.
- *
- * The asset index sorts by `createdAt`, and a single `createMany` would give
- * every row of the chunk the same `now()`, leaving the `id` tiebreaker (random)
- * to decide their order. Distinct stamps keep the rows in file order, so they
- * line up with their sequential ids. The first stamp is after the newest asset
- * of the workspace, which keeps each chunk after the one before it however
- * fast the chunks run.
- *
- * @param organizationId - Workspace the chunk is written to
- * @param count - Number of rows in the chunk
- * @param tx - The chunk's transaction
- * @returns `count` ascending dates
- */
-async function getCreatedAtStamps(
-  organizationId: string,
-  count: number,
-  tx: ChunkTxClient
-): Promise<Date[]> {
-  const { _max } = await tx.asset.aggregate({
-    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: archived assets keep their createdAt and still sort in the archived view, so the newest stamp counts across both sides
-    where: { organizationId },
-    _max: { createdAt: true },
-  });
-  const newest = _max.createdAt?.getTime() ?? 0;
-  const start = Math.max(Date.now(), newest + 1);
-  return Array.from({ length: count }, (_, index) => new Date(start + index));
 }
 
 /**

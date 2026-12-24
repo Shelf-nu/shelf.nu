@@ -662,6 +662,73 @@ export type AssertAssetQuantityNotBelowReservationsTxClient = Pick<
 > &
   PeakReservedTxClient;
 
+/** What holds a pool's units, as {@link readCommittedUnits} counts it. */
+export type CommittedUnits = {
+  /** Operator custody (kit-inherited custody is counted in `inKits`). */
+  inCustody: number;
+  /** Units allocated into kits. */
+  inKits: number;
+  /** The peak of units reserved by overlapping active bookings. */
+  peakReserved: number;
+  /** All of the above: the lowest total the pool may be lowered to. */
+  committed: number;
+};
+
+/**
+ * Reads what is committed against a pool's units: operator custody, kit
+ * allocations and the peak of overlapping active booking reservations. The
+ * pool's total may not drop below `committed`; this is the number
+ * {@link assertAssetQuantityNotBelowReservations} enforces.
+ *
+ * @param args.assetId - The QUANTITY_TRACKED asset
+ * @param args.organizationId - Caller's organization, scoping every read
+ * @param args.tx - The client to read through; the caller's locked
+ *   transaction when the answer decides a write
+ */
+export async function readCommittedUnits({
+  assetId,
+  organizationId,
+  tx,
+}: Pick<
+  AssertAssetQuantityNotBelowReservationsArgs,
+  "assetId" | "organizationId" | "tx"
+>): Promise<CommittedUnits> {
+  const [custodyGroups, inKitsGroups, peaks] = await Promise.all([
+    tx.custody.groupBy({
+      by: ["assetId"],
+      // Custody has no `organizationId` column of its own, so it is scoped
+      // through the asset relation, mirroring `getAssetAvailabilityBatch`'s
+      // identical org-scope guard (org-scope-user-supplied-ids rule).
+      // `kitCustodyId: null` = OPERATOR custody only. Kit-inherited custody is
+      // already counted via `AssetKit.quantity` (`inKits` below), so including
+      // it here would double-count against the committed threshold.
+      where: { assetId, asset: { organizationId }, kitCustodyId: null },
+      _sum: { quantity: true },
+    }),
+    tx.assetKit.groupBy({
+      by: ["assetId"],
+      where: { assetId, organizationId },
+      _sum: { quantity: true },
+    }),
+    // The booking term is the same peak the kit picker reads, so the guard
+    // and the picker can never disagree about what bookings hold. It nets
+    // returns per slice: a return logged against a kit slice of the same
+    // booking must not shrink the standalone reservation.
+    getPeakReservedUnitsByAsset({ assetIds: [assetId], organizationId, tx }),
+  ]);
+
+  const inCustody = custodyGroups[0]?._sum.quantity ?? 0;
+  const inKits = inKitsGroups[0]?._sum.quantity ?? 0;
+  const peakReserved = peaks.get(assetId) ?? 0;
+
+  return {
+    inCustody,
+    inKits,
+    peakReserved,
+    committed: inCustody + inKits + peakReserved,
+  };
+}
+
 /**
  * STOCK-LOWERING guard: blocks reducing a QUANTITY_TRACKED asset's total
  * `quantity` below what is ALREADY committed elsewhere: operator custody,
@@ -717,35 +784,8 @@ export async function assertAssetQuantityNotBelowReservations({
   assetTitle,
   unitOfMeasure,
 }: AssertAssetQuantityNotBelowReservationsArgs): Promise<void> {
-  const [custodyGroups, inKitsGroups, peakReservedByAsset] = await Promise.all([
-    tx.custody.groupBy({
-      by: ["assetId"],
-      // Custody has no `organizationId` column of its own, so it is scoped
-      // through the asset relation, mirroring `getAssetAvailabilityBatch`'s
-      // identical org-scope guard (org-scope-user-supplied-ids rule).
-      // `kitCustodyId: null` = OPERATOR custody only. Kit-inherited custody is
-      // already counted via `AssetKit.quantity` (`inKits` below), so including
-      // it here would double-count against the committed threshold.
-      where: { assetId, asset: { organizationId }, kitCustodyId: null },
-      _sum: { quantity: true },
-    }),
-    tx.assetKit.groupBy({
-      by: ["assetId"],
-      where: { assetId, organizationId },
-      _sum: { quantity: true },
-    }),
-    // The booking term is the same peak the kit picker reads, so the guard
-    // and the picker can never disagree about what bookings hold. It nets
-    // returns per slice: a return logged against a kit slice of the same
-    // booking must not shrink the standalone reservation.
-    getPeakReservedUnitsByAsset({ assetIds: [assetId], organizationId, tx }),
-  ]);
-
-  const inCustody = custodyGroups[0]?._sum.quantity ?? 0;
-  const inKits = inKitsGroups[0]?._sum.quantity ?? 0;
-  const peakReserved = peakReservedByAsset.get(assetId) ?? 0;
-
-  const committed = inCustody + inKits + peakReserved;
+  const { inCustody, inKits, peakReserved, committed } =
+    await readCommittedUnits({ assetId, organizationId, tx });
 
   // Route only the FINAL numeric decision through the pure package verdict
   // (`newTotal < committed` ⟺ `!verdict.ok`). The thrown `ShelfError` — its

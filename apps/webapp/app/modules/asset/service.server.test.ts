@@ -1156,7 +1156,7 @@ describe("uploadDuplicateAssetMainImage", () => {
     vitest.clearAllMocks();
   });
 
-  it("uploads a valid image buffer and returns a signed URL", async () => {
+  it("uploads a valid image buffer and returns its signed URL and path", async () => {
     const pngHeader = Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]);
@@ -1172,11 +1172,11 @@ describe("uploadDuplicateAssetMainImage", () => {
       error: null,
     });
     const upload = vitest.fn().mockResolvedValue({
-      data: { path: "user-1/asset-1/main-image-123" },
+      data: { path: "user-1/asset-1/main-image-copy-123" },
       error: null,
     });
     const list = vitest.fn().mockResolvedValue({
-      data: [{ name: "main-image-123" }, { name: "main-image-122" }],
+      data: [{ name: "main-image-copy-123" }, { name: "main-image-122" }],
       error: null,
     });
     const remove = vitest.fn().mockResolvedValue({ data: null, error: null });
@@ -1198,22 +1198,26 @@ describe("uploadDuplicateAssetMainImage", () => {
     const result = await uploadDuplicateAssetMainImage(
       "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
       "asset-1",
-      "user-1",
-      "org-1"
+      "user-1"
     );
 
-    expect(result).toBe("signed-url");
+    expect(result).toEqual({
+      mainImage: "signed-url",
+      path: "user-1/asset-1/main-image-copy-123",
+    });
     expect(download).toHaveBeenCalledWith("user-1/asset-1/main-image-123");
+    // Never `main-image-<unix>`: a user's upload in the same second can have
+    // that name, and the copy replaces whatever has its own.
     expect(upload).toHaveBeenCalledWith(
-      expect.stringContaining("user-1/asset-1/main-image-"),
+      expect.stringMatching(/^user-1\/asset-1\/main-image-copy-\d+$/),
       expect.any(Buffer),
       { contentType: "image/png", upsert: true }
     );
     expect(createSignedUrl).toHaveBeenCalledWith({
-      filename: "user-1/asset-1/main-image-123",
+      filename: "user-1/asset-1/main-image-copy-123",
     });
-    expect(list).toHaveBeenCalled();
-    expect(remove).toHaveBeenCalled();
+    // The other file may be a photo someone is uploading to the new asset.
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it("rejects when the downloaded buffer is not a supported image", async () => {
@@ -1253,8 +1257,7 @@ describe("uploadDuplicateAssetMainImage", () => {
       uploadDuplicateAssetMainImage(
         "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
         "asset-1",
-        "user-1",
-        "org-1"
+        "user-1"
       )
     ).rejects.toBeInstanceOf(ShelfError);
 

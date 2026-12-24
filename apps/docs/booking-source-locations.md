@@ -59,8 +59,13 @@ changes it. On a checked-out booking only the units not yet out can be moved.
 Every change that adds demand (reserve, quantity increase, source change, date
 change, extension, a check-out that takes back released units) is admitted only
 when it leaves every other booking whole. Stock changes (moving placements,
-losing units, deleting a location) are always allowed; the bookings they hurt
-are flagged `Short at` or `Needs a location`.
+losing units, creating assets from stock, deleting a location) may leave a
+source with fewer units than bookings plan to take from it; those bookings are
+flagged `Short at` or `Needs a location`. The "Create assets from stock" dialog
+warns about it first. Lowering the stock by hand and creating assets from it
+still cannot take the pool's total below what custody, kits and bookings hold. A
+check-in that reports units used up, lost or damaged can: it is refused only
+when it would leave fewer units than are in custody.
 
 ### Check-out and check-in
 

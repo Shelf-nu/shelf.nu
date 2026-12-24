@@ -22,6 +22,8 @@
  * - "Take out of service" / "Put back in service" follow `asset: out-of-service`
  *   alone: Owner, Admin and Manager (switch off too) see them, Base and Self
  *   service do not, and only on an individual asset that is not archived.
+ * - "Create assets from stock" shows on a quantity-tracked asset only, and only
+ *   to a caller who may both create and update assets.
  *
  * @see {@link file://./actions-dropdown.tsx}
  * @see {@link file://./../../modules/asset/utils.ts} isIndividualKitMember
@@ -532,6 +534,76 @@ describe("ActionsDropdown: out of service", () => {
     } as Partial<typeof baseAsset>);
     expect(
       screen.queryByRole("button", { name: "Put back in service" })
+    ).toBeNull();
+  });
+});
+
+describe("ActionsDropdown: create assets from stock", () => {
+  const pool = { type: "QUANTITY_TRACKED", quantity: 10 };
+
+  beforeEach(() => {
+    caller.assign = "anyone";
+  });
+
+  it("links an Administrator to the dialog on a quantity-tracked asset", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu(pool);
+
+    expect(
+      screen.getByRole("link", { name: "Create assets from stock" })
+    ).toHaveAttribute("href", "/overview/create-from-stock");
+  });
+
+  it("is not offered on an individually tracked asset", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu();
+
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+
+  it("is not offered on an archived stock, which cannot change", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu({ ...pool, archivedAt: new Date() } as Partial<
+      typeof baseAsset
+    >);
+
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+
+  it("follows the Manager edit switch", () => {
+    caller.roles = withWorkspaceGrants([OrganizationRoles.MANAGER], {
+      managersCanEditAssets: true,
+    });
+    renderMenu(pool);
+    expect(
+      screen.getByRole("link", { name: "Create assets from stock" })
+    ).toBeInTheDocument();
+  });
+
+  it("is not offered to a Manager while the edit switch is off", () => {
+    caller.roles = withWorkspaceGrants([OrganizationRoles.MANAGER], {
+      managersCanEditAssets: false,
+    });
+    renderMenu(pool);
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+
+  it("is not offered to a member who may not create assets", () => {
+    caller.roles = [OrganizationRoles.BASE];
+
+    renderMenu(pool);
+
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
     ).toBeNull();
   });
 });

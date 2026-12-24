@@ -145,9 +145,9 @@ const CALLERS: Record<string, CallerEntry> = {
     lock: "lockAssetsForQuantityUpdate over the pools, one sorted statement (placement moves, no booking)",
     mustCall: ["lockAssetsForQuantityUpdate"],
   },
-  "modules/consumption-log/service.server.ts#adjustQuantity": {
+  "modules/consumption-log/service.server.ts#applyQuantityAdjustment": {
     writesBookingDispositions: false,
-    lock: "lockAssetForQuantityUpdate before the stock change (RESTOCK, ADJUSTMENT, LOSS or DAMAGE of the pool, no booking)",
+    lock: "lockAssetForQuantityUpdate before the stock change (RESTOCK, ADJUSTMENT, LOSS, DAMAGE or CONVERTED of the pool, no booking)",
     mustCall: ["lockAssetForQuantityUpdate"],
   },
   "routes/api+/mobile+/asset.update-location.ts#action": {

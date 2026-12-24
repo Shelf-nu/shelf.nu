@@ -413,8 +413,15 @@ async function loadLegacyOutHolds(
  * Peak of the holds' remaining reservation over a half-open window. Each
  * interval is clipped to the window first, so a hold ending exactly when the
  * window starts (or starting when it ends) contributes nothing.
+ *
+ * @param holds - Holds at one source, from {@link loadCompetingHolds}
+ * @param window - The half-open window
+ * @returns The most units held at any one time, out and pending together
  */
-function peakOverWindow(holds: SourceHold[], window: CapacityWindow): number {
+export function peakOverWindow(
+  holds: SourceHold[],
+  window: CapacityWindow
+): number {
   const intervals: AvailabilityInterval[] = [];
   for (const h of holds) {
     const from = Math.max(h.from.getTime(), window.from.getTime());
