@@ -16,7 +16,7 @@ import {
   bookingSubmitRefusal,
   clearSameCodeMemory,
   createBookingLoad,
-  createLabelMemory,
+  createHeldAlert,
   editedRowListed,
   postSendNextStep,
   readBookingForScanner,
@@ -25,7 +25,7 @@ import {
   scanListTaps,
   submitRefusalAlert,
   submitListChanged,
-  untilClosed,
+  whenAppActive,
   type AlertHold,
   type AuditScannerBusyState,
   type AuditScannerFocusState,
@@ -201,6 +201,7 @@ describe("bookingSubmitRefusal", () => {
   const clear = {
     refreshPending: false,
     processing: false,
+    cameraLookupAtTap: false,
     qtyLookups: 0,
     unitsSheetOpen: false,
     backlog: 0,
@@ -224,6 +225,38 @@ describe("bookingSubmitRefusal", () => {
       "scanning"
     );
     assert.equal(bookingSubmitRefusal({ ...clear, qtyLookups: 1 }), "scanning");
+  });
+
+  it("lets the tap pass a camera lookup, whose new item the confirm refuses", () => {
+    const lens = { type: "asset", targetId: "lens" };
+    const tripod = { type: "asset", targetId: "tripod" };
+    const shown = [lens];
+    const running = { ...clear, processing: true };
+    assert.equal(
+      bookingSubmitRefusal({ ...running, cameraLookupAtTap: true }),
+      null
+    );
+    // Confirmed while it still runs, and after it ended: a listed label read
+    // again changes nothing, a new item does.
+    assert.equal(bookingSubmitRefusal(running), "scanning");
+    const confirmed = (now: (typeof lens)[]) =>
+      bookingSubmitRefusal({
+        ...clear,
+        listChanged: submitListChanged(shown, now),
+      });
+    assert.equal(confirmed([lens]), null);
+    assert.equal(confirmed([lens, tripod]), "list-changed");
+  });
+
+  it("holds the tap for other scans while a camera lookup runs", () => {
+    const tap = { ...clear, processing: true, cameraLookupAtTap: true };
+    for (const other of [
+      { qtyLookups: 1 },
+      { unitsSheetOpen: true },
+      { backlog: 1 },
+    ]) {
+      assert.equal(bookingSubmitRefusal({ ...tap, ...other }), "scanning");
+    }
   });
 
   it("waits for the units sheet a scan opened", () => {
@@ -250,6 +283,7 @@ describe("bookingSubmitRefusal", () => {
       bookingSubmitRefusal({
         refreshPending: true,
         processing: true,
+        cameraLookupAtTap: true,
         qtyLookups: 1,
         unitsSheetOpen: true,
         backlog: 1,
@@ -568,88 +602,98 @@ describe("runPostSendRefresh", () => {
   });
 });
 
-describe("createLabelMemory", () => {
-  const camera = { targetId: "camera" };
-  const kitA = { targetId: "kit-member-a" };
-  const kitB = { targetId: "kit-member-b" };
+/** An app whose state the test changes, and the alerts it was asked to show. */
+function fakeApp(currentState: string) {
+  const listeners = new Set<(next: string) => void>();
+  const shown: {
+    title: string;
+    buttons: { text?: string; onPress?: () => void }[];
+    onDismiss: () => void;
+  }[] = [];
+  const app = {
+    currentState,
+    addEventListener: (_: "change", listener: (next: string) => void) => {
+      listeners.add(listener);
+      return { remove: () => void listeners.delete(listener) };
+    },
+  };
+  return {
+    app,
+    shown,
+    listeners,
+    become(next: string) {
+      app.currentState = next;
+      for (const listener of [...listeners]) listener(next);
+    },
+    show: createHeldAlert(app, (title, _message, buttons, { onDismiss }) => {
+      shown.push({ title, buttons, onDismiss });
+    }),
+  };
+}
 
-  it("answers a label whose row is listed, for a QR code and a barcode", () => {
-    const labels = createLabelMemory();
-    labels.remember("https://app.shelf.nu/qr/abc", ["camera"]);
-    labels.remember("4006381333931", ["camera"]);
-    for (const label of ["https://app.shelf.nu/qr/abc", "4006381333931"]) {
-      assert.deepEqual(labels.rowsOf(label, [kitA, camera]), [camera]);
-    }
-  });
-
-  it("has a label looked up that is new or whose row was removed", () => {
-    const labels = createLabelMemory();
-    labels.remember("known", ["camera"]);
-    assert.equal(labels.rowsOf("new", [camera]), null);
-    assert.equal(labels.rowsOf("known", [kitA]), null);
-  });
-
-  it("answers a kit's label only while every member is listed", () => {
-    const labels = createLabelMemory();
-    labels.remember("kit", ["kit-member-a", "kit-member-b"]);
-    assert.deepEqual(labels.rowsOf("kit", [kitA, camera, kitB]), [kitA, kitB]);
-    assert.equal(labels.rowsOf("kit", [kitA, camera]), null);
-  });
-
-  it("has a label that stands for nothing looked up", () => {
-    const labels = createLabelMemory();
-    labels.remember("kit", ["kit-member-a"]);
-    labels.remember("kit", []);
-    assert.equal(labels.rowsOf("kit", [kitA]), null);
-  });
-
-  it("forgets on request", () => {
-    const labels = createLabelMemory();
-    labels.remember("known", ["camera"]);
-    labels.forget();
-    assert.equal(labels.rowsOf("known", [camera]), null);
-  });
-});
-
-describe("untilClosed", () => {
+describe("createHeldAlert", () => {
   it("holds until a button is pressed, and releases before its action", () => {
+    const { show, shown } = fakeApp("active");
     const hold: AlertHold = { current: null };
     const seen: boolean[] = [];
-    const [buttons] = untilClosed(hold, [
+    show(hold, "Done", "", [
       { text: "Cancel" },
       { text: "OK", onPress: () => seen.push(hold.current === null) },
     ]);
     assert.notEqual(hold.current, null);
-    assert.deepEqual(
-      buttons.map((b) => b.text),
-      ["Cancel", "OK"]
-    );
-    buttons[1].onPress?.();
+    shown[0].buttons[1].onPress?.();
     assert.deepEqual(seen, [true]);
+
+    show(hold, "Done", "", [{ text: "Cancel" }]);
+    shown[1].buttons[0].onPress?.();
     assert.equal(hold.current, null);
   });
 
-  it("releases on a button without an action", () => {
+  it("releases when Android replaces the alert, but only its own hold", () => {
+    const { show, shown } = fakeApp("active");
     const hold: AlertHold = { current: null };
-    const [[cancel]] = untilClosed<{ onPress?: () => void }>(hold, [{}]);
-    cancel.onPress?.();
-    assert.equal(hold.current, null);
-  });
-
-  it("releases when Android replaces the alert and no button is pressed", () => {
-    const hold: AlertHold = { current: null };
-    const [, { onDismiss }] = untilClosed(hold, [{}]);
-    onDismiss();
-    assert.equal(hold.current, null);
-  });
-
-  it("keeps the next alert's hold when the replaced one reports late", () => {
-    const hold: AlertHold = { current: null };
-    const [, first] = untilClosed(hold, [{}]);
-    const [, second] = untilClosed(hold, [{}]);
-    first.onDismiss();
+    show(hold, "First", "", [{ text: "OK" }]);
+    show(hold, "Second", "", [{ text: "OK" }]);
+    // The replaced alert reports after the next one is up.
+    shown[0].onDismiss();
     assert.notEqual(hold.current, null);
-    second.onDismiss();
+    shown[1].onDismiss();
     assert.equal(hold.current, null);
+  });
+
+  it("shows an alert asked for in the background on return, once", () => {
+    for (const away of ["background", "inactive"]) {
+      const phone = fakeApp(away);
+      const hold: AlertHold = { current: null };
+      phone.show(hold, "Checked In", "", [{ text: "OK" }]);
+      assert.equal(phone.shown.length, 0);
+      // A waiting scanner code must not run before the result is read.
+      assert.notEqual(hold.current, null);
+
+      phone.become("inactive");
+      assert.equal(phone.shown.length, 0);
+      phone.become("active");
+      assert.deepEqual(
+        phone.shown.map((alert) => alert.title),
+        ["Checked In"]
+      );
+      phone.shown[0].buttons[0].onPress?.();
+      assert.equal(hold.current, null);
+
+      phone.become("background");
+      phone.become("active");
+      assert.equal(phone.shown.length, 1);
+      assert.equal(phone.listeners.size, 0);
+    }
+  });
+});
+
+describe("whenAppActive", () => {
+  it("runs at once in front, or while the state is not known yet", () => {
+    for (const state of ["active", "unknown"]) {
+      let runs = 0;
+      whenAppActive(fakeApp(state).app, () => (runs += 1));
+      assert.equal(runs, 1, state);
+    }
   });
 });

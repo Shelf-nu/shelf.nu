@@ -26,6 +26,7 @@ import {
   Animated,
   ScrollView,
   Alert,
+  AppState,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -186,11 +187,11 @@ import {
   submitListChanged,
   submitRefusalAlert,
   createBookingLoad,
-  createLabelMemory,
+  createHeldAlert,
   readBookingForScanner,
   refreshFailedMessage,
   runPostSendRefresh,
-  untilClosed,
+  whenAppActive,
   type AlertHold,
   type BookingReadResult,
 } from "@/lib/hardware-scan-gates";
@@ -334,6 +335,9 @@ function custodyModeOf(action: ScannerAction): CustodyScanMode | null {
     ? action
     : null;
 }
+
+/** Shows a booking alert that holds scans until it is closed. */
+const heldAlert = createHeldAlert(AppState, (...args) => Alert.alert(...args));
 
 // ── Scanner Content ─────────────────────────────────────
 
@@ -533,8 +537,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * up: the operator is answering it, not scanning.
    */
   const confirmOpenRef: AlertHold = useRef(null);
-  /** What each label read in booking mode stands for. */
-  const [listedLabels] = useState(createLabelMemory);
+  /** What started the lookup that holds the processing lock. */
+  const lookupSourceRef = useRef<"camera" | "hardware">("camera");
   /** Shows "Refreshing booking..." while that refresh runs. */
   const [refreshingBooking, setRefreshingBooking] = useState(false);
   /** False once the scanner has unmounted, for continuations that outlive it. */
@@ -597,24 +601,26 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         stillMounted: () => scannerMountedRef.current,
         workspaceChanged: () => activeOrgIdRef.current !== originOrgId,
         ask: (retry) =>
-          Alert.alert(
-            "Could not refresh the booking",
-            refreshFailedMessage(bookingLeaveRef.current.itemCount),
-            [
-              {
-                text: "Back to booking",
-                style: "destructive",
-                onPress: () => {
-                  bookingLeaveRef.current = BOOKING_SCAN_SENT;
-                  returnToBooking(navigation);
+          whenAppActive(AppState, () =>
+            Alert.alert(
+              "Could not refresh the booking",
+              refreshFailedMessage(bookingLeaveRef.current.itemCount),
+              [
+                {
+                  text: "Back to booking",
+                  style: "destructive",
+                  onPress: () => {
+                    bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                    returnToBooking(navigation);
+                  },
                 },
-              },
-              { text: "Try again", onPress: retry },
-            ],
-            // Android: Back or a tap outside must not close it without a
-            // choice, or scanner input would stay held (also React Native's
-            // default; stated so it cannot change unnoticed).
-            { cancelable: false }
+                { text: "Try again", onPress: retry },
+              ],
+              // Android: Back or a tap outside must not close it without a
+              // choice, or scanner input would stay held (also React Native's
+              // default; stated so it cannot change unnoticed).
+              { cancelable: false }
+            )
           ),
       });
     }
@@ -966,10 +972,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     bookingRefreshPendingRef.current = false;
     postSendBookingAppliedRef.current = false;
     setRefreshingBooking(false);
-    // So does an alert about it, and what its labels stand for.
+    // So does an alert about it.
     ackPendingRef.current = null;
     confirmOpenRef.current = null;
-    listedLabels.forget();
     // Also invalidates any in-flight claim continuation: claimQrAndProceed
     // compares its originating org against this ref after its awaits and
     // drops the follow-up navigation when they differ (the claim itself may
@@ -979,13 +984,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // setScanResult / lastScanRef / the two setState identities are stable, so
     // this effectively runs only when the active org changes (the mount run
     // is a no-op — the card starts null and both lists empty).
-  }, [currentOrg?.id, setScanResult, lastScanRef, listedLabels]);
-
-  // A kit member can be put back in service on another screen: back here, its
-  // kit's label is looked up again.
-  useEffect(() => {
-    if (isFocused) listedLabels.forget();
-  }, [isFocused, listedLabels]);
+  }, [currentOrg?.id, setScanResult, lastScanRef]);
 
   // Animation for scan line (shared hook)
   const scanLineAnim = useScanLineAnimation(isFocused, isPaused);
@@ -1173,6 +1172,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       // Nothing the camera sees while a submit is confirmed is a new scan.
       if (source === "camera" && confirmOpenRef.current !== null) return;
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
+      lookupSourceRef.current = source;
 
       setIsProcessing(true);
       setScanResult(null);
@@ -1253,61 +1253,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             message: "This item is already in your scan list.",
           });
           finalizeScan();
-          return;
-        }
-
-        /** The listed assets of a kit, which joins the list as its members. */
-        const listedMemberIds = (ofKit: string) =>
-          bookingCheckinItems
-            .filter((item) => item.kitId === ofKit)
-            .map((item) => item.targetId);
-
-        /** Answers a scan whose rows are all in the booking list already. */
-        const answerListed = (rows: ScannedItem[]) => {
-          const [row] = rows;
-          // A quantity-tracked asset books ONE number, so scanning it again
-          // is not another unit: reopen the amount instead of refusing.
-          if (isBookingQuantityMode && row.assetType === "QUANTITY_TRACKED") {
-            qtyPromptOpeningRef.current = true;
-            setQtyPrompt({
-              item: row,
-              max: row.bookingQuantityMax ?? row.bookingQuantity ?? 1,
-              editing: true,
-              fromHardware: source === "hardware",
-            });
-            finalizeScan();
-            return;
-          }
-          const subject =
-            rows.length > 1
-              ? "These assets are"
-              : row.type === "kit"
-              ? "This kit is"
-              : "This asset is";
-          const list = isBookingAddMode
-            ? "list"
-            : isBookingCheckoutMode
-            ? "check-out list"
-            : "check-in list";
-          flashFrame("duplicate");
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          setScanResult({
-            type: "duplicate",
-            title: "Already Scanned",
-            message: `${subject} already in your ${list}.`,
-          });
-          finalizeScan();
-        };
-
-        // The camera reads a listed label again while it is pointed at it:
-        // answered without a lookup, which would refuse a submit tapped
-        // meanwhile. A trigger press is deliberate and is looked up.
-        const listedRows =
-          source === "camera" && isBookingMode
-            ? listedLabels.rowsOf(data, bookingCheckinItems)
-            : null;
-        if (listedRows) {
-          answerListed(listedRows);
           return;
         }
 
@@ -1610,11 +1555,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 return;
               }
 
-              listedLabels.remember(data, [
-                ...eligible.map((a) => a.id),
-                ...listedMemberIds(kit.id),
-              ]);
-
               if (reason) {
                 flashFrame("error");
                 Haptics.notificationAsync(
@@ -1684,10 +1624,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 !bookingCtx.checkedInAssetIds.has(a.id) &&
                 !bookingCheckinItems.some((item) => item.targetId === a.id)
             );
-            listedLabels.remember(data, [
-              ...eligible.map((a) => a.id),
-              ...listedMemberIds(kit.id),
-            ]);
             if (eligible.length === 0) {
               // Distinguish "none are checked out" from "all already covered".
               const reason =
@@ -1756,12 +1692,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               finalizeScan();
               return;
             }
-            listedLabels.remember(data, [kit.id]);
-            const existingKit = bookingCheckinItems.find(
-              (item) => item.type === "kit" && item.targetId === kit!.id
-            );
-            if (existingKit) {
-              answerListed([existingKit]);
+            if (
+              bookingCheckinItems.some(
+                (item) => item.type === "kit" && item.targetId === kit!.id
+              )
+            ) {
+              flashFrame("duplicate");
+              Haptics.notificationAsync(
+                Haptics.NotificationFeedbackType.Warning
+              );
+              setScanResult({
+                type: "duplicate",
+                title: "Already Scanned",
+                message: "This kit is already in your list.",
+              });
+              finalizeScan();
               return;
             }
 
@@ -1992,13 +1937,42 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
         // ── BOOKING modes (check-in / scan-to-add) ──
         if (isBookingMode) {
-          listedLabels.remember(data, [asset.id]);
           // Check duplicate
           const existingItem = bookingCheckinItems.find(
             (item) => item.targetId === asset.id
           );
           if (existingItem) {
-            answerListed([existingItem]);
+            // A quantity-tracked asset books ONE number, so scanning it again
+            // is not another unit — reopen the amount instead of refusing.
+            if (
+              isBookingQuantityMode &&
+              existingItem.assetType === "QUANTITY_TRACKED"
+            ) {
+              qtyPromptOpeningRef.current = true;
+              setQtyPrompt({
+                item: existingItem,
+                max:
+                  existingItem.bookingQuantityMax ??
+                  existingItem.bookingQuantity ??
+                  1,
+                editing: true,
+                fromHardware: source === "hardware",
+              });
+              finalizeScan();
+              return;
+            }
+            flashFrame("duplicate");
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            setScanResult({
+              type: "duplicate",
+              title: "Already Scanned",
+              message: isBookingAddMode
+                ? "This asset is already in your list."
+                : isBookingCheckoutMode
+                ? "This asset is already in your check-out list."
+                : "This asset is already in your check-in list.",
+            });
+            finalizeScan();
             return;
           }
 
@@ -2511,9 +2485,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * list the confirm named; a row added behind the dialog would be left out,
    * and the success OK clears the list, so that row would be dropped unsent. Checked when the
    * drawer's submit is tapped (no `shown`) and again when it is confirmed.
+   * A camera lookup passes the tap: the camera reads a listed label again
+   * while it is pointed at it, and the confirm catches a new row.
    *
    * @param shown - The list the confirm dialog was built from.
-   * @returns True when the submit must not start.
+   * @returns Why the submit must not start, or null when it may.
    */
   const refuseWhileScanning = (shown?: readonly ScannedItem[]) => {
     // Waiting codes stay held while "Enter code" is open: close it, or the
@@ -2522,6 +2498,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const refusal = bookingSubmitRefusal({
       refreshPending: bookingRefreshPendingRef.current,
       processing: isProcessingRef.current,
+      cameraLookupAtTap:
+        shown === undefined && lookupSourceRef.current === "camera",
       qtyLookups: qtyPromptLookupsRef.current,
       unitsSheetOpen: qtyPromptOpeningRef.current || qtyPromptShownRef.current,
       backlog: hardwareScans.backlog(),
@@ -2529,11 +2507,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         shown !== undefined &&
         submitListChanged(shown, bookingItemsRef.current),
     });
-    if (refusal === null) return false;
+    if (refusal === null) return null;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     const { title, message } = submitRefusalAlert(refusal);
     Alert.alert(title, message);
-    return true;
+    return refusal;
   };
 
   // leaveAfterSubmit (above) reads the queue through this ref: the queue is
@@ -2985,12 +2963,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       .map((i) => i.targetId);
     const count = bookingCheckinItems.length;
 
-    Alert.alert(
+    heldAlert(
+      confirmOpenRef,
       "Add to Booking",
       `Add ${count} item${count === 1 ? "" : "s"} to "${
         bookingName || "this booking"
       }"?`,
-      ...untilClosed(confirmOpenRef, [
+      [
         { text: "Cancel", style: "cancel" },
         {
           text: "Add",
@@ -3038,12 +3017,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             const leftOutNote = archivedLeftOutNote(
               data?.archivedKitMembersLeftOut
             );
-            Alert.alert(
+            heldAlert(
+              ackPendingRef,
               "Done",
               `Added ${count} item${count === 1 ? "" : "s"} to "${
                 bookingName || "the booking"
               }".${leftOutNote ? ` ${leftOutNote}` : ""}`,
-              ...untilClosed(ackPendingRef, [
+              [
                 {
                   text: "OK",
                   onPress: () => {
@@ -3056,11 +3036,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                     leaveAfterSubmit();
                   },
                 },
-              ])
+              ]
             );
           },
         },
-      ])
+      ]
     );
   };
 
@@ -3185,21 +3165,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       remaining: data?.remainingCount ?? 0,
       bookingName: bookingName || "",
     });
-    Alert.alert(
-      "Checked out",
-      message,
-      ...untilClosed(ackPendingRef, [
-        {
-          text: "OK",
-          onPress: () => {
-            setBookingCheckinItems([]);
-            lastScanRef.current = "";
-            markBookingDirty(bookingId);
-            leaveAfterSubmit();
-          },
+    heldAlert(ackPendingRef, "Checked out", message, [
+      {
+        text: "OK",
+        onPress: () => {
+          setBookingCheckinItems([]);
+          lastScanRef.current = "";
+          markBookingDirty(bookingId);
+          leaveAfterSubmit();
         },
-      ])
-    );
+      },
+    ]);
   };
 
   /**
@@ -3297,9 +3273,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const send = () => {
       if (refuseWhileScanning(shown)) return;
       askSourcesThen(questions, (sourceLocations) => {
-        // Back to the list the operator has to check again.
-        if (refuseWhileScanning(shown)) {
-          setSourcePrompt(null);
+        const refusal = refuseWhileScanning(shown);
+        if (refusal !== null) {
+          // A running scan ends by itself: the sheet keeps its answers. Any
+          // other reason goes back to the list, to be checked again.
+          if (refusal !== "scanning") setSourcePrompt(null);
           return;
         }
         void submitBookingFulfil(
@@ -3313,26 +3291,28 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
     const unassignedConfirm = unassignedCheckoutConfirm(match.unassigned);
     if (unassignedConfirm) {
-      Alert.alert(
+      heldAlert(
+        confirmOpenRef,
         unassignedConfirm.title,
         unassignedConfirm.message,
-        ...untilClosed(confirmOpenRef, [
+        [
           { text: "Cancel", style: "cancel" },
           { text: unassignedConfirm.confirmLabel, onPress: send },
-        ])
+        ]
       );
       return;
     }
 
-    Alert.alert(
+    heldAlert(
+      confirmOpenRef,
       "Assign & check out",
       `Assign and check out the ${count} scanned unit${
         count === 1 ? "" : "s"
       } on "${bookingName || "this booking"}"?`,
-      ...untilClosed(confirmOpenRef, [
+      [
         { text: "Cancel", style: "cancel" },
         { text: "Check out", onPress: send },
-      ])
+      ]
     );
   };
 
@@ -3398,14 +3378,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // Counted now, from the list: the request carries member asset ids, so the
     // server's reply cannot tell a scanned kit from its assets.
     const batch = bookingBatchCounts;
-    Alert.alert(
+    heldAlert(
+      confirmOpenRef,
       "Check In Assets",
       describeBatchConfirm({
         direction: "checkin",
         counts: batch,
         bookingName,
       }),
-      ...untilClosed(confirmOpenRef, [
+      [
         { text: "Cancel", style: "cancel" },
         {
           text: "Check In",
@@ -3461,26 +3442,22 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               isComplete: result?.isComplete,
               bookingName,
             });
-            Alert.alert(
-              "Checked In",
-              msg,
-              ...untilClosed(ackPendingRef, [
-                {
-                  text: "OK",
-                  onPress: () => {
-                    setBookingCheckinItems([]);
-                    lastScanRef.current = "";
-                    // The check-in mutated the booking: flag the detail to
-                    // refetch past its freshness gate on next focus.
-                    markBookingDirty(bookingId);
-                    if (result?.isComplete) leaveAfterSubmit();
-                  },
+            heldAlert(ackPendingRef, "Checked In", msg, [
+              {
+                text: "OK",
+                onPress: () => {
+                  setBookingCheckinItems([]);
+                  lastScanRef.current = "";
+                  // The check-in mutated the booking — flag the detail to
+                  // refetch past its freshness gate on next focus.
+                  markBookingDirty(bookingId);
+                  if (result?.isComplete) leaveAfterSubmit();
                 },
-              ])
-            );
+              },
+            ]);
           },
         },
-      ])
+      ]
     );
   };
 
@@ -3610,7 +3587,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // The batch is named as the drawer and its confirm named it; only the
     // server can say whether anything is left to check out, and whether it
     // skipped an asset another check-out already took.
-    Alert.alert(
+    heldAlert(
+      ackPendingRef,
       "Checked Out",
       describeBatchResult({
         direction: "checkout",
@@ -3622,7 +3600,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             ? undefined
             : { sent: submittedIds.size, moved: result.checkedOutCount },
       }),
-      ...untilClosed(ackPendingRef, [
+      [
         {
           text: "OK",
           onPress: () => {
@@ -3638,7 +3616,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             }
           },
         },
-      ])
+      ]
     );
   };
 
@@ -3698,9 +3676,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const send = () => {
       if (refuseWhileScanning(shown)) return;
       askSourcesThen(questions, (sourceLocations) => {
-        // Back to the list the operator has to check again.
-        if (refuseWhileScanning(shown)) {
-          setSourcePrompt(null);
+        const refusal = refuseWhileScanning(shown);
+        if (refusal !== null) {
+          // A running scan ends by itself: the sheet keeps its answers. Any
+          // other reason goes back to the list, to be checked again.
+          if (refusal !== "scanning") setSourcePrompt(null);
           return;
         }
         void submitBookingCheckout(batch, assetIds, sourceLocations);
@@ -3708,28 +3688,30 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     };
 
     if (unassignedConfirm) {
-      Alert.alert(
+      heldAlert(
+        confirmOpenRef,
         unassignedConfirm.title,
         unassignedConfirm.message,
-        ...untilClosed(confirmOpenRef, [
+        [
           { text: "Cancel", style: "cancel" },
           { text: unassignedConfirm.confirmLabel, onPress: send },
-        ])
+        ]
       );
       return;
     }
 
-    Alert.alert(
+    heldAlert(
+      confirmOpenRef,
       "Check Out Assets",
       describeBatchConfirm({
         direction: "checkout",
         counts: batch,
         bookingName,
       }),
-      ...untilClosed(confirmOpenRef, [
+      [
         { text: "Cancel", style: "cancel" },
         { text: "Check Out", onPress: send },
-      ])
+      ]
     );
   };
 

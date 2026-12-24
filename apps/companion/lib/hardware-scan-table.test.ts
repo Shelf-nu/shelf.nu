@@ -481,6 +481,7 @@ async function openScreen(kind: Kind, { lookupMs = 20 } = {}) {
       bookingSubmitRefusal({
         refreshPending: false,
         processing,
+        cameraLookupAtTap: false,
         qtyLookups: 0,
         unitsSheetOpen: false,
         backlog: made.queue?.backlog() ?? 0,

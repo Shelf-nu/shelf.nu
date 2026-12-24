@@ -14,8 +14,8 @@
  *   `runPostSendRefresh`).
  * - How a booking read for the scanner ended (`readBookingForScanner`).
  * - The same-code reset a scanner press makes (`clearSameCodeMemory`).
- * - Whether a label's rows are already listed (`createLabelMemory`).
- * - How long an alert holds scans (`untilClosed`).
+ * - Alerts that hold scans, also when asked for in the background
+ *   (`createHeldAlert`, `whenAppActive`).
  *
  * Every condition of a gate is a named, required field, so a screen that stops passing
  * one fails the typecheck. React-free, for Node's test runner.
@@ -213,7 +213,12 @@ export function submitListChanged(
  *   was looked up behind the confirm dialog); the request would leave the
  *   new row out.
  *
- * @param s - The refresh hold, the processing lock, units-sheet lookups, an
+ * A camera lookup does not hold up the tap on submit: mostly it is a listed
+ * label read again. The confirm still waits for it, and refuses the row it
+ * adds.
+ *
+ * @param s - The refresh hold, the processing lock, whether a camera lookup
+ *   holds it while the submit is only tapped, units-sheet lookups, an
  *   open (or opening) units sheet, scanner codes not looked up yet, and
  *   whether the list changed since the submit was tapped.
  * @returns The reason to wait, or null when the submit may go.
@@ -221,13 +226,15 @@ export function submitListChanged(
 export function bookingSubmitRefusal(s: {
   refreshPending: boolean;
   processing: boolean;
+  cameraLookupAtTap: boolean;
   qtyLookups: number;
   unitsSheetOpen: boolean;
   backlog: number;
   listChanged: boolean;
 }): BookingSubmitRefusal {
   if (s.refreshPending) return "refreshing";
-  if (s.processing || s.qtyLookups > 0 || s.unitsSheetOpen || s.backlog > 0) {
+  const lookup = s.processing && !s.cameraLookupAtTap;
+  if (lookup || s.qtyLookups > 0 || s.unitsSheetOpen || s.backlog > 0) {
     return "scanning";
   }
   if (s.listChanged) return "list-changed";
@@ -476,57 +483,6 @@ export function clearSameCodeMemory(
   lastScan.current = "";
 }
 
-/** What createLabelMemory returns. */
-export type LabelMemory = {
-  /**
-   * Call when a label was looked up.
-   *
-   * @param label - The code as read.
-   * @param targetIds - The assets or kit it stands for in the list; none
-   *   leaves the label unknown.
-   */
-  remember: (label: string, targetIds: readonly string[]) => void;
-  /**
-   * The rows a label stands for, when all of them are still in the list.
-   *
-   * @returns The rows, or null when the label must be looked up.
-   */
-  rowsOf: <T extends { targetId: string }>(
-    label: string,
-    items: readonly T[]
-  ) => T[] | null;
-  /** Forgets every label, so each is looked up again. */
-  forget: () => void;
-};
-
-/**
- * Remembers what each label in the booking list stands for. The camera reads a
- * label it is still pointed at again and again: a listed one is answered
- * from this memory, so it starts no lookup that a submit would wait for.
- *
- * @returns The memory, with no label in it.
- */
-export function createLabelMemory(): LabelMemory {
-  const targets = new Map<string, readonly string[]>();
-  return {
-    remember(label, targetIds) {
-      if (targetIds.length > 0) targets.set(label, targetIds);
-      else targets.delete(label);
-    },
-    rowsOf(label, items) {
-      const ids = targets.get(label);
-      if (!ids) return null;
-      const rows = items.filter((item) => ids.includes(item.targetId));
-      return ids.every((id) => rows.some((row) => row.targetId === id))
-        ? rows
-        : null;
-    },
-    forget() {
-      targets.clear();
-    },
-  };
-}
-
 /** The open alert that holds scans, or null when none does. */
 export type AlertHold = { current: object | null };
 
@@ -537,33 +493,76 @@ type HeldButton = {
   style?: "default" | "cancel" | "destructive";
 };
 
+/** What `whenAppActive` needs of React Native's `AppState`. */
+type AppActivity = {
+  currentState?: string | null;
+  addEventListener: (
+    type: "change",
+    listener: (next: string) => void
+  ) => { remove: () => void };
+};
+
 /**
- * Holds scans while an alert is open. Android can replace an alert with
- * another one: then no button is pressed and only `onDismiss` runs, and it
- * can run after the next alert has set its own hold, so an alert only ever
- * releases its own.
+ * Runs `show` now, or once the app is back in front: Android can drop an
+ * alert that is asked for in the background, without a word.
  *
- * @param hold - Set now; null again once this alert is closed.
- * @param buttons - The alert's buttons.
- * @returns The buttons and options to pass to `Alert.alert`.
+ * @param app - React Native's `AppState`.
+ * @param show - Shows the alert.
  */
-export function untilClosed<B extends HeldButton>(
-  hold: AlertHold,
-  buttons: readonly B[]
-): [B[], { onDismiss: () => void }] {
-  const alert = {};
-  hold.current = alert;
-  const release = () => {
-    if (hold.current === alert) hold.current = null;
-  };
-  return [
-    buttons.map((button) => ({
+export function whenAppActive(app: AppActivity, show: () => void): void {
+  if (app.currentState !== "background" && app.currentState !== "inactive") {
+    show();
+    return;
+  }
+  const sub = app.addEventListener("change", (next) => {
+    if (next !== "active") return;
+    sub.remove();
+    show();
+  });
+}
+
+/**
+ * Makes the function that shows an alert and holds scans until it is closed.
+ *
+ * The hold starts when the alert is asked for, also in the background: a
+ * waiting code looked up before the result shows would be cleared by its OK.
+ * Android can replace an alert with another one: then no button is pressed
+ * and only `onDismiss` runs, and it can run after the next alert has set its
+ * own hold, so an alert only ever releases its own.
+ *
+ * @param app - React Native's `AppState`.
+ * @param alert - React Native's `Alert.alert`.
+ * @returns Shows an alert and sets `hold` until it is closed.
+ */
+export function createHeldAlert(
+  app: AppActivity,
+  alert: (
+    title: string,
+    message: string,
+    buttons: HeldButton[],
+    options: { onDismiss: () => void }
+  ) => void
+) {
+  return (
+    hold: AlertHold,
+    title: string,
+    message: string,
+    buttons: HeldButton[]
+  ): void => {
+    const own = {};
+    hold.current = own;
+    const release = () => {
+      if (hold.current === own) hold.current = null;
+    };
+    const held = buttons.map((button) => ({
       ...button,
       onPress: () => {
         release();
         button.onPress?.();
       },
-    })),
-    { onDismiss: release },
-  ];
+    }));
+    whenAppActive(app, () =>
+      alert(title, message, held, { onDismiss: release })
+    );
+  };
 }

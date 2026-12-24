@@ -310,29 +310,15 @@ function previousStatement(node: ts.Node): ts.Statement {
   return block.statements[i - 1];
 }
 
-/** The `Alert.alert(...)` call titled `title` inside `root`. */
-function alertTitled(root: ts.Node, title: string): ts.CallExpression {
-  return findOne(
+/** The `heldAlert(hold, ...)` calls inside `root` that set `hold`. */
+function alertsHolding(root: ts.Node, hold: string): ts.CallExpression[] {
+  return findAll(
     root,
     (n): n is ts.CallExpression =>
       ts.isCallExpression(n) &&
-      n.expression.getText() === "Alert.alert" &&
-      n.arguments[0] !== undefined &&
-      ts.isStringLiteral(n.arguments[0]) &&
-      n.arguments[0].text === title,
-    `"${title}" alert`
+      n.expression.getText() === "heldAlert" &&
+      n.arguments[0].getText() === hold
   );
-}
-
-/** An alert's buttons and options come from `untilClosed` with this hold. */
-function assertHeldBy(alert: ts.CallExpression, hold: string) {
-  const [, , last] = alert.arguments;
-  assert.equal(alert.arguments.length, 3, "title, message and the held rest");
-  assert.ok(ts.isSpreadElement(last), "buttons and options from untilClosed");
-  const call = last.expression;
-  assert.ok(ts.isCallExpression(call));
-  assertSame(call.expression, "untilClosed");
-  assertSame(call.arguments[0], hold);
 }
 
 /** Where a scan handler takes the processing lock. */
@@ -480,7 +466,7 @@ describe("booking scanner wiring", () => {
     for (const code of [
       "const ackPendingRef: AlertHold = useRef(null);",
       "const confirmOpenRef: AlertHold = useRef(null);",
-      "const [listedLabels] = useState(createLabelMemory);",
+      'const lookupSourceRef = useRef<"camera" | "hardware">("camera");',
       "const qtyPromptLookupsRef = useRef(0);",
       "const qtyPromptOpeningRef = useRef(false);",
       "const sendingRef = useRef(false);",
@@ -669,6 +655,8 @@ describe("booking scanner wiring", () => {
     assertCallArgs(refuse, "bookingSubmitRefusal", {
       refreshPending: "bookingRefreshPendingRef.current",
       processing: "isProcessingRef.current",
+      cameraLookupAtTap:
+        'shown === undefined && lookupSourceRef.current === "camera"',
       qtyLookups: "qtyPromptLookupsRef.current",
       unitsSheetOpen:
         "qtyPromptOpeningRef.current || qtyPromptShownRef.current",
@@ -676,12 +664,12 @@ describe("booking scanner wiring", () => {
       listChanged:
         "shown !== undefined && submitListChanged(shown, bookingItemsRef.current)",
     });
-    assertSame(statements[2], "if (refusal === null) return false;");
+    assertSame(statements[2], "if (refusal === null) return null;");
     assertStatements(statements.slice(3), [
       "Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);",
       "const { title, message } = submitRefusalAlert(refusal);",
       "Alert.alert(title, message);",
-      "return true;",
+      "return refusal;",
     ]);
     // The list the confirm-time check compares against: the newest commit.
     assertStatements(
@@ -728,11 +716,13 @@ describe("booking scanner wiring", () => {
         "if (refuseWhileScanning(shown)) return;",
         `${handler} send`
       );
-      // And after the source sheet, which closes on a refusal.
+      // And after the source sheet, which keeps its answers while a scan is
+      // still being looked up.
       const ask = callOf(send, "askSourcesThen");
       assertSame(ask.arguments[0], "questions");
       assertStatements(statementsOf(ask.arguments[1]), [
-        "if (refuseWhileScanning(shown)) { setSourcePrompt(null); return; }",
+        "const refusal = refuseWhileScanning(shown);",
+        'if (refusal !== null) { if (refusal !== "scanning") setSourcePrompt(null); return; }',
         handler === "handleBookingFulfil"
           ? "void submitBookingFulfil(assetIds, kitIds, match.matched, sourceLocations);"
           : "void submitBookingCheckout(batch, assetIds, sourceLocations);",
@@ -746,7 +736,7 @@ describe("booking scanner wiring", () => {
         constNamed(source, handler),
         (n): n is ts.CallExpression =>
           ts.isCallExpression(n) &&
-          ["Alert.alert", "unassignedConfirm"].includes(n.expression.getText())
+          ["heldAlert", "unassignedConfirm"].includes(n.expression.getText())
       );
       const presses = confirms.flatMap((call) =>
         findAll(
@@ -849,10 +839,18 @@ describe("booking scanner wiring", () => {
       ["handleBookingCheckin", "Checked In"],
       ["submitBookingCheckout", "Checked Out"],
     ]) {
-      const dialog = alertTitled(constNamed(source, handler), title);
-      assertHeldBy(dialog, "ackPendingRef");
-      assertHas(onPressOf(dialog, "OK"), "setBookingCheckinItems([])", title);
+      const results = alertsHolding(
+        constNamed(source, handler),
+        "ackPendingRef"
+      );
+      assert.equal(results.length, 1, title);
+      assertSame(results[0].arguments[1], JSON.stringify(title));
+      assertHas(onPressOf(results[0], "OK"), "setBookingCheckinItems([])");
     }
+    assertHas(
+      source,
+      "const heldAlert = createHeldAlert(AppState, (...args) => Alert.alert(...args));"
+    );
   });
 
   it("reads nothing with the camera while a submit is confirmed", () => {
@@ -862,64 +860,20 @@ describe("booking scanner wiring", () => {
       ["handleBookingFulfil", 2],
       ["handleBookingCheckout", 2],
     ] as const) {
-      const held = findAll(
-        constNamed(source, handler),
-        (n): n is ts.CallExpression =>
-          ts.isCallExpression(n) &&
-          n.expression.getText() === "Alert.alert" &&
-          findAll(n, ts.isStringLiteral).some((t) => t.text === "Cancel")
-      );
+      const fn = constNamed(source, handler);
+      const held = alertsHolding(fn, "confirmOpenRef");
       assert.equal(held.length, confirms, handler);
-      for (const alert of held) assertHeldBy(alert, "confirmOpenRef");
+      for (const confirm of held) assertHas(confirm, '"Cancel"', handler);
     }
     const statements = statementsOf(constNamed(source, "handleBarCodeScanned"));
+    const lock = lockIndex(statements);
     const hold = indexOfStatement(
       statements,
       'if (source === "camera" && confirmOpenRef.current !== null) return;'
     );
-    assert.ok(hold !== -1 && hold < lockIndex(statements));
-    // The source sheet is a state of the screen, so the frame gate reads it.
-    assertSame(
-      callOf(source, "useCameraScanHandler").arguments[1],
-      'Boolean(scanResult && action === "view" && !isBookingMode) || sourcePrompt !== null'
-    );
-  });
-
-  it("answers a listed label the camera reads again before any lookup", () => {
-    const handler = constNamed(source, "handleBarCodeScanned");
-    assertSame(
-      constNamed(handler, "listedRows"),
-      'source === "camera" && isBookingMode ? listedLabels.rowsOf(data, bookingCheckinItems) : null'
-    );
-    const answer = findOne(
-      handler,
-      (n): n is ts.IfStatement =>
-        ts.isIfStatement(n) && same(n.expression, "listedRows"),
-      "answer for a listed label"
-    );
-    assertSame(answer, "if (listedRows) { answerListed(listedRows); return; }");
-    const lookup = callOf(handler, "runScanPlan");
-    assert.ok(answer.end < lookup.getStart(), "before the lookup");
-    // It releases the lock in the same turn, so no submit can meet it.
-    const answered = constNamed(handler, "answerListed");
-    assertHas(answered, "finalizeScan()");
-    assert.equal(findAll(answered, ts.isAwaitExpression).length, 0);
-    // Scanning a quantity row again still reopens its amount.
-    assertHas(
-      answered,
-      'isBookingQuantityMode && row.assetType === "QUANTITY_TRACKED"'
-    );
-    // Every kind of label is remembered: kits by their members (check-out,
-    // check-in) or as a row (add), and assets.
-    const members =
-      "listedLabels.remember(data, [...eligible.map((a) => a.id), ...listedMemberIds(kit.id)])";
-    assert.equal(countShape(handler, members), 2);
-    assertHas(handler, "listedLabels.remember(data, [kit.id])");
-    assertHas(handler, "listedLabels.remember(data, [asset.id])");
-    assertHas(
-      source,
-      "useEffect(() => { if (isFocused) listedLabels.forget(); }, [isFocused, listedLabels]);"
-    );
+    assert.ok(hold !== -1 && hold < lock);
+    // Only a scan that took the lock says whose lookup it is.
+    assertSame(statements[lock + 1], "lookupSourceRef.current = source;");
   });
 
   it("drops camera frames while the post-send refresh is pending", () => {
@@ -964,7 +918,7 @@ describe("booking scanner wiring", () => {
       setRefreshing: "setRefreshingBooking",
       stillMounted: "() => scannerMountedRef.current",
       workspaceChanged: "() => activeOrgIdRef.current !== originOrgId",
-      ask: `(retry) => Alert.alert("Could not refresh the booking", refreshFailedMessage(bookingLeaveRef.current.itemCount), [{ text: "Back to booking", style: "destructive", onPress: () => { bookingLeaveRef.current = BOOKING_SCAN_SENT; returnToBooking(navigation); } }, { text: "Try again", onPress: retry }], { cancelable: false })`,
+      ask: `(retry) => whenAppActive(AppState, () => Alert.alert("Could not refresh the booking", refreshFailedMessage(bookingLeaveRef.current.itemCount), [{ text: "Back to booking", style: "destructive", onPress: () => { bookingLeaveRef.current = BOOKING_SCAN_SENT; returnToBooking(navigation); } }, { text: "Try again", onPress: retry }], { cancelable: false }))`,
     });
     // stillMounted turns false when the scanner unmounts.
     assertHas(
@@ -1019,7 +973,6 @@ describe("booking scanner wiring", () => {
       "postSendBookingAppliedRef.current = false;",
       "ackPendingRef.current = null;",
       "confirmOpenRef.current = null;",
-      "listedLabels.forget();",
       // An open row units sheet belongs to the previous workspace's list.
       "setQuantityEditQrId(null);",
       "setRefreshingBooking(false);",
