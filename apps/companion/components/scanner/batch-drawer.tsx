@@ -42,6 +42,7 @@ import {
 } from "@/lib/batch-drawer-layout";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
+import { useScanListTaps } from "./hardware-scan-catcher";
 import { formatQuantity } from "@/lib/quantity-format";
 import { useTheme } from "@/lib/theme-context";
 import { BatchBlockers } from "./batch-blockers";
@@ -122,6 +123,7 @@ export function BatchDrawer({
 }: BatchDrawerProps) {
   const styles = useStyles();
   const { colors } = useTheme();
+  const listTaps = useScanListTaps();
   const { height: windowHeight } = useWindowDimensions();
   const hasBlockers = blockers.length > 0;
   const [collapsed, setCollapsed] = useState(false);
@@ -186,6 +188,9 @@ export function BatchDrawer({
       {!collapsed && (
         <FlatList
           data={items}
+          // Taps reach the controls while the scan screen's hidden field may be
+          // focused (see useScanListTaps).
+          keyboardShouldPersistTaps={listTaps}
           keyExtractor={(item) => item[keyField]}
           style={styles.drawerList}
           renderItem={({ item }) => (
@@ -277,7 +282,13 @@ export function BatchDrawer({
           when the window cap leaves less room than they need, so every
           "Remove" and the submit button below stay inside the drawer. */}
       {hasBlockers && onResolveBlocker && onResolveAllBlockers && (
-        <ScrollView style={styles.blockersScroll} bounces={false}>
+        <ScrollView
+          style={styles.blockersScroll}
+          bounces={false}
+          // Taps reach the controls while the scan screen's hidden field may be
+          // focused (see useScanListTaps).
+          keyboardShouldPersistTaps={listTaps}
+        >
           <BatchBlockers
             blockers={blockers}
             onResolve={onResolveBlocker}

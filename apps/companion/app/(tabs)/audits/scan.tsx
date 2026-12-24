@@ -59,6 +59,18 @@ import { useAuditInit } from "@/hooks/use-audit-init";
 import { useScanQueue } from "@/hooks/use-scan-queue";
 import { useCameraScanHandler } from "@/hooks/use-camera-scan-handler";
 import {
+  HardwareScanCatcher,
+  ScanScreenRoot,
+  useHardwareScanQueue,
+  useRefusalHold,
+} from "@/components/scanner/hardware-scan-catcher";
+import { createTouchSignal, type ScanSource } from "@/lib/hardware-scanner";
+import {
+  auditCanTakeScan,
+  auditCatcherActive,
+  CUT_SCAN,
+} from "@/lib/hardware-scan-gates";
+import {
   useToastNotification,
   type ScanResult,
 } from "@/hooks/use-toast-notification";
@@ -174,6 +186,9 @@ function AuditScannerContent() {
   const [countRequest, setCountRequest] = useState<AuditCountRequest | null>(
     null
   );
+  // A hardware scan opened the count sheet: its field is not focused, so the
+  // scanner's next trigger press cannot type a label into the count.
+  const [countFromHardware, setCountFromHardware] = useState(false);
   // What the open sheet can promise: a target only when units are expected.
   const countExpectationValue = countRequest
     ? countExpectation(countRequest)
@@ -185,7 +200,11 @@ function AuditScannerContent() {
 
   // ── Cooldown (shared hook) ───────────────────────────
 
-  const { startCooldown, lastScanRef } = useScanCooldown();
+  const {
+    startCooldown,
+    lastScanRef,
+    cleanup: cancelCooldown,
+  } = useScanCooldown();
 
   // Dev-mode scan injection (stripped from production builds)
   const [devScanInput, setDevScanInput] = useState("");
@@ -999,7 +1018,13 @@ function AuditScannerContent() {
   // ── Barcode scan handler ─────────────────────────────
 
   const handleBarCodeScanned = useCallback(
-    async ({ data }: { data: string }) => {
+    async ({
+      data,
+      source = "camera",
+    }: {
+      data: string;
+      source?: ScanSource;
+    }) => {
       if (!auditId || !currentOrg) return;
       // The camera keeps running behind the Resume prompt; scans wait for the
       // answer (see commitScan).
@@ -1157,6 +1182,7 @@ function AuditScannerContent() {
         if (decision.kind === "recount") {
           // Scanning a quantity-tracked asset again corrects its count. The
           // camera stays paused until the sheet closes (finalizeScan).
+          setCountFromHardware(source === "hardware");
           setCountRequest({
             mode: "recount",
             assetId: asset.id,
@@ -1182,6 +1208,7 @@ function AuditScannerContent() {
           // Ask for the count first; the scan is recorded on confirm and
           // dropped if the sheet is closed.
           const { expectedQuantity, isExpected, unitOfMeasure } = decision;
+          setCountFromHardware(source === "hardware");
           setCountRequest({
             mode: "first",
             assetId: asset.id,
@@ -1239,6 +1266,74 @@ function AuditScannerContent() {
   /** The camera's frame callback; the handler's processing lock drops frames during a lookup. */
   const handleCameraScan = useCameraScanHandler(handleBarCodeScanned, false);
 
+  /**
+   * True just after an error or an "Already Scanned" came up, so its message
+   * can be read.
+   */
+  const refusalShown = useRefusalHold(
+    toast?.type === "error" || toast?.type === "duplicate" ? toast : null
+  );
+
+  /**
+   * Whether a hardware scan may start now: no lookup holds the lock (a count
+   * sheet keeps it until it closes), the Resume prompt is answered and the
+   * last scan's error could be read.
+   */
+  const canTakeHardwareScan = useCallback(
+    () =>
+      auditCanTakeScan({
+        processing: isProcessingRef.current,
+        recoveryPending: recoveryPendingRef.current,
+        completing: isCompletingRef.current,
+        refusalShown: refusalShown(),
+      }),
+    [recoveryPendingRef, refusalShown]
+  );
+
+  /** A hardware scan goes through the same handler as the camera. */
+  const handleHardwareScan = useCallback(
+    (code: string) => handleBarCodeScanned({ data: code, source: "hardware" }),
+    [handleBarCodeScanned]
+  );
+
+  /** A scanner label that did not arrive whole: the operator scans it again. */
+  const showCutScan = useCallback(() => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    announce(`${CUT_SCAN.title}. ${CUT_SCAN.message}`);
+    showToast("error", CUT_SCAN.title, CUT_SCAN.message);
+  }, [showToast]);
+
+  /**
+   * The screen catches hardware scans while nothing else is asking for input.
+   * The count sheet catches them itself while it is open.
+   */
+  const hardwareScanActive = auditCatcherActive({
+    isFocused,
+    manualEntryShown: devScanVisible,
+    countSheetOpen: countRequest !== null,
+    completeSheetOpen: showCompleteSheet,
+    completing: isCompleting,
+    evidenceOpen: evidenceModalVisible,
+  });
+
+  const sameCodeMemory = useMemo(
+    () => ({ lastScanRef, cancel: cancelCooldown }),
+    [lastScanRef, cancelCooldown]
+  );
+  // A waiting code belongs to the workspace it was typed in.
+  const hardwareScans = useHardwareScanQueue({
+    active: hardwareScanActive,
+    screenFocused: isFocused,
+    canScan: canTakeHardwareScan,
+    onScan: handleHardwareScan,
+    onCutScan: showCutScan,
+    scope: currentOrg?.id ?? "",
+    sameCode: sameCodeMemory,
+  });
+
+  /** Touches on the screen, so the hidden field tells them from Tab or D-pad. */
+  const [hardwareTouches] = useState(createTouchSignal);
+
   // ── Complete audit ───────────────────────────────────
 
   // Performs the actual completion request + cleanup. Extracted so it can be
@@ -1253,12 +1348,13 @@ function AuditScannerContent() {
       // and the queue-clear below would destroy it. Re-gate on the pending queue
       // (this is the freshly-scanned path; the failed queue is what "Complete
       // anyway" intentionally accepts, and is unaffected here).
-      if (scanQueueRef.current.length > 0) {
+      const hardwarePending = hardwareScans.backlog();
+      if (scanQueueRef.current.length > 0 || hardwarePending > 0) {
         processQueue();
         reportAuditDurabilityEvent("completion_blocked_unsynced", {
           auditId,
           reason: "toctou_pending",
-          pending: scanQueueRef.current.length,
+          pending: scanQueueRef.current.length + hardwarePending,
         });
         Alert.alert(
           "Scan still syncing",
@@ -1316,6 +1412,7 @@ function AuditScannerContent() {
     },
     [
       auditId,
+      hardwareScans,
       currentOrg,
       auditName,
       router,
@@ -1370,7 +1467,12 @@ function AuditScannerContent() {
     // Scans still actively retrying (transient failures). Completing now would
     // mark these locally-"Found" assets MISSING on the server, so ask the
     // worker to wait while syncing continues.
-    const pendingCount = scanQueueRef.current.length;
+    // Codes the hardware scanner typed but has not looked up yet count too:
+    // completing now would mark those assets MISSING.
+    const pendingCount = scanQueueRef.current.length + hardwareScans.backlog();
+    // Waiting codes stay held while "Enter code" is open: close it, or the
+    // audit could not be completed until the worker did.
+    if (hardwareScans.backlog() > 0) setDevScanVisible(false);
     if (pendingCount > 0) {
       processQueue();
       reportAuditDurabilityEvent("completion_blocked_unsynced", {
@@ -1439,6 +1541,7 @@ function AuditScannerContent() {
     confirmAndComplete();
   }, [
     auditId,
+    hardwareScans,
     currentOrg,
     scanQueueRef,
     failedQueueRef,
@@ -1958,10 +2061,19 @@ function AuditScannerContent() {
   );
 
   return (
-    <View
+    <ScanScreenRoot
+      fieldActive={hardwareScanActive}
       style={[styles.container, sideBySide && styles.containerBeside]}
       onLayout={onScreenLayout}
+      onTouchStartCapture={hardwareTouches.touched}
     >
+      <HardwareScanCatcher
+        active={hardwareScanActive}
+        queue={hardwareScans}
+        touches={hardwareTouches}
+        // A code typed in another workspace never runs in this one.
+        resetKey={currentOrg?.id ?? ""}
+      />
       {/* One element tree in both layouts, so switching between them
           restyles the camera instead of remounting it. */}
       <View
@@ -2002,6 +2114,11 @@ function AuditScannerContent() {
         defaultValue={countRequest ? countSheetDefault(countRequest) : null}
         unitOfMeasure={countRequest?.unitOfMeasure}
         confirmLabel={countRequest?.mode === "recount" ? "Update" : "Record"}
+        // A hardware scan opened the sheet: the next trigger press must not
+        // type the label into the count field.
+        focusOnOpen={!countFromHardware}
+        hardwareScanQueue={hardwareScans}
+        hardwareScanScope={currentOrg?.id ?? ""}
         onSubmit={handleCountSubmit}
         onClose={handleCountClose}
       />
@@ -2026,7 +2143,7 @@ function AuditScannerContent() {
         onRemoveScan={handleRemoveScan}
         onEvidenceCounts={handleEvidenceCounts}
       />
-    </View>
+    </ScanScreenRoot>
   );
 }
 

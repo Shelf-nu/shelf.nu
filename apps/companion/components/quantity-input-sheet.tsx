@@ -43,6 +43,11 @@ import { createStyles } from "@/lib/create-styles";
 import { formatQuantity } from "@/lib/quantity-format";
 import type { SourcePickerOption } from "@/lib/custody-source-options";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
+import { HardwareScanCatcher } from "@/components/scanner/hardware-scan-catcher";
+import {
+  createTouchSignal,
+  type HardwareScanQueue,
+} from "@/lib/hardware-scanner";
 
 type Props = {
   /** Whether the sheet is shown. */
@@ -144,6 +149,25 @@ type Props = {
    */
   isSubmitting?: boolean;
   /**
+   * Focuses the units field once the sheet is shown (default true). Pass
+   * false when a hardware scan opened the sheet: the scanner's next trigger
+   * press would type the label into the units field and its Enter would
+   * confirm it. The operator taps the field or uses the steppers.
+   */
+  focusOnOpen?: boolean;
+  /**
+   * The scan screen's hardware scan queue. When set, the sheet catches
+   * hardware scans while its fields are not being typed in and holds them in
+   * the queue, so a trigger press never types into the units field.
+   */
+  hardwareScanQueue?: HardwareScanQueue;
+  /**
+   * The scan screen's scope (workspace, and action on the Scan tab). When it
+   * changes, a code still being typed into the sheet is refused, so a code
+   * typed before a switch never runs after it, even if the sheet then closes.
+   */
+  hardwareScanScope?: string;
+  /**
    * Called with the validated quantity when the user confirms, plus the
    * secondary value when a `secondary` field is configured. The caller
    * performs the request with the sheet still open and closes it only once
@@ -185,6 +209,9 @@ export function QuantityInputSheet({
   confirmLabel,
   destructive,
   isSubmitting = false,
+  focusOnOpen = true,
+  hardwareScanQueue,
+  hardwareScanScope,
   onSubmit,
   onClose,
 }: Props) {
@@ -195,6 +222,10 @@ export function QuantityInputSheet({
   const [value, setValue] = useState("1");
   const [secondaryValue, setSecondaryValue] = useState("0");
   const inputRef = useRef<TextInputInstance>(null);
+  /** Bumped when the sheet has presented, so its catcher takes focus. */
+  const [shownCount, setShownCount] = useState(0);
+  /** Touches inside the sheet, so its catcher tells them from Tab or D-pad. */
+  const [touches] = useState(createTouchSignal);
 
   const hasSecondaryField = secondary != null;
 
@@ -308,12 +339,27 @@ export function QuantityInputSheet({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={requestClose}
-      // why: imperative focus once the sheet has actually presented — an
+      // why: imperative focus once the sheet has actually presented: an
       // autoFocus prop fires before the modal animation and misses the
-      // keyboard (and jsx-a11y/no-autofocus flags it).
-      onShow={() => inputRef.current?.focus()}
+      // keyboard (and jsx-a11y/no-autofocus flags it). With focusOnOpen off,
+      // the hardware scan catcher takes focus instead.
+      onShow={() => {
+        if (focusOnOpen) inputRef.current?.focus();
+        else setShownCount((count) => count + 1);
+      }}
     >
+      {hardwareScanQueue ? (
+        <HardwareScanCatcher
+          testID="quantity-sheet-scan-catcher"
+          active={visible && !isSubmitting}
+          queue={hardwareScanQueue}
+          touches={touches}
+          reclaimKey={shownCount}
+          resetKey={hardwareScanScope}
+        />
+      ) : null}
       <SafeAreaView
+        onTouchStartCapture={touches.touched}
         style={[styles.container, sheetColumn]}
         accessibilityViewIsModal={true}
       >

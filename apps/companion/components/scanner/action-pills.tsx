@@ -1,6 +1,7 @@
 import { View, Text, ScrollView, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { createStyles } from "@/lib/create-styles";
+import { useScanListTaps } from "./hardware-scan-catcher";
 import { fontSize, spacing } from "@/lib/constants";
 
 type ScannerAction =
@@ -32,11 +33,15 @@ export function ActionPills({
   onActionChange,
 }: ActionPillsProps) {
   const styles = useStyles();
+  const listTaps = useScanListTaps();
 
   return (
     <View>
       <ScrollView
         horizontal
+        // Taps reach the controls while the scan screen's hidden field may be
+        // focused (see useScanListTaps).
+        keyboardShouldPersistTaps={listTaps}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.actionPickerScroll}
       >
