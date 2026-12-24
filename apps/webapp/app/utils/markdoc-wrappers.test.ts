@@ -1,4 +1,5 @@
 import Markdoc from "@markdoc/markdoc";
+import { stripMarkdocDelimiters } from "./markdoc-sanitize";
 import {
   appendUserTextToNote,
   wrapDateForNote,
@@ -11,6 +12,7 @@ import {
   wrapCustodianForNote,
   wrapDescriptionForNote,
   wrapTagForNote,
+  wrapCategoryForNote,
   extractDateTags,
   extractAssetsListTags,
   DATE_TAG_REGEX,
@@ -661,5 +663,98 @@ describe("appendUserTextToNote", () => {
     );
 
     expect(tagsIn(result)).toHaveLength(0);
+  });
+});
+
+describe("typed text inside a tag attribute", () => {
+  /** Every wrapper that puts typed text in an attribute, called with `text`. */
+  const wrappers: Array<{
+    name: string;
+    wrap: (text: string) => string;
+    expected: (text: string) => string;
+  }> = [
+    {
+      name: "wrapLinkForNote",
+      wrap: (text) => wrapLinkForNote("/bookings/1", text),
+      expected: (text) => `{% link to="/bookings/1" text="${text}" /%}`,
+    },
+    {
+      name: "wrapAssetsWithDataForNote",
+      wrap: (text) => wrapAssetsWithDataForNote({ id: "1", title: text }),
+      expected: (text) => `{% link to="/assets/1" text="${text}" /%}`,
+    },
+    {
+      name: "wrapKitsWithDataForNote",
+      wrap: (text) => wrapKitsWithDataForNote({ id: "1", name: text }),
+      expected: (text) => `{% link to="/kits/1" text="${text}" /%}`,
+    },
+    {
+      name: "wrapUserLinkForNote",
+      wrap: (text) =>
+        wrapUserLinkForNote({
+          id: "1",
+          displayName: text,
+          firstName: null,
+          lastName: null,
+        }),
+      expected: (text) =>
+        `{% link to="/settings/team/users/1" text="${text}" /%}`,
+    },
+    {
+      name: "wrapTagForNote",
+      wrap: (text) => wrapTagForNote({ id: "1", name: text }),
+      expected: (text) => `{% tag name="${text}" id="1" /%}`,
+    },
+    {
+      name: "wrapCategoryForNote",
+      wrap: (text) =>
+        wrapCategoryForNote({ id: "1", name: text, color: "#123456" }),
+      expected: (text) =>
+        `{% category_badge name="${text}" color="#123456" /%}`,
+    },
+    {
+      name: "wrapDescriptionForNote",
+      wrap: (text) => wrapDescriptionForNote(text, text),
+      expected: (text) =>
+        `{% description oldText="${text}" newText="${text}" /%}`,
+    },
+  ];
+
+  describe.each(wrappers)("$name", ({ wrap, expected }) => {
+    it("removes Markdoc delimiters and escapes quotes", () => {
+      const result = wrap('Box {% tag name="A" /%} 2');
+
+      expect(result).toBe(expected("Box  tag name=&quot;A&quot; / 2"));
+      expect(tagsIn(result)).toHaveLength(1);
+    });
+
+    it("keeps ordinary braces and percent signs", () => {
+      expect(wrap("50% off {new} 100%")).toBe(expected("50% off {new} 100%"));
+    });
+
+    it("gives the same result for text the caller already stripped", () => {
+      const typed = '{{%% Box "A" %%}} {draft}';
+
+      expect(wrap(stripMarkdocDelimiters(typed))).toBe(
+        expected("Box &quot;A&quot;  {draft}")
+      );
+    });
+  });
+
+  it("falls back to Unknown User when nothing is left of the name", () => {
+    expect(
+      wrapUserLinkForNote({
+        id: "1",
+        displayName: "{%%}",
+        firstName: null,
+        lastName: null,
+      })
+    ).toBe('{% link to="/settings/team/users/1" text="Unknown User" /%}');
+  });
+
+  it("leaves out a description when nothing is left of it", () => {
+    expect(wrapDescriptionForNote("Old", "{%%}")).toBe(
+      '{% description oldText="Old" /%}'
+    );
   });
 });
