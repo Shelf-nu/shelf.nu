@@ -242,6 +242,23 @@ export function bookingSubmitRefusal(s: {
 }
 
 /**
+ * Whether the check-out source sheet keeps its answers when its confirm is
+ * refused. A lookup that runs ends by itself; a waiting scanner code does not:
+ * the queue stands still while the sheet is open. Any other reason goes back
+ * to the list, to be checked again.
+ *
+ * @param refusal - Why the submit must wait.
+ * @param backlog - Scanner codes not looked up yet.
+ * @returns True when the sheet may stay open.
+ */
+export function sourceSheetStays(
+  refusal: Exclude<BookingSubmitRefusal, null>,
+  backlog: number
+): boolean {
+  return refusal === "scanning" && backlog === 0;
+}
+
+/**
  * What the operator reads when a scanner label did not arrive whole (see
  * `createKeystrokeCollector`): nothing was looked up.
  */

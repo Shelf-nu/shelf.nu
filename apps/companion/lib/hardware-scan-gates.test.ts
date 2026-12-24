@@ -23,6 +23,7 @@ import {
   refreshFailedMessage,
   runPostSendRefresh,
   scanListTaps,
+  sourceSheetStays,
   submitRefusalAlert,
   submitListChanged,
   whenAppActive,
@@ -295,6 +296,16 @@ describe("bookingSubmitRefusal", () => {
       bookingSubmitRefusal({ ...clear, backlog: 1, listChanged: true }),
       "scanning"
     );
+  });
+});
+
+describe("sourceSheetStays", () => {
+  it("keeps the answers only while a running lookup is all it waits for", () => {
+    assert.equal(sourceSheetStays("scanning", 0), true);
+    // A waiting code runs only once the sheet is closed.
+    assert.equal(sourceSheetStays("scanning", 1), false);
+    assert.equal(sourceSheetStays("list-changed", 0), false);
+    assert.equal(sourceSheetStays("refreshing", 0), false);
   });
 });
 

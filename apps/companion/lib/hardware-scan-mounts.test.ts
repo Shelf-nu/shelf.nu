@@ -722,7 +722,7 @@ describe("booking scanner wiring", () => {
       assertSame(ask.arguments[0], "questions");
       assertStatements(statementsOf(ask.arguments[1]), [
         "const refusal = refuseWhileScanning(shown);",
-        'if (refusal !== null) { if (refusal !== "scanning") setSourcePrompt(null); return; }',
+        "if (refusal !== null) { if (!sourceSheetStays(refusal, hardwareScans.backlog())) { setSourcePrompt(null); } return; }",
         handler === "handleBookingFulfil"
           ? "void submitBookingFulfil(assetIds, kitIds, match.matched, sourceLocations);"
           : "void submitBookingCheckout(batch, assetIds, sourceLocations);",
@@ -918,7 +918,7 @@ describe("booking scanner wiring", () => {
       setRefreshing: "setRefreshingBooking",
       stillMounted: "() => scannerMountedRef.current",
       workspaceChanged: "() => activeOrgIdRef.current !== originOrgId",
-      ask: `(retry) => whenAppActive(AppState, () => Alert.alert("Could not refresh the booking", refreshFailedMessage(bookingLeaveRef.current.itemCount), [{ text: "Back to booking", style: "destructive", onPress: () => { bookingLeaveRef.current = BOOKING_SCAN_SENT; returnToBooking(navigation); } }, { text: "Try again", onPress: retry }], { cancelable: false }))`,
+      ask: `(retry) => whenAppActive(AppState, () => { if (!scannerMountedRef.current) return; if (activeOrgIdRef.current !== originOrgId) return; Alert.alert("Could not refresh the booking", refreshFailedMessage(bookingLeaveRef.current.itemCount), [{ text: "Back to booking", style: "destructive", onPress: () => { bookingLeaveRef.current = BOOKING_SCAN_SENT; returnToBooking(navigation); } }, { text: "Try again", onPress: retry }], { cancelable: false }); })`,
     });
     // stillMounted turns false when the scanner unmounts.
     assertHas(

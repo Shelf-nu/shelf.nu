@@ -191,6 +191,7 @@ import {
   readBookingForScanner,
   refreshFailedMessage,
   runPostSendRefresh,
+  sourceSheetStays,
   whenAppActive,
   type AlertHold,
   type BookingReadResult,
@@ -601,7 +602,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         stillMounted: () => scannerMountedRef.current,
         workspaceChanged: () => activeOrgIdRef.current !== originOrgId,
         ask: (retry) =>
-          whenAppActive(AppState, () =>
+          whenAppActive(AppState, () => {
+            // Asked for in the background: the scanner or its workspace can
+            // be gone by the time the app is back.
+            if (!scannerMountedRef.current) return;
+            if (activeOrgIdRef.current !== originOrgId) return;
             Alert.alert(
               "Could not refresh the booking",
               refreshFailedMessage(bookingLeaveRef.current.itemCount),
@@ -620,8 +625,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               // choice, or scanner input would stay held (also React Native's
               // default; stated so it cannot change unnoticed).
               { cancelable: false }
-            )
-          ),
+            );
+          }),
       });
     }
   };
@@ -3275,9 +3280,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       askSourcesThen(questions, (sourceLocations) => {
         const refusal = refuseWhileScanning(shown);
         if (refusal !== null) {
-          // A running scan ends by itself: the sheet keeps its answers. Any
-          // other reason goes back to the list, to be checked again.
-          if (refusal !== "scanning") setSourcePrompt(null);
+          if (!sourceSheetStays(refusal, hardwareScans.backlog())) {
+            setSourcePrompt(null);
+          }
           return;
         }
         void submitBookingFulfil(
@@ -3678,9 +3683,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       askSourcesThen(questions, (sourceLocations) => {
         const refusal = refuseWhileScanning(shown);
         if (refusal !== null) {
-          // A running scan ends by itself: the sheet keeps its answers. Any
-          // other reason goes back to the list, to be checked again.
-          if (refusal !== "scanning") setSourcePrompt(null);
+          if (!sourceSheetStays(refusal, hardwareScans.backlog())) {
+            setSourcePrompt(null);
+          }
           return;
         }
         void submitBookingCheckout(batch, assetIds, sourceLocations);
