@@ -7,8 +7,8 @@
  * switch comes back with its stored setting once the asset is put back.
  *
  * The card leads with the reason (folded to three lines with "Show more" when
- * longer), then says who took the asset out and when, and offers a small
- * "Put back in service" to
+ * longer), then says who took the asset out and when, and whether it comes
+ * back available for bookings, and offers a small "Put back in service" to
  * members holding `asset: out-of-service`. Every role that can see the asset
  * sees the card. The expected-back date and its "Overdue" mark are on the
  * header line beside the status badge, which every tab shows.
@@ -23,6 +23,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   ASSET_DISPLAY_STATE_LABELS,
   OUT_OF_SERVICE_ACTION_LABELS,
+  outOfServiceBookableLine,
 } from "@shelf/labels";
 import { WrenchIcon } from "lucide-react";
 import { useOutletContext } from "react-router";
@@ -53,6 +54,14 @@ type OutOfServiceCardProps = {
    * card, its button included, so the page names an element that stays.
    */
   focusAfterPutBack: () => HTMLElement | null;
+  /**
+   * The asset's stored "Available for bookings" switch, shown read-only: the
+   * switch is hidden while the asset is out of service, and putting it back
+   * leaves the switch as it is.
+   */
+  availableToBook: boolean;
+  /** Whether the asset belongs to a kit, which is what gets booked then. */
+  isKitMember: boolean;
 };
 
 /**
@@ -60,7 +69,10 @@ type OutOfServiceCardProps = {
  * the Overview tab draws the card from the layout's asset without loading it
  * again.
  */
-export type OutOfServiceOutletContext = OutOfServiceCardProps;
+export type OutOfServiceOutletContext = Omit<
+  OutOfServiceCardProps,
+  "availableToBook" | "isKitMember"
+>;
 
 /**
  * Reads {@link OutOfServiceOutletContext} inside a tab of the asset page.
@@ -92,12 +104,16 @@ export function showsOutOfServiceCard(asset: {
 export function OutOfServiceCard({
   asset,
   focusAfterPutBack,
+  availableToBook,
+  isKitMember,
 }: OutOfServiceCardProps) {
   if (!showsOutOfServiceCard(asset)) return null;
   return (
     <OutOfServiceCardShown
       asset={asset}
       focusAfterPutBack={focusAfterPutBack}
+      availableToBook={availableToBook}
+      isKitMember={isKitMember}
     />
   );
 }
@@ -113,6 +129,8 @@ export function OutOfServiceCard({
 function OutOfServiceCardShown({
   asset,
   focusAfterPutBack,
+  availableToBook,
+  isKitMember,
 }: OutOfServiceCardProps) {
   const canPutBack = useCanTakeAssetsOutOfService();
   const [isPutBackOpen, setIsPutBackOpen] = useState(false);
@@ -147,6 +165,9 @@ function OutOfServiceCardShown({
             ) : (
               <>Since {since}</>
             )}
+          </p>
+          <p className="text-xs text-gray-500">
+            {outOfServiceBookableLine({ availableToBook, isKitMember })}
           </p>
           {canPutBack ? (
             <Button

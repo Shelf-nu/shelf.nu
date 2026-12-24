@@ -61,6 +61,8 @@ function AssetPage() {
       <OutOfServiceCard
         asset={asset}
         focusAfterPutBack={() => headingRef.current}
+        availableToBook
+        isKitMember={false}
       />
     </>
   );

@@ -1557,6 +1557,40 @@ describe("GET /api/mobile/assets/:assetId: out-of-service fields", () => {
     });
   });
 
+  it("sends what the app's card needs to say whether the asset comes back bookable", async () => {
+    // Read by `outOfServiceCard` in `apps/companion/lib/out-of-service.ts`.
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      type: "INDIVIDUAL",
+      availableToBook: false,
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      assetKits: [
+        {
+          id: "ak-1",
+          quantity: 1,
+          kit: { id: "kit-1", name: "Camera kit", status: "AVAILABLE" },
+        },
+      ],
+    } as never);
+
+    const result = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (result as unknown as Response).json();
+
+    expect(
+      (assetFindUniqueMock.mock.calls[0]![0] as { select: object }).select
+    ).toMatchObject({ availableToBook: true, type: true });
+    expect(body.asset).toMatchObject({
+      type: "INDIVIDUAL",
+      availableToBook: false,
+      kit: { id: "kit-1" },
+    });
+  });
+
   it("names who took it out by display name, and sends no raw person", async () => {
     assetFindUniqueMock.mockResolvedValue({
       ...buildAsset(),

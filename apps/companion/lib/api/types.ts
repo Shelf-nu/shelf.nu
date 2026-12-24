@@ -727,15 +727,21 @@ export type KitListItem = {
   location: { id: string; name: string } | null;
   custody: { custodian: { id: string; name: string } } | null;
   /**
-   * Active members that are out of service; the row then shows a "Has
-   * out-of-service asset" chip. Absent from a server that does not send it,
-   * and then read as none.
+   * Active members that are out of service. An available kit with one reads
+   * "Out of service"; a held kit keeps its status beside a "Has out-of-service
+   * asset" chip. Absent from a server that does not send it, and then read as
+   * none.
    */
   outOfServiceAssets?: OutOfServiceKitMember[];
 };
 
 export type KitsResponse = {
   kits: KitListItem[];
+  /**
+   * The `status` values this list accepts. Absent from a server that cannot
+   * filter by `OUT_OF_SERVICE`, and the "Out of service" chip then stays away.
+   */
+  statusFilters?: string[];
   page: number;
   perPage: number;
   totalCount: number;

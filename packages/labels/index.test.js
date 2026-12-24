@@ -73,9 +73,12 @@ import {
   alreadyOutOfServiceRefusal,
   assetDisplayState,
   isOutOfService,
+  kitDisplayState,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
+  outOfServiceBookableLine,
   outOfServiceIsOverdue,
+  outOfServiceMemberNames,
   outOfServiceQuantityTrackedRefusal,
   reinstatedOutOfServiceSentence,
   toOutOfServiceDateString,
@@ -1256,6 +1259,24 @@ test("a reinstated asset that is still out of service is told what still holds i
   );
 });
 
+test("the out-of-service card says whether the asset comes back bookable, and how", () => {
+  assert.equal(
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: false }),
+    "Comes back available for bookings."
+  );
+  assert.equal(
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: true }),
+    "Comes back available for bookings as part of its kit."
+  );
+  // The switch is off: being in a kit does not change that.
+  for (const isKitMember of [true, false]) {
+    assert.equal(
+      outOfServiceBookableLine({ availableToBook: false, isKitMember }),
+      'Comes back not bookable: "Available for bookings" is off.'
+    );
+  }
+});
+
 test("out-of-service wording carries no dashes", () => {
   const sentences = [
     ...Object.values(ASSET_CHIP_LABELS),
@@ -1267,6 +1288,9 @@ test("out-of-service wording carries no dashes", () => {
     alreadyInServiceRefusal("A"),
     reinstatedOutOfServiceSentence({ availableToBook: true }),
     reinstatedOutOfServiceSentence({ availableToBook: false }),
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: false }),
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: true }),
+    outOfServiceBookableLine({ availableToBook: false, isKitMember: false }),
   ];
   for (const action of ["custody", "booking", "reserve", "checkout"]) {
     for (const canPutBack of [true, false]) {
@@ -1293,10 +1317,73 @@ test("out-of-service wording carries no dashes", () => {
       );
     }
   }
-  assert.equal(sentences.length, 45);
+  assert.equal(sentences.length, 48);
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }
+});
+
+// ---------------------------------------------------------------------------
+// kitDisplayState
+// ---------------------------------------------------------------------------
+
+test("an available kit with an out-of-service member reads Out of service, with no chip", () => {
+  assert.deepEqual(
+    kitDisplayState({ status: "AVAILABLE", outOfServiceMemberCount: 1 }),
+    {
+      state: "OUT_OF_SERVICE",
+      label: "Out of service",
+      outOfServiceChip: false,
+    }
+  );
+});
+
+test("a held kit with an out-of-service member keeps its status and gets the chip", () => {
+  for (const [status, label] of [
+    ["IN_CUSTODY", "In custody"],
+    ["CHECKED_OUT", "Checked out"],
+    ["PARTIALLY_CHECKED_IN", "Already checked in"],
+  ]) {
+    assert.deepEqual(kitDisplayState({ status, outOfServiceMemberCount: 2 }), {
+      state: status,
+      label: KIT_STATUS_LABELS[status],
+      outOfServiceChip: true,
+    });
+    assert.equal(KIT_STATUS_LABELS[status], label);
+  }
+});
+
+test("a kit with no out-of-service member shows its status", () => {
+  for (const status of Object.keys(KIT_STATUS_LABELS)) {
+    assert.deepEqual(kitDisplayState({ status, outOfServiceMemberCount: 0 }), {
+      state: status,
+      label: KIT_STATUS_LABELS[status],
+      outOfServiceChip: false,
+    });
+  }
+});
+
+test("a kit and an asset that are out of service read the same", () => {
+  assert.equal(
+    kitDisplayState({ status: "AVAILABLE", outOfServiceMemberCount: 1 }).label,
+    assetDisplayState({ status: "AVAILABLE", outOfServiceAt: new Date() }).label
+  );
+});
+
+test("a kit's out-of-service members are named up to five, then counted", () => {
+  assert.equal(outOfServiceMemberNames(["A"]), "A");
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E"]),
+    "A, B, C, D, E"
+  );
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E", "F"]),
+    "A, B, C, D, E and 1 more"
+  );
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E", "F", "G"]),
+    "A, B, C, D, E and 2 more"
+  );
 });
 
 // ---------------------------------------------------------------------------

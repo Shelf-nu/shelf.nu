@@ -117,6 +117,7 @@ import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
 import { computeKitClaimablePool } from "./picker-meta.server";
+import { parseKitStatusFilterValue } from "./status-filter";
 import type { UpdateKitPayload } from "./types";
 import {
   GET_KIT_STATIC_INCLUDES,
@@ -124,6 +125,7 @@ import {
   KITS_INCLUDE_FIELDS,
 } from "./types";
 import {
+  buildKitStatusWhere,
   getKitAnAssetLeaves,
   getKitsWhereInput,
   isOwnKitImagePath,
@@ -2982,10 +2984,7 @@ export async function getPaginatedAndFilterableKits<
   const searchParams = getCurrentSearchParams(request);
   const paramsValues = getParamsValues(searchParams);
 
-  const status =
-    searchParams.get("status") === "ALL"
-      ? null
-      : (searchParams.get("status") as KitStatus | null);
+  const status = parseKitStatusFilterValue(searchParams.get("status"));
   // `getAll`: the custodian control is a multi-select, so the URL carries one
   // value per chosen custodian.
   const requestedTeamMembers = searchParams.getAll("teamMember"); // custodians
@@ -3039,7 +3038,7 @@ export async function getPaginatedAndFilterableKits<
     }
 
     if (status) {
-      where.status = status;
+      Object.assign(where, buildKitStatusWhere(status));
     }
 
     if (teamMemberIds.length) {
@@ -3060,6 +3059,8 @@ export async function getPaginatedAndFilterableKits<
       // means the physical item is unavailable. Mirrors the
       // `getKitAvailabilityStatus` exemption + the kit picker fixes.
       where.assetKits = {
+        // The status filter's own member condition, when one is set.
+        ...where.assetKits,
         every: {
           asset: {
             organizationId,
@@ -3196,10 +3197,9 @@ export async function getPaginatedAndFilterableKits<
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       }),
       db.kit.count({ where }),
-      // rows.
-      db.kit.count({
-        where: { organizationId, assetKits: { none: {} } },
-      }),
+      // Empty kits among the matches: "Hide unavailable" drops them from the
+      // page below, so the total must leave out exactly these.
+      db.kit.count({ where: { AND: [where, { assetKits: { none: {} } }] } }),
     ]);
 
     if (hideUnavailable && hasAssetsIncluded(extraInclude)) {

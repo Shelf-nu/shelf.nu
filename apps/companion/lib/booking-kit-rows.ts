@@ -28,11 +28,15 @@
 import {
   ASSET_STATUS_LABELS,
   BOOKING_STATUS_LABELS,
-  KIT_STATUS_LABELS,
+  kitDisplayState,
+  type KitDisplayStateKey,
 } from "@shelf/labels";
 
 import type { BookingAsset, BookingKit } from "./api/types";
-import { outOfServiceStillToGoOut } from "./out-of-service";
+import {
+  activeOutOfServiceMembers,
+  outOfServiceStillToGoOut,
+} from "./out-of-service";
 
 /** The booking statuses in which assets are out and can come back. */
 const LIVE_BOOKING_STATUSES = ["ONGOING", "OVERDUE"];
@@ -207,12 +211,14 @@ export function describeBookingRows({
  *
  * `tone` names a state rather than a colour so the screen keeps ownership of
  * the palette: "returned" borrows the member rows' completed colours, the
- * three kit statuses use the shared status colours, and PARTIALLY_CHECKED_IN
- * borrows IN_CUSTODY's.
+ * three kit statuses and OUT_OF_SERVICE use the shared status colours, and
+ * PARTIALLY_CHECKED_IN borrows IN_CUSTODY's.
  */
 export type BookingKitBadge = {
-  tone: "returned" | "PARTIALLY_CHECKED_IN" | BookingKit["status"];
+  tone: "returned" | KitDisplayStateKey;
   label: string;
+  /** True when the red "Has out-of-service asset" chip sits under the badge. */
+  outOfServiceChip: boolean;
 };
 
 /**
@@ -385,6 +391,12 @@ function isMemberBackIn(
  * running; the booking is over and the kit went out on it; otherwise the kit's
  * own status.
  *
+ * A member on this booking that is out of service adds the shared rule
+ * (`kitDisplayState`) to the first and the last case: an available kit reads
+ * "Out of service", and any other status gets the chip. "Returned" stands
+ * alone, as on the web: it says how this booking ended, not what the kit can
+ * do now.
+ *
  * Whether a kit went out is read from THIS kit's own members. Check-out
  * markers are recorded per slice and the all-at-once Check out button records
  * none, so their absence is not evidence a kit stayed behind: a kit no member
@@ -419,16 +431,10 @@ export function resolveBookingKitBadge({
 }): BookingKitBadge | null {
   if (!kit) return null;
 
-  if (
+  const everyMemberIsBack =
     LIVE_BOOKING_STATUSES.includes(bookingStatus) &&
     members.length > 0 &&
-    members.every((member) => isMemberBackIn(member, checkedInAssetIds))
-  ) {
-    return {
-      tone: "PARTIALLY_CHECKED_IN",
-      label: KIT_STATUS_LABELS.PARTIALLY_CHECKED_IN,
-    };
-  }
+    members.every((member) => isMemberBackIn(member, checkedInAssetIds));
 
   if (FINISHED_BOOKING_STATUSES.includes(bookingStatus)) {
     // An absent field (older server) and an empty one are the same statement:
@@ -442,10 +448,16 @@ export function resolveBookingKitBadge({
     ).length;
     const everyMemberWentOut =
       markedMemberCount === 0 || markedMemberCount === members.length;
-    if (everyMemberWentOut) return { tone: "returned", label: "Returned" };
+    if (everyMemberWentOut) {
+      return { tone: "returned", label: "Returned", outOfServiceChip: false };
+    }
   }
 
-  return { tone: kit.status, label: KIT_STATUS_LABELS[kit.status] };
+  const { state, label, outOfServiceChip } = kitDisplayState({
+    status: everyMemberIsBack ? "PARTIALLY_CHECKED_IN" : kit.status,
+    outOfServiceMemberCount: activeOutOfServiceMembers(members).length,
+  });
+  return { tone: state, label, outOfServiceChip };
 }
 
 /** The selection modes the booking detail list offers. */

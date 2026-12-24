@@ -18,6 +18,7 @@ import {
 } from "~/modules/booking/service.server";
 import { getPrimaryCustody } from "~/modules/custody/utils";
 import { KIT_ACTIVE_MEMBER_COUNT } from "~/modules/kit/fields";
+import { OUT_OF_SERVICE_KIT_MEMBER } from "~/modules/kit/out-of-service-members";
 import {
   redactCustodianForViewer,
   type RowWithCustody,
@@ -372,6 +373,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
               include: {
                 // Archived members are out of service and not counted.
                 _count: KIT_ACTIVE_MEMBER_COUNT,
+                // The members that decide whether the kit reads "Out of
+                // service".
+                assetKits: {
+                  where: OUT_OF_SERVICE_KIT_MEMBER,
+                  select: { id: true },
+                },
               },
             })
           : Promise.resolve([]),
@@ -536,6 +543,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           description: kit.description || null,
           status: kit.status,
           assetCount: kit._count?.assetKits ?? 0,
+          outOfServiceAssetCount: kit.assetKits.length,
         })),
         bookings: bookings.map((booking) => ({
           id: booking.id,

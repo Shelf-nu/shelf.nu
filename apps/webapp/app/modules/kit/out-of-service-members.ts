@@ -1,11 +1,12 @@
 /**
  * Kit Members Out of Service
  *
- * A kit has no out-of-service state of its own: it shows a red "Has
- * out-of-service asset" chip when one of its members is out of service, and
- * names the members. This module is the one select every kit surface adds to
- * its member query for that, and the one reading that turns members into the
- * list `KitStatusBadge` takes. Client-safe.
+ * A kit has no out-of-service state of its own: its badge derives one from
+ * its members. An available kit with an out-of-service member reads "Out of
+ * service", a held one keeps its status beside a red "Has out-of-service
+ * asset" chip, and both name the members. This module is the one select every
+ * kit surface adds to its member query for that, and the one reading that
+ * turns members into the list `KitStatusBadge` takes. Client-safe.
  *
  * Archived members are left out: they are already left out of the kit's
  * custody and bookings, so an archived broken member must not mark the kit.
@@ -24,6 +25,14 @@ export const KIT_MEMBER_OUT_OF_SERVICE_SELECT = {
   archivedAt: true,
   outOfServiceAt: true,
 } satisfies Prisma.AssetSelect;
+
+/**
+ * The query form of {@link outOfServiceKitMembers}: a kit membership whose
+ * asset is out of service and not archived.
+ */
+export const OUT_OF_SERVICE_KIT_MEMBER = {
+  asset: { archivedAt: null, outOfServiceAt: { not: null } },
+} satisfies Prisma.AssetKitWhereInput;
 
 /** A member asset as {@link KIT_MEMBER_OUT_OF_SERVICE_SELECT} returns it. */
 export type KitMemberOutOfServiceRow = {

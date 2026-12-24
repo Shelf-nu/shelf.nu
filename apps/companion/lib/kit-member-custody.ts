@@ -1,11 +1,11 @@
 /**
- * Whether the asset screen's "Assign Custody" is blocked because the asset is
- * an individually tracked kit member, and the reason the screen shows.
+ * Whether an asset is an individually tracked kit member, and the reason the
+ * asset screen shows for blocking "Assign Custody" on one.
  *
- * MIRROR of `isIndividualKitMember` in
+ * MIRROR: {@link isIndividualKitMember} copies `isIndividualKitMember` in
  * `apps/webapp/app/modules/asset/utils.ts`, which drives the web asset page's
- * disabled "Assign custody". Cosmetic only: the server refuses the request
- * itself with `assertNotKitMembers`
+ * disabled "Assign custody" and its out-of-service card. Cosmetic only: the
+ * server refuses the custody request itself with `assertNotKitMembers`
  * (`apps/webapp/app/modules/custody/service.server.ts`), which
  * `POST /api/mobile/custody/assign` reaches through `bulkCheckOutAssets`, so a
  * build without this check still gets the refusal, just after the tap. The
@@ -34,11 +34,25 @@ export type KitMemberCustodyBlock = {
 };
 
 /**
- * Returns the block for an individually tracked kit member, or `null` when
- * the asset can be put into custody on its own.
+ * Whether the asset lives entirely inside a kit, so it is booked and handed
+ * over only through that kit.
  *
  * A missing `type` (a server older than quantity tracking) reads as
  * individually tracked, as it does everywhere else in the app.
+ *
+ * @param asset - The asset's type and kit, as the asset detail route sends them
+ * @returns True for an individually tracked asset in a kit
+ */
+export function isIndividualKitMember(asset: {
+  type?: string;
+  kit?: { id: string } | null;
+}): boolean {
+  return Boolean(asset.kit) && asset.type !== "QUANTITY_TRACKED";
+}
+
+/**
+ * Returns the block for an individually tracked kit member, or `null` when
+ * the asset can be put into custody on its own.
  *
  * @param asset - The asset's type and kit, as the asset detail route sends them
  * @returns The title and reason to show, or `null` when nothing blocks it
@@ -46,7 +60,7 @@ export type KitMemberCustodyBlock = {
 export function kitMemberCustodyBlock(
   asset: Pick<AssetDetail, "type" | "kit">
 ): KitMemberCustodyBlock | null {
-  if (!asset.kit || asset.type === "QUANTITY_TRACKED") return null;
+  if (!asset.kit || !isIndividualKitMember(asset)) return null;
 
   return {
     title: KIT_MEMBER_CUSTODY_BLOCKED_TITLE,

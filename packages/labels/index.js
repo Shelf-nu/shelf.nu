@@ -620,8 +620,10 @@ export const ASSET_DISPLAY_STATE_LABELS = Object.freeze({
  * - `NOT_BOOKABLE`: an asset whose "Available for bookings" switch
  *   (`availableToBook`) is off. Not drawn for an asset that is out of service,
  *   whose state already says it cannot be used.
- * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: a kit with at least one member out of
- *   service. A kit has no out-of-service state of its own.
+ * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: beside a kit's status when at least one
+ *   member is out of service. A kit has no out-of-service column of its own. A
+ *   badge that follows {@link kitDisplayState}, as both apps' kit badges do,
+ *   draws it only for a held kit (`outOfServiceChip: true`).
  */
 export const ASSET_CHIP_LABELS = Object.freeze({
   OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
@@ -711,6 +713,66 @@ export function assetDisplayState(asset) {
     label: ASSET_DISPLAY_STATE_LABELS[asset.status],
     outOfServiceChip: outOfService,
   };
+}
+
+/**
+ * Which state a kit's status badge shows, and whether the "Has out-of-service
+ * asset" chip sits beside it, for the kit badges of the website and the phone
+ * app. The kit form of {@link assetDisplayState}: a kit has no out-of-service
+ * column, so the state comes from its members.
+ *
+ * - An available kit with an out-of-service member reads "Out of service": it
+ *   cannot be booked, checked out or given custody, so the badge never calls it
+ *   available.
+ * - A kit in custody, checked out or partly checked in keeps its status, so the
+ *   badge still says that someone holds it, and `outOfServiceChip` is true.
+ * - Otherwise the status itself.
+ *
+ * Pass only members that are not archived: an archived member never blocks the
+ * kit.
+ *
+ * @param {{
+ *   status: "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN",
+ *   outOfServiceMemberCount: number,
+ * }} kit - the kit's status in the surface's context (`PARTIALLY_CHECKED_IN`
+ *   only inside a booking) and how many of its members are out of service
+ * @returns {{
+ *   state: "OUT_OF_SERVICE" | "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN",
+ *   label: string,
+ *   outOfServiceChip: boolean,
+ * }}
+ */
+export function kitDisplayState({ status, outOfServiceMemberCount }) {
+  const outOfService = outOfServiceMemberCount > 0;
+  if (outOfService && status === "AVAILABLE") {
+    return {
+      state: "OUT_OF_SERVICE",
+      label: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+      outOfServiceChip: false,
+    };
+  }
+  return {
+    state: status,
+    label: KIT_STATUS_LABELS[status],
+    outOfServiceChip: outOfService,
+  };
+}
+
+/** How many members {@link outOfServiceMemberNames} names before the count. */
+const OUT_OF_SERVICE_MEMBERS_NAMED = 5;
+
+/**
+ * Names a kit's out-of-service members where the kit's state is shown: the
+ * website's badge tooltip and the phone app's booking picker. Up to five
+ * titles, then "and N more".
+ *
+ * @param {readonly string[]} titles - the members' titles
+ * @returns {string}
+ */
+export function outOfServiceMemberNames(titles) {
+  const named = titles.slice(0, OUT_OF_SERVICE_MEMBERS_NAMED).join(", ");
+  const more = titles.length - OUT_OF_SERVICE_MEMBERS_NAMED;
+  return more > 0 ? `${named} and ${more} more` : named;
 }
 
 /** A calendar date with no time: `YYYY-MM-DD`. */
@@ -944,6 +1006,28 @@ export function reinstatedOutOfServiceSentence({ availableToBook }) {
   return availableToBook
     ? "It is still out of service: put it back in service to book it or give custody."
     : "It is still out of service and marked as unavailable for bookings.";
+}
+
+/**
+ * The out-of-service card's line for the asset's stored "Available for
+ * bookings" switch, which putting it back leaves as it is. With the switch off
+ * it warns that the asset returns not bookable. With it on the line says how
+ * the asset can be booked: an individually tracked kit member only through its
+ * kit, any other asset on its own.
+ *
+ * Not for an archived asset, which cannot be booked whatever its switch says.
+ *
+ * @param {{ availableToBook: boolean, isKitMember: boolean }} args - the
+ *   stored switch, and whether the asset is booked through a kit
+ * @returns {string}
+ */
+export function outOfServiceBookableLine({ availableToBook, isKitMember }) {
+  if (!availableToBook) {
+    return 'Comes back not bookable: "Available for bookings" is off.';
+  }
+  return isKitMember
+    ? "Comes back available for bookings as part of its kit."
+    : "Comes back available for bookings.";
 }
 
 /**

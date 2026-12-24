@@ -10,7 +10,12 @@ import { viewerCanSeeLegacyCustody } from "~/modules/api/mobile-custody-visibili
 import { KIT_ACTIVE_MEMBER_COUNT } from "~/modules/kit/fields";
 import { getOutOfServiceMembersByKitId } from "~/modules/kit/out-of-service-members.server";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
-import { makeShelfError } from "~/utils/error";
+import {
+  KIT_STATUS_FILTER_ITEMS,
+  parseKitStatusFilterValue,
+} from "~/modules/kit/status-filter";
+import { buildKitStatusWhere } from "~/modules/kit/utils.server";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import {
   PermissionAction,
   PermissionEntity,
@@ -21,9 +26,14 @@ import {
  *
  * Returns paginated kits for the given organization, each with its category,
  * location, asset count, and custodian. Mirrors the mobile assets list route
- * (search, infinite scroll, status filter, and the my-custody filter). A kit
- * image whose signed URL has lapsed is re-signed, and the new URL written back
- * to the kit, before it is sent.
+ * (search, infinite scroll, status filter, and the my-custody filter). `status`
+ * takes the kit statuses and `OUT_OF_SERVICE`, under the display rule the web
+ * kit lists filter by (`~/modules/kit/status-filter`). Any other value answers
+ * 400. The response names the accepted values in `statusFilters`, and the app
+ * offers its "Out of service" chip only when that value is listed there.
+ *
+ * A kit image whose signed URL has lapsed is re-signed, and the new URL
+ * written back to the kit, before it is sent.
  *
  * @see {@link file://./assets.ts} the asset twin of this route
  */
@@ -56,6 +66,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
     const skip = (page - 1) * perPage;
 
     const statusFilter = url.searchParams.get("status");
+    // An unknown status is refused, as on the mobile assets list: dropping it
+    // would answer a filtered request with every kit.
+    const statusValue = parseKitStatusFilterValue(statusFilter);
+    if (statusFilter && !statusValue) {
+      throw new ShelfError({
+        cause: null,
+        message: `Invalid status filter: ${statusFilter}`,
+        additionalData: { statusFilter },
+        label: "Kit",
+        status: 400,
+        shouldBeCaptured: false,
+      });
+    }
     const myCustody = url.searchParams.get("myCustody") === "true";
 
     const where: Record<string, unknown> = {
@@ -63,7 +86,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       ...(search
         ? { name: { contains: search, mode: "insensitive" as const } }
         : {}),
-      ...(statusFilter ? { status: statusFilter } : {}),
+      ...(statusValue ? buildKitStatusWhere(statusValue) : {}),
       // Scope to the current user's custody — mirrors the asset list filter.
       ...(myCustody ? { custody: { custodian: { userId: user.id } } } : {}),
     };
@@ -109,8 +132,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       ({ organizationId: _organizationId, ...kit }) => kit
     );
 
-    // Each row's out-of-service members, for its "Has out-of-service asset"
-    // chip. Same read and item shape as the booking kit picker.
+    // Each row's out-of-service members, which its badge takes the kit's
+    // state from. Same read and item shape as the booking kit picker.
     const outOfServiceAssetsByKitId = await getOutOfServiceMembersByKitId({
       kitIds: kits.map((kit) => kit.id),
       organizationId,
@@ -143,6 +166,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
     return data({
       kits: kitsForResponse,
+      statusFilters: Object.values(KIT_STATUS_FILTER_ITEMS),
       page,
       perPage,
       totalCount,

@@ -375,7 +375,9 @@ export type AssetDisplayState =
  * Small labelled chips drawn beside a status badge: `OUT_OF_SERVICE` beside a
  * held asset that is out of service, `NOT_BOOKABLE` for `availableToBook =
  * false` (not drawn when the asset is out of service), and
- * `KIT_HAS_OUT_OF_SERVICE_ASSET` for a kit with an out-of-service member.
+ * `KIT_HAS_OUT_OF_SERVICE_ASSET` beside a kit with an out-of-service member. A
+ * badge that follows {@link kitDisplayState} draws that one only for a held
+ * kit.
  */
 export declare const ASSET_CHIP_LABELS: {
   readonly OUT_OF_SERVICE: "Out of service";
@@ -424,6 +426,57 @@ export declare function assetDisplayState(asset: {
   archivedAt?: Date | string | null;
   outOfServiceAt?: Date | string | null;
 }): AssetDisplayState;
+
+/** The states a kit's status badge can show. */
+export type KitDisplayStateKey =
+  | "OUT_OF_SERVICE"
+  | keyof typeof KIT_STATUS_LABELS;
+
+/**
+ * What {@link kitDisplayState} returns. The "Has out-of-service asset" chip
+ * can only sit beside a status that says someone holds the kit.
+ */
+export type KitDisplayState =
+  | {
+      state: "OUT_OF_SERVICE";
+      label: (typeof ASSET_DISPLAY_STATE_LABELS)["OUT_OF_SERVICE"];
+      outOfServiceChip: false;
+    }
+  | {
+      state: "AVAILABLE";
+      label: (typeof KIT_STATUS_LABELS)["AVAILABLE"];
+      outOfServiceChip: false;
+    }
+  | {
+      state: "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN";
+      label: string;
+      outOfServiceChip: boolean;
+    };
+
+/**
+ * Which state a kit's status badge shows, on the website and in the phone app.
+ * An available kit with an out-of-service member reads "Out of service"; a kit
+ * in custody, checked out or partly checked in keeps its status and gets
+ * `outOfServiceChip: true`; otherwise the status.
+ *
+ * @param kit.status - the kit's status in the surface's context
+ * @param kit.outOfServiceMemberCount - members out of service, archived ones
+ *   left out
+ */
+export declare function kitDisplayState(kit: {
+  status: keyof typeof KIT_STATUS_LABELS;
+  outOfServiceMemberCount: number;
+}): KitDisplayState;
+
+/**
+ * Names a kit's out-of-service members where the kit's state is shown: up to
+ * five titles, then "and N more".
+ *
+ * @param titles - the members' titles
+ */
+export declare function outOfServiceMemberNames(
+  titles: readonly string[]
+): string;
 
 /**
  * The expected-back date (`Asset.outOfServiceUntil`, a calendar date Prisma
@@ -540,6 +593,21 @@ export declare const PUT_BACK_IN_SERVICE_RESULT: {
  */
 export declare function reinstatedOutOfServiceSentence(args: {
   availableToBook: boolean;
+}): string;
+
+/**
+ * The out-of-service card's line for the asset's stored "Available for
+ * bookings" switch, which putting it back leaves as it is: whether the asset
+ * comes back bookable, and through its kit or on its own. Not for an archived
+ * asset, which cannot be booked whatever its switch says.
+ *
+ * @param args.availableToBook - the stored switch
+ * @param args.isKitMember - whether the asset is an individually tracked
+ *   member of a kit, which is booked only through that kit
+ */
+export declare function outOfServiceBookableLine(args: {
+  availableToBook: boolean;
+  isKitMember: boolean;
 }): string;
 
 /**

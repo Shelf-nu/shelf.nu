@@ -58,9 +58,17 @@ import {
 import { useOrg } from "@/lib/org-context";
 import { markBookingDirty } from "@/lib/booking-refresh";
 import { archivedLeftOutNote } from "@/lib/archived-assets";
-import { ASSET_CHIP_LABELS, isOutOfService } from "@shelf/labels";
+import {
+  ASSET_CHIP_LABELS,
+  isOutOfService,
+  outOfServiceMemberNames,
+} from "@shelf/labels";
 import { OutOfServiceChip } from "@/components/asset-status-badge";
-import { heldBackInPicker, kitOutOfServiceAssets } from "@/lib/out-of-service";
+import {
+  heldBackInPicker,
+  kitOutOfServiceAssets,
+  kitStateWords,
+} from "@/lib/out-of-service";
 import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
@@ -557,13 +565,10 @@ export default function AddBookingAssetsScreen() {
         outOfService,
         noneFree,
       });
+      const dimmed = unavailable && styles.dimmed;
       return (
         <TouchableOpacity
-          style={[
-            styles.row,
-            selected && styles.rowSelected,
-            unavailable && styles.rowUnavailable,
-          ]}
+          style={[styles.row, selected && styles.rowSelected]}
           onPress={() => toggleAsset(item)}
           disabled={unavailable}
           accessibilityRole="button"
@@ -601,7 +606,13 @@ export default function AddBookingAssetsScreen() {
           }`}
           testID={`picker-asset-${item.id}`}
         >
-          <View style={[styles.checkbox, selected && styles.checkboxChecked]}>
+          <View
+            style={[
+              styles.checkbox,
+              selected && styles.checkboxChecked,
+              dimmed,
+            ]}
+          >
             {selected && (
               <Ionicons
                 name="checkmark"
@@ -613,72 +624,80 @@ export default function AddBookingAssetsScreen() {
           {item.mainImage ? (
             <Image
               source={{ uri: item.mainImage }}
-              style={styles.thumb}
+              style={[styles.thumb, dimmed]}
               contentFit="cover"
             />
           ) : (
-            <View style={[styles.thumb, styles.thumbPlaceholder]}>
+            <View style={[styles.thumb, styles.thumbPlaceholder, dimmed]}>
               <Ionicons name="cube-outline" size={18} color={colors.gray300} />
             </View>
           )}
-          <View style={styles.assetInfo}>
-            <Text style={styles.rowAssetTitle} numberOfLines={1}>
-              {item.title}
-            </Text>
-            {/* The code the operator reads off the physical tag — scan it, or
-                just eyeball this id and toggle the row (web-parity code badge). */}
-            {item.displayCode ? (
-              <View style={styles.rowCodeLine}>
-                <Ionicons
-                  name="qr-code-outline"
-                  size={12}
-                  color={colors.muted}
-                />
-                <Text style={styles.rowCode} numberOfLines={1}>
-                  {item.displayCode.value}
+          <View style={styles.infoAndChip}>
+            <View style={styles.infoBesideChip}>
+              {/* An out-of-service row shows its whole title and reason: cut
+                  short, large text hides which asset it is and why. */}
+              <Text
+                style={[styles.rowAssetTitle, dimmed]}
+                numberOfLines={outOfService ? undefined : 1}
+              >
+                {item.title}
+              </Text>
+              {/* The code the operator reads off the physical tag: scan it, or
+                  just eyeball this id and toggle the row (web-parity code badge). */}
+              {item.displayCode ? (
+                <View style={[styles.rowCodeLine, dimmed]}>
+                  <Ionicons
+                    name="qr-code-outline"
+                    size={12}
+                    color={colors.muted}
+                  />
+                  <Text style={styles.rowCode} numberOfLines={1}>
+                    {item.displayCode.value}
+                  </Text>
+                </View>
+              ) : null}
+              {/* Web parity: the picker row says "Qty tracked · N available" so
+                  the operator knows a number is coming, not a unit scan. */}
+              {qtyTracked ? (
+                <Text
+                  style={[styles.modelMeta, !noneFree && dimmed]}
+                  numberOfLines={1}
+                >
+                  {noneFree
+                    ? "Qty tracked · none free for these dates"
+                    : `Qty tracked · ${item.availableQuantity ?? 0} of ${
+                        item.quantity ?? 0
+                      } ${unit} available${
+                        item.bookedQuantity
+                          ? ` · ${item.bookedQuantity} booked here`
+                          : ""
+                      }`}
                 </Text>
-              </View>
+              ) : null}
+              {outOfService && item.outOfServiceReason ? (
+                <Text style={styles.modelMeta}>{item.outOfServiceReason}</Text>
+              ) : null}
+            </View>
+            {outOfService ? (
+              <OutOfServiceChip
+                variant="row"
+                label={ASSET_CHIP_LABELS.OUT_OF_SERVICE}
+              />
             ) : null}
-            {/* Web parity: the picker row says "Qty tracked · N available" so
-                the operator knows a number is coming, not a unit scan. */}
-            {qtyTracked ? (
-              <Text style={styles.modelMeta} numberOfLines={1}>
-                {noneFree
-                  ? "Qty tracked · none free for these dates"
-                  : `Qty tracked · ${item.availableQuantity ?? 0} of ${
-                      item.quantity ?? 0
-                    } ${unit} available${
-                      item.bookedQuantity
-                        ? ` · ${item.bookedQuantity} booked here`
-                        : ""
-                    }`}
-              </Text>
-            ) : null}
-            {outOfService && item.outOfServiceReason ? (
-              <Text style={styles.modelMeta} numberOfLines={1}>
-                {item.outOfServiceReason}
-              </Text>
+            {qtyTracked && selected && bookedQty ? (
+              <TouchableOpacity
+                style={styles.qtyChip}
+                onPress={() => setActiveQtyAsset(item)}
+                hitSlop={hitSlop.sm}
+                accessibilityRole="button"
+                accessibilityLabel={`Change quantity, currently ${bookedQty} ${unit}`}
+              >
+                <Text style={styles.qtyChipText}>
+                  × {bookedQty} {unit}
+                </Text>
+              </TouchableOpacity>
             ) : null}
           </View>
-          {outOfService ? (
-            <OutOfServiceChip
-              variant="row"
-              label={ASSET_CHIP_LABELS.OUT_OF_SERVICE}
-            />
-          ) : null}
-          {qtyTracked && selected && bookedQty ? (
-            <TouchableOpacity
-              style={styles.qtyChip}
-              onPress={() => setActiveQtyAsset(item)}
-              hitSlop={hitSlop.sm}
-              accessibilityRole="button"
-              accessibilityLabel={`Change quantity, currently ${bookedQty} ${unit}`}
-            >
-              <Text style={styles.qtyChipText}>
-                × {bookedQty} {unit}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
         </TouchableOpacity>
       );
     },
@@ -689,36 +708,45 @@ export default function AddBookingAssetsScreen() {
     ({ item }: { item: AvailableKit }) => {
       const selected = selectedKitIds.has(item.id);
       // A kit is booked whole, so one out-of-service member holds it back.
-      const outOfServiceTitles = kitOutOfServiceAssets(item).map(
-        (member) => member.title
-      );
+      const outOfServiceMembers = kitOutOfServiceAssets(item);
       // Shown selected or not; only an unselected kit is held back from a tap.
-      const hasOutOfService = outOfServiceTitles.length > 0;
+      const hasOutOfService = outOfServiceMembers.length > 0;
       const blocked = heldBackInPicker({
         selected,
         outOfService: hasOutOfService,
       });
+      const dimmed = blocked && styles.dimmed;
+      // Said only for a kit with an out-of-service member, before the members'
+      // names: "Out of service", or for a held kit its status and "Has
+      // out-of-service asset".
+      const stateWords = kitStateWords({
+        status: item.status,
+        hasOutOfServiceMember: hasOutOfService,
+      });
+      const memberNames = outOfServiceMemberNames(
+        outOfServiceMembers.map((member) => member.title)
+      );
       return (
         <TouchableOpacity
-          style={[
-            styles.row,
-            selected && styles.rowSelected,
-            blocked && styles.rowUnavailable,
-          ]}
+          style={[styles.row, selected && styles.rowSelected]}
           onPress={() => toggleKit(item.id)}
           disabled={blocked}
           accessibilityRole="button"
           accessibilityState={{ selected, disabled: blocked }}
           accessibilityLabel={`Kit ${item.name}${selected ? ", selected" : ""}${
             hasOutOfService
-              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}: ${outOfServiceTitles.join(
-                  ", "
-                )}, cannot be booked`
+              ? `, ${stateWords.join(", ")}: ${memberNames}, cannot be booked`
               : ""
           }`}
           testID={`picker-kit-${item.id}`}
         >
-          <View style={[styles.checkbox, selected && styles.checkboxChecked]}>
+          <View
+            style={[
+              styles.checkbox,
+              selected && styles.checkboxChecked,
+              dimmed,
+            ]}
+          >
             {selected && (
               <Ionicons
                 name="checkmark"
@@ -727,18 +755,18 @@ export default function AddBookingAssetsScreen() {
               />
             )}
           </View>
-          <View style={[styles.thumb, styles.thumbPlaceholder]}>
+          <View style={[styles.thumb, styles.thumbPlaceholder, dimmed]}>
             <Ionicons name="albums-outline" size={18} color={colors.gray300} />
           </View>
           {hasOutOfService ? (
             // The meta line names the members, so the row says it once and
-            // keeps the full width for their names.
+            // keeps the full width for their names. Neither line is cut short:
+            // large text would hide which kit it is and which member is out of
+            // service.
             <View style={styles.assetInfo}>
-              <Text style={styles.rowAssetTitle} numberOfLines={1}>
-                {item.name}
-              </Text>
-              <Text style={styles.modelMeta} numberOfLines={2}>
-                Out of service: {outOfServiceTitles.join(", ")}
+              <Text style={[styles.rowAssetTitle, dimmed]}>{item.name}</Text>
+              <Text style={styles.modelMeta}>
+                {stateWords.join(" \u2022 ")}: {memberNames}
               </Text>
             </View>
           ) : (
@@ -1143,7 +1171,9 @@ const useStyles = createStyles((colors, shadows) => ({
     borderColor: colors.border,
     gap: spacing.sm,
   },
-  rowUnavailable: {
+  // For the parts of a row that cannot be picked. Not for the row itself: its
+  // reason has to stay readable, and a child cannot undo a parent's opacity.
+  dimmed: {
     opacity: 0.5,
   },
   rowSelected: {
@@ -1156,9 +1186,26 @@ const useStyles = createStyles((colors, shadows) => ({
     fontWeight: "600",
     color: colors.foreground,
   },
-  // Asset row text column: title + code line stacked.
+  // Kit row text column: name + the line saying which member is out of service.
   assetInfo: {
     flex: 1,
+    gap: 2,
+  },
+  // Asset row text column with the "Out of service" chip or the quantity button
+  // beside it. Either drops under the text when large type leaves the text too
+  // little room.
+  infoAndChip: {
+    flex: 1,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  infoBesideChip: {
+    flex: 1,
+    // Not `flexBasis`: Yoga reads the basis of a row's only flexible child as
+    // 0, and the chip would stay beside a squeezed title.
+    minWidth: 120,
     gap: 2,
   },
   rowAssetTitle: {
