@@ -215,10 +215,10 @@ export default function KitsListScreen() {
         return;
       }
 
-      const firstPage = answers[0].data;
-      if (firstPage) {
+      const answeredPage = answers[0].data;
+      if (answeredPage) {
         setOutOfServiceOrgId(
-          kitListFiltersOutOfService(firstPage) ? currentOrg.id : null
+          kitListFiltersOutOfService(answeredPage) ? currentOrg.id : null
         );
       }
       kitsRef.current = outcome.rows;
@@ -383,6 +383,7 @@ export default function KitsListScreen() {
             ]}
             onPress={() => setActiveFilter(i)}
             accessibilityLabel={`Filter: ${f.label}`}
+            accessibilityState={{ selected: filterIndex === i }}
             accessibilityRole="button"
           >
             <Text
@@ -506,6 +507,9 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   filterRow: {
     flexGrow: 0,
+    // A ScrollView shrinks by default, and a list longer than the screen then
+    // squeezes this row and cuts off the words in the pills.
+    flexShrink: 0,
     marginTop: spacing.md,
   },
   filterRowContent: {
