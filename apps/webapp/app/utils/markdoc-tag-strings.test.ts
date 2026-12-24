@@ -329,13 +329,12 @@ describe("encodeRawTagAttributeValues", () => {
     });
   });
 
-  it("does not let a description open a tag of its own", () => {
-    // The value closes the tag and opens a link, and is kept inside the quoted
-    // attribute: one description tag, no link.
-    const tag = wrapDescriptionForNote(
-      undefined,
-      'x %}\n{% link to="javascript:alert(1)" text="hi" /%}\n{%'
-    );
+  it("does not let a stored description open a tag of its own", () => {
+    // `wrapDescriptionForNote` removes delimiters, but stored notes can still
+    // hold them. The value closes the tag and opens a link, and is kept inside
+    // the quoted attribute: one description tag, no link.
+    const tag =
+      '{% description newText="x %}\n{% link to=&quot;javascript:alert(1)&quot; text=&quot;hi&quot; /%}\n{%" /%}';
 
     expect(renderedTags(tag)).toEqual([
       {

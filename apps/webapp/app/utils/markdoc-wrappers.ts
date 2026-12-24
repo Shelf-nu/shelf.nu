@@ -13,6 +13,18 @@ import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
 /**
+ * Prepares text for a quoted tag attribute: removes Markdoc delimiters, trims,
+ * and escapes quotes. Every wrapper here that places typed text in an
+ * attribute goes through this, so callers do not need to strip it first.
+ *
+ * @param text - The value as typed
+ * @returns The text, safe between the quotes of an attribute
+ */
+function toAttributeText(text: string | null | undefined): string {
+  return stripMarkdocDelimiters(text).replace(/"/g, "&quot;");
+}
+
+/**
  * Wraps a date in Markdoc date tag syntax for proper rendering
  *
  * @param date - Date object or ISO string to wrap
@@ -68,16 +80,14 @@ export function wrapAssetsWithDataForNote(
   if (count === 1) {
     // For single asset, use link tag to ensure proper styling and new tab behavior
     const asset = assetArray[0];
-    return `{% link to="/assets/${asset.id}" text="${asset.title.replace(
-      /"/g,
-      "&quot;"
+    return `{% link to="/assets/${asset.id}" text="${toAttributeText(
+      asset.title
     )}" /%}`;
   } else {
     // For multiple assets, use interactive component
     const idsString = assetArray.map((a) => a.id).join(",");
-    return `{% assets_list count=${count} ids="${idsString}" action="${action.replace(
-      /"/g,
-      "&quot;"
+    return `{% assets_list count=${count} ids="${idsString}" action="${toAttributeText(
+      action
     )}" /%}`;
   }
 }
@@ -128,9 +138,8 @@ export function wrapKitsForNote(
   const count = ids.length;
   const idsString = ids.join(",");
 
-  return `{% kits_list count=${count} ids="${idsString}" action="${action.replace(
-    /"/g,
-    "&quot;"
+  return `{% kits_list count=${count} ids="${idsString}" action="${toAttributeText(
+    action
   )}" /%}`;
 }
 
@@ -154,16 +163,14 @@ export function wrapKitsWithDataForNote(
   if (count === 1) {
     // For single kit, use link tag to ensure proper styling and new tab behavior
     const kit = kitArray[0];
-    return `{% link to="/kits/${kit.id}" text="${kit.name.replace(
-      /"/g,
-      "&quot;"
+    return `{% link to="/kits/${kit.id}" text="${toAttributeText(
+      kit.name
     )}" /%}`;
   } else {
     // For multiple kits, use interactive component
     const idsString = kitArray.map((k) => k.id).join(",");
-    return `{% kits_list count=${count} ids="${idsString}" action="${action.replace(
-      /"/g,
-      "&quot;"
+    return `{% kits_list count=${count} ids="${idsString}" action="${toAttributeText(
+      action
     )}" /%}`;
   }
 }
@@ -180,11 +187,8 @@ export function wrapKitsWithDataForNote(
 export function wrapUserLinkForNote(
   user: UserNameFields & { id: string }
 ): string {
-  const name = resolveUserDisplayName(user) || "Unknown User";
-  return `{% link to="/settings/team/users/${user.id}" text="${name.replace(
-    /"/g,
-    "&quot;"
-  )}" /%}`;
+  const name = toAttributeText(resolveUserDisplayName(user)) || "Unknown User";
+  return `{% link to="/settings/team/users/${user.id}" text="${name}" /%}`;
 }
 
 /**
@@ -198,7 +202,7 @@ export function wrapUserLinkForNote(
  * -> "{% link to=\"/bookings/123\" text=\"My Booking\" /%}"
  */
 export function wrapLinkForNote(to: string, text: string): string {
-  return `{% link to="${to}" text="${text.replace(/"/g, "&quot;")}" /%}`;
+  return `{% link to="${to}" text="${toAttributeText(text)}" /%}`;
 }
 
 /**
@@ -221,7 +225,7 @@ export function wrapNameForNote(
   text: string | null | undefined,
   options: { chips?: boolean } = {}
 ): string {
-  const safe = stripMarkdocDelimiters(text).replace(/"/g, "&quot;");
+  const safe = toAttributeText(text);
   return options.chips
     ? `{% name text="${safe}" chips=true /%}`
     : `{% name text="${safe}" /%}`;
@@ -252,7 +256,7 @@ export function wrapTagForNote(tag: {
   id?: string | null;
   name: string;
 }): string {
-  const sanitizedName = tag.name.replace(/"/g, "&quot;");
+  const sanitizedName = toAttributeText(tag.name);
   const idAttr = tag.id ? ` id="${tag.id}"` : "";
   return `{% tag name="${sanitizedName}"${idAttr} /%}`;
 }
@@ -340,14 +344,10 @@ export function wrapCategoryForNote(
     return '{% category_badge name="Uncategorized" color="#575757" /%}';
   }
 
-  const name = (category.name ?? "Uncategorized").trim();
-  const color = category.color ?? "#575757";
+  const name = toAttributeText(category.name ?? "Uncategorized");
+  const color = toAttributeText(category.color ?? "#575757");
 
-  const escape = (value: string) => value.replace(/"/g, "&quot;");
-
-  return `{% category_badge name="${escape(name)}" color="${escape(
-    color
-  )}" /%}`;
+  return `{% category_badge name="${name}" color="${color}" /%}`;
 }
 
 /**
@@ -374,12 +374,10 @@ export function wrapDescriptionForNote(
   oldText?: string | null,
   newText?: string | null
 ): string {
-  const oldAttr = oldText
-    ? ` oldText="${oldText.replace(/"/g, "&quot;")}"`
-    : "";
-  const newAttr = newText
-    ? ` newText="${newText.replace(/"/g, "&quot;")}"`
-    : "";
+  const safeOld = toAttributeText(oldText);
+  const safeNew = toAttributeText(newText);
+  const oldAttr = safeOld ? ` oldText="${safeOld}"` : "";
+  const newAttr = safeNew ? ` newText="${safeNew}"` : "";
 
   return `{% description${oldAttr}${newAttr} /%}`;
 }
