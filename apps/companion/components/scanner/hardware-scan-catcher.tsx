@@ -334,9 +334,13 @@ export function HardwareScanCatcher({
     //
     // With "show on-screen keyboard while a physical keyboard is active" on,
     // the first key of each label shows it too. A blur then would cut that
-    // label, so the release waits until the label is over. A label that takes
-    // longer has no Enter: letting go once it is dropped could lose the next
-    // scan, so the keyboard then stays. Keys land with it open too.
+    // label, so the release waits until the label is over. The field is then
+    // without focus for `RECLAIM_DELAY_MS`: a label that starts in that time
+    // is lost or refused. The wait ends after `RELEASE_WAIT_MS`: a label still
+    // not over has no Enter or comes from a slow scanner. Letting go once a
+    // label without an Enter is dropped could lose the next scan, so the
+    // keyboard then stays open until the operator closes it. Keys land with
+    // it open too.
     let lastRelease = 0;
     let waitForLabel: ReturnType<typeof setTimeout> | undefined;
     const releaseKeyboard = (shownAt: number) => {

@@ -147,6 +147,9 @@ function createQuietTimer(run: () => void) {
  * - On Android, last keys that come `LABEL_JOINED_MS` or more after an Enter
  *   that overtook them, and that still arrive `KEYSTROKE_SETTLE_MS` after it:
  *   they look like the next label, so what came before the Enter is taken.
+ * - On Android, the same late last keys when a second Enter follows within
+ *   `KEYSTROKE_SETTLE_MS` of them (two Enters within about 0.4 s): two short
+ *   labels in a burst look the same. Mostly there is no message either.
  * - On Android, a label whose second half repeats its first
  *   `SAME_START_CHARS` or more characters, when the Enter lands exactly there.
  *

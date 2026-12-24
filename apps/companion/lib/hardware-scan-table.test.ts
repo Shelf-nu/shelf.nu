@@ -38,9 +38,14 @@
  * starting the same; when neither fits, both are refused. Not covered, because nothing tells:
  * - keys typed while no field has focus, or into a sheet's field that is gone
  *   before JS hears of them. A label sent whole in that moment is lost with no
- *   message; the sheet rows leave it out;
+ *   message; the sheet rows leave it out. On Android, with the on-screen
+ *   keyboard shown next to a physical one, the field is also without focus for
+ *   about 150 ms right after a scan;
  * - the cases listed at `createKeystrokeCollector`, where a wrong code can
- *   still result.
+ *   still result, such as two Enters within about 0.4 s when the first one
+ *   came before its label's last keys;
+ * - a good label that comes while the end of a refused one, with no Enter of
+ *   its own, is still in the field (up to 1.5 s): it can be refused too.
  *
  * The screens cannot be rendered under Node, so a small screen is built from
  * the same parts: the real catcher, queue hook and gates. Its text field
