@@ -245,7 +245,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         assets.length === 1
           ? "Asset created from stock"
           : `${assets.length} assets created from stock`,
-      message: "The stock went down by the same number of units.",
+      message: `The stock went down by ${assets.length}.`,
       icon: { name: "success", variant: "success" },
       senderId: userId,
     });
@@ -294,6 +294,16 @@ export default function CreateAssetsFromStock() {
     typeof CreateAssetsFromStockSchema
   >(actionData?.error);
   const isProcessing = useDisabled();
+  // The refused answer the user has already reacted to. A refusal describes the
+  // number and source that were sent, so it leaves once either one changes; the
+  // next refusal is a new answer and shows again.
+  const [answeredRefusal, setAnsweredRefusal] = useState<
+    typeof actionData | null
+  >(null);
+  const refusal =
+    actionData?.error && actionData !== answeredRefusal
+      ? actionData.error
+      : null;
 
   // The source on screen, pre-selected or picked. A reload can bring options
   // without it, because someone emptied that place in the meantime. Then no
@@ -350,7 +360,7 @@ export default function CreateAssetsFromStock() {
         </div>
         <Header hideBreadcrumbs classNames="[&>div]:border-b-0" />
 
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3">
           <p className="text-sm text-gray-600">
             {free} {asset.unitOfMeasure || (free === 1 ? "unit" : "units")} of{" "}
             <strong>{asset.title}</strong> {free === 1 ? "is" : "are"} free.
@@ -369,6 +379,7 @@ export default function CreateAssetsFromStock() {
               value={source?.value ?? ""}
               onChange={(value) => {
                 setHasPickedSource(true);
+                setAnsweredRefusal(actionData);
                 setShownSource(
                   options.find((option) => option.value === value) ?? null
                 );
@@ -385,7 +396,10 @@ export default function CreateAssetsFromStock() {
             label="Number of assets"
             name={zo.fields.count()}
             value={countText}
-            onChange={(event) => setCountText(event.target.value)}
+            onChange={(event) => {
+              setCountText(event.target.value);
+              setAnsweredRefusal(actionData);
+            }}
             min={1}
             max={Math.max(1, max)}
             step={1}
@@ -402,7 +416,7 @@ export default function CreateAssetsFromStock() {
           {mustChooseSource ? null : (
             <p
               id="create-from-stock-count-hint"
-              className="-mt-3 text-sm text-gray-600"
+              className="-mt-2 text-sm text-gray-600"
             >
               Up to {Math.max(0, max)} at a time
               {source
@@ -449,7 +463,7 @@ export default function CreateAssetsFromStock() {
               />
               <p
                 id="create-from-stock-start-hint"
-                className="-mt-3 text-sm text-gray-600"
+                className="-mt-2 text-sm text-gray-600"
               >
                 {Number.isInteger(startNumber) && startNumber >= 0
                   ? `Each name gets a number after it, from ${startNumber} to ${
@@ -500,7 +514,7 @@ export default function CreateAssetsFromStock() {
           </div>
         </div>
 
-        <div className="mt-6 flex gap-3">
+        <div className="mt-4 flex gap-3">
           <Button
             to=".."
             variant="secondary"
@@ -525,10 +539,10 @@ export default function CreateAssetsFromStock() {
             {isProcessing ? <Spinner /> : "Create assets"}
           </Button>
         </div>
-        {actionData?.error ? (
+        {refusal ? (
           <div className="mt-3 text-sm text-error-500">
-            <p className="font-medium">{actionData.error.title || ""}</p>
-            <p>{actionData.error.message}</p>
+            <p className="font-medium">{refusal.title || ""}</p>
+            <p>{refusal.message}</p>
           </div>
         ) : null}
       </div>

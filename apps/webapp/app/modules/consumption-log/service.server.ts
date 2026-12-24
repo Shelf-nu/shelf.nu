@@ -696,6 +696,7 @@ export async function applyQuantityAdjustment(
       if (!existingPlacement) {
         throw new ShelfError({
           cause: null,
+          title: "No units at this location",
           message: `${location.name} has no units of this asset.`,
           label,
           status: 400,

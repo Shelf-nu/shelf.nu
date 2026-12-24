@@ -249,7 +249,7 @@ describe("create assets from stock dialog", () => {
 
       expect(
         await screen.findByText(
-          `${gone.label} no longer has reels of this stock. Choose where the units come from.`
+          `${gone.label} has no reels of this stock left. Choose where the units come from.`
         )
       ).toBeInTheDocument();
       expect(screen.getByText("Van has only 2 reels.")).toBeInTheDocument();
@@ -262,7 +262,7 @@ describe("create assets from stock dialog", () => {
       expect(postedSources).toEqual([gone.value]);
 
       await pickSource(new RegExp(`^${left.label}`));
-      expect(screen.queryByText(/no longer has/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/of this stock left/)).not.toBeInTheDocument();
       expect(sourcePicker()).toHaveTextContent(left.label);
       expect(
         screen.getByText(`Up to 4 at a time from ${left.label}.`)
@@ -274,6 +274,24 @@ describe("create assets from stock dialog", () => {
       );
     }
   );
+
+  it("drops the refusal once the number or the source changes, and shows the next one", async () => {
+    const count = await renderDialog(stock);
+    const refusal = "Van has only 2 reels.";
+    const submit = () => fireEvent.submit(submitButton().closest("form")!);
+
+    submit();
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+
+    fireEvent.change(count, { target: { value: "2" } });
+    expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+
+    submit();
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+
+    await pickSource(/Shelf/);
+    expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+  });
 
   it("keeps the dialog and the refusal when the permission is gone", async () => {
     await renderDialog(stock, { status: 403, afterRefusal: "forbidden" });

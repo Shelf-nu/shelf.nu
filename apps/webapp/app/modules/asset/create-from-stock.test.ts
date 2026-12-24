@@ -106,7 +106,7 @@ describe("assetsFromStockBlockedReason", () => {
       });
 
     expect(reason("Van")).toBe(
-      "Van no longer has reels of this stock. Choose where the units come from."
+      "Van has no reels of this stock left. Choose where the units come from."
     );
     expect(reason(null)).toBe("Choose where the units come from.");
   });

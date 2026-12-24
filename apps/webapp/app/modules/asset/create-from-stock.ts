@@ -98,7 +98,7 @@ export function assetsFromStockBlockedReason({
   if (!source) {
     const choose = "Choose where the units come from.";
     return lostSource
-      ? `${lostSource} no longer has ${unitLabel} of this stock. ${choose}`
+      ? `${lostSource} has no ${unitLabel} of this stock left. ${choose}`
       : choose;
   }
   return `${source.label} has no free ${unitLabel} left.`;
