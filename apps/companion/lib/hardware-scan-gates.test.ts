@@ -16,6 +16,7 @@ import {
   bookingSubmitRefusal,
   clearSameCodeMemory,
   createBookingLoad,
+  createLabelMemory,
   editedRowListed,
   postSendNextStep,
   readBookingForScanner,
@@ -24,6 +25,8 @@ import {
   scanListTaps,
   submitRefusalAlert,
   submitListChanged,
+  untilClosed,
+  type AlertHold,
   type AuditScannerBusyState,
   type AuditScannerFocusState,
   type BookingScannerBusyState,
@@ -562,5 +565,91 @@ describe("runPostSendRefresh", () => {
     r.unmount();
     await r.answer();
     assert.deepEqual(r.log, ["hold", "spinner", "read"]);
+  });
+});
+
+describe("createLabelMemory", () => {
+  const camera = { targetId: "camera" };
+  const kitA = { targetId: "kit-member-a" };
+  const kitB = { targetId: "kit-member-b" };
+
+  it("answers a label whose row is listed, for a QR code and a barcode", () => {
+    const labels = createLabelMemory();
+    labels.remember("https://app.shelf.nu/qr/abc", ["camera"]);
+    labels.remember("4006381333931", ["camera"]);
+    for (const label of ["https://app.shelf.nu/qr/abc", "4006381333931"]) {
+      assert.deepEqual(labels.rowsOf(label, [kitA, camera]), [camera]);
+    }
+  });
+
+  it("has a label looked up that is new or whose row was removed", () => {
+    const labels = createLabelMemory();
+    labels.remember("known", ["camera"]);
+    assert.equal(labels.rowsOf("new", [camera]), null);
+    assert.equal(labels.rowsOf("known", [kitA]), null);
+  });
+
+  it("answers a kit's label only while every member is listed", () => {
+    const labels = createLabelMemory();
+    labels.remember("kit", ["kit-member-a", "kit-member-b"]);
+    assert.deepEqual(labels.rowsOf("kit", [kitA, camera, kitB]), [kitA, kitB]);
+    assert.equal(labels.rowsOf("kit", [kitA, camera]), null);
+  });
+
+  it("has a label that stands for nothing looked up", () => {
+    const labels = createLabelMemory();
+    labels.remember("kit", ["kit-member-a"]);
+    labels.remember("kit", []);
+    assert.equal(labels.rowsOf("kit", [kitA]), null);
+  });
+
+  it("forgets on request", () => {
+    const labels = createLabelMemory();
+    labels.remember("known", ["camera"]);
+    labels.forget();
+    assert.equal(labels.rowsOf("known", [camera]), null);
+  });
+});
+
+describe("untilClosed", () => {
+  it("holds until a button is pressed, and releases before its action", () => {
+    const hold: AlertHold = { current: null };
+    const seen: boolean[] = [];
+    const [buttons] = untilClosed(hold, [
+      { text: "Cancel" },
+      { text: "OK", onPress: () => seen.push(hold.current === null) },
+    ]);
+    assert.notEqual(hold.current, null);
+    assert.deepEqual(
+      buttons.map((b) => b.text),
+      ["Cancel", "OK"]
+    );
+    buttons[1].onPress?.();
+    assert.deepEqual(seen, [true]);
+    assert.equal(hold.current, null);
+  });
+
+  it("releases on a button without an action", () => {
+    const hold: AlertHold = { current: null };
+    const [[cancel]] = untilClosed<{ onPress?: () => void }>(hold, [{}]);
+    cancel.onPress?.();
+    assert.equal(hold.current, null);
+  });
+
+  it("releases when Android replaces the alert and no button is pressed", () => {
+    const hold: AlertHold = { current: null };
+    const [, { onDismiss }] = untilClosed(hold, [{}]);
+    onDismiss();
+    assert.equal(hold.current, null);
+  });
+
+  it("keeps the next alert's hold when the replaced one reports late", () => {
+    const hold: AlertHold = { current: null };
+    const [, first] = untilClosed(hold, [{}]);
+    const [, second] = untilClosed(hold, [{}]);
+    first.onDismiss();
+    assert.notEqual(hold.current, null);
+    second.onDismiss();
+    assert.equal(hold.current, null);
   });
 });

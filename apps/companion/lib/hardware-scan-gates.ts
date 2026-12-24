@@ -14,6 +14,8 @@
  *   `runPostSendRefresh`).
  * - How a booking read for the scanner ended (`readBookingForScanner`).
  * - The same-code reset a scanner press makes (`clearSameCodeMemory`).
+ * - Whether a label's rows are already listed (`createLabelMemory`).
+ * - How long an alert holds scans (`untilClosed`).
  *
  * Every condition of a gate is a named, required field, so a screen that stops passing
  * one fails the typecheck. React-free, for Node's test runner.
@@ -472,4 +474,96 @@ export function clearSameCodeMemory(
 ): void {
   cancelCooldown();
   lastScan.current = "";
+}
+
+/** What createLabelMemory returns. */
+export type LabelMemory = {
+  /**
+   * Call when a label was looked up.
+   *
+   * @param label - The code as read.
+   * @param targetIds - The assets or kit it stands for in the list; none
+   *   leaves the label unknown.
+   */
+  remember: (label: string, targetIds: readonly string[]) => void;
+  /**
+   * The rows a label stands for, when all of them are still in the list.
+   *
+   * @returns The rows, or null when the label must be looked up.
+   */
+  rowsOf: <T extends { targetId: string }>(
+    label: string,
+    items: readonly T[]
+  ) => T[] | null;
+  /** Forgets every label, so each is looked up again. */
+  forget: () => void;
+};
+
+/**
+ * Remembers what each label in the booking list stands for. The camera reads a
+ * label it is still pointed at again and again: a listed one is answered
+ * from this memory, so it starts no lookup that a submit would wait for.
+ *
+ * @returns The memory, with no label in it.
+ */
+export function createLabelMemory(): LabelMemory {
+  const targets = new Map<string, readonly string[]>();
+  return {
+    remember(label, targetIds) {
+      if (targetIds.length > 0) targets.set(label, targetIds);
+      else targets.delete(label);
+    },
+    rowsOf(label, items) {
+      const ids = targets.get(label);
+      if (!ids) return null;
+      const rows = items.filter((item) => ids.includes(item.targetId));
+      return ids.every((id) => rows.some((row) => row.targetId === id))
+        ? rows
+        : null;
+    },
+    forget() {
+      targets.clear();
+    },
+  };
+}
+
+/** The open alert that holds scans, or null when none does. */
+export type AlertHold = { current: object | null };
+
+/** React Native's `AlertButton`, without a dependency on React Native. */
+type HeldButton = {
+  text?: string;
+  onPress?: () => void;
+  style?: "default" | "cancel" | "destructive";
+};
+
+/**
+ * Holds scans while an alert is open. Android can replace an alert with
+ * another one: then no button is pressed and only `onDismiss` runs, and it
+ * can run after the next alert has set its own hold, so an alert only ever
+ * releases its own.
+ *
+ * @param hold - Set now; null again once this alert is closed.
+ * @param buttons - The alert's buttons.
+ * @returns The buttons and options to pass to `Alert.alert`.
+ */
+export function untilClosed<B extends HeldButton>(
+  hold: AlertHold,
+  buttons: readonly B[]
+): [B[], { onDismiss: () => void }] {
+  const alert = {};
+  hold.current = alert;
+  const release = () => {
+    if (hold.current === alert) hold.current = null;
+  };
+  return [
+    buttons.map((button) => ({
+      ...button,
+      onPress: () => {
+        release();
+        button.onPress?.();
+      },
+    })),
+    { onDismiss: release },
+  ];
 }

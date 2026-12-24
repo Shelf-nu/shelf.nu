@@ -29,8 +29,9 @@
  *
  * "Refused" means not looked up, with a message to scan the label again.
  * "Dropped" means not looked up, with no message: the operator chose to go.
- * A label cut by a switch still says so: the screen stays, and the rest of the
- * label can arrive after it.
+ * A label cut by a switch says so when the screen is free, or when more of its
+ * keys arrive after the switch. While the screen is busy (a lookup, a booking
+ * or audit that loads) the switch drops that message with the waiting codes.
  *
  * The rows hold for scanners that leave 200 ms or more after a label with no
  * Enter. On Android a label's Enter can arrive before its last keys, or before
