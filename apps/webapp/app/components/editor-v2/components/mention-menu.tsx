@@ -24,30 +24,67 @@ const VIEWPORT_GUTTER = 8;
 const LIST_MAX_HEIGHT = 256;
 /** The gap between the caret's line and a menu opened above it. */
 const CARET_GAP = 6;
+/** The height of one single-line option (`py-2 text-sm`). */
+const OPTION_HEIGHT = 36;
+
+/**
+ * The part of the window the author can see, in the coordinates a `fixed`
+ * element is placed in. An on-screen keyboard covers the window without
+ * shrinking `innerHeight`, so only `visualViewport` knows about it.
+ *
+ * `shift` turns a measured y into those coordinates. iOS Safari scrolls the
+ * page under the keyboard and then measures elements from the visible top,
+ * while it still places `fixed` ones from the top of the layout viewport. It
+ * is 0 wherever both start at the same point.
+ */
+function visibleArea(): { top: number; bottom: number; shift: number } {
+  const viewport = window.visualViewport;
+  if (!viewport) return { top: 0, bottom: window.innerHeight, shift: 0 };
+  return {
+    top: viewport.offsetTop,
+    bottom: viewport.offsetTop + viewport.height,
+    shift: window.scrollY + viewport.offsetTop - viewport.pageTop,
+  };
+}
 
 /**
  * Where the menu opens: below the caret when the list fits there, else on
- * the side with more room, with the list as tall as that side allows.
+ * the side with more room, with the list as tall as that side allows. The
+ * menu stays inside the visible area and keeps room for one option, over the
+ * caret's line when neither side has that much.
  *
  * @param state - The open menu's position
  * @returns The menu's vertical style and its list's tallest height
  */
 export function verticalPlacement(state: MentionState): {
-  style: { top: string } | { bottom: string };
+  style: { top: string; transform?: string };
   maxHeight: number;
 } {
-  const viewport = window.innerHeight;
-  const below = viewport - state.top - VIEWPORT_GUTTER;
-  const above = state.caretTop - CARET_GAP - VIEWPORT_GUTTER;
+  const area = visibleArea();
+  const highest = area.top + VIEWPORT_GUTTER;
+  const lowest = area.bottom - VIEWPORT_GUTTER;
+  const menuTop = Math.max(state.top + area.shift, highest);
+  const menuBottom = Math.min(state.caretTop + area.shift - CARET_GAP, lowest);
+  const below = lowest - menuTop;
+  const above = menuBottom - highest;
+  const maxHeight = Math.min(
+    LIST_MAX_HEIGHT,
+    Math.max(below, above, OPTION_HEIGHT)
+  );
   if (below >= LIST_MAX_HEIGHT || below >= above) {
     return {
-      style: { top: `${state.top}px` },
-      maxHeight: Math.min(LIST_MAX_HEIGHT, below),
+      style: { top: `${Math.min(menuTop, lowest - OPTION_HEIGHT)}px` },
+      maxHeight,
     };
   }
+  // Placed by its bottom edge: `transform` rather than `bottom`, which counts
+  // from the layout viewport's bottom edge, behind the keyboard.
   return {
-    style: { bottom: `${viewport - state.caretTop + CARET_GAP}px` },
-    maxHeight: Math.min(LIST_MAX_HEIGHT, above),
+    style: {
+      top: `${Math.max(menuBottom, highest + OPTION_HEIGHT)}px`,
+      transform: "translateY(-100%)",
+    },
+    maxHeight,
   };
 }
 

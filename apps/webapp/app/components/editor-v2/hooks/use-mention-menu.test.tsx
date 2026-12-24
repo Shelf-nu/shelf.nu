@@ -125,6 +125,48 @@ async function setup(
 }
 
 describe("useMentionMenu", () => {
+  it("places the open menu again when the visible area resizes or scrolls", async () => {
+    // why: happy-dom has no visual viewport and measures nothing
+    const viewport = Object.assign(new EventTarget(), {
+      height: 397,
+      offsetTop: 0,
+      pageTop: 0,
+    });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.stubGlobal("innerHeight", 746);
+    const { editor, hook, press } = await setup("hi @");
+    let caretTop = 0;
+    vi.spyOn(editor, "coordsAtPos").mockImplementation(() => ({
+      left: 0,
+      right: 0,
+      top: caretTop,
+      bottom: caretTop + 20,
+    }));
+    const dispatch = vi.spyOn(editor, "dispatch");
+
+    caretTop = 300;
+    act(() => void viewport.dispatchEvent(new Event("scroll")));
+    expect(hook.result.current.mentionState?.caretTop).toBe(300);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // The keyboard covers part of the window: the caret is kept in view.
+    caretTop = 200;
+    act(() => void viewport.dispatchEvent(new Event("resize")));
+    expect(hook.result.current.mentionState?.caretTop).toBe(200);
+    expect(dispatch.mock.calls[0][0].scrolledIntoView).toBe(true);
+
+    // Nothing is covered, as on a desktop: the page is not scrolled.
+    dispatch.mockClear();
+    viewport.height = 746;
+    act(() => void viewport.dispatchEvent(new Event("resize")));
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // A closed menu stays closed.
+    press("Escape");
+    act(() => void viewport.dispatchEvent(new Event("scroll")));
+    expect(hook.result.current.mentionState).toBeNull();
+  });
+
   it("says the list could not be loaded when the route keeps failing", async () => {
     fetchMock.mockRejectedValue(new TypeError("offline"));
     const { hook } = await setup("hi @");

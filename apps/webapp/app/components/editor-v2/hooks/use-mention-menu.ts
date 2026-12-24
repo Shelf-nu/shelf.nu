@@ -414,6 +414,32 @@ export function useMentionMenu(
 
   const open = Boolean(mentionState?.active);
 
+  // The menu follows the caret when the visible area changes under it: an
+  // on-screen keyboard opens, the phone turns, or the page scrolls behind the
+  // keyboard. None of these is an editor update.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!open || !viewport) return;
+    const follow = () => {
+      const view = viewRef.current;
+      if (view) updateMention(view.state, view);
+    };
+    const resized = () => {
+      const view = viewRef.current;
+      // Part of the window is covered: keep the caret in the part that is not.
+      if (view && viewport.height < window.innerHeight) {
+        view.dispatch(view.state.tr.scrollIntoView());
+      }
+      follow();
+    };
+    viewport.addEventListener("resize", resized);
+    viewport.addEventListener("scroll", follow);
+    return () => {
+      viewport.removeEventListener("resize", resized);
+      viewport.removeEventListener("scroll", follow);
+    };
+  }, [open, updateMention, viewRef]);
+
   // A list that failed to load is asked for again each time the menu opens,
   // once per opening, so closing the list and typing "@" again retries.
   useEffect(() => {
