@@ -25,6 +25,14 @@ function toAttributeText(text: string | null | undefined): string {
 }
 
 /**
+ * Attribute text for the label of a link or badge. A label with nothing left
+ * after cleaning reads "Unnamed", because an empty one would not be visible.
+ */
+function toLabelText(text: string | null | undefined): string {
+  return toAttributeText(text) || "Unnamed";
+}
+
+/**
  * Wraps a date in Markdoc date tag syntax for proper rendering
  *
  * @param date - Date object or ISO string to wrap
@@ -80,7 +88,7 @@ export function wrapAssetsWithDataForNote(
   if (count === 1) {
     // For single asset, use link tag to ensure proper styling and new tab behavior
     const asset = assetArray[0];
-    return `{% link to="/assets/${asset.id}" text="${toAttributeText(
+    return `{% link to="/assets/${asset.id}" text="${toLabelText(
       asset.title
     )}" /%}`;
   } else {
@@ -163,9 +171,7 @@ export function wrapKitsWithDataForNote(
   if (count === 1) {
     // For single kit, use link tag to ensure proper styling and new tab behavior
     const kit = kitArray[0];
-    return `{% link to="/kits/${kit.id}" text="${toAttributeText(
-      kit.name
-    )}" /%}`;
+    return `{% link to="/kits/${kit.id}" text="${toLabelText(kit.name)}" /%}`;
   } else {
     // For multiple kits, use interactive component
     const idsString = kitArray.map((k) => k.id).join(",");
@@ -202,7 +208,7 @@ export function wrapUserLinkForNote(
  * -> "{% link to=\"/bookings/123\" text=\"My Booking\" /%}"
  */
 export function wrapLinkForNote(to: string, text: string): string {
-  return `{% link to="${to}" text="${toAttributeText(text)}" /%}`;
+  return `{% link to="${to}" text="${toLabelText(text)}" /%}`;
 }
 
 /**
@@ -256,7 +262,7 @@ export function wrapTagForNote(tag: {
   id?: string | null;
   name: string;
 }): string {
-  const sanitizedName = toAttributeText(tag.name);
+  const sanitizedName = toLabelText(tag.name);
   const idAttr = tag.id ? ` id="${tag.id}"` : "";
   return `{% tag name="${sanitizedName}"${idAttr} /%}`;
 }
@@ -344,7 +350,7 @@ export function wrapCategoryForNote(
     return '{% category_badge name="Uncategorized" color="#575757" /%}';
   }
 
-  const name = toAttributeText(category.name ?? "Uncategorized");
+  const name = toLabelText(category.name ?? "Uncategorized");
   const color = toAttributeText(category.color ?? "#575757");
 
   return `{% category_badge name="${name}" color="${color}" /%}`;
@@ -374,10 +380,13 @@ export function wrapDescriptionForNote(
   oldText?: string | null,
   newText?: string | null
 ): string {
-  const safeOld = toAttributeText(oldText);
-  const safeNew = toAttributeText(newText);
-  const oldAttr = safeOld ? ` oldText="${safeOld}"` : "";
-  const newAttr = safeNew ? ` newText="${safeNew}"` : "";
+  // A given text with nothing left after cleaning keeps its side of the change.
+  const oldAttr = oldText
+    ? ` oldText="${toAttributeText(oldText) || "(empty)"}"`
+    : "";
+  const newAttr = newText
+    ? ` newText="${toAttributeText(newText) || "(empty)"}"`
+    : "";
 
   return `{% description${oldAttr}${newAttr} /%}`;
 }

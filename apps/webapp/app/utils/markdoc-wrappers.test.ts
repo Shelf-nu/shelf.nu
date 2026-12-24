@@ -741,20 +741,23 @@ describe("typed text inside a tag attribute", () => {
     });
   });
 
-  it("falls back to Unknown User when nothing is left of the name", () => {
-    expect(
-      wrapUserLinkForNote({
-        id: "1",
-        displayName: "{%%}",
-        firstName: null,
-        lastName: null,
-      })
-    ).toBe('{% link to="/settings/team/users/1" text="Unknown User" /%}');
+  it.each([
+    ["wrapLinkForNote", "Unnamed"],
+    ["wrapAssetsWithDataForNote", "Unnamed"],
+    ["wrapKitsWithDataForNote", "Unnamed"],
+    ["wrapUserLinkForNote", "Unknown User"],
+    ["wrapTagForNote", "Unnamed"],
+    ["wrapCategoryForNote", "Unnamed"],
+    ["wrapDescriptionForNote", "(empty)"],
+  ])("%s shows %s when cleaning leaves nothing", (name, fallback) => {
+    const { wrap, expected } = wrappers.find((w) => w.name === name)!;
+
+    expect(wrap("{%%}")).toBe(expected(fallback));
   });
 
-  it("leaves out a description when nothing is left of it", () => {
-    expect(wrapDescriptionForNote("Old", "{%%}")).toBe(
-      '{% description oldText="Old" /%}'
+  it("keeps both sides of a description change when one is cleaned away", () => {
+    expect(wrapDescriptionForNote("{%%}", "New")).toBe(
+      '{% description oldText="(empty)" newText="New" /%}'
     );
   });
 });
