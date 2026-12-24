@@ -44,7 +44,11 @@ vi.mock("~/database/db.server", () => ({
   db: {
     $transaction: vi.fn(),
     location: { findMany: vi.fn() },
-    asset: { updateMany: vi.fn() },
+    asset: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      // why: read before a copied image is removed; null is a deleted asset
+      findFirst: vi.fn().mockResolvedValue(null),
+    },
   },
 }));
 
@@ -83,6 +87,14 @@ vi.mock("./service.server", async (original) => ({
   uploadDuplicateAssetMainImage: vi.fn(),
 }));
 
+// why: a copied image that could not be saved is removed from storage
+const removeFiles = vi.hoisted(() => vi.fn());
+vi.mock("~/integrations/supabase/client", () => ({
+  getSupabaseAdmin: () => ({
+    storage: { from: () => ({ remove: removeFiles }) },
+  }),
+}));
+
 // why: activity events have their own suite, and their actor lookup would
 // need a user on the fake client
 vi.mock("~/modules/activity-event/service.server", () => ({
@@ -114,6 +126,12 @@ const committed = {
   },
   actor: { id: "user-1", displayName: "Ana" },
 };
+
+/** What copying the pool's image to an asset returns. */
+const imageCopy = (assetId: string) => ({
+  mainImage: `https://files.example.com/${assetId}.jpg`,
+  path: `user-1/${assetId}/main-image-copy-123`,
+});
 
 function collision(target: string) {
   return new Prisma.PrismaClientKnownRequestError("Unique constraint", {
@@ -456,7 +474,7 @@ describe("after createAssetsFromStock commits", () => {
       (_image, assetId) =>
         assetId === "a1"
           ? Promise.reject(new Error("Storage is down"))
-          : Promise.resolve(`https://files.example.com/${assetId}.jpg`)
+          : Promise.resolve(imageCopy(assetId))
     );
 
     const { assets } = await createAssetsFromStock(input);
@@ -478,7 +496,37 @@ describe("after createAssetsFromStock commits", () => {
         mainImage: "https://files.example.com/a2.jpg",
       }),
     });
+    expect(removeFiles).not.toHaveBeenCalled();
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(checkAndNotifyLowStock).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+  });
+
+  it("removes only the copy no asset took, and still succeeds when that fails", async () => {
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    mockTransaction.mockResolvedValueOnce({
+      ...committed,
+      pool: {
+        id: "pool-1",
+        organizationId: "org-1",
+        mainImage: "https://files.example.com/reel.jpg",
+      },
+    } as never);
+    vi.mocked(uploadDuplicateAssetMainImage).mockImplementation(
+      (_image, assetId) => Promise.resolve(imageCopy(assetId))
+    );
+    // The second asset was deleted, or got a photo, while its copy was made.
+    vi.mocked(db.asset.updateMany)
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+    removeFiles.mockRejectedValueOnce(new Error("Storage is down"));
+
+    const { assets } = await createAssetsFromStock(input);
+
+    expect(removeFiles.mock.calls).toEqual([
+      [["user-1/a2/main-image-copy-123"]],
+    ]);
+    expect(assets.map((asset) => asset.id)).toEqual(["a1", "a2"]);
     expect(checkAndNotifyLowStock).toHaveBeenCalledTimes(1);
     logged.mockRestore();
   });

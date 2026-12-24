@@ -15,7 +15,7 @@
  * @see {@link file://../../components/assets/actions-dropdown.tsx} - entry point
  */
 
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import { archivedAssetBlockedReason } from "@shelf/labels";
 import type {
   ActionFunctionArgs,
@@ -281,6 +281,63 @@ export function links() {
   return [{ rel: "stylesheet", href: styles }];
 }
 
+/** The place and the number the user is working on, as the dialog shows them. */
+type Choices = {
+  /**
+   * The source on screen, pre-selected or picked. A reload can bring options
+   * without it, because someone emptied that place in the meantime. Then no
+   * other source takes over: the units leave from a place the user has seen
+   * and chosen, so the dialog asks again.
+   */
+  shownSource: Pick<AssetsFromStockSource, "value" | "label"> | null;
+  hasPickedSource: boolean;
+  /** The typed text: a half-typed or empty field is no number yet. */
+  countText: string;
+  /**
+   * The refused answer the user has already reacted to. A refusal describes
+   * the number and source that were sent, so it leaves once either one
+   * changes; the next refusal is a new answer and shows again.
+   */
+  answeredRefusal: ActionAnswer;
+};
+
+type ActionAnswer = ReturnType<typeof useActionData<typeof action>>;
+
+type ChoicesAction =
+  | {
+      type: "source_picked";
+      source: Choices["shownSource"];
+      answered: ActionAnswer;
+    }
+  | { type: "count_changed"; countText: string; answered: ActionAnswer };
+
+function choicesReducer(state: Choices, action: ChoicesAction): Choices {
+  switch (action.type) {
+    case "source_picked":
+      return {
+        ...state,
+        shownSource: action.source,
+        hasPickedSource: true,
+        answeredRefusal: action.answered,
+      };
+    case "count_changed":
+      return {
+        ...state,
+        countText: action.countText,
+        answeredRefusal: action.answered,
+      };
+  }
+}
+
+function initialChoices(options: AssetsFromStockSource[]): Choices {
+  return {
+    shownSource: defaultAssignSourceOption(options) ?? options[0] ?? null,
+    hasPickedSource: false,
+    countText: "1",
+    answeredRefusal: undefined,
+  };
+}
+
 /**
  * The "Create assets from stock" dialog. The number field's maximum is the
  * smaller of the free units, what the chosen source has left, and
@@ -294,38 +351,27 @@ export default function CreateAssetsFromStock() {
     typeof CreateAssetsFromStockSchema
   >(actionData?.error);
   const isProcessing = useDisabled();
-  // The refused answer the user has already reacted to. A refusal describes the
-  // number and source that were sent, so it leaves once either one changes; the
-  // next refusal is a new answer and shows again.
-  const [answeredRefusal, setAnsweredRefusal] = useState<
-    typeof actionData | null
-  >(null);
+  const [
+    { shownSource, hasPickedSource, countText, answeredRefusal },
+    dispatch,
+  ] = useReducer(choicesReducer, options, initialChoices);
   const refusal =
     actionData?.error && actionData !== answeredRefusal
       ? actionData.error
       : null;
 
-  // The source on screen, pre-selected or picked. A reload can bring options
-  // without it, because someone emptied that place in the meantime. Then no
-  // other source takes over: the units leave from a place the user has seen
-  // and chosen, so the dialog asks again.
-  const [shownSource, setShownSource] = useState<Pick<
-    AssetsFromStockSource,
-    "value" | "label"
-  > | null>(() => defaultAssignSourceOption(options) ?? options[0] ?? null);
-  const [hasPickedSource, setHasPickedSource] = useState(false);
-  // The typed text of both number fields: they decide what the dialog says,
-  // and a half-typed or empty field is no number yet.
-  const [countText, setCountText] = useState("1");
+  // Typed text, like `countText`: a half-typed or empty field is no number yet.
   const [startText, setStartText] = useState(String(DEFAULT_START_NUMBER));
   const source =
     options.find((option) => option.value === shownSource?.value) ?? null;
   const mustChooseSource = !source && options.length > 0;
   // Once used, the picker stays, also with one place left: it keeps the
   // keyboard focus, and shows the choice next to a refusal that names the
-  // previous place.
+  // previous place. With no place left there is nothing to pick.
   const showSourcePicker =
-    options.length >= 2 || mustChooseSource || hasPickedSource;
+    options.length >= 2 ||
+    mustChooseSource ||
+    (hasPickedSource && options.length > 0);
   const max = assetsFromStockMax(free, source?.left ?? 0);
   const unitLabel = asset.unitOfMeasure || "units";
   const isArchived = Boolean(asset.archivedAt);
@@ -377,13 +423,14 @@ export default function CreateAssetsFromStock() {
               name="source"
               options={options}
               value={source?.value ?? ""}
-              onChange={(value) => {
-                setHasPickedSource(true);
-                setAnsweredRefusal(actionData);
-                setShownSource(
-                  options.find((option) => option.value === value) ?? null
-                );
-              }}
+              onChange={(value) =>
+                dispatch({
+                  type: "source_picked",
+                  source:
+                    options.find((option) => option.value === value) ?? null,
+                  answered: actionData,
+                })
+              }
               unitLabel={unitLabel}
               disabled={disabled}
             />
@@ -396,10 +443,13 @@ export default function CreateAssetsFromStock() {
             label="Number of assets"
             name={zo.fields.count()}
             value={countText}
-            onChange={(event) => {
-              setCountText(event.target.value);
-              setAnsweredRefusal(actionData);
-            }}
+            onChange={(event) =>
+              dispatch({
+                type: "count_changed",
+                countText: event.target.value,
+                answered: actionData,
+              })
+            }
             min={1}
             max={Math.max(1, max)}
             step={1}

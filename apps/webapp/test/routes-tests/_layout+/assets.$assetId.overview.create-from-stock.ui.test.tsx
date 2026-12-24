@@ -4,8 +4,8 @@
  * assets, what it says for a stock with no units, and what a refused submit
  * changes on screen.
  *
- * The warning never blocks: a stock change is always allowed and the bookings
- * it hurts are flagged.
+ * The warning never blocks: only the free units and what the place has left
+ * limit the number, and a booking left with too few there is flagged.
  *
  * @see {@link file://../../../app/routes/_layout+/assets.$assetId.overview.create-from-stock.tsx}
  * @see {@link file://./assets.$assetId.overview.create-from-stock.test.ts} the action
@@ -274,6 +274,24 @@ describe("create assets from stock dialog", () => {
       );
     }
   );
+
+  it("takes a used picker away when the refusal finds no place left", async () => {
+    await renderDialog(stock, {
+      afterRefusal: { total: 0, free: 0, options: [] },
+    });
+    await pickSource(/^Shelf/);
+    fireEvent.click(submitButton());
+
+    expect(
+      await screen.findByText(
+        "This stock has no reels. Add some with Adjust quantity first."
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /From location/ })
+    ).not.toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+  });
 
   it("drops the refusal once the number or the source changes, and shows the next one", async () => {
     const count = await renderDialog(stock);

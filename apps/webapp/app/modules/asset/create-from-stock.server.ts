@@ -73,7 +73,10 @@ import { getCreatedAtStamps } from "./created-at-stamps.server";
 import { buildCustodySourceOptions } from "./custody-source";
 import { loadCustodySources } from "./custody-source.server";
 import { getNextSequentialIds } from "./sequential-id.server";
-import { uploadDuplicateAssetMainImage } from "./service.server";
+import {
+  discardUnsavedAssetMainImage,
+  uploadDuplicateAssetMainImage,
+} from "./service.server";
 
 const label: ErrorLabel = "Assets";
 
@@ -540,25 +543,30 @@ async function afterCommit({
   if (mainImage) {
     const copyImage = async (asset: Created) => {
       try {
-        const imagePath = await uploadDuplicateAssetMainImage(
+        const copy = await uploadDuplicateAssetMainImage(
           mainImage,
           asset.id,
           userId
         );
-        if (typeof imagePath === "string") {
-          // A copy can finish after the response; it never replaces an
-          // image someone set on the new asset in the meantime.
-          await db.asset.updateMany({
-            where: {
-              id: asset.id,
-              organizationId: pool.organizationId,
-              mainImage: null,
-              archivedAt: null,
-            },
-            data: {
-              mainImage: imagePath,
-              mainImageExpiration: threeDaysFromNow(),
-            },
+        // A copy can finish after the response; it never replaces an
+        // image someone set on the new asset in the meantime.
+        const saved = await db.asset.updateMany({
+          where: {
+            id: asset.id,
+            organizationId: pool.organizationId,
+            mainImage: null,
+            archivedAt: null,
+          },
+          data: {
+            mainImage: copy.mainImage,
+            mainImageExpiration: threeDaysFromNow(),
+          },
+        });
+        if (saved.count === 0) {
+          await discardUnsavedAssetMainImage({
+            assetId: asset.id,
+            organizationId: pool.organizationId,
+            upload: { path: copy.path, thumbnailPath: null },
           });
         }
       } catch (cause) {

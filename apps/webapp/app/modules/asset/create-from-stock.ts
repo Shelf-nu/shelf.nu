@@ -106,8 +106,9 @@ export function assetsFromStockBlockedReason({
 
 /**
  * The warning shown before taking units that bookings plan to take from the
- * same place. Stock changes are always allowed and the bookings they hurt are
- * flagged "Short at", so this never blocks the submit.
+ * same place. It never blocks the submit: bookings hold units of the pool as a
+ * whole, which the free units account for, and a booking left with too few at
+ * one place is flagged "Short at".
  *
  * @param args.source - The chosen source
  * @param args.count - How many units are about to be taken from it

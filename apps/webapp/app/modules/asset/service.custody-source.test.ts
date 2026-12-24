@@ -993,6 +993,27 @@ describe("adjustQuantity: at a location", () => {
     expect([placed(CAMERA_ROOM), placed(STUDIO)]).toEqual([2, 1]);
   });
 
+  it("refuses a loss at a location that has no units of the pool", async () => {
+    seedPool({ total: 4, placements: [[CAMERA_ROOM, 4]] });
+
+    const error = await refusal(
+      adjustQuantity({
+        assetId: "pool-1",
+        quantity: 1,
+        category: "LOSS",
+        direction: "subtract",
+        userId: "user-1",
+        organizationId: ORG,
+        locationId: STUDIO,
+      })
+    );
+
+    expect(error.title).toBe("No units at this location");
+    expect(error.message).toBe("Studio has no units of this asset.");
+    expect(error.status).toBe(400);
+    expect(tables.asset[0].quantity).toBe(4);
+  });
+
   it("caps a loss from the unplaced units at what they have left", async () => {
     // 100 in total, 80 placed, 20 unplaced of which 15 are in custody.
     seedPool({
