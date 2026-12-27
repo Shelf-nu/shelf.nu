@@ -4,6 +4,7 @@ import type PgBoss from "pg-boss";
 import { db } from "~/database/db.server";
 import { bookingUpdatesTemplateString } from "~/emails/bookings-updates-template";
 import { sendEmail } from "~/emails/mail.server";
+import type { BookingForEmail } from "~/emails/types";
 import { bookingEmailSubject } from "~/modules/push/messages";
 import {
   BOOKING_APPROVAL_SWITCHES_SELECT,
@@ -13,6 +14,7 @@ import {
 import { formatTimeUntil } from "~/utils/date-fns";
 import { resolveFormatPrefs } from "~/utils/date-format";
 import { isNotFoundError, ShelfError } from "~/utils/error";
+import { isLastAttempt } from "~/utils/job-retry";
 import { Logger } from "~/utils/logger";
 import { wrapBookingStatusForNote } from "~/utils/markdoc-wrappers";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
@@ -39,6 +41,23 @@ import {
 import type { SchedulerData } from "./types";
 import { recordEvent } from "../activity-event/service.server";
 import { createSystemBookingNote } from "../booking-note/service.server";
+
+/**
+ * Logs a failure that ends a booking job without a retry.
+ *
+ * @param cause - The error the job stopped on
+ * @param data - The job's payload
+ */
+function logJobFailure(cause: unknown, data: SchedulerData) {
+  Logger.error(
+    new ShelfError({
+      cause,
+      message: "Something went wrong while executing scheduled work.",
+      additionalData: { data, work: data.eventType },
+      label: "Booking",
+    })
+  );
+}
 
 const checkoutReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
   const booking = await db.booking
@@ -190,12 +209,13 @@ const checkinReminder = async ({ id, data }: PgBoss.Job<SchedulerData>) => {
     booking.to &&
     booking.status === BookingStatus.ONGOING
   ) {
+    // The overdue job is stored by now, so a failed send is not retried
     await sendCheckinReminder(
       booking,
       booking._count.bookingAssets,
       data.hints,
       booking.organizationId
-    );
+    ).catch((cause) => logJobFailure(cause, data));
   }
 };
 
@@ -257,23 +277,80 @@ async function scheduleNextOverdueReminder(
  * Moves an ONGOING booking past its end to OVERDUE, writes the transition
  * note, starts the daily reminder chain and sends the first overdue email
  * and push.
+ *
+ * While a retry is left, the status and the note are one transaction: a run
+ * that finds the booking OVERDUE and still tracking this job continues after
+ * them.
  */
-const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
-  const booking = await db.booking
-    .update({
+const overdueHandler = async (job: PgBoss.JobWithMetadata<SchedulerData>) => {
+  const { id, data, startedon, retrylimit } = job;
+  const moveToOverdue = async (
+    client: Pick<typeof db, "booking" | "bookingNote">
+  ) => {
+    const overdueBooking = await client.booking.update({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: background pg-boss scheduler job keyed by bookingId from the queue payload (SchedulerData has no user org context); transition is gated on current status and downstream notes/recipients use booking.organizationId
-      where: { id: data.id, status: BookingStatus.ONGOING },
+      where: {
+        id: data.id,
+        status: BookingStatus.ONGOING,
+        // An extension may have moved the end. `startedon` comes from the
+        // clock that released this job, so the two cannot disagree.
+        to: { lte: startedon },
+      },
       data: { status: BookingStatus.OVERDUE },
       include: BOOKING_INCLUDE_FOR_EMAIL,
-    })
-    .catch((cause) => {
-      throw new ShelfError({
-        cause,
-        message: "Booking update failed",
-        additionalData: { data, work: data.eventType },
-        label: "Booking",
-      });
     });
+
+    // Create status transition note for automatic overdue transition
+    const fromStatusBadge = wrapBookingStatusForNote(
+      "ONGOING",
+      overdueBooking.custodianUserId || undefined
+    );
+    const toStatusBadge = wrapBookingStatusForNote(
+      "OVERDUE",
+      overdueBooking.custodianUserId || undefined
+    );
+
+    await createSystemBookingNote(
+      {
+        bookingId: overdueBooking.id,
+        organizationId: overdueBooking.organizationId,
+        content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
+      },
+      client
+    );
+
+    return overdueBooking;
+  };
+
+  // The last attempt, or a job queued without retries, has no later run to
+  // repeat a rolled back status, so it keeps the status even when the note
+  // fails.
+  const move =
+    retrylimit > 0 && !isLastAttempt(job)
+      ? db.$transaction(moveToOverdue)
+      : moveToOverdue(db);
+  const booking = await move.catch(async (cause) => {
+    // An earlier attempt may have moved the booking and then stopped
+    const movedEarlier = isNotFoundError(cause)
+      ? await db.booking.findFirst({
+          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: background pg-boss scheduler job keyed by bookingId from the queue payload (SchedulerData has no user org context); the booking record is the org scope and recipients are resolved from booking.organizationId
+          where: {
+            id: data.id,
+            status: BookingStatus.OVERDUE,
+            activeSchedulerReference: id,
+          },
+          include: BOOKING_INCLUDE_FOR_EMAIL,
+        })
+      : null;
+    if (movedEarlier) return movedEarlier;
+
+    throw new ShelfError({
+      cause,
+      message: "Booking update failed",
+      additionalData: { data, work: data.eventType },
+      label: "Booking",
+    });
+  });
 
   /** Check this just in case  */
   if (booking.status !== BookingStatus.OVERDUE) {
@@ -283,26 +360,26 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
     return;
   }
 
-  // Create status transition note for automatic overdue transition
-  const fromStatusBadge = wrapBookingStatusForNote(
-    "ONGOING",
-    booking.custodianUserId || undefined
+  // Start the daily reminder chain. Dropped means that the booking changed or
+  // that another attempt of this job started the chain and sends the notice.
+  if ((await scheduleNextOverdueReminder(booking, data)) === "dropped") return;
+
+  // Not retried: a retry could repeat the emails already out
+  await sendOverdueNotice(booking, data).catch((cause) =>
+    logJobFailure(cause, data)
   );
-  const toStatusBadge = wrapBookingStatusForNote(
-    "OVERDUE",
-    booking.custodianUserId || undefined
-  );
+};
 
-  await createSystemBookingNote({
-    bookingId: booking.id,
-    organizationId: booking.organizationId,
-    content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
-  });
-
-  // Start the daily reminder chain. The first overdue email and push below go
-  // out whatever this returns: the status update above cannot be re-run.
-  await scheduleNextOverdueReminder(booking, data);
-
+/**
+ * Sends the first overdue email and push.
+ *
+ * @param booking - The booking that became overdue
+ * @param data - The running job's payload, for the format hints
+ */
+async function sendOverdueNotice(
+  booking: BookingForEmail,
+  data: SchedulerData
+) {
   // Resolve recipients with isScheduledJob: true so no editor is excluded
   // (the overdue transition is automatic, not triggered by a user)
   const recipients = await getBookingNotificationRecipients({
@@ -360,7 +437,7 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
       actorUserId: undefined,
     });
   }
-};
+}
 
 /**
  * The daily reminder while a booking stays OVERDUE. Each run queues the next
@@ -723,7 +800,7 @@ const autoArchiveExpiredHandler = async ({
 
 const event2HandlerMap: Record<
   BOOKING_SCHEDULER_EVENTS_ENUM,
-  (job: PgBoss.Job<SchedulerData>) => Promise<void>
+  (job: PgBoss.JobWithMetadata<SchedulerData>) => Promise<void>
 > = {
   [BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder]: checkoutReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder]: checkinReminder,
@@ -734,33 +811,44 @@ const event2HandlerMap: Record<
     autoArchiveExpiredHandler,
 };
 
-/** ===== start: listens and creates chain of jobs for a given booking ===== */
+/**
+ * Registers the worker that runs every booking job. A failure is rethrown, so
+ * that pg-boss retries it, only for a job queued with retries whose booking
+ * still exists in the state the job acts on. Any other failure is logged and
+ * the job completes.
+ */
 export const registerBookingWorkers = async () => {
   /** Check-out reminder */
-  await scheduler.work<SchedulerData>(QueueNames.bookingQueue, async (job) => {
-    const handler = event2HandlerMap[job.data.eventType];
-    if (typeof handler != "function") {
-      Logger.error(
-        new ShelfError({
-          cause: null,
-          message: "Wrong event type received for the scheduled worker",
-          additionalData: { job },
-          label: "Booking",
-        })
-      );
-      return;
+  await scheduler.work<SchedulerData>(
+    QueueNames.bookingQueue,
+    // Exposes job.retrycount and job.retrylimit
+    { includeMetadata: true },
+    async (job) => {
+      const handler = event2HandlerMap[job.data.eventType];
+      if (typeof handler != "function") {
+        Logger.error(
+          new ShelfError({
+            cause: null,
+            message: "Wrong event type received for the scheduled worker",
+            additionalData: { id: job.id, data: job.data },
+            label: "Booking",
+          })
+        );
+        return;
+      }
+      try {
+        await handler(job);
+      } catch (cause) {
+        // A booking that is gone, or not in the state the job acts on, is not
+        // a passing failure
+        const canRetry =
+          job.retrylimit > 0 &&
+          !(cause instanceof ShelfError && isNotFoundError(cause.cause));
+
+        if (!canRetry || isLastAttempt(job)) logJobFailure(cause, job.data);
+        // pg-boss retries a job only when its handler throws
+        if (canRetry) throw cause;
+      }
     }
-    try {
-      await handler(job);
-    } catch (cause) {
-      Logger.error(
-        new ShelfError({
-          cause,
-          message: "Something went wrong while executing scheduled work.",
-          additionalData: { data: job.data, work: job.data.eventType },
-          label: "Booking",
-        })
-      );
-    }
-  });
+  );
 };

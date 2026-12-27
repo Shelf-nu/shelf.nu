@@ -165,10 +165,22 @@ function scanForm(assetIds: string[]) {
 /** Runs one scheduled booking job the way the queue worker does. */
 async function runJob(eventType: BOOKING_SCHEDULER_EVENTS_ENUM) {
   await registerBookingWorkers();
-  const work = vi.mocked(scheduler.work).mock.calls[0][1] as unknown as (job: {
+  // scheduler.work is called with (queueName, options, callback)
+  const work = vi.mocked(scheduler.work).mock.calls[0][2] as unknown as (job: {
+    id: string;
     data: { id: string; hints: unknown; eventType: string };
+    startedon: Date;
+    retrycount: number;
+    retrylimit: number;
   }) => Promise<void>;
-  await work({ data: { id: BOOKING_ID, hints: HINTS, eventType } });
+  await work({
+    id: "job-1",
+    data: { id: BOOKING_ID, hints: HINTS, eventType },
+    startedon: new Date(),
+    retrycount: 0,
+    retrylimit:
+      eventType === BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler ? 2 : 0,
+  });
 }
 
 /** One path that ends or maintains a booking. */

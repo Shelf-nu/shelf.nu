@@ -992,6 +992,13 @@ export function getSystemActionText(
 const JOB_PUBLISH_FLOOR_MS = 30_000;
 
 /**
+ * pg-boss send options of the two jobs that take a late booking to OVERDUE: the
+ * check-in reminder, which queues the overdue job, and the overdue job itself.
+ * No later job repairs a booking they leave ONGOING, so a failure is retried.
+ */
+const OVERDUE_JOB_OPTIONS = { retryLimit: 2, retryDelay: 60 };
+
+/**
  * Schedules a booking's next lifecycle job and stores its id as the booking's
  * `activeSchedulerReference`.
  *
@@ -1037,7 +1044,10 @@ export async function scheduleNextBookingJob({
     const id = await scheduler.sendAfter(
       QueueNames.bookingQueue,
       data,
-      {},
+      data.eventType === BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder ||
+        data.eventType === BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler
+        ? OVERDUE_JOB_OPTIONS
+        : {},
       startAfter
     );
     publishedId = id;
