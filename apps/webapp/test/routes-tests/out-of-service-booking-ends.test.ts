@@ -176,7 +176,8 @@ async function runJob(eventType: BOOKING_SCHEDULER_EVENTS_ENUM) {
   await work({
     id: "job-1",
     data: { id: BOOKING_ID, hints: HINTS, eventType },
-    startedon: new Date(),
+    // The queue releases the overdue job once the booking's end has passed
+    startedon: new Date(bookingWindow().to.getTime() + 60_000),
     retrycount: 0,
     retrylimit:
       eventType === BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler ? 2 : 0,

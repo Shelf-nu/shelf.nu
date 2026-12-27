@@ -284,6 +284,7 @@ async function scheduleNextOverdueReminder(
  */
 const overdueHandler = async (job: PgBoss.JobWithMetadata<SchedulerData>) => {
   const { id, data, startedon, retrylimit } = job;
+  const hasRetryLeft = retrylimit > 0 && !isLastAttempt(job);
   const moveToOverdue = async (
     client: Pick<typeof db, "booking" | "bookingNote">
   ) => {
@@ -317,7 +318,12 @@ const overdueHandler = async (job: PgBoss.JobWithMetadata<SchedulerData>) => {
         content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
       },
       client
-    );
+    ).catch((cause) => {
+      if (hasRetryLeft) throw cause;
+      // The status is saved and no later run follows, so the reminders and
+      // the notice go out without the note
+      logJobFailure(cause, data);
+    });
 
     return overdueBooking;
   };
@@ -325,10 +331,9 @@ const overdueHandler = async (job: PgBoss.JobWithMetadata<SchedulerData>) => {
   // The last attempt, or a job queued without retries, has no later run to
   // repeat a rolled back status, so it keeps the status even when the note
   // fails.
-  const move =
-    retrylimit > 0 && !isLastAttempt(job)
-      ? db.$transaction(moveToOverdue)
-      : moveToOverdue(db);
+  const move = hasRetryLeft
+    ? db.$transaction(moveToOverdue)
+    : moveToOverdue(db);
   const booking = await move.catch(async (cause) => {
     // An earlier attempt may have moved the booking and then stopped
     const movedEarlier = isNotFoundError(cause)

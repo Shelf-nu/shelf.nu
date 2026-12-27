@@ -975,6 +975,17 @@ describe("overdue chain jobs that fail", () => {
       row.status = BookingStatus.OVERDUE;
       return Promise.resolve({ ...row });
     };
+    // why: a failed transaction puts the stored booking back, as the database would
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation(async (run) => {
+      const before = { ...row };
+      try {
+        return await run(tx);
+      } catch (cause) {
+        row = before;
+        throw cause;
+      }
+    });
     // why: both clients evaluate the handler's conditions as the database would
     tx.booking.update.mockImplementation(moveRow);
     //@ts-expect-error missing vitest type
@@ -1070,49 +1081,49 @@ describe("overdue chain jobs that fail", () => {
     expect(sendPush).toHaveBeenCalledTimes(1);
   });
 
-  it("fails the transaction that moves the booking when the note cannot be written and a retry is left", async () => {
+  it("rolls the status back when the note cannot be written, and the retry writes both", async () => {
     // why: the database fails between the status and the note
     vitest.mocked(createSystemBookingNote).mockRejectedValueOnce(databaseError);
 
-    await expect(
-      workerHandler(job(overdueHandler, { retrycount: 1 }))
-    ).rejects.toThrow();
+    await expect(workerHandler(job(overdueHandler))).rejects.toThrow();
 
     expect(createSystemBookingNote).toHaveBeenCalledWith(
       expect.objectContaining({ bookingId: "booking-1" }),
       tx
     );
-    await expect(
-      vitest.mocked(db.$transaction).mock.results[0].value
-    ).rejects.toThrow(databaseError);
+    expect(row.status).toBe(BookingStatus.ONGOING);
     expect(sendEmail).not.toHaveBeenCalled();
-  });
 
-  it("keeps the booking OVERDUE and logs once when the note fails on the last attempt", async () => {
-    // why: the database fails between the status and the note
-    vitest.mocked(createSystemBookingNote).mockRejectedValueOnce(databaseError);
+    vitest.mocked(createSystemBookingNote).mockClear();
+    await workerHandler(job(overdueHandler, { retrycount: 1 }));
 
-    await expect(
-      workerHandler(job(overdueHandler, { retrycount: 2 }))
-    ).rejects.toThrow();
-
-    expect(db.$transaction).not.toHaveBeenCalled();
     expect(row.status).toBe(BookingStatus.OVERDUE);
-    expect(Logger.error).toHaveBeenCalledTimes(1);
-    expect(sendEmail).not.toHaveBeenCalled();
+    expect(createSystemBookingNote).toHaveBeenCalledTimes(1);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the booking OVERDUE when the note of a job queued without retries fails", async () => {
-    // why: the database fails between the status and the note
-    vitest.mocked(createSystemBookingNote).mockRejectedValueOnce(databaseError);
+  it.each([
+    ["on the last attempt", { retrycount: 2 }],
+    ["of a job queued without retries", { retrylimit: 0 }],
+  ])(
+    "logs a note that fails %s and still starts the reminders and sends the notice",
+    async (_label, attempt) => {
+      // why: the database fails between the status and the note
+      vitest
+        .mocked(createSystemBookingNote)
+        .mockRejectedValueOnce(databaseError);
 
-    await workerHandler(job(overdueHandler, { retrylimit: 0 }));
+      await workerHandler(job(overdueHandler, attempt));
 
-    expect(db.booking.update).toHaveBeenCalledTimes(1);
-    expect(db.$transaction).not.toHaveBeenCalled();
-    expect(row.status).toBe(BookingStatus.OVERDUE);
-    expect(Logger.error).toHaveBeenCalledTimes(1);
-  });
+      expect(db.booking.update).toHaveBeenCalledTimes(1);
+      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(row.status).toBe(BookingStatus.OVERDUE);
+      expect(Logger.error).toHaveBeenCalledTimes(1);
+      expect(scheduleNextBookingJob).toHaveBeenCalledTimes(1);
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      expect(sendPush).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it.each([1, 2])(
     "continues after the note on retry %i when an earlier attempt moved the booking",
