@@ -1091,6 +1091,9 @@ describe("overdue chain jobs that fail", () => {
       expect.objectContaining({ bookingId: "booking-1" }),
       tx
     );
+    // The mocked rollback cannot tell the clients apart, so check which one ran
+    expect(tx.booking.update).toHaveBeenCalledTimes(1);
+    expect(db.booking.update).not.toHaveBeenCalled();
     expect(row.status).toBe(BookingStatus.ONGOING);
     expect(sendEmail).not.toHaveBeenCalled();
 
