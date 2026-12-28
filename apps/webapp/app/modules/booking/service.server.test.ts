@@ -12382,12 +12382,11 @@ describe("checkinBooking", () => {
     expect(checkedIn).toEqual([{ method: "quick", surface: "web" }]);
   });
 
-  it("records on the check-in event the units this check-in brought back, not the slice's booked quantity", async () => {
-    expect.assertions(2);
-
-    // Ten pens went out on one slice and four came back in an earlier batch.
-    // The one-click check-in returns the six still out, so its event carries
-    // six: the four already have the event of the batch that returned them.
+  /**
+   * One slice of ten pens, out on the booking, of which `alreadyReturned`
+   * came back in an earlier batch.
+   */
+  function stagePensSliceWithEarlierReturns(alreadyReturned: number) {
     const pens = {
       id: "asset-pens",
       type: AssetType.QUANTITY_TRACKED,
@@ -12418,6 +12417,8 @@ describe("checkinBooking", () => {
     (
       db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
     ).mockResolvedValue(mockBooking);
+    // why: the activity line links the booking by the name the status update
+    // returns.
     (db.booking.update as ReturnType<typeof vitest.fn>).mockResolvedValue({
       ...mockBooking,
       status: BookingStatus.COMPLETE,
@@ -12450,7 +12451,7 @@ describe("checkinBooking", () => {
           : []
       )
     );
-    // why: the four pens the earlier batch returned, as both reads of the
+    // why: the pens the earlier batch returned, as both reads of the
     // booking's check-in logs answer them (itemised and summed).
     restoreMockImplementationAfterTest(
       db.consumptionLog.findMany
@@ -12459,7 +12460,7 @@ describe("checkinBooking", () => {
         assetId: "asset-pens",
         bookingAssetId: "ba-pens",
         category: "RETURN",
-        quantity: 4,
+        quantity: alreadyReturned,
       },
     ]);
     restoreMockImplementationAfterTest(
@@ -12468,12 +12469,32 @@ describe("checkinBooking", () => {
       {
         assetId: "asset-pens",
         bookingAssetId: "ba-pens",
-        _sum: { quantity: 4 },
+        _sum: { quantity: alreadyReturned },
       },
     ]);
+    // why: nobody holds pens in custody, so the whole pool is returnable.
     (db.custody.aggregate as ReturnType<typeof vitest.fn>).mockResolvedValue({
       _sum: { quantity: 0 },
     });
+  }
+
+  /** The `meta` of every BOOKING_CHECKED_IN event the check-in recorded. */
+  function checkedInEventMetas() {
+    return (
+      activityEventService.recordEvents as ReturnType<typeof vitest.fn>
+    ).mock.calls
+      .flatMap(([events]) => events as Array<Record<string, unknown>>)
+      .filter((event) => event.action === "BOOKING_CHECKED_IN")
+      .map((event) => event.meta as Record<string, unknown>);
+  }
+
+  it("records on the check-in event the units this check-in brought back, not the slice's booked quantity", async () => {
+    expect.assertions(2);
+
+    // Four of the ten pens came back in an earlier batch. The one-click
+    // check-in returns the six still out, so its event carries six: the four
+    // are on the event of the batch that returned them.
+    stagePensSliceWithEarlierReturns(4);
 
     await checkinBooking({
       ...mockCheckinParams,
@@ -12489,13 +12510,51 @@ describe("checkinBooking", () => {
       }));
     expect(returnLogs).toEqual([{ category: "RETURN", quantity: 6 }]);
 
-    const checkedIn = (
-      activityEventService.recordEvents as ReturnType<typeof vitest.fn>
-    ).mock.calls
-      .flatMap(([events]) => events as Array<Record<string, unknown>>)
-      .filter((event) => event.action === "BOOKING_CHECKED_IN")
-      .map((event) => (event.meta as Record<string, unknown>).quantity);
-    expect(checkedIn).toEqual([6]);
+    expect(checkedInEventMetas().map((meta) => meta.quantity)).toEqual([6]);
+  });
+
+  it("adds up on the check-in event every way this check-in accounted for the units", async () => {
+    expect.assertions(1);
+
+    // Four of the ten pens came back earlier. Of the six still out the
+    // operator reports three returned, two lost and one damaged: the event
+    // carries all six, not only the returned ones.
+    stagePensSliceWithEarlierReturns(4);
+
+    await checkinBooking({
+      ...mockCheckinParams,
+      userId: "user-1",
+      provenance: { surface: "web", method: "quick" },
+      checkins: [
+        {
+          assetId: "asset-pens",
+          bookingAssetId: "ba-pens",
+          returned: 3,
+          lost: 2,
+          damaged: 1,
+        },
+      ],
+    });
+
+    expect(checkedInEventMetas().map((meta) => meta.quantity)).toEqual([6]);
+  });
+
+  it("leaves the quantity off the check-in event of a slice whose units all came back earlier", async () => {
+    expect.assertions(1);
+
+    // All ten pens came back in earlier batches, so this check-in accounts
+    // for none of them: its event names the slice without a quantity.
+    stagePensSliceWithEarlierReturns(10);
+
+    await checkinBooking({
+      ...mockCheckinParams,
+      userId: "user-1",
+      provenance: { surface: "web", method: "quick" },
+    });
+
+    expect(checkedInEventMetas()).toEqual([
+      { method: "quick", surface: "web" },
+    ]);
   });
 
   it("emits an ASSET_QUANTITY_CHANGED event for a QUANTITY_TRACKED pool decrement on check-in", async () => {
@@ -21316,6 +21375,43 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       checkedInAssetCount: 1,
       checkedInUnitCount: 10,
     });
+  });
+
+  it("records on the asset's event the units the batch accounted for across its slices", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+    // why: the event carries a quantity only for a quantity-tracked asset,
+    // which it reads from the locked pool row.
+    restoreMockImplementationAfterTest(
+      quantityLock.lockAssetForQuantityUpdate
+    ).fn.mockResolvedValue({
+      id: mockQtyAssetId,
+      title: "Pens",
+      type: AssetType.QUANTITY_TRACKED,
+      unitOfMeasure: null,
+      quantity: 100,
+    });
+
+    await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        {
+          assetId: mockQtyAssetId,
+          bookingAssetId: "ba-pens",
+          returned: 3,
+          lost: 1,
+        },
+        { assetId: mockQtyAssetId, bookingAssetId: "ba-pens-kit", returned: 2 },
+      ],
+      provenance: { surface: "web", method: "scanned" },
+    });
+
+    // One event for the asset, carrying the six units of both slices: the
+    // lost one counts as accounted for, like the returned ones.
+    expect(partialCheckinEvents()).toEqual([
+      [mockQtyAssetId, { quantity: 6, method: "scanned", surface: "web" }],
+    ]);
   });
 
   it("says nothing for the asset, and both ways on the activity line, when one slice was ticked and the other scanned", async () => {
