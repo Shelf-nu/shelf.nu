@@ -5681,7 +5681,7 @@ export async function getAvailableKitAssetForBooking(
  * @param asset - The member, with its placements
  * @param kitLocation - Where the kit was before the move, or `null`
  */
-function kitMemberMoveOrigin<TLoc extends { id: string; name: string }>(
+export function kitMemberMoveOrigin<TLoc extends { id: string; name: string }>(
   asset: {
     type: AssetType;
     assetLocations?: Array<{ location?: TLoc | null }>;

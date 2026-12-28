@@ -32,6 +32,7 @@ let cameraKitId: string;
 let lensKitId: string;
 let cameraId: string;
 let lensId: string;
+let filtersId: string;
 
 /** One placement as a person reads it. `kit` is set on a kit's own slice. */
 type Placement = {
@@ -73,6 +74,30 @@ async function kitLocations(): Promise<Record<string, string | null>> {
   return Object.fromEntries(
     kits.map((kit) => [kit.name, kit.location?.name ?? null])
   );
+}
+
+/** A note as the page shows it: each link tag replaced by its text. */
+const readable = (content: string) =>
+  content.replace(/\{% link [^%]*text="([^"]*)" \/%\}/g, "$1").trim();
+
+/** An asset's history, oldest first. */
+async function assetHistory(assetId: string): Promise<string[]> {
+  const notes = await getTestDb().note.findMany({
+    where: { assetId },
+    orderBy: { createdAt: "asc" },
+    select: { content: true },
+  });
+  return notes.map((note) => readable(note.content));
+}
+
+/** A location's activity, oldest first. */
+async function locationActivity(locationId: string): Promise<string[]> {
+  const notes = await getTestDb().locationNote.findMany({
+    where: { locationId },
+    orderBy: { createdAt: "asc" },
+    select: { content: true },
+  });
+  return notes.map((note) => readable(note.content));
 }
 
 /** The ids of an asset's placement rows. */
@@ -174,7 +199,7 @@ beforeEach(async () => {
       { name: "Van", quantity: 2 },
     ],
   });
-  const filtersId = seeded.assetId;
+  filtersId = seeded.assetId;
   ({ organizationId, userId } = seeded);
   [warehouseId, vanId] = seeded.locationIds;
 
@@ -355,15 +380,56 @@ describe("saving a location's Add kits picker", () => {
 
     await savePicker(vanId, [cameraKitId, lensKitId]);
 
-    const notes = await getTestDb().note.findMany({
-      where: { assetId: { in: [cameraId, lensId] } },
-      select: { assetId: true, content: true },
+    expect(await assetHistory(cameraId)).toEqual([]);
+    expect(await assetHistory(lensId)).toEqual([
+      "Db set the location to Van via parent kit assignment.",
+    ]);
+  });
+
+  it("records a member's departure on the location it leaves", async () => {
+    await placeByHand(cameraId, warehouseId);
+
+    await savePicker(vanId, [cameraKitId]);
+
+    expect(await locationActivity(warehouseId)).toEqual([
+      "Db removed Camera from Warehouse. Moved to Van.",
+    ]);
+    expect(await locationActivity(vanId)).toEqual([
+      "Db added Camera kit to Van.",
+      "Db added Camera to Van. Moved from Warehouse.",
+      "Db added 3 units of Pool asset to Van.",
+    ]);
+  });
+
+  it("notes each kit's own units of a quantity-tracked member", async () => {
+    await bulkMove([cameraKitId], warehouseId);
+    await getTestDb().note.deleteMany({ where: { assetId: filtersId } });
+
+    await savePicker(vanId, [cameraKitId, lensKitId]);
+
+    // The 6 units placed at Warehouse by hand did not move. The two notes are
+    // written together, so their order is not fixed.
+    expect((await assetHistory(filtersId)).sort()).toEqual([
+      "Db moved 3 units from Warehouse to Van via parent kit assignment.",
+      "Db placed 4 units at Van via parent kit assignment.",
+    ]);
+  });
+
+  it("notes a removal only on what left the location", async () => {
+    await bulkMove([cameraKitId], vanId);
+    await getTestDb().assetLocation.updateMany({
+      where: { assetId: cameraId, organizationId },
+      data: { locationId: warehouseId },
     });
-    expect(notes).toEqual([
-      {
-        assetId: lensId,
-        content: expect.stringContaining("set the location to"),
-      },
+    await getTestDb().note.deleteMany({
+      where: { assetId: { in: [cameraId, filtersId] } },
+    });
+
+    await savePicker(vanId, [], [cameraKitId]);
+
+    expect(await assetHistory(cameraId)).toEqual([]);
+    expect(await assetHistory(filtersId)).toEqual([
+      "Db removed 3 units from Van via parent kit removal.",
     ]);
   });
 
