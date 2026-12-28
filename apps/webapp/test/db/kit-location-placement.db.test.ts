@@ -12,7 +12,7 @@
  * @see {@link file://./../../app/modules/location/service.server.ts} `updateLocationKits`
  */
 
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   bulkUpdateKitLocation,
@@ -155,6 +155,16 @@ function savePicker(
     organizationId,
     userId,
     request: new Request("http://localhost:3000/locations/kits/manage-kits"),
+  });
+}
+
+/** Resolves once a save in this database waits for another one's lock. */
+async function waitForBlockedSave() {
+  await vi.waitFor(async () => {
+    const [{ blocked }] = await getTestDb().$queryRaw<[{ blocked: number }]>`
+      SELECT count(*)::int AS blocked FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    expect(blocked).toBe(1);
   });
 }
 
@@ -485,6 +495,28 @@ describe("saving a location's Add kits picker", () => {
 
     expect(await placements()).toEqual([
       { asset: "Camera", at: "Warehouse", units: 1, kit: null },
+      ...FILTERS_BY_HAND,
+    ]);
+  });
+
+  it("keeps the placements of a kit that loses its location during the removal", async () => {
+    await bulkMove([cameraKitId], vanId);
+
+    // Another save has cleared the kit's location and is about to commit.
+    let removal: Promise<void> | undefined;
+    await getTestDb().$transaction(async (tx) => {
+      await tx.kit.update({
+        where: { id: cameraKitId, organizationId },
+        data: { locationId: null },
+      });
+      removal = savePicker(vanId, [], [cameraKitId]);
+      await waitForBlockedSave();
+    });
+    await removal;
+
+    expect(await placements()).toEqual([
+      { asset: "Camera", at: "Van", units: 1, kit: null },
+      { asset: "Pool asset", at: "Van", units: 3, kit: "Camera kit" },
       ...FILTERS_BY_HAND,
     ]);
   });

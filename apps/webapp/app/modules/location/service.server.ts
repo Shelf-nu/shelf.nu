@@ -3218,28 +3218,34 @@ export async function updateLocationKits({
         kit.assetKits.map((ak) => ak.assetId)
       );
 
-      // Detach kits via the direct relation and drop the corresponding
-      // `AssetLocation` pivot rows for the kit's assets, atomically in
-      // one transaction. Returns the dropped rows, for the notes.
+      // Detaches the kits that are still here and drops their members'
+      // placements, atomically. The kits come first, as in every flow that
+      // moves one, so two saves of the same kit wait for each other. A kit
+      // that lost its location meanwhile is left alone, placements included.
+      // Returns the dropped rows, for the notes.
       const clearedPlacements = await db
         .$transaction(async (tx) => {
+          const detachedKits = await tx.kit.updateManyAndReturn({
+            where: { id: { in: kitIdsToRemove }, organizationId, locationId },
+            data: { locationId: null },
+            select: { id: true },
+          });
+          const detachedKitIds = detachedKits.map((kit) => kit.id);
+
           // The kits' own rows here: every row linked to them, and an
           // INDIVIDUAL member's one placement, which is a plain row (see
           // `cascadeKitLocationToAssets`). Units of a QUANTITY_TRACKED
-          // asset placed here by hand are not the kit's and stay. Runs before
-          // the kits are detached, and only for a kit that is still here: one
-          // that lost its location meanwhile keeps its members' placements.
-          const kitHere = { id: { in: kitIdsToRemove }, locationId };
+          // asset placed here by hand are not the kit's and stay.
           const kitPlacementsHere = {
             locationId,
             organizationId,
             asset: { archivedAt: null },
             OR: [
-              { assetKit: { kit: kitHere } },
+              { assetKit: { kitId: { in: detachedKitIds } } },
               {
                 asset: {
                   type: AssetType.INDIVIDUAL,
-                  assetKits: { some: { kit: kitHere } },
+                  assetKits: { some: { kitId: { in: detachedKitIds } } },
                 },
               },
             ],
@@ -3252,19 +3258,6 @@ export async function updateLocationKits({
             },
           });
           await tx.assetLocation.deleteMany({ where: kitPlacementsHere });
-
-          await tx.location.update({
-            where: {
-              organizationId,
-              id: locationId,
-            },
-            data: {
-              kits: {
-                disconnect: kitIdsToRemove.map((id) => ({ id })),
-              },
-            },
-          });
-
           return cleared;
         })
         .catch((cause) => {
