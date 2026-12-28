@@ -8,13 +8,12 @@ const TOAST_DURATION_MS = 1_500;
 // ── Types ────────────────────────────────────────────────
 
 /**
- * What a toast reports. `short` and `uncounted` are an expected pool scanned
- * without being found in full (`scanToastKind` in `lib/audit-result.ts`).
+ * What a toast reports. `short` is an expected pool counted below what was
+ * expected (`scanToastKind` in `lib/audit-result.ts`).
  */
 export type ScanResult =
   | "found"
   | "short"
-  | "uncounted"
   | "unexpected"
   | "duplicate"
   | "error";

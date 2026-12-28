@@ -20,6 +20,8 @@
 
 import { countExpectation, countPromptDefault } from "@shelf/quantity-control";
 
+import { scanToastKind } from "./audit-result";
+
 /** The fields of a queued scan these rules read. */
 export type CountedQueueEntry = {
   auditSessionId: string;
@@ -340,12 +342,24 @@ export type PendingRecount = {
 export function recountAnswerToast(
   pending: PendingRecount,
   storedCount: number | null | undefined
-): { type: "found" | "error"; title: string; subtitle: string } | null {
+): {
+  type: "found" | "short" | "error";
+  title: string;
+  subtitle: string;
+} | null {
   if (storedCount === undefined) return null;
   const title = pending.assetTitle;
   if (storedCount === pending.entered) {
+    const expected = countExpectation(pending) === "expected";
     return {
-      type: "found",
+      // Saved, with the row's own mark: a pool still short gets no tick.
+      type: expected
+        ? scanToastKind({
+            isExpected: true,
+            expectedQuantity: pending.expectedQuantity,
+            foundQuantity: storedCount,
+          })
+        : "found",
       title,
       subtitle:
         countExpectation(pending) === "expected"

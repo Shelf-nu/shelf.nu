@@ -420,12 +420,20 @@ describe("recountAnswerToast", () => {
     isExpected: true,
   };
 
-  it("reports a saved recount only once the server stored it", () => {
+  it("reports a saved recount only once the server stored it, short without a tick", () => {
+    // 12 of 14 stays counted short: the counted short toast, not the tick.
     assert.deepEqual(recountAnswerToast(pending, 12), {
-      type: "found",
+      type: "short",
       title: "Sandbag",
       subtitle: "Count updated · 12 of 14",
     });
+  });
+
+  it("gives a recount to the full count the found toast", () => {
+    assert.equal(
+      recountAnswerToast({ ...pending, entered: 14 }, 14)?.type,
+      "found"
+    );
   });
 
   it("reports a recount the finished audit refused, with the kept count", () => {
@@ -449,10 +457,9 @@ describe("recountAnswerToast", () => {
   });
 
   it("leaves out the target for an unlisted pool", () => {
-    assert.equal(
-      recountAnswerToast({ ...pending, isExpected: false }, 12)?.subtitle,
-      "Count updated · 12"
-    );
+    const toast = recountAnswerToast({ ...pending, isExpected: false }, 12);
+    assert.equal(toast?.subtitle, "Count updated · 12");
+    assert.equal(toast?.type, "found");
   });
 });
 

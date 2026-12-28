@@ -3,16 +3,18 @@
  * reads as found, counted short or not counted, by the rule every web surface
  * uses (`locatedLineKind` and `summarizeAudit` in `@shelf/quantity-control`).
  *
- * Three places read it:
- * - the audit detail's summary and the scanner's starting figures, from the
- *   `result` the server sends ({@link auditSummaryFigures});
- * - each row's badge, from the row's own unit counts ({@link auditRowResultKey});
- * - the scanner's live counter, from the scanned rows ({@link scannedResult}),
- *   as the web scan drawer does from its own rows.
+ * Where it is read:
+ * - the audit detail's summary, from the `result` the server sends
+ *   ({@link auditSummaryFigures}); without one (a server too old to send it)
+ *   from the session counters, its located lines split by the payload's rows;
+ * - each row's badge and mark, from the row's own unit counts
+ *   ({@link auditRowResultKey}, {@link scannedRowMark});
+ * - the scanner, on every server: its expected and located lines from the
+ *   payload's expected assets and the scanned rows it holds
+ *   ({@link scannerLineCounts}), and the split from those rows
+ *   ({@link scannedResult}), as the web scan drawer does from its own rows.
  *
- * Without a `result` (a server too old to send one) the summary reads its
- * lines from the session counters and splits the located ones with the
- * payload's rows; a row without unit counts reads as found.
+ * A row without unit counts reads as found.
  *
  * @see {@link file://./../app/(tabs)/audits/[id].tsx}
  * @see {@link file://./../app/(tabs)/audits/scan.tsx}
@@ -337,17 +339,17 @@ export function markColor(
 }
 
 /**
- * The toast an expected scan shows, by the row's mark: found in full, counted
- * short, or without a count.
+ * The toast an expected scan or recount shows, by the row's mark: a tick only
+ * when found in full, otherwise the counted short toast. A pool is always
+ * asked for a count before its scan is recorded, so a scan toast never reports
+ * a pool without one.
  *
- * @param item - the row just scanned
+ * @param item - the row as scanned or recounted
  */
 export function scanToastKind(
   item: { isExpected: boolean } & Partial<AuditRowQuantity>
-): "found" | "short" | "uncounted" {
-  const { tone } = scannedRowMark(item);
-  if (tone === "success") return "found";
-  return tone === "warning" ? "short" : "uncounted";
+): "found" | "short" {
+  return scannedRowMark(item).tone === "success" ? "found" : "short";
 }
 
 /**

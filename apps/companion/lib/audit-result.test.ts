@@ -171,6 +171,18 @@ describe("scannerLineCounts", () => {
     });
   });
 
+  it("undoes a scan without counting a failed scan whose asset left the audit", () => {
+    // A synced, B scanned offline then deleted on the web (its save failed,
+    // the scan resumed after a reopen), C still open. Undo A: what is left is
+    // B's failed scan, which counts nowhere, so 0 of 2.
+    const expectedIds = new Set(["A", "C"]);
+    const remaining = [{ assetId: "B", isExpected: true }];
+    assert.deepEqual(scannerLineCounts(expectedIds, remaining), {
+      expected: 2,
+      located: 0,
+    });
+  });
+
   it("counts an asset scanned twice once", () => {
     assert.equal(
       scannerLineCounts(expectedIds, [
@@ -265,7 +277,7 @@ describe("scannedRowMark", () => {
         expectedQuantity: 2,
         foundQuantity: null,
       }),
-      "uncounted"
+      "short"
     );
   });
 
@@ -599,8 +611,13 @@ describe("screens read the split", () => {
     );
     assert.match(scan, /scanFeedback\(\s*newFound,\s*newItem,\s*rowsOnAudit\(/);
     assert.match(scan, /showToast\(\s*scanToastKind\(newItem\),/);
-    assert.match(scan, /toast\.type === "short" && styles\.toastUnexpected/);
-    assert.match(scan, /toast\.type === "uncounted" && styles\.toastUncounted/);
+    assert.match(scan, /toast\.type === "short" && styles\.toastShort,/);
+    assert.match(scan, /toast\.type === "short" && styles\.toastShortText/);
+    assert.match(
+      scan,
+      /color=\{toast\.type === "short" \? "#1C1917" : "#fff"\}/
+    );
+    assert.doesNotMatch(scan, /uncounted/);
     assert.match(scan, /foundCount=\{liveResult\.found\}/);
     const header = scan.slice(scan.indexOf("<ProgressHeader"));
     const headerProps = header.slice(0, header.indexOf("/>"));
@@ -633,6 +650,24 @@ describe("screens read the split", () => {
     );
     assert.match(init, /setFoundCount\(resumedLines\.located\);/);
     assert.doesNotMatch(init, /setFoundCount\(\(prev\) => prev \+/);
+  });
+
+  it("every scanner count of located lines comes from the one source", () => {
+    const scan = source("app", "(tabs)", "audits", "scan.tsx");
+    // The undo: from the rows left, queued and failed scans included.
+    assert.match(
+      scan,
+      /const located = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*remaining\s*\)\.located;\s*setFoundCount\(located\);/
+    );
+    // A new scan: from the rows with it.
+    assert.match(
+      scan,
+      /const newFound = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*rowsWithScan\s*\)\.located;/
+    );
+    // No other write to the located counter in the scanner.
+    const writes = scan.match(/setFoundCount\(/g) ?? [];
+    assert.equal(writes.length, 2);
+    assert.doesNotMatch(scan, /data\.foundAssetCount/);
   });
 
   it("the Remaining tab says what it measures when nothing is left", () => {

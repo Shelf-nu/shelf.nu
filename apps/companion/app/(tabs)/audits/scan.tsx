@@ -65,6 +65,7 @@ import {
 import { ProgressHeader } from "@/components/audit/progress-header";
 import {
   rowsOnAudit,
+  scannerLineCounts,
   scanFeedback,
   scanToastKind,
   scannedPercent,
@@ -308,6 +309,8 @@ function AuditScannerContent() {
         Haptics.notificationAsync(
           recountToast.type === "found"
             ? Haptics.NotificationFeedbackType.Success
+            : recountToast.type === "short"
+            ? Haptics.NotificationFeedbackType.Warning
             : Haptics.NotificationFeedbackType.Error
         );
         showToast(recountToast.type, recountToast.title, recountToast.subtitle);
@@ -509,29 +512,29 @@ function AuditScannerContent() {
       } else {
         void debouncedSaverRef.current?.clear();
       }
-      // The totals describe rows the server holds — recomputed when it deleted
-      // a scan, the session's own counters when it had none left to delete —
-      // and scans still waiting in the queue are among neither. Adopting them
-      // raw would erase the progress those scans already earned on screen, and
-      // understate the walk until the audit is reopened. Add them back, deduped
-      // by asset so a requeued entry counts once.
-      const outstanding = new Map<string, boolean>();
+      // Located from the one source the scanner counts by (`scannerLineCounts`):
+      // the expected assets and the rows left, queued and failed scans
+      // included, so an asset that has left the audit counts nowhere.
+      const located = scannerLineCounts(
+        expectedAssetIdsRef.current,
+        remaining
+      ).located;
+      setFoundCount(located);
+      animateProgress(located);
+
+      // Unexpected lines are the server's figure, which leaves out scans still
+      // waiting in the queue: add them back, deduped by asset so a requeued
+      // entry counts once.
+      const outstandingUnexpected = new Set<string>();
       for (const queued of [
         ...scanQueueRef.current,
         ...failedQueueRef.current,
       ]) {
-        outstanding.set(queued.assetId, queued.isExpected);
+        if (!queued.isExpected) outstandingUnexpected.add(queued.assetId);
       }
-      let pendingFound = 0;
-      let pendingUnexpected = 0;
-      for (const isExpected of outstanding.values()) {
-        if (isExpected) pendingFound += 1;
-        else pendingUnexpected += 1;
-      }
-
-      setFoundCount(data.foundAssetCount + pendingFound);
-      setUnexpectedCount(data.unexpectedAssetCount + pendingUnexpected);
-      animateProgress(data.foundAssetCount + pendingFound);
+      setUnexpectedCount(
+        data.unexpectedAssetCount + outstandingUnexpected.size
+      );
 
       handleCloseEvidenceModal();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -547,6 +550,7 @@ function AuditScannerContent() {
       setScannedItems,
       scannedItemsRef,
       scannedAssetIdsRef,
+      expectedAssetIdsRef,
       scanQueueRef,
       failedQueueRef,
       debouncedSaverRef,
@@ -848,6 +852,14 @@ function AuditScannerContent() {
                   null,
                 ...(count ? count : {}),
               };
+              // The rows with this scan, for the one source the scanner counts
+              // by; the list update below may run after this.
+              const rowsWithScan = [
+                newItem,
+                ...scannedItemsRef.current.filter(
+                  (scanned) => scanned.assetId !== newItem.assetId
+                ),
+              ];
               setScannedItems((prev) => {
                 const next = [newItem, ...prev];
                 scannedItemsRef.current = next;
@@ -856,7 +868,10 @@ function AuditScannerContent() {
 
               if (isExpected) {
                 // Found an expected asset
-                const newFound = foundCount + 1;
+                const newFound = scannerLineCounts(
+                  expectedAssetIdsRef.current,
+                  rowsWithScan
+                ).located;
                 setFoundCount(newFound);
                 animateProgress(newFound);
                 // The toast's figure is fully found, as the header's: a pool
@@ -915,7 +930,6 @@ function AuditScannerContent() {
     [
       auditId,
       recoveryPendingRef,
-      foundCount,
       expectedTotal,
       flashFrame,
       showToast,
@@ -1790,8 +1804,7 @@ function AuditScannerContent() {
               right: spacing.lg + cameraEdges.right,
             },
             toast.type === "found" && styles.toastFound,
-            toast.type === "short" && styles.toastUnexpected,
-            toast.type === "uncounted" && styles.toastUncounted,
+            toast.type === "short" && styles.toastShort,
             toast.type === "unexpected" && styles.toastUnexpected,
             toast.type === "duplicate" && styles.toastDuplicate,
             toast.type === "error" && styles.toastError,
@@ -1812,8 +1825,6 @@ function AuditScannerContent() {
             name={
               toast.type === "found"
                 ? "checkmark-circle"
-                : toast.type === "uncounted"
-                ? "ellipse-outline"
                 : toast.type === "unexpected" || toast.type === "short"
                 ? "alert-circle"
                 : toast.type === "duplicate"
@@ -1821,13 +1832,25 @@ function AuditScannerContent() {
                 : "close-circle"
             }
             size={20}
-            color="#fff"
+            color={toast.type === "short" ? "#1C1917" : "#fff"}
           />
           <View style={styles.toastText}>
-            <Text style={styles.toastTitle} numberOfLines={1}>
+            <Text
+              style={[
+                styles.toastTitle,
+                toast.type === "short" && styles.toastShortText,
+              ]}
+              numberOfLines={1}
+            >
               {toast.title}
             </Text>
-            <Text style={styles.toastSubtitle} numberOfLines={1}>
+            <Text
+              style={[
+                styles.toastSubtitle,
+                toast.type === "short" && styles.toastShortText,
+              ]}
+              numberOfLines={1}
+            >
               {toast.subtitle}
             </Text>
           </View>
@@ -2289,9 +2312,13 @@ const useStyles = createStyles((colors, shadows) => ({
   toastUnexpected: {
     backgroundColor: "rgba(245,158,11,0.9)",
   },
-  // A pool scanned without a count: neutral, as its badge.
-  toastUncounted: {
-    backgroundColor: "rgba(82,82,91,0.92)",
+  // A pool counted short: amber as the warning badge, with dark text and
+  // icon, since white on amber does not reach the contrast floor.
+  toastShort: {
+    backgroundColor: "rgba(245,158,11,0.95)",
+  },
+  toastShortText: {
+    color: "#1C1917",
   },
   toastDuplicate: {
     backgroundColor: "rgba(161,98,7,0.9)",
