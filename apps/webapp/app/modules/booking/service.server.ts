@@ -9155,6 +9155,14 @@ async function checkinBookingAndCountUnits({
          * a second time and a kit would keep holding units that are gone.
          */
         const accountedBySliceId = new Map<string, number>();
+        /**
+         * Units this check-in itself accounts for on each quantity slice
+         * (returned, used up, lost and damaged together). It is the number a
+         * slice's BOOKING_CHECKED_IN event carries: units that came back in
+         * earlier batches already have their own events, so the booked
+         * quantity would count them a second time.
+         */
+        const checkedInNowBySliceId = new Map<string, number>();
         if (qtyTrackedAssetIds.length > 0) {
           const loggedRows = await tx.consumptionLog.findMany({
             where: {
@@ -9341,6 +9349,10 @@ async function checkinBookingAndCountUnits({
           // specific slice): honour that; otherwise tag with this slice's
           // id so the auto-default path never writes NULL.
           const dispBookingAssetId = disposition.bookingAssetId ?? slice.id;
+          checkedInNowBySliceId.set(
+            dispBookingAssetId,
+            (checkedInNowBySliceId.get(dispBookingAssetId) ?? 0) + claimed
+          );
 
           // Settled on the source rows before any log is written; LEGACY
           // groups come back `legacy` and keep the slice's recorded source.
@@ -9607,8 +9619,10 @@ async function checkinBookingAndCountUnits({
         }
 
         // Activity events: one BOOKING_CHECKED_IN per slice this check-in
-        // reconciles (see `checkedInBookingAssets`). Per-row `meta.quantity` is
-        // sourced from the pivot row (qty-tracked only via assetQtyMeta).
+        // reconciles (see `checkedInBookingAssets`). Per-row `meta.quantity`
+        // (qty-tracked only via assetQtyMeta) is the units this check-in
+        // accounted for on the slice, not its booked quantity; a slice with
+        // nothing left to account for carries no quantity.
         // Atomic with the booking status update for audit trail consistency.
         if (checkedInBookingAssets.length > 0) {
           await recordEvents(
@@ -9621,7 +9635,7 @@ async function checkinBookingAndCountUnits({
               bookingId: bookingFound.id,
               assetId: ba.asset.id,
               meta: {
-                ...assetQtyMeta(ba.asset, ba.quantity),
+                ...assetQtyMeta(ba.asset, checkedInNowBySliceId.get(ba.id)),
                 ...bookingMethodMeta(provenance, [ba.id]),
               },
             })),

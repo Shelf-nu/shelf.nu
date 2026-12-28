@@ -12382,6 +12382,122 @@ describe("checkinBooking", () => {
     expect(checkedIn).toEqual([{ method: "quick", surface: "web" }]);
   });
 
+  it("records on the check-in event the units this check-in brought back, not the slice's booked quantity", async () => {
+    expect.assertions(2);
+
+    // Ten pens went out on one slice and four came back in an earlier batch.
+    // The one-click check-in returns the six still out, so its event carries
+    // six: the four already have the event of the batch that returned them.
+    const pens = {
+      id: "asset-pens",
+      type: AssetType.QUANTITY_TRACKED,
+      unitOfMeasure: null,
+      consumptionType: ConsumptionType.TWO_WAY,
+      title: "Pens",
+      assetKits: [],
+      status: AssetStatus.CHECKED_OUT,
+      bookingAssets: [
+        { booking: { id: "booking-1", status: BookingStatus.ONGOING } },
+      ],
+    };
+    const slice = {
+      asset: pens,
+      assetId: "asset-pens",
+      quantity: 10,
+      id: "ba-pens",
+      checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+      checkedInAt: null,
+    };
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      bookingAssets: [slice],
+      partialCheckins: [],
+    };
+
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue(mockBooking);
+    (db.booking.update as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      ...mockBooking,
+      status: BookingStatus.COMPLETE,
+    });
+    // why: the pool row the quantity loop locks.
+    (
+      quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "asset-pens",
+      title: "Pens",
+      type: AssetType.QUANTITY_TRACKED,
+      quantity: 100,
+      unitOfMeasure: null,
+    });
+    // why: the remaining-units reads list this booking's slices of the pens.
+    restoreMockImplementationAfterTest(
+      db.bookingAsset.findMany
+    ).fn.mockImplementation((args?: { where?: { assetId?: unknown } }) =>
+      Promise.resolve(
+        args?.where?.assetId
+          ? [
+              {
+                id: slice.id,
+                assetId: slice.assetId,
+                quantity: slice.quantity,
+                checkedOutAt: slice.checkedOutAt,
+                checkedOutQuantity: 0,
+              },
+            ]
+          : []
+      )
+    );
+    // why: the four pens the earlier batch returned, as both reads of the
+    // booking's check-in logs answer them (itemised and summed).
+    restoreMockImplementationAfterTest(
+      db.consumptionLog.findMany
+    ).fn.mockResolvedValue([
+      {
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        category: "RETURN",
+        quantity: 4,
+      },
+    ]);
+    restoreMockImplementationAfterTest(
+      db.consumptionLog.groupBy
+    ).fn.mockResolvedValue([
+      {
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 4 },
+      },
+    ]);
+    (db.custody.aggregate as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      _sum: { quantity: 0 },
+    });
+
+    await checkinBooking({
+      ...mockCheckinParams,
+      userId: "user-1",
+      provenance: { surface: "web", method: "quick" },
+    });
+
+    const returnLogs = vitest
+      .mocked(consumptionLogService.createConsumptionLog)
+      .mock.calls.map(([log]) => ({
+        category: log.category,
+        quantity: log.quantity,
+      }));
+    expect(returnLogs).toEqual([{ category: "RETURN", quantity: 6 }]);
+
+    const checkedIn = (
+      activityEventService.recordEvents as ReturnType<typeof vitest.fn>
+    ).mock.calls
+      .flatMap(([events]) => events as Array<Record<string, unknown>>)
+      .filter((event) => event.action === "BOOKING_CHECKED_IN")
+      .map((event) => (event.meta as Record<string, unknown>).quantity);
+    expect(checkedIn).toEqual([6]);
+  });
+
   it("emits an ASSET_QUANTITY_CHANGED event for a QUANTITY_TRACKED pool decrement on check-in", async () => {
     expect.assertions(2);
 
