@@ -529,6 +529,9 @@ async function offeredRolesFor({
  * server could name, so the two never disagree. A chip the author did not
  * pick here (a pasted one) shows "Someone in this comment" in the form too.
  *
+ * @param args.organizationId - The booking's workspace, for the error's context
+ * @param args.bookingId - The commented booking, for the error's context
+ * @param args.userId - The comment's author, for the error's context
  * @param args.refusedUserIds - The people who can no longer be mentioned
  * @returns The 400 error to throw
  */
