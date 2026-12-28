@@ -417,6 +417,17 @@ describe("resolveAssetIdsForBulkOperation - list scope", () => {
     expect(simpleWhere()?.AND).toContainEqual(bookableListScopeWhere(scope));
   });
 
+  it("limits a simple-mode select-all to the assets an id filter names", async () => {
+    await resolve({
+      settings: simpleSettings,
+      currentSearchParams: "id=matchesAny:a1,a2",
+      bookableScope: null,
+    });
+
+    expect(simpleWhere()?.organizationId).toBe("org-1");
+    expect(simpleWhere()?.AND).toContainEqual({ id: { in: ["a1", "a2"] } });
+  });
+
   it("leaves a simple-mode select-all unscoped for a member who sees every asset", async () => {
     await resolve({
       settings: simpleSettings,

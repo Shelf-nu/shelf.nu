@@ -525,6 +525,34 @@ export const generateColumnsSchema = (customFields: string[]) => {
   });
 };
 
+/**
+ * Sets each column's `cfType` from the workspace's custom fields.
+ *
+ * The type decides how a filter on the column is parsed and queried, so it is
+ * read from the custom field, never taken from what a request submits: a
+ * custom field column gets its field's real type, and every other column gets
+ * none.
+ *
+ * @param columns - The submitted columns, already validated by name
+ * @param customFields - The workspace's active custom fields
+ * @returns The same columns, in order, with a server-decided `cfType`
+ */
+export function withCustomFieldTypes(
+  columns: Pick<Column, "name" | "visible" | "position">[],
+  customFields: { name: string; type: CustomFieldType }[]
+): Column[] {
+  const typeByColumnName = new Map(
+    customFields.map((field) => [`cf_${field.name}`, field.type])
+  );
+
+  return columns.map(({ name, visible, position }) => ({
+    name,
+    visible,
+    position,
+    cfType: typeByColumnName.get(name),
+  }));
+}
+
 export function parseColumnName(name: string) {
   /** For custom fields, strip the CF */
   if (name.startsWith("cf_")) {

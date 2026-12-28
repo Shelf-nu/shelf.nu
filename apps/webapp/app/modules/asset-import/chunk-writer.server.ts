@@ -5,9 +5,11 @@
  * `ASSET_IMPORT_CHUNK_SIZE` rows) in a single transaction, with one batch
  * statement per table. Each row ends up exactly as `createAsset` would leave
  * it: the asset with its sequential id, a QR code, tags, placement, kit pivot,
- * direct custody, custom field values, barcodes, one `ASSET_CREATED` event and,
- * for a placed row, one `ASSET_LOCATION_CHANGED` event from no location plus,
- * after the commit, its line on the location's Activity tab.
+ * a pool's starting stock on the stock ledger, direct custody (with its
+ * `CUSTODY_ASSIGNED` event and, for a pool, its `CHECKOUT` log), custom field
+ * values, barcodes, one `ASSET_CREATED` event and, for a placed row, one
+ * `ASSET_LOCATION_CHANGED` event from no location plus, after the commit, its
+ * line on the location's Activity tab.
  * Kit custody is not written here: the FINALIZE step assigns it per kit.
  *
  * The first statement advances `AssetImport.processedRows` guarded on the
@@ -43,6 +45,9 @@ import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
 import { resolveImportedAssetModel } from "~/modules/asset-model/service.server";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
+import { emptyStockState } from "~/modules/consumption-log/stock-ledger";
+import { recordStockChanges } from "~/modules/consumption-log/stock-ledger.server";
+import { custodyOnCreateRecords } from "~/modules/custody/custody-on-create";
 import type { AssetLocationMove } from "~/modules/location-note/service.server";
 import {
   createAssetLocationMoveNotes,
@@ -947,10 +952,71 @@ export async function writeImportChunk({
           });
         }
 
+        // The stock each quantity-tracked row starts with, where it landed:
+        // the INITIAL ledger rows `createAsset` writes, so the pool's ledger
+        // sums to its live stock from the start.
+        const pools = prepared.filter(
+          (p) => p.type === AssetType.QUANTITY_TRACKED && p.quantity
+        );
+        if (pools.length > 0) {
+          await recordStockChanges(tx, {
+            organizationId,
+            userId,
+            changes: pools.map((p) => ({
+              assetId: p.row.assetId,
+              before: emptyStockState(),
+              events: [
+                {
+                  category: "INITIAL" as const,
+                  change: poolQuantity(p),
+                  locationId: p.locationId ?? null,
+                },
+              ],
+            })),
+          });
+        }
+
+        // Recorded after the assets' ASSET_CREATED events, so a feed never
+        // shows a custody before the asset it belongs to.
+        let custodyEvents: ReturnType<typeof custodyOnCreateRecords>["events"] =
+          [];
         if (withCustody.length > 0) {
           await tx.custody.createMany({
             data: withCustody.map(toCustodyCreateManyInput),
           });
+
+          // The records an assignment writes: one CUSTODY_ASSIGNED event per
+          // row and, for a quantity-tracked row, the CHECKOUT log of the
+          // units handed out. The same units and source as the custody rows.
+          const custodians = await tx.teamMember.findMany({
+            where: {
+              id: { in: distinct(withCustody.map((p) => p.custodianId)) },
+              organizationId,
+            },
+            select: { id: true, userId: true },
+          });
+          const userIdByTeamMember = new Map(
+            custodians.map((member) => [member.id, member.userId])
+          );
+          const { events, checkoutLogs } = custodyOnCreateRecords({
+            organizationId,
+            userId,
+            custodies: withCustody.map((p) => {
+              const custody = toCustodyCreateManyInput(p);
+              return {
+                assetId: p.row.assetId,
+                type: p.type ?? AssetType.INDIVIDUAL,
+                teamMemberId: custody.teamMemberId,
+                targetUserId: userIdByTeamMember.get(custody.teamMemberId),
+                quantity: custody.quantity ?? 1,
+                locationId: custody.locationId ?? null,
+              };
+            }),
+          });
+          custodyEvents = events;
+          if (checkoutLogs.length > 0) {
+            await tx.consumptionLog.createMany({ data: checkoutLogs });
+          }
         }
 
         if (customFieldValues.length > 0) {
@@ -981,6 +1047,9 @@ export async function writeImportChunk({
           })),
           tx
         );
+        if (custodyEvents.length > 0) {
+          await recordEvents(custodyEvents, tx);
+        }
 
         // Each first placement, in the same shape as a move from nowhere, so
         // the Activity Summary shows where the asset arrived. The same list

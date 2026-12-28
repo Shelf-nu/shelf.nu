@@ -373,9 +373,12 @@ export interface OverdueItemRow {
   custodian: string | null;
   custodianId: string | null;
   assetCount: number;
-  /** Number of assets already checked in (partial returns) */
+  /**
+   * Slices fully settled: every unit sent out was returned, consumed, lost or
+   * damaged, or the slice is stamped checked in.
+   */
   checkedInCount: number;
-  /** Number of assets still outstanding (not yet returned) */
+  /** Slices not settled: a unit still out, or never sent out. */
   uncheckedCount: number;
   scheduledEnd: Date;
   daysOverdue: number;

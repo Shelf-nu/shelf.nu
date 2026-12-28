@@ -33,6 +33,10 @@ import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
 import {
+  MAX_SELECT_ALL_ITEMS,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
+import {
   bulkArchiveBookings,
   bulkCancelBookings,
   bulkDeleteBookings,
@@ -128,8 +132,24 @@ const IN_MY_CUSTODY = {
   OR: [{ custodianUserId: ME }, { custodianTeamMemberId: { in: ["tm-me"] } }],
 };
 
-/** Bookings a restricted role may write: ones it created or holds. */
-const MINE_TO_WRITE = { OR: [{ creatorId: ME }, { custodianUserId: ME }] };
+/**
+ * Bookings a restricted role may write: ones it holds through the user link,
+ * or created and still sees (every booking with the see-toggle on, otherwise
+ * ones it holds through the team-member link).
+ */
+const MINE_TO_WRITE = {
+  OR: [
+    { custodianUserId: ME },
+    { creatorId: ME, custodianTeamMember: { userId: ME } },
+  ],
+};
+const MINE_TO_WRITE_SEEING_ALL = {
+  OR: [{ custodianUserId: ME }, { creatorId: ME }],
+};
+
+/** The write scope for `access`, as the see-toggle decides it. */
+const mineToWrite = (access: RoleAccess) =>
+  access.bookings.seeAll ? MINE_TO_WRITE_SEEING_ALL : MINE_TO_WRITE;
 
 const HIDE_ARCHIVED_AND_CANCELLED = {
   notIn: [BookingStatus.ARCHIVED, BookingStatus.CANCELLED],
@@ -331,7 +351,7 @@ describe.each(LIST_PAGES)("select all matches the list on $name", (page) => {
       "at ?%s, narrowed to the bookings they may write",
       async (qs) => {
         expect(await selectAllWhere(page, qs, access)).toEqual({
-          AND: [await listWhere(page, qs, access), MINE_TO_WRITE],
+          AND: [await listWhere(page, qs, access), mineToWrite(access)],
         });
       }
     );
@@ -489,7 +509,7 @@ describe("select all with no filters", () => {
           AND: [ONLY_MY_DRAFTS],
           status: HIDE_ARCHIVED_AND_CANCELLED,
         },
-        MINE_TO_WRITE,
+        MINE_TO_WRITE_SEEING_ALL,
       ],
     });
   });
@@ -637,7 +657,7 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
   (action) => {
     const countMock = vitest.mocked(db.booking.count);
     // BASE with the workspace see-toggle on: the list shows every booking,
-    // but bulk actions reach only the ones the user created or holds.
+    // but bulk actions reach only the ones the user holds, or created and still sees.
     const SEES_ALL_WRITES_OWN = accessFor([OrganizationRoles.BASE], {
       baseUserCanSeeBookings: true,
     });
@@ -666,7 +686,7 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       ).rejects.toMatchObject({
         status: 403,
         message: expect.stringContaining(
-          `You can only ${action} bookings you created or hold`
+          `You can only ${action} bookings you hold, or created and can still see`
         ),
       });
       // Counted on the list's own rows, without the ownership scope.
@@ -694,6 +714,86 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       });
 
       expect(countMock).not.toHaveBeenCalled();
+    });
+  }
+);
+
+describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
+  "a %s select all larger than one bulk action works on",
+  (action) => {
+    afterEach(() => {
+      findManyMock.mockResolvedValue([]);
+    });
+
+    it("reads one row past the cap, so an oversized selection shows", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: [ALL_SELECTED_KEY],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // An empty selection may be refused further on; only the read matters.
+      });
+
+      expect(findManyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ take: SELECT_ALL_TAKE })
+      );
+    });
+
+    it("is refused whole, before any other check and before anything is written", async () => {
+      const countMock = vitest.mocked(db.booking.count);
+      // One booking more than the cap: the read came back cut short. The
+      // caller sees every booking but writes only their own, and the list
+      // holds more rows than the read matched, so the ownership check that
+      // follows would refuse this selection with a 403 of its own.
+      findManyMock.mockResolvedValue(
+        Array.from({ length: SELECT_ALL_TAKE }, (_, index) => ({
+          id: `b-${index}`,
+          status: BookingStatus.RESERVED,
+          creatorId: ME,
+        }))
+      );
+      countMock.mockResolvedValue(SELECT_ALL_TAKE + 5);
+
+      await expect(
+        BULK_ACTIONS[action]({
+          bookingIds: [ALL_SELECTED_KEY],
+          organizationId: ORG,
+          userId: ME,
+          access: accessFor([OrganizationRoles.BASE], {
+            baseUserCanSeeBookings: true,
+          }),
+          currentSearchParams: "",
+          list: { kind: "index" },
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(
+          `up to ${MAX_SELECT_ALL_ITEMS.toLocaleString("en-US")} items`
+        ),
+      });
+      // The size refusal is the first thing after the read: the ownership
+      // check never counted the list, and the read is the only statement.
+      expect(countMock).not.toHaveBeenCalled();
+      expect(findManyMock).toHaveBeenCalledTimes(1);
+      countMock.mockResolvedValue(0);
+    });
+
+    it("leaves a hand-picked selection uncapped by the read: the request schema caps it", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: ["b-1", "b-2"],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // Two ids that match nothing may be refused; only the read matters.
+      });
+
+      expect(findManyMock.mock.calls[0][0]).not.toHaveProperty("take");
     });
   }
 );

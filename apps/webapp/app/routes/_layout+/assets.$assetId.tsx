@@ -63,12 +63,9 @@ import {
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { createAssetReminder } from "~/modules/asset-reminder/service.server";
 import { resolveReminderPayloadDates } from "~/modules/asset-reminder/utils.server";
-import { createBarcode } from "~/modules/barcode/service.server";
-import {
-  validateBarcodeValue,
-  normalizeBarcodeValue,
-} from "~/modules/barcode/validation";
+import { addBarcodeToItem } from "~/modules/barcode/add-barcode.server";
 import { computeCheckedOutByBookingForAsset } from "~/modules/booking/checked-out.server";
+import { withReservedSourceSummaries } from "~/modules/booking/sources/reserved-source-summaries.server";
 import { getTeamMembersForQuantityCustody } from "~/modules/team-member/service.server";
 import { getOrganizationTierLimit } from "~/modules/tier/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
@@ -290,13 +287,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           null,
         ];
 
+    // Reserved bookings with planned sources list them in the header
+    // tooltip, the same lines the lazy-fetch endpoint adds.
     const assetWithEffectiveBookingAssets = stillOutByBooking
       ? {
           ...asset,
-          bookingAssets: toStillOutBookingRows(
-            asset.bookingAssets ?? [],
-            stillOutByBooking
-          ),
+          bookingAssets: await withReservedSourceSummaries(db, {
+            organizationId,
+            assetId: asset.id,
+            rows: toStillOutBookingRows(
+              asset.bookingAssets ?? [],
+              stillOutByBooking
+            ),
+          }),
           freeNow,
         }
       : asset;
@@ -621,27 +624,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           })
         );
 
-        // Validate barcode value
-        const normalizedValue = normalizeBarcodeValue(
-          barcodeType,
-          barcodeValue
-        );
-        const validationError = validateBarcodeValue(
-          barcodeType,
-          normalizedValue
-        );
-
-        if (validationError) {
-          return data(payload({ error: validationError }), { status: 400 });
-        }
-
         try {
-          await createBarcode({
+          await addBarcodeToItem({
             type: barcodeType,
-            value: normalizedValue,
+            value: barcodeValue,
             organizationId,
             userId,
-            assetId: id,
+            target: { assetId: id },
           });
 
           sendNotification({
@@ -653,21 +642,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
           return payload({ success: true });
         } catch (cause) {
-          // Handle constraint violations and other barcode creation errors
+          // The form shows `error`; a refusal's message is already readable.
           const reason = makeShelfError(cause);
-
-          // Extract specific validation errors if they exist
-          const validationErrors = reason.additionalData
-            ?.validationErrors as any;
-          if (validationErrors && validationErrors["barcodes[0].value"]) {
-            return data(
-              payload({ error: validationErrors["barcodes[0].value"].message }),
-              {
-                status: reason.status,
-              }
-            );
-          }
-
           return data(payload({ error: reason.message }), {
             status: reason.status,
           });

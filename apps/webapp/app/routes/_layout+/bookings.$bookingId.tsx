@@ -1,13 +1,7 @@
 import { BookingStatus } from "@prisma/client";
 import { useAtomValue } from "jotai";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import {
-  redirect,
-  data,
-  useLoaderData,
-  Outlet,
-  useMatches,
-} from "react-router";
+import { data, useLoaderData, Outlet, useMatches } from "react-router";
 import { z } from "zod";
 import { dynamicTitleAtom } from "~/atoms/dynamic-title-atom";
 
@@ -30,7 +24,6 @@ import { useDisabled } from "~/hooks/use-disabled";
 import { useRecordNavigation } from "~/hooks/use-list-context";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { getBookingHeaderData } from "~/modules/booking/service.server";
-import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
 import type { RouteHandleWithName } from "~/modules/types";
 
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -42,14 +35,8 @@ import {
   isBookingApprovalEnabled,
   isBookingPendingApproval,
 } from "~/utils/bookings";
-import { setCookie } from "~/utils/cookies.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
-import {
-  error,
-  getParams,
-  payload,
-  getCurrentSearchParams,
-} from "~/utils/http.server";
+import { error, getParams, payload } from "~/utils/http.server";
 import { skipRevalidationOnClientViewChange } from "~/utils/list-view-params";
 import {
   PermissionAction,
@@ -72,8 +59,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     additionalData: { userId },
   });
 
-  const searchParams = getCurrentSearchParams(request);
-
   try {
     const { organizationId, userOrganizations, access } =
       await requirePermission({
@@ -82,18 +67,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         entity: PermissionEntity.booking,
         action: PermissionAction.read,
       });
-
-    /**
-     * If the org id in the params is different than the current organization id,
-     * we need to redirect and set the organization id in the cookie
-     * This is useful when the user is viewing a booking from a different organization that they are part of after clicking link in email
-     */
-    const orgId = searchParams.get("orgId");
-    if (orgId && orgId !== organizationId) {
-      return redirect(`/bookings/${bookingId}`, {
-        headers: [setCookie(await setSelectedOrganizationIdCookie(orgId))],
-      });
-    }
 
     const booking = await getBookingHeaderData({
       id: bookingId,

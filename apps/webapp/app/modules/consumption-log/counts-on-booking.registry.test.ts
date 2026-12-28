@@ -39,6 +39,10 @@ const HISTORY_READS: Record<string, { count: number; why: string }> = {
     count: 1,
     why: "receipt availability: a removed slice's returns print in its own section",
   },
+  "modules/booking/sources/repository.server.ts": {
+    count: 2,
+    why: "conversion shares every disposition log of a group, a removed slice's with no slice, and checks a share plan's logs exist",
+  },
   "modules/consumption-log/low-stock.server.ts": {
     count: 2,
     why: "the latest stock movement: a removed slice's returns really moved stock",

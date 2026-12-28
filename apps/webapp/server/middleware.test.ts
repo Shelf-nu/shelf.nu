@@ -23,7 +23,7 @@ import {
   validateSession,
 } from "~/modules/auth/service.server";
 import { protect, refreshSession } from "./middleware";
-import { authSessionKey } from "./session";
+import { authSessionKey, SESSION_VALIDATED_KEY } from "./session";
 
 // why: the session lives in a signed cookie managed by remix-hono; each case
 // supplies the session state directly and the assertions read what was flashed
@@ -163,6 +163,44 @@ describe("protect: sending a signed-out request to login", () => {
     await app().request("/kits");
 
     expect(validateSession).toHaveBeenCalledWith("valid", "user-1");
+  });
+});
+
+describe("protect: marking a validated session", () => {
+  /** protect in front of a page that answers with whether the flag is set. */
+  function flagApp() {
+    const server = new Hono<{ Variables: Record<string, unknown> }>();
+    server.use(
+      "*",
+      protect({ onFailRedirectTo: "/login", publicPaths: ["/login"] })
+    );
+    server.get("*", (c) =>
+      c.text(c.get(SESSION_VALIDATED_KEY) === true ? "validated" : "unchecked")
+    );
+    return server;
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session.get.mockImplementation((key: string) =>
+      key === authSessionKey
+        ? { refreshToken: "live", userId: "user-1", expiresAt: FRESH }
+        : undefined
+    );
+    vi.mocked(validateSession).mockResolvedValue(true);
+  });
+
+  it("marks a private page's request once the session is validated", async () => {
+    const res = await flagApp().request("/kits");
+
+    expect(await res.text()).toBe("validated");
+  });
+
+  it("does not mark a public page's request, whose session it never checks", async () => {
+    const res = await flagApp().request("/login");
+
+    expect(await res.text()).toBe("unchecked");
+    expect(validateSession).not.toHaveBeenCalled();
   });
 });
 

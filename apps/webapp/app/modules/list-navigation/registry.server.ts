@@ -203,6 +203,7 @@ async function createAssetPageFetcher({
       canSeeAllCustody: access.custody.seeAll,
       honorArchivedView,
       honorLowStockFilter: true,
+      honorIdFilter: true,
       custodySearchScope: custodySearchScopeFor({
         canSeeAllCustody: access.custody.seeAll,
         userId,

@@ -10,7 +10,7 @@
  *
  * Three things the plain recording client does not model, added here:
  * - the booking row lock (`SELECT status FROM "Booking" ... FOR UPDATE`)
- *   answers the world's status, so the services get past it;
+ *   answers the world's status and window, so the services get past it;
  * - slices created through the booking (`bookingAssets: { create }`) join
  *   the world, so a later transaction of the same flow reads them;
  * - a transaction that throws rolls back: the writes its client logged are
@@ -70,6 +70,10 @@ export type World = {
    * reservation that is still a request.
    */
   pendingApproval?: boolean;
+  /** Who created the booking; the member every row acts as unless set. */
+  creatorId?: string;
+  /** Who holds the booking (the user custody link); the acting member unless set. */
+  custodianUserId?: string;
 };
 
 /** The fake's state: the log, the world, and the writes a rollback dropped. */
@@ -95,6 +99,39 @@ export function bookingWindow(status: BookingStatus = BookingStatus.RESERVED) {
   const now = Date.now();
   const start = status === BookingStatus.DRAFT ? now + day : now - day;
   return { from: new Date(start), to: new Date(now + 7 * day) };
+}
+
+/**
+ * One window per fake and status: every read of the booking row and the
+ * booking row lock answer the same instants, as one stored row would. A
+ * window computed per read would differ by milliseconds between the read
+ * before a transaction and the lock inside it. Keyed by the fake's state,
+ * not its world, because a flow that creates slices replaces the world.
+ */
+const windowsByFake = new WeakMap<
+  object,
+  Map<BookingStatus, { from: Date; to: Date }>
+>();
+
+/**
+ * The booking's window as the fake stores it, fixed the first time the
+ * booking is read in a status.
+ *
+ * @param fakeState - The fake's state
+ * @param status - The booking's status
+ */
+function storedBookingWindow(fakeState: object, status: BookingStatus) {
+  let windows = windowsByFake.get(fakeState);
+  if (!windows) {
+    windows = new Map();
+    windowsByFake.set(fakeState, windows);
+  }
+  let window = windows.get(status);
+  if (!window) {
+    window = bookingWindow(status);
+    windows.set(status, window);
+  }
+  return window;
 }
 
 /** The `AssetKit` id of a kit member. */
@@ -198,12 +235,12 @@ function worldReaders(state: BookingWorldState) {
     description: null,
     status: world().status,
     organizationId: ORG,
-    creatorId: USER,
-    custodianUserId: USER,
+    creatorId: world().creatorId ?? USER,
+    custodianUserId: world().custodianUserId ?? USER,
     custodianTeamMemberId: "tm-1",
-    ...bookingWindow(world().status),
-    originalFrom: bookingWindow(world().status).from,
-    originalTo: bookingWindow(world().status).to,
+    ...storedBookingWindow(state, world().status),
+    originalFrom: storedBookingWindow(state, world().status).from,
+    originalTo: storedBookingWindow(state, world().status).to,
     approvedAt: world().pendingApproval ? null : TAKEN_OUT_AT,
     approvedById: world().pendingApproval ? null : USER,
     activeSchedulerReference: null,
@@ -585,10 +622,19 @@ export function createBookingWorldDb(state: BookingWorldState): object {
                 values,
                 ...tag,
               });
-              // The booking row lock reads the status it locked.
+              // The booking row locks read the status and the window they
+              // locked, and the write-rule re-check the creator and
+              // custodian, of the row they locked.
               return Promise.resolve(
                 rawText(query).includes('FROM "Booking"')
-                  ? [{ status: state.world.status }]
+                  ? [
+                      {
+                        status: state.world.status,
+                        ...storedBookingWindow(state, state.world.status),
+                        creatorId: state.world.creatorId ?? USER,
+                        custodianUserId: state.world.custodianUserId ?? USER,
+                      },
+                    ]
                   : []
               );
             };

@@ -3,7 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   attributeSessionCheckoutToSlices,
   checkoutSessionsToLogsByAsset,
+  computeAssetIdsStillOut,
+  computeDepartedUnitsBySlice,
+  computeDispatchedUnitsByAsset,
+  computeDispatchedUnitsTotalByAsset,
+  computeSlicesRemainingToCheckOut,
+  computeUnitsStillOutByAsset,
   computeUnitsStillOutBySlice,
+  pendingUnitsOfSourceRows,
+  sliceIdsNeedingPendingUnits,
 } from "./checkout-attribution";
 
 /**
@@ -276,5 +284,378 @@ describe("computeUnitsStillOutBySlice", () => {
     });
 
     expect(out.get("s1")).toBe(0);
+  });
+});
+
+describe("computeUnitsStillOutByAsset", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /** 2 standalone units out; 22 booked through a kit, none sent. */
+  const slices = [
+    {
+      id: "s-standalone",
+      assetId: "pencils",
+      quantity: 2,
+      assetKitId: null,
+      checkedOutAt: OUT_AT,
+      checkedOutQuantity: 2,
+    },
+    {
+      id: "s-kit",
+      assetId: "pencils",
+      quantity: 22,
+      assetKitId: "ak-1",
+      checkedOutAt: null,
+      checkedOutQuantity: 0,
+    },
+  ];
+
+  it("counts only the units that went out, not a slice never sent", () => {
+    const out = computeUnitsStillOutByAsset({
+      slices,
+      checkoutSessions: [],
+      dispositionLogs: [],
+    });
+
+    expect(out.get("pencils")).toBe(2);
+  });
+
+  it("subtracts every unit already accounted for on the asset", () => {
+    const out = computeUnitsStillOutByAsset({
+      slices: [
+        { ...slices[0], quantity: 10, checkedOutQuantity: 10 },
+        slices[1],
+      ],
+      checkoutSessions: [],
+      dispositionLogs: [
+        { assetId: "pencils", quantity: 3 },
+        { assetId: "pencils", quantity: 1 },
+      ],
+    });
+
+    expect(out.get("pencils")).toBe(6);
+  });
+
+  it("leaves out an asset whose units are all back", () => {
+    const out = computeUnitsStillOutByAsset({
+      slices,
+      checkoutSessions: [],
+      dispositionLogs: [{ assetId: "pencils", quantity: 2 }],
+    });
+
+    expect(out.has("pencils")).toBe(false);
+  });
+});
+
+describe("computeAssetIdsStillOut", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  const BACK_AT = new Date("2026-12-02T09:00:00Z");
+  const qt = (assetId: string) => ({
+    assetId,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    asset: { type: "QUANTITY_TRACKED" },
+  });
+  const individual = (assetId: string, checkedInAt: Date | null) => ({
+    assetId,
+    checkedOutAt: OUT_AT,
+    checkedInAt,
+    asset: { type: "INDIVIDUAL" },
+  });
+
+  it("lists a pool asset once however many of its slices are on the booking", () => {
+    const out = computeAssetIdsStillOut({
+      slices: [qt("pencils"), qt("pencils")],
+      checkinSessions: [],
+      checkoutSessions: [],
+      unitsOutByAssetId: new Map([["pencils", 2]]),
+    });
+
+    expect(out).toEqual(["pencils"]);
+  });
+
+  it("leaves out a pool asset with no units out", () => {
+    const out = computeAssetIdsStillOut({
+      slices: [qt("pencils")],
+      checkinSessions: [],
+      checkoutSessions: [],
+      unitsOutByAssetId: new Map(),
+    });
+
+    expect(out).toEqual([]);
+  });
+
+  it("lists an individual asset until its slice is back", () => {
+    const out = computeAssetIdsStillOut({
+      slices: [individual("camera", null), individual("tripod", BACK_AT)],
+      checkinSessions: [],
+      checkoutSessions: [],
+      unitsOutByAssetId: new Map(),
+    });
+
+    expect(out).toEqual(["camera"]);
+  });
+});
+
+/**
+ * A converted slice sent out by the all-at-once checkout (marker set, no
+ * session claim) and then raised while the booking is out: its new units are
+ * pending on its source rows, never departed.
+ */
+describe("a converted slice raised after an all-at-once check-out", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /** Booked 5, all 5 sent with the button, then raised to 8. */
+  const standalone = {
+    id: "s-pool",
+    assetId: "pencils",
+    quantity: 8,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    checkedOutQuantity: 5,
+    sourceAllocation: "AUTO" as const,
+  };
+  /** The same shape on a kit slice raised through the kit's quantity. */
+  const kit = {
+    ...standalone,
+    id: "s-kit",
+    assetKitId: "ak-1",
+    sourceAllocation: "KIT" as const,
+  };
+
+  it.each([
+    ["standalone", standalone],
+    ["kit", kit],
+  ])("leaves the pending units of a %s slice to check out", (_, slice) => {
+    const remaining = computeSlicesRemainingToCheckOut({
+      slices: [slice],
+      checkoutClaims: [],
+      isActiveBooking: true,
+      pendingUnitsBySlice: new Map([[slice.id, 3]]),
+    });
+
+    expect(remaining.get(slice.id)).toBe(3);
+  });
+
+  it("keeps a LEGACY slice sent all at once at nothing left to send", () => {
+    const remaining = computeSlicesRemainingToCheckOut({
+      slices: [{ ...standalone, sourceAllocation: "LEGACY" as const }],
+      checkoutClaims: [],
+      isActiveBooking: true,
+    });
+
+    expect(remaining.get("s-pool")).toBe(0);
+  });
+
+  it.each([
+    ["standalone", standalone],
+    ["kit", kit],
+  ])("counts only the units that left a %s slice as out", (_, slice) => {
+    expect(
+      computeDepartedUnitsBySlice({ slices: [slice], checkoutClaims: [] }).get(
+        slice.id
+      )
+    ).toBe(5);
+    expect(
+      computeUnitsStillOutBySlice({
+        slices: [slice],
+        checkoutClaims: [],
+        dispositions: [],
+      }).get(slice.id)
+    ).toBe(5);
+  });
+
+  it("keeps a LEGACY slice sent all at once fully out", () => {
+    const legacy = { ...standalone, sourceAllocation: "LEGACY" as const };
+    expect(
+      computeDepartedUnitsBySlice({ slices: [legacy], checkoutClaims: [] }).get(
+        "s-pool"
+      )
+    ).toBe(8);
+  });
+
+  it("does not hold the booking open for pending units once 5 are back", () => {
+    const stillOut = computeUnitsStillOutByAsset({
+      slices: [standalone],
+      checkoutSessions: [],
+      dispositionLogs: [{ assetId: "pencils", quantity: 5 }],
+    });
+
+    expect(stillOut.has("pencils")).toBe(false);
+    expect(
+      computeDispatchedUnitsTotalByAsset({
+        slices: [standalone],
+        checkoutSessions: [],
+      }).get("pencils")
+    ).toBe(5);
+  });
+});
+
+describe("remaining on a converted slice out by its markers", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /** Out 5 with the button, raised to 8, then 3 sent by "check out remaining". */
+  const slice = {
+    id: "s-pool",
+    quantity: 8,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    sourceAllocation: "MANUAL" as const,
+  };
+
+  it("reads its source rows, not its claims, once a later scan sent the rest", () => {
+    const remaining = computeSlicesRemainingToCheckOut({
+      slices: [slice],
+      checkoutClaims: [{ bookingAssetId: "s-pool", quantity: 3 }],
+      isActiveBooking: true,
+      pendingUnitsBySlice: new Map([["s-pool", 0]]),
+    });
+
+    expect(remaining.get("s-pool")).toBe(0);
+  });
+
+  it("names the slices whose source rows must be read", () => {
+    expect(
+      sliceIdsNeedingPendingUnits(
+        [
+          slice,
+          { ...slice, id: "s-legacy", sourceAllocation: "LEGACY" as const },
+          { ...slice, id: "s-back", checkedInAt: new Date("2026-12-02") },
+        ],
+        true
+      )
+    ).toEqual(["s-pool"]);
+    expect(sliceIdsNeedingPendingUnits([slice], false)).toEqual([]);
+  });
+
+  it("sums the pending units of a slice's source rows", () => {
+    expect(
+      pendingUnitsOfSourceRows([
+        { quantity: 5, outQuantity: 5, releasedQuantity: 0 },
+        { quantity: 3, outQuantity: 0, releasedQuantity: 0 },
+        { quantity: 2, outQuantity: 0, releasedQuantity: 2 },
+      ])
+    ).toBe(3);
+  });
+});
+
+/**
+ * A converted slice's counter is the exact record of what left it. An untagged
+ * claim is spread over the slices by their CURRENT booked quantity, so once a
+ * slice grows while out, that spread no longer matches where the units went.
+ */
+describe("a converted slice that grew after an untagged check-out", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /** Booked 5 when 5 went out untagged, then raised to 8 while out. */
+  const standalone = {
+    id: "s-pool",
+    assetId: "pencils",
+    quantity: 8,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    checkedOutQuantity: 5,
+    sourceAllocation: "AUTO" as const,
+  };
+  /** The kit's 3 units, sent in the same untagged claim. */
+  const kit = {
+    ...standalone,
+    id: "s-kit",
+    assetKitId: "ak-1",
+    quantity: 3,
+    checkedOutQuantity: 3,
+    sourceAllocation: "KIT" as const,
+  };
+  /** One session claiming all 8 units with no slice named. */
+  const untaggedEight = {
+    assetIds: ["pencils"],
+    quantities: [8],
+    bookingAssetIds: [""],
+  };
+
+  it("counts each slice's departures from its counter, not the claim spread", () => {
+    const departed = computeDepartedUnitsBySlice({
+      slices: [standalone, kit],
+      checkoutClaims: [{ bookingAssetId: null, quantity: 8 }],
+    });
+
+    expect(departed.get("s-pool")).toBe(5);
+    expect(departed.get("s-kit")).toBe(3);
+  });
+
+  it("reads 8 units out across the asset, not 11", () => {
+    const stillOut = computeUnitsStillOutBySlice({
+      slices: [standalone, kit],
+      checkoutClaims: [{ bookingAssetId: null, quantity: 8 }],
+      dispositions: [],
+    });
+
+    expect(stillOut.get("s-pool")).toBe(5);
+    expect(stillOut.get("s-kit")).toBe(3);
+    expect(
+      computeUnitsStillOutByAsset({
+        slices: [standalone, kit],
+        checkoutSessions: [untaggedEight],
+        dispositionLogs: [],
+      }).get("pencils")
+    ).toBe(8);
+  });
+
+  it("keeps a LEGACY group on the claim reading", () => {
+    const departed = computeDepartedUnitsBySlice({
+      slices: [
+        { ...standalone, sourceAllocation: "LEGACY" as const },
+        { ...kit, sourceAllocation: "LEGACY" as const },
+      ],
+      checkoutClaims: [{ bookingAssetId: null, quantity: 8 }],
+    });
+
+    expect(departed.get("s-pool")).toBe(8);
+    expect(departed.get("s-kit")).toBe(3);
+  });
+});
+
+describe("dispatched units of a converted slice scanned out after it grew", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /**
+   * 5 sent with the button (no session), raised to 8, then the 3 pending
+   * units scanned out in a 3-unit session: the counter reads 8.
+   */
+  const slice = {
+    id: "s-pool",
+    assetId: "pencils",
+    quantity: 8,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedOutQuantity: 8,
+    sourceAllocation: "MANUAL" as const,
+  };
+  const scanThree = {
+    assetIds: ["pencils"],
+    quantities: [3],
+    bookingAssetIds: ["s-pool"],
+  };
+
+  it("reads every unit that left, not only the scanned session", () => {
+    expect(
+      computeDispatchedUnitsByAsset({
+        slices: [slice],
+        checkoutSessions: [scanThree],
+      }).get("pencils")
+    ).toBe(8);
+    expect(
+      computeDispatchedUnitsTotalByAsset({
+        slices: [slice],
+        checkoutSessions: [scanThree],
+      }).get("pencils")
+    ).toBe(8);
+  });
+
+  it("keeps a LEGACY slice on its session units", () => {
+    expect(
+      computeDispatchedUnitsByAsset({
+        slices: [{ ...slice, sourceAllocation: "LEGACY" as const }],
+        checkoutSessions: [scanThree],
+      }).get("pencils")
+    ).toBe(3);
   });
 });

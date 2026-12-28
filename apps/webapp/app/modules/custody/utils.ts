@@ -1,11 +1,13 @@
 /**
  * Custody Utilities
  *
- * Helper functions for working with the Custody model.
- * After Phase 2, Asset.custody changed from Custody? (one-to-one) to
- * Custody[] (one-to-many) to support multiple custodians for
- * quantity-tracked assets. These helpers ease the transition.
+ * Helper functions for working with the Custody model. `Asset.custody` is
+ * a list: an individual asset has at most one row, a quantity-tracked asset
+ * one row per custodian holding some of its units.
  */
+
+import type { TeamMemberNameFields } from "~/utils/user";
+import { resolveTeamMemberName } from "~/utils/user";
 
 /**
  * Returns the primary (first) custody record from a custody array.
@@ -131,4 +133,35 @@ export function formatCustodyList<T extends Record<string, unknown>>(
     others: custody.slice(1),
     total: custody.length,
   };
+}
+
+/**
+ * Names the holder of a custody row for one viewer.
+ *
+ * A viewer who may see everyone's custody, or who holds the asset
+ * themselves, gets the holder's name. Anyone else gets "another team
+ * member", so a refusal never tells a self-service user who holds a
+ * colleague's asset.
+ *
+ * @param args.custodian - The holding team member and their user, if any
+ * @param args.viewerUserId - The user the message is for
+ * @param args.canSeeAllCustody - The viewer's `access.custody.seeAll`
+ * @returns The name to show, never empty
+ */
+export function holderNameForViewer({
+  custodian,
+  viewerUserId,
+  canSeeAllCustody,
+}: {
+  custodian:
+    | (TeamMemberNameFields & {
+        user?: (TeamMemberNameFields["user"] & { id: string }) | null;
+      })
+    | null
+    | undefined;
+  viewerUserId: string;
+  canSeeAllCustody: boolean;
+}): string {
+  const mayName = canSeeAllCustody || custodian?.user?.id === viewerUserId;
+  return (mayName && resolveTeamMemberName(custodian)) || "another team member";
 }

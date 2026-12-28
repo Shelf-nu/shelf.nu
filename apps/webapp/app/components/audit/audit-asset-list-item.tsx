@@ -216,18 +216,23 @@ export function AuditAssetListItem({ item }: { item: AuditAssetItem }) {
                           destination panel already heads its Notes and Images
                           sections with, so the row and the panel teach one
                           vocabulary instead of two. */}
-                      {noteCount > 0 ? (
-                        <span className="flex items-center gap-1">
-                          <MessageSquare className="size-3" aria-hidden />
-                          <span className="tabular-nums">{noteCount}</span>
-                        </span>
-                      ) : null}
-                      {photoCount > 0 ? (
-                        <span className="flex items-center gap-1">
-                          <ImageIcon className="size-3" aria-hidden />
-                          <span className="tabular-nums">{photoCount}</span>
-                        </span>
-                      ) : null}
+                      {/* One flex row of our own: Button wraps its children
+                          in an inline span, where two flex children would
+                          stack instead of sitting side by side. */}
+                      <span className="flex items-center gap-1.5">
+                        {noteCount > 0 ? (
+                          <span className="flex items-center gap-1">
+                            <MessageSquare className="size-3" aria-hidden />
+                            <span className="tabular-nums">{noteCount}</span>
+                          </span>
+                        ) : null}
+                        {photoCount > 0 ? (
+                          <span className="flex items-center gap-1">
+                            <ImageIcon className="size-3" aria-hidden />
+                            <span className="tabular-nums">{photoCount}</span>
+                          </span>
+                        ) : null}
+                      </span>
                     </Button>
                   ) : null}
                 </div>

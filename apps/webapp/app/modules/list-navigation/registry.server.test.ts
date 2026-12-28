@@ -147,6 +147,7 @@ describe("LIST_NAVIGATION_REGISTRY", () => {
             canSeeAllCustody: caller.access.custody.seeAll,
             honorArchivedView: canViewArchivedAssets(caller.access),
             honorLowStockFilter: true,
+            honorIdFilter: true,
             bookableScope: resolveBookableListScope({
               access: caller.access,
               userId: "user-1",

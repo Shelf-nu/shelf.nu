@@ -1,0 +1,62 @@
+appId: com.shelf.companion.carlos
+---
+# Steps: take the SHELF_TEST_OOS_* asset out of service from its screen, as a
+# member holding `asset: out-of-service` (owner, admin or manager). No login
+# here: the entry flow signs in first.
+#
+# The action sits in "More", which every such member sees. The sheet asks for
+# a reason and an optional expected-back date; the flow sets a reason only.
+
+- openLink: "shelf://assets/${SHELF_TEST_OOS_ASSET_ID}"
+- extendedWaitUntil:
+    visible: ${SHELF_TEST_OOS_TITLE}
+    timeout: 20000
+# A screen already on the stack keeps its last data; pull to refresh so it
+# reads the asset as it is now.
+- swipe:
+    start: "50%,35%"
+    end: "50%,75%"
+    duration: 600
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertNotVisible:
+    id: "out-of-service-card"
+- tapOn: "More actions"
+- tapOn: "Take out of service"
+- extendedWaitUntil:
+    visible:
+      id: "take-out-of-service-sheet"
+    timeout: 8000
+
+# Too short a reason is pointed out before anything is sent.
+- tapOn:
+    id: "out-of-service-reason-input"
+- inputText: "ab"
+- tapOn:
+    id: "out-of-service-submit"
+- assertVisible: "Give a reason of at least 3 characters."
+
+- tapOn:
+    id: "out-of-service-reason-input"
+- inputText: "c screen cracked, sent for repair"
+- takeScreenshot: out-of-service-sheet
+- tapOn:
+    id: "out-of-service-submit"
+- extendedWaitUntil:
+    visible: "Asset out of service"
+    timeout: 20000
+- tapOn: "OK"
+
+# The badge reads "Out of service", the card says why, and custody is off.
+- extendedWaitUntil:
+    visible:
+      id: "out-of-service-card"
+    timeout: 10000
+- assertVisible: "abc screen cracked, sent for repair"
+- assertNotVisible: "Available"
+- assertVisible:
+    text: ".*custody of asset"
+    enabled: false
+- assertVisible:
+    id: "assign-out-of-service-reason"
+- takeScreenshot: out-of-service-asset

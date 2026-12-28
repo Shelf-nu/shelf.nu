@@ -169,7 +169,58 @@ describe("POST/DELETE /api/mobile/bookings/:bookingId/model-requests", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: CALLER_ID,
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
     });
+  });
+
+  it("lets a SELF_SERVICE user reserve on a booking they created for someone else while they see it", async () => {
+    // The booking write rule (`canWriteBooking`): the creator may write it
+    // while they still see it, here through the workspace see-toggle, as on
+    // web and in the service's re-check under the booking lock.
+    getMobileUserContextMock.mockResolvedValue(
+      mobileUserContext({
+        roles: [OrganizationRoles.SELF_SERVICE],
+        workspace: { selfServiceCanSeeBookings: true },
+      })
+    );
+    findFirstMock.mockResolvedValue({
+      id: BOOKING_ID,
+      status: "RESERVED",
+      creatorId: CALLER_ID,
+      custodianUserId: OTHER_ID,
+      custodianTeamMember: { userId: OTHER_ID },
+    } as never);
+
+    const response = await action(
+      makeArgs("POST", { assetModelId: MODEL_ID, quantity: 1 })
+    );
+
+    assertIsDataWithResponseInit(response);
+    expect(response.data).toMatchObject({ success: true });
+    expect(upsertMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("403s a SELF_SERVICE creator on a booking held by someone else when they no longer see it", async () => {
+    // See-toggle off and the custody belongs to another member: the creator
+    // cannot see the booking, so they may not write it either.
+    withRole(OrganizationRoles.SELF_SERVICE);
+    findFirstMock.mockResolvedValue({
+      id: BOOKING_ID,
+      status: "RESERVED",
+      creatorId: CALLER_ID,
+      custodianUserId: OTHER_ID,
+      custodianTeamMember: { userId: OTHER_ID },
+    } as never);
+
+    const response = await action(
+      makeArgs("POST", { assetModelId: MODEL_ID, quantity: 1 })
+    );
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(upsertMock).not.toHaveBeenCalled();
   });
 
   it("lets an ADMIN edit any booking's reservation (no custodian restriction)", async () => {
@@ -229,6 +280,9 @@ describe("POST/DELETE /api/mobile/bookings/:bookingId/model-requests", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: CALLER_ID,
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
     });
     expect(upsertMock).not.toHaveBeenCalled();
   });

@@ -4,7 +4,9 @@
  * Approving asks for `booking:approve`, which the requesting roles do not
  * hold, so a Base member posting the intent on their own request is refused
  * before the service runs. Reverting carries the optional reason through to
- * the service, where the custodian's email reads it.
+ * the service, where the custodian's email reads it. A revert that leaves
+ * someone else's draft moves the caller to the bookings list, since the page
+ * would refuse to show them that draft.
  *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.tsx}
  */
@@ -13,6 +15,7 @@ import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { permissionContext } from "@helpers/role-access";
 import { ShelfError } from "~/utils/error";
+import { FLASH_NOTICE_COOKIE, readFlashNotice } from "~/utils/flash-notice";
 import type {
   PermissionAction,
   PermissionEntity,
@@ -77,9 +80,11 @@ vi.mock("~/modules/user/service.server", () => ({
     displayName: null,
   }),
 }));
-// why: the action toasts its outcome; the toast itself is not under test.
+// why: the action toasts its outcome over the live stream; the test only
+// checks whether it was used.
+const sendNotificationMock = vi.hoisted(() => vi.fn());
 vi.mock("~/utils/emitter/send-notification.server", () => ({
-  sendNotification: vi.fn(),
+  sendNotification: sendNotificationMock,
 }));
 // why: the action sets the workspace cookie on its response; no real cookie.
 vi.mock("~/modules/organization/context.server", () => ({
@@ -205,6 +210,20 @@ describe("booking page approve-booking intent: the version reviewed", () => {
 });
 
 describe("booking page revert-to-draft intent", () => {
+  beforeEach(() => {
+    // The caller's own booking, so the action answers on the page rather than
+    // moving them to the list (covered below).
+    findBookingMock.mockResolvedValue({
+      id: "booking-1",
+      name: "Camera kit",
+      status: "RESERVED",
+      from: new Date("2030-01-01T09:00:00.000Z"),
+      to: new Date("2030-01-01T17:00:00.000Z"),
+      creatorId: CALLER,
+      custodianUserId: "student-1",
+    });
+  });
+
   it("passes the reason through to the service", async () => {
     actAs([OrganizationRoles.MANAGER]);
 
@@ -229,6 +248,77 @@ describe("booking page revert-to-draft intent", () => {
 
     expect(revertBookingToDraftMock).toHaveBeenCalledWith(
       expect.objectContaining({ reason: undefined })
+    );
+  });
+});
+
+describe("booking page revert-to-draft intent: a draft only its creator sees", () => {
+  it("moves an owner who reverts someone else's booking to the bookings list", async () => {
+    actAs([OrganizationRoles.OWNER]);
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    // The booking is now someone else's draft, which the page would refuse
+    // to show the owner, so the action leaves the page instead of reloading it.
+    expect(response).toBeInstanceOf(Response);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/bookings");
+    expect(revertBookingToDraftMock).toHaveBeenCalledOnce();
+  });
+
+  it("carries the reason to the bookings list in the redirect, not in a live toast", async () => {
+    actAs([OrganizationRoles.OWNER]);
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    // A document load, so the layout mounts and reads the notice cookie once.
+    expect(response.headers.get("X-Remix-Reload-Document")).toBe("true");
+    const notice = readFlashNotice(
+      response.headers
+        .getSetCookie()
+        .find((cookie) => cookie.startsWith(`${FLASH_NOTICE_COOKIE}=`))
+        ?.split(";")[0]
+    );
+    expect(notice).toMatchObject({
+      title: "Booking reverted to draft",
+      userId: CALLER,
+      organizationId: "org-1",
+    });
+    expect(notice?.message).toContain("Only the person who created a draft");
+    // The live stream may be down; the explanation must not depend on it.
+    expect(sendNotificationMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves the selected workspace alone on that redirect", async () => {
+    actAs([OrganizationRoles.OWNER]);
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    // A late redirect must not undo a workspace picked in another tab since.
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toHaveLength(1);
+    expect(cookies[0]).toMatch(new RegExp(`^${FLASH_NOTICE_COOKIE}=`));
+  });
+
+  it("keeps an owner who reverts their own booking on the page", async () => {
+    actAs([OrganizationRoles.OWNER]);
+    findBookingMock.mockResolvedValue({
+      id: "booking-1",
+      name: "Camera kit",
+      status: "RESERVED",
+      from: new Date("2030-01-01T09:00:00.000Z"),
+      to: new Date("2030-01-01T17:00:00.000Z"),
+      creatorId: CALLER,
+      custodianUserId: null,
+      custodianTeamMember: { userId: null },
+    });
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    expect(response instanceof Response ? response.status : 200).toBe(200);
+    expect(response).toMatchObject({ success: true });
+    expect(sendNotificationMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Booking reverted" })
     );
   });
 });

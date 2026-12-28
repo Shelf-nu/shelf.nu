@@ -90,6 +90,7 @@ export default defineConfig(({ command }) => ({
   },
   ssr: {
     noExternal: [
+      "@shelf/barcodes",
       "@shelf/database",
       "@shelf/datetime",
       "@shelf/labels",

@@ -371,6 +371,34 @@ describe("getAssetIndexSettings with a column set saved before the quantity colu
     expect(find(columns, "reserved")?.visible).toBe(false);
   });
 
+  it("removes a custom field type saved on a fixed column, and keeps it on a custom field", async () => {
+    const complete: Column[] = [
+      ...SAVED_DEFAULTS.map((col) =>
+        col.position >= 18 ? { ...col, position: col.position + 3 } : col
+      ),
+      { name: "available", visible: true, position: 18 },
+      { name: "reserved", visible: false, position: 19 },
+      { name: "stockStatus", visible: true, position: 20 },
+    ];
+    const saved: Column[] = [
+      ...complete.map((col) =>
+        col.name === "description" ? { ...col, cfType: "OPTION" as const } : col
+      ),
+      { ...SAVED_CUSTOM_FIELD, position: 40 },
+    ];
+
+    const settings = await loadSavedColumns(saved, false);
+
+    const columns = settings.columns as Column[];
+    expect(find(columns, "description")).toEqual({
+      name: "description",
+      visible: true,
+      position: 4,
+    });
+    expect(find(columns, "cf_Supplier")?.cfType).toBe("TEXT");
+    expect(updateMock).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves a column set that already has every quantity column untouched", async () => {
     const saved: Column[] = [
       ...SAVED_DEFAULTS.map((col) =>

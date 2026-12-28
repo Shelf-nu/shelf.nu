@@ -209,6 +209,13 @@ describe("what a list remembers", () => {
     expect(cleanParamsForFilterCookie(params)).toBe("status=ONGOING");
   });
 
+  it("neither keeps the workspace a link named", () => {
+    const withWorkspace = "orgId=org-2&status=ONGOING";
+
+    expect(cleanParamsForCookie(withWorkspace)).toBe("status=ONGOING");
+    expect(cleanParamsForFilterCookie(withWorkspace)).toBe("status=ONGOING");
+  });
+
   it("does not change the params it is given", () => {
     const current = new URLSearchParams(params);
 

@@ -1,0 +1,190 @@
+// @vitest-environment node
+/**
+ * Booking overview page loader: the slice attribution it ships to the page.
+ *
+ * Pins that the loader asks for the booking's slice attribution (who checked
+ * each slice out and in, and when) with the booking's id and the caller's own
+ * workspace, and that the answer reaches the page unchanged as
+ * `sliceAttribution`, which feeds the "Checked out on/by" and "Checked in
+ * on/by" cells.
+ *
+ * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.tsx}
+ */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { permissionContext } from "@helpers/role-access";
+import { createLoaderArgs } from "@mocks/remix";
+import type { BookingSliceAttribution } from "~/modules/booking/slice-attribution";
+
+// why: the permission gate is not under test; the caller is an admin of org-1
+const { requirePermissionMock } = vi.hoisted(() => ({
+  requirePermissionMock: vi.fn(),
+}));
+vi.mock("~/utils/roles.server", () => ({
+  requirePermission: requirePermissionMock,
+}));
+
+// why: the approve check only decides whether a request version is read, a
+// database read this booking (a draft) never uses
+vi.mock("~/utils/permissions/permission.validator.server", () => ({
+  hasPermission: vi.fn(async () => false),
+}));
+
+// why: the reader is the seam under test; its own queries have their own tests
+const { getBookingSliceAttributionMock } = vi.hoisted(() => ({
+  getBookingSliceAttributionMock: vi.fn(),
+}));
+vi.mock("~/modules/booking/slice-attribution.server", () => ({
+  getBookingSliceAttribution: getBookingSliceAttributionMock,
+}));
+
+// why: the booking lookup and the booking flags each reach a database
+const { getBookingMock } = vi.hoisted(() => ({ getBookingMock: vi.fn() }));
+vi.mock("~/modules/booking/service.server", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("~/modules/booking/service.server")
+  >()),
+  getBooking: getBookingMock,
+  getBookingFlags: vi.fn(async () => ({})),
+  getOutOfServiceKitMembersStillToGoOut: vi.fn(async () => []),
+}));
+
+// why: the team member pickers are database reads the page passes through
+vi.mock("~/modules/team-member/service.server", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("~/modules/team-member/service.server")
+  >()),
+  getTeamMemberForCustodianFilter: vi.fn(async () => ({
+    teamMembers: [],
+    totalTeamMembers: 0,
+  })),
+  getTeamMemberForForm: vi.fn(async () => ({ teamMembers: [] })),
+  getTeamMembersForNotify: vi.fn(async () => ({
+    teamMembersForNotify: [],
+    totalTeamMembersForNotify: 0,
+  })),
+}));
+
+// why: model reservation shortfalls are a database read with their own tests
+vi.mock("~/modules/booking-model-request/service.server", async () => ({
+  findModelRequestShortfallsForBooking: vi.fn(async () => []),
+}));
+
+// why: the source location lookups are database reads with their own tests
+vi.mock("~/modules/booking/checkout-source-location.server", async () => ({
+  assertNoCheckoutSourceQuestions: vi.fn(),
+  getCheckoutSourceQuestions: vi.fn(async () => []),
+  loadMultiPlacedPoolIds: vi.fn(async () => new Set<string>()),
+  loadSliceSourceLocations: vi.fn(async () => new Map()),
+}));
+
+// why: workspace availability is a database read with its own tests
+vi.mock("~/modules/booking/booking-overview-availability.server", () => ({
+  buildAvailableUnitsByAsset: vi.fn(async () => ({})),
+}));
+
+// why: the loader reads tags, assets, kits, removed-slice returns and the
+// booking settings directly through Prisma
+vi.mock("~/database/db.server", () => ({
+  db: {
+    tag: { findMany: vi.fn(async () => []) },
+    asset: { findMany: vi.fn(async () => []) },
+    kit: { findMany: vi.fn(async () => []) },
+    consumptionLog: {
+      findMany: vi.fn(async () => []),
+      findFirst: vi.fn(async () => null),
+    },
+    partialBookingCheckout: { findMany: vi.fn(async () => []) },
+    bookingSettings: { findUnique: vi.fn(async () => null) },
+  },
+}));
+
+import { loader } from "~/routes/_layout+/bookings.$bookingId.overview";
+
+const ORG_ID = "org-1";
+const BOOKING_ID = "booking-zz-1";
+
+/** A recognisable attribution: one slice checked out by a made-up user. */
+const ATTRIBUTION: BookingSliceAttribution = {
+  slices: {
+    "ba-zz-1": {
+      checkedOut: { at: new Date("2026-11-01T09:00:00Z"), byId: "user-zz-1" },
+      checkedIn: null,
+    },
+  },
+  users: {
+    "user-zz-1": {
+      id: "user-zz-1",
+      firstName: "ZZ",
+      lastName: "Tester",
+      displayName: "ZZ Tester",
+      profilePicture: null,
+    },
+  },
+};
+
+/** An empty draft booking in org-1, the least the loader needs to render. */
+function draftBooking() {
+  return {
+    id: BOOKING_ID,
+    name: "ZZ Test Booking",
+    status: "DRAFT",
+    from: new Date("2026-12-20T09:00:00Z"),
+    to: new Date("2026-12-21T17:00:00Z"),
+    approvedAt: null,
+    archivedWithoutCheckin: false,
+    creatorId: "user-1",
+    custodianUserId: "user-1",
+    custodianTeamMemberId: null,
+    organizationId: ORG_ID,
+    bookingAssets: [],
+    modelRequests: [],
+  };
+}
+
+/** Runs the loader as an admin of org-1 and returns its unwrapped payload. */
+async function loadOverview(): Promise<Record<string, unknown>> {
+  const result = (await loader(
+    createLoaderArgs({
+      request: new Request(`https://app.example.com/bookings/${BOOKING_ID}`),
+      params: { bookingId: BOOKING_ID },
+      context: { getSession: () => ({ userId: "user-1" }) } as never,
+    }) as never
+  )) as unknown as Record<string, unknown>;
+  // `data(payload(...))` wraps the payload; a bare `payload(...)` does not.
+  return (
+    result.type === "DataWithResponseInit" ? result.data : result
+  ) as Record<string, unknown>;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  const context = permissionContext({ organizationId: ORG_ID });
+  // why: `calculateTotalValueOfAssets` formats in the workspace currency
+  requirePermissionMock.mockResolvedValue({
+    ...context,
+    currentOrganization: { ...context.currentOrganization, currency: "USD" },
+  });
+  // why: the booking row is a database read; this one is a draft in org-1
+  getBookingMock.mockResolvedValue(draftBooking());
+  // why: the attribution reader is replaced so its answer is recognisable
+  getBookingSliceAttributionMock.mockResolvedValue(ATTRIBUTION);
+});
+
+describe("booking overview loader: slice attribution", () => {
+  it("reads the attribution for this booking in the caller's workspace", async () => {
+    await loadOverview();
+
+    expect(getBookingSliceAttributionMock).toHaveBeenCalledTimes(1);
+    expect(getBookingSliceAttributionMock).toHaveBeenCalledWith({
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+    });
+  });
+
+  it("ships the attribution to the page as sliceAttribution", async () => {
+    const payload = await loadOverview();
+
+    expect(payload.sliceAttribution).toEqual(ATTRIBUTION);
+  });
+});

@@ -47,6 +47,10 @@ import { assertAssetSearchIdCeiling } from "./search.server";
  *   nothing", expressed as `id: { in: [] }`, not "run the UNION").
  * @param params.custodySearchScope - Whose custody the custodian-name branch
  *   may match (see `custodySearchScopeFor`).
+ * @param params.withinAssetIds - Limits the search to these assets. For a list
+ *   that only ever shows a fixed set (an audit's assets): the filter runs
+ *   inside the query, so the ceiling counts matches in that set and not in the
+ *   whole workspace. Omit to search the workspace.
  * @returns The matching asset ids (may be empty).
  * @throws {ShelfError} 400 when the match set exceeds the bind-param ceiling.
  */
@@ -54,11 +58,19 @@ export async function resolveAssetSearchIds({
   organizationId,
   terms,
   custodySearchScope,
+  withinAssetIds,
 }: {
   organizationId: string;
   terms: string[];
   custodySearchScope: CustodySearchScope;
+  withinAssetIds?: string[];
 }): Promise<string[]> {
+  // One array bind however many ids there are, so a large set never adds to
+  // the statement's parameter count.
+  const withinFilter = withinAssetIds
+    ? Prisma.sql` WHERE "id" = ANY(${withinAssetIds}::text[])`
+    : Prisma.empty;
+
   const rows = await withPrismaRetry(
     () =>
       db.$queryRaw<AssetSearchIdRow[]>(
@@ -66,7 +78,7 @@ export async function resolveAssetSearchIds({
           organizationId,
           terms,
           custodySearchScope,
-        })} AS "search_ids"`
+        })} AS "search_ids"${withinFilter}`
       ),
     { operationIsRead: true }
   );

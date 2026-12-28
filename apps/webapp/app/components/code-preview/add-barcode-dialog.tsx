@@ -46,19 +46,28 @@ export function AddBarcodeDialog({
             <h3>Add barcode to {item.type}</h3>
           </div>
         }
-        className={activeTab === "scan" ? "sm:max-w-full" : "sm:max-w-md"}
+        // The scan tab is a flex column from the dialog body down to the
+        // camera, so on a phone the camera fills the height the full-screen
+        // dialog has left under the tabs.
+        className={
+          activeTab === "scan"
+            ? "sm:max-w-full [&_.dialog-body]:flex [&_.dialog-body]:flex-col"
+            : "sm:max-w-md"
+        }
       >
         <div
           className={
-            activeTab === "scan" ? "flex h-full flex-col" : "px-6 py-3 pt-0"
+            activeTab === "scan"
+              ? "flex flex-1 flex-col px-6 pb-3"
+              : "px-6 py-3 pt-0"
           }
         >
-          <div className={activeTab === "scan" ? "h-full px-6 py-3 pt-0" : ""}>
+          <div className={activeTab === "scan" ? "flex flex-1 flex-col" : ""}>
             <Tabs
               defaultValue="input"
               value={activeTab}
               onValueChange={setActiveTab}
-              className={activeTab === "scan" ? "flex h-full flex-col" : ""}
+              className={activeTab === "scan" ? "flex flex-1 flex-col" : ""}
             >
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="input">Input code</TabsTrigger>
@@ -79,7 +88,9 @@ export function AddBarcodeDialog({
               <TabsContent
                 value="scan"
                 className={
-                  activeTab === "scan" ? "-mx-6 -mb-3 flex-1 md:m-0" : ""
+                  activeTab === "scan"
+                    ? "-mx-6 -mb-3 flex flex-1 flex-col md:mx-0 md:mb-0"
+                    : ""
                 }
               >
                 <ScanBarcodeTab

@@ -12,6 +12,7 @@ import { describe, it, expect } from "vitest";
 import {
   calculateUnitCheckinProgress,
   calculateBookingLifecycleProgress,
+  describeCheckedInCount,
 } from "./utils.server";
 
 // why: pure function, no mocks needed — exercises real bucketing logic.
@@ -554,7 +555,7 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.countMode).toBe("assets");
   });
 
-  it("qty asset fully checked out — C >= B with D < B → CheckedOut bucket", () => {
+  it("qty asset fully checked out with nothing back (C >= B, D = 0) reads Checked out", () => {
     const p = calculateBookingLifecycleProgress({
       bookingAssets: [QT("pencils", 50, 50, 0)],
       checkedInAssetIds: [],
@@ -572,6 +573,55 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.checkinProgressPercentage).toBe(0);
     expect(p.hasPartialCheckouts).toBe(true);
     expect(p.hasPartialCheckins).toBe(false);
+  });
+
+  it("qty asset fully checked out with some units returned reads Partial, not Checked out", () => {
+    const p = calculateBookingLifecycleProgress({
+      bookingAssets: [QT("batteries", 2, 2, 1)],
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["batteries"],
+      bookingStatus: BookingStatus.ONGOING,
+    });
+    expect(p.totalUnits).toBe(1);
+    expect(p.bookedCount).toBe(0);
+    expect(p.partialCount).toBe(1);
+    expect(p.checkedOutCount).toBe(0);
+    expect(p.returnedCount).toBe(0);
+    expect(p.checkoutProgressCount).toBe(1);
+    expect(p.checkinProgressCount).toBe(0);
+  });
+
+  it("unit mode: a kit with a pool partly back still offers check-out for a member that never left", () => {
+    // The kit counts once and reads Partial (its batteries are all out, one
+    // back), but its camera never went out, so check-out stays on offer.
+    const p = calculateBookingLifecycleProgress({
+      bookingAssets: [
+        QT("batteries", 2, 2, 1, "KIT"),
+        {
+          id: "camera",
+          kitId: "KIT",
+          status: AssetStatus.AVAILABLE,
+          assetType: AssetType.INDIVIDUAL,
+        },
+      ],
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["batteries"],
+      bookingStatus: BookingStatus.ONGOING,
+      countKitsAsSingleUnit: true,
+    });
+    expect(p.bookedCount).toBe(0);
+    expect(p.partialCount).toBe(1);
+    expect(p.hasItemsToCheckOut).toBe(true);
+  });
+
+  it("offers no check-out once every asset has gone out", () => {
+    const p = calculateBookingLifecycleProgress({
+      bookingAssets: [QT("batteries", 2, 2, 1)],
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["batteries"],
+      bookingStatus: BookingStatus.ONGOING,
+    });
+    expect(p.hasItemsToCheckOut).toBe(false);
   });
 
   it("qty asset quick-checked-out — CHECKED_OUT status with no progressive records → CheckedOut", () => {
@@ -957,5 +1007,31 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.partialCount).toBe(1);
     expect(p.checkedOutCount).toBe(0);
     expect(p.returnedCount).toBe(0);
+  });
+});
+
+describe("describeCheckedInCount", () => {
+  it("names one asset in the singular", () => {
+    expect(describeCheckedInCount({ assetCount: 1, unitCount: 1 })).toBe(
+      "1 asset"
+    );
+  });
+
+  it("names the units of one pool when they differ from the asset count", () => {
+    expect(describeCheckedInCount({ assetCount: 1, unitCount: 2 })).toBe(
+      "1 asset (2 units)"
+    );
+  });
+
+  it("counts an individual asset and a pool together", () => {
+    expect(describeCheckedInCount({ assetCount: 2, unitCount: 3 })).toBe(
+      "2 assets (3 units)"
+    );
+  });
+
+  it("leaves the units out when every asset is one unit", () => {
+    expect(describeCheckedInCount({ assetCount: 3, unitCount: 3 })).toBe(
+      "3 assets"
+    );
   });
 });

@@ -198,6 +198,19 @@ describe("POST /api/mobile/bookings/reserve forwards the caller's approval setti
     expect(reserveBooking).not.toHaveBeenCalled();
   });
 
+  it("lets a BASE member reserve a draft they created for someone else, as on web", async () => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.BASE] }) as never
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      ...DRAFT_BOOKING,
+      custodianUserId: "someone-else",
+    } as never);
+
+    expect((await reserve()).status).toBe(200);
+    expect(reserveBooking).toHaveBeenCalledTimes(1);
+  });
+
   it("reports what the reservation became, from the write", async () => {
     vi.mocked(getMobileUserContext).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.BASE] }) as never

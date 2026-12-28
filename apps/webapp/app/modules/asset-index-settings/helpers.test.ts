@@ -7,6 +7,7 @@ import {
   defaultFields,
   fixedFields,
   QUANTITY_COLUMN_BLOCK,
+  withCustomFieldTypes,
 } from "./helpers";
 
 describe("asset index column metadata", () => {
@@ -226,5 +227,50 @@ describe("insertMissingDefaultColumns", () => {
       .map((col) => col.name);
 
     expect(order).toEqual(["name", "status", "available", "cf_Serial"]);
+  });
+});
+
+describe("withCustomFieldTypes", () => {
+  const customFields = [
+    { name: "Colour", type: "OPTION" as const },
+    { name: "Serial", type: "TEXT" as const },
+  ];
+
+  it("gives a custom field column its field's type", () => {
+    const columns = withCustomFieldTypes(
+      [{ name: "cf_Colour" as Column["name"], visible: true, position: 0 }],
+      customFields
+    );
+
+    expect(columns).toEqual([
+      { name: "cf_Colour", visible: true, position: 0, cfType: "OPTION" },
+    ]);
+  });
+
+  it("gives a fixed column no type, whatever was submitted with it", () => {
+    // A submitted type is extra input the caller could send; it is ignored.
+    const submitted = {
+      name: "description" as const,
+      visible: true,
+      position: 0,
+      cfType: "OPTION" as const,
+    };
+
+    const [column] = withCustomFieldTypes([submitted], customFields);
+
+    expect(column.cfType).toBeUndefined();
+  });
+
+  it("uses the field's real type over a different submitted one", () => {
+    const submitted = {
+      name: "cf_Serial" as Column["name"],
+      visible: false,
+      position: 3,
+      cfType: "OPTION" as const,
+    };
+
+    const [column] = withCustomFieldTypes([submitted], customFields);
+
+    expect(column.cfType).toBe("TEXT");
   });
 });

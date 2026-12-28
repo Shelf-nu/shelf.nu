@@ -221,7 +221,7 @@ describe("bookings/new - custodian assignment", () => {
     expect(mockGetTeamMember).toHaveBeenCalledWith({
       id: "foreign-team-member-123",
       organizationId: "org-1",
-      select: { id: true, userId: true },
+      select: { id: true, name: true, userId: true },
     });
 
     expect(mockBookingCreate).not.toHaveBeenCalled();
@@ -263,7 +263,7 @@ describe("bookings/new - custodian assignment", () => {
     expect(mockGetTeamMember).toHaveBeenCalledWith({
       id: "team-member-123",
       organizationId: "org-1",
-      select: { id: true, userId: true },
+      select: { id: true, name: true, userId: true },
     });
   });
 

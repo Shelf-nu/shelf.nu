@@ -27,6 +27,7 @@ import type { AllowedPathname } from "./search-params";
 import {
   ALLOWED_FILTER_PATHNAMES,
   cleanParamsForFilterCookie,
+  namesExactRecords,
 } from "./search-params";
 import { useCurrentOrganization } from "./use-current-organization";
 
@@ -101,6 +102,9 @@ export function useRememberListFilters(): void {
   useEffect(() => {
     const path = filteredListPathOf(pathname);
     if (!path || !organizationId) return;
+    // A link to exact records is a visit: the list's link keeps pointing at
+    // the filters remembered before it.
+    if (namesExactRecords(search)) return;
     const key = rememberedSearchKey(organizationId, path);
     const cleaned = cleanParamsForFilterCookie(search);
     setRemembered((previous) =>

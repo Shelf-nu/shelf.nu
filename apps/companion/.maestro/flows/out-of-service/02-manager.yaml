@@ -1,0 +1,25 @@
+appId: com.shelf.companion.carlos
+name: "Out of service - manager"
+tags:
+  - out-of-service
+  - roles
+  - manager
+
+---
+# Test: a Manager, who may neither edit nor delete assets, reaches "Take out
+# of service" through the asset screen's "More" menu and puts the asset back
+# from its card. Managers hold `asset: out-of-service` through the matrix,
+# whatever the "Managers can add and edit assets" switch says.
+#
+# Needs SHELF_TEST_MANAGER_EMAIL / SHELF_TEST_MANAGER_PASSWORD (a Manager on
+# ${SHELF_TEST_WORKSPACE}) and the SHELF_TEST_OOS_* asset (see 01-owner.yaml).
+#
+#   maestro test --env-file env/test.env flows/out-of-service/02-manager.yaml
+
+- runFlow: ../../shared/login-manager.yaml
+- tapOn:
+    text: "Quick Actions"
+- runFlow: ../../shared/switch-to-team-ws.yaml
+
+- runFlow: steps/take-out.yaml
+- runFlow: steps/put-back.yaml

@@ -100,6 +100,18 @@ then replies to and resolves each thread once you have pushed.
 reviewer's comment either; those are surfaced for you. It runs until you say
 "stop the loop".
 
+**On a `QUIESCENT` event, always run the ready signal**, even when the skill's
+text is no longer in context: run the command in the event's `next` field
+(`bash scripts/pr-ready-banner.sh <pr> --head <headSha>`), and if it prints
+`"ready":true`, send the notification and end the message with the READY TO
+MERGE banner from the skill's "Ready-to-merge signal" section. Never report a
+clean PR in plain prose. Run `bash scripts/pr-ready-banner.sh <pr> --clear` on
+the next `NEW_FINDINGS`, `OUT_OF_DIFF`, `REPOST`, `DOCTOR`, `CHECKS_RED` or
+`PUSHED`, and when the loop stops. On `HUMAN_COMMENT` or `REVIEW_DECISION`,
+re-run the check with the state file's `.headSha` if it still reads
+`.quiescent == true`: signal when it prints `"ready":true`, clear when it
+prints `"ready":false`. Clear when `.quiescent` is not `true`.
+
 📖 Full documentation: [apps/docs/watchdog.md](./apps/docs/watchdog.md).
 
 ### Database
@@ -138,8 +150,9 @@ This is a **pnpm workspaces + Turborepo** monorepo. All packages are defined in 
 | `@shelf/permissions`      | `packages/permissions/`      | **Owns authorization**: the `PermissionAction`/`PermissionEntity` vocabulary, the role → permission matrix and `roleHasPermission()` (with the ADMIN/OWNER allow-all short-circuit), **and** the role policy table `ROLE_POLICIES` with `resolveRoleAccess()`: how far each role reaches (booking/custody/audit scope, limits, notification audience, membership rules). Every authorization decision in both apps resolves here; the webapp imports it only through `~/utils/permissions/role-access` and `permission.data`. |
 | `@shelf/datetime`         | `packages/datetime/`         | Pure, preference-aware date/time formatting shared by both apps so their date rendering never drifts.                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `@shelf/quantity-control` | `packages/quantity-control/` | Pure quantity/availability domain for `QUANTITY_TRACKED` assets, shared by both apps so their availability math never drifts.                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `@shelf/labels`           | `packages/labels/`           | Canonical user-facing label strings, and the small display rules that pick between them (such as which audit photo flag applies), shared by both apps so their terminology never drifts.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `@shelf/labels`           | `packages/labels/`           | Canonical user-facing label strings, and the small display rules that pick between them (such as which audit photo flag applies), shared by both apps so their terminology never drifts.                                                                                                                                                                                                                                                                                                                                      |
 | `@shelf/links`            | `packages/links/`            | Pure web-link reading for custom field values (URL detection, provider and kind, chip words and icons, the Link-format input rule), shared by both apps so a link reads the same on web and phone.                                                                                                                                                                                                                                                                                                                            |
+| `@shelf/barcodes`         | `packages/barcodes/`         | Pure barcode value rules (symbology list, length and character limits, normalization, warnings), shared by both apps so the companion accepts exactly the values the web does.                                                                                                                                                                                                                                                                                                                                                |
 
 Except for `@shelf/database`, these are **pure, dependency-free, no-build**
 packages: their `exports` point straight at `src/index.ts` and consumers

@@ -111,7 +111,7 @@ export const HIDDEN_BOOKING_NAME = "another booking";
  *
  * @param bookings - The output of {@link describeClashingBookings}
  * @param revealOtherBookings - Whether the reader may see other bookings
- * @param ownBookingIds - Bookings the reader created or has custody of
+ * @param ownBookingIds - Bookings the reader holds on either custody link
  * @returns The same bookings, anonymised unless the reader may see them
  */
 export function redactClashingBookings(

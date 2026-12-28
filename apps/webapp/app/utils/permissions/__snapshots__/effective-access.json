@@ -12519,8 +12519,8 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=true": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
+      "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
       "neither|custodianOnly=false|blockBase=false": "denied",
@@ -12533,7 +12533,7 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "denied",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "denied",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
@@ -12560,20 +12560,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -12582,20 +12588,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -13054,13 +13066,13 @@
       "custodianNotCreator|COMPLETE": "allowed",
       "custodianNotCreator|ARCHIVED": "allowed",
       "custodianNotCreator|CANCELLED": "allowed",
-      "creatorNotCustodian|DRAFT": "allowed",
-      "creatorNotCustodian|RESERVED": "allowed",
-      "creatorNotCustodian|ONGOING": "allowed",
-      "creatorNotCustodian|OVERDUE": "allowed",
-      "creatorNotCustodian|COMPLETE": "allowed",
-      "creatorNotCustodian|ARCHIVED": "allowed",
-      "creatorNotCustodian|CANCELLED": "allowed",
+      "creatorNotCustodian|DRAFT": "denied",
+      "creatorNotCustodian|RESERVED": "denied",
+      "creatorNotCustodian|ONGOING": "denied",
+      "creatorNotCustodian|OVERDUE": "denied",
+      "creatorNotCustodian|COMPLETE": "denied",
+      "creatorNotCustodian|ARCHIVED": "denied",
+      "creatorNotCustodian|CANCELLED": "denied",
       "neither|DRAFT": "denied",
       "neither|RESERVED": "denied",
       "neither|ONGOING": "denied",
@@ -13077,13 +13089,13 @@
       "custodianNotCreator|COMPLETE": "allowed",
       "custodianNotCreator|ARCHIVED": "allowed",
       "custodianNotCreator|CANCELLED": "allowed",
-      "creatorNotCustodian|DRAFT": "allowed",
-      "creatorNotCustodian|RESERVED": "allowed",
-      "creatorNotCustodian|ONGOING": "allowed",
-      "creatorNotCustodian|OVERDUE": "allowed",
-      "creatorNotCustodian|COMPLETE": "allowed",
-      "creatorNotCustodian|ARCHIVED": "allowed",
-      "creatorNotCustodian|CANCELLED": "allowed",
+      "creatorNotCustodian|DRAFT": "denied",
+      "creatorNotCustodian|RESERVED": "denied",
+      "creatorNotCustodian|ONGOING": "denied",
+      "creatorNotCustodian|OVERDUE": "denied",
+      "creatorNotCustodian|COMPLETE": "denied",
+      "creatorNotCustodian|ARCHIVED": "denied",
+      "creatorNotCustodian|CANCELLED": "denied",
       "neither|DRAFT": "denied",
       "neither|RESERVED": "denied",
       "neither|ONGOING": "denied",
@@ -15128,8 +15140,8 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=true": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
+      "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
       "neither|custodianOnly=false|blockBase=false": "denied",
@@ -15142,7 +15154,7 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "denied",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "denied",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
@@ -15366,8 +15378,8 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=true": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
+      "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
       "neither|custodianOnly=false|blockBase=false": "denied",
@@ -15422,8 +15434,8 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
-      "creatorNotCustodian|custodianOnly=false|blockBase=true": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
+      "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
       "neither|custodianOnly=false|blockBase=false": "denied",
@@ -15436,7 +15448,7 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "denied",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "denied",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
@@ -15450,7 +15462,7 @@
       "custodianNotCreator|custodianOnly=false|blockBase=true": "denied",
       "custodianNotCreator|custodianOnly=true|blockBase=false": "allowed",
       "custodianNotCreator|custodianOnly=true|blockBase=true": "denied",
-      "creatorNotCustodian|custodianOnly=false|blockBase=false": "allowed",
+      "creatorNotCustodian|custodianOnly=false|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=false|blockBase=true": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=false": "denied",
       "creatorNotCustodian|custodianOnly=true|blockBase=true": "denied",
@@ -15477,20 +15489,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -15499,20 +15517,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -15581,20 +15605,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -15615,20 +15645,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -15637,20 +15673,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -15659,20 +15701,26 @@
       "writeScopeClause": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       },
       "bulkOwnershipScope": {
         "OR": [
           {
-            "creatorId": "caller"
+            "custodianUserId": "caller"
           },
           {
-            "custodianUserId": "caller"
+            "creatorId": "caller",
+            "custodianTeamMember": {
+              "userId": "caller"
+            }
           }
         ]
       }
@@ -15696,12 +15744,12 @@
     },
     "SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "OWNER+ADMIN": {
@@ -15781,7 +15829,7 @@
     },
     "SELF_SERVICE+BASE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE+OWNER": {
@@ -15801,7 +15849,7 @@
     },
     "BASE+SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "(none)": {
@@ -15833,7 +15881,7 @@
     },
     "SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE": {
@@ -15918,7 +15966,7 @@
     },
     "SELF_SERVICE+BASE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE+OWNER": {
@@ -15938,7 +15986,7 @@
     },
     "BASE+SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "(none)": {
@@ -15970,7 +16018,7 @@
     },
     "SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE": {
@@ -16055,7 +16103,7 @@
     },
     "SELF_SERVICE+BASE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE+OWNER": {
@@ -16075,7 +16123,7 @@
     },
     "BASE+SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "allowed",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "(none)": {
@@ -16325,12 +16373,12 @@
     },
     "SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "denied:custodian",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "denied:custodian",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "OWNER+ADMIN": {
@@ -16410,7 +16458,7 @@
     },
     "SELF_SERVICE+BASE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "denied:custodian",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "BASE+OWNER": {
@@ -16430,7 +16478,7 @@
     },
     "BASE+SELF_SERVICE": {
       "custodianNotCreator": "allowed",
-      "creatorNotCustodian": "denied:custodian",
+      "creatorNotCustodian": "denied:owner",
       "neither": "denied:owner"
     },
     "(none)": {

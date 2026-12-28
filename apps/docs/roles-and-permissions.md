@@ -38,17 +38,33 @@ a comparison decides for the roles it names and guesses for the rest.
 
 Settings → Bookings has four switches: _Self service can see bookings_,
 _Base can see bookings_, _Self service can see custody_, _Base can see custody_.
-Each widens what one role may **see**. None widens what it may **change**.
+Each widens what one role may **see**. None lets a role change a booking it
+did not create or hold.
+
+## Who may change a booking
+
+Roles with `bookings.writeAll` change every booking (except someone else's
+draft, below). Everyone else changes a booking they hold through the user
+custody link, or one they created and can still see: their role sees every
+booking (the toggle above is on), or they hold it through the team-member
+link. Writing never reaches a booking the read rule (`canSeeBooking`) hides.
+`canWriteBooking` in `@shelf/permissions` is the rule, and
+`restrictedWritableBookingsWhere` (`app/utils/bookings.ts`) its query form for
+pickers and bulk actions. Callers load the fields it reads with
+`BOOKING_WRITE_RULE_SELECT`, which includes the team-member link.
 
 ## Draft bookings
 
 A DRAFT booking is visible only to the person who created it, whatever their
 role or the toggles above. Lists apply `bookingDraftVisibilityClause`; every
-guard that opens one booking (`canSeeBooking`, `canWriteBooking` and so
-`validateBookingOwnership`, the document download gate, the partial check-in
-and check-out pages, the bulk actions' posted ids) applies its single-row
-mirror, `isOthersDraft`, both in `app/modules/booking/draft-visibility.ts`.
-Being the draft's custodian does not open it either.
+guard that opens one booking (`canSeeBooking`, the document download gate, the
+partial check-in and check-out pages, the bulk actions' posted ids) applies its
+single-row mirror, `isOthersDraft`, both in
+`app/modules/booking/draft-visibility.ts`. The booking write rule,
+`canWriteBooking` in `@shelf/permissions` (and so `validateBookingOwnership`,
+the mobile booking endpoints that call either of them and the companion's item
+actions), makes the same draft check itself. Being the draft's custodian does not open it
+either.
 
 ## Workspace permission switches
 

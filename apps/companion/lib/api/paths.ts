@@ -183,4 +183,10 @@ export const mobilePaths = {
    */
   kit: (kitId: string, orgId: string) =>
     `/api/mobile/kits/${pathSegment(kitId)}${query({ orgId })}`,
+
+  /**
+   * @param orgId - The active workspace
+   * @returns The path that adds a barcode to an asset or kit
+   */
+  addBarcode: (orgId: string) => `/api/mobile/barcodes/add${query({ orgId })}`,
 };

@@ -50,16 +50,20 @@ type CheckoutSessionTimes = {
  * `checkedInAt` is stamped once the units that LEFT are back, while booked
  * units that never left still count against the booking.
  *
- * @param slice - the slice's two markers
+ * @param slice - the slice's two markers, as dates or ISO strings
  * @returns true when the slice is out by its markers
  */
-export function isSliceOutByMarker(
-  slice: Pick<BookingAsset, "checkedOutAt" | "checkedInAt">
-): boolean {
+export function isSliceOutByMarker(slice: {
+  checkedOutAt: BookingAsset["checkedOutAt"] | string;
+  checkedInAt: BookingAsset["checkedInAt"] | string;
+}): boolean {
   return (
     // `!= null`: a slice with no marker at all has not left.
     slice.checkedOutAt != null &&
-    (!slice.checkedInAt || slice.checkedInAt < slice.checkedOutAt)
+    (!slice.checkedInAt ||
+      // Dates on the server, ISO strings once serialized to the client.
+      new Date(slice.checkedInAt).getTime() <
+        new Date(slice.checkedOutAt).getTime())
   );
 }
 

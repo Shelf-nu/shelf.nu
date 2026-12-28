@@ -154,7 +154,11 @@ vi.mock("~/database/db.server", () => {
     barcode,
     // Adding one barcode locks the asset or kit row; one caller at a time here.
     $queryRaw: () => Promise.resolve([]),
-    asset: { findMany: findAllRequestedIds },
+    asset: {
+      findMany: findAllRequestedIds,
+      // How many of the requested assets are archived: none in these tests.
+      count: () => Promise.resolve(0),
+    },
     kit: { findMany: findAllRequestedIds },
     // Batch entries are awaited in order, as a real batch runs them. When
     // any step throws, the table goes back to what it held before, as a

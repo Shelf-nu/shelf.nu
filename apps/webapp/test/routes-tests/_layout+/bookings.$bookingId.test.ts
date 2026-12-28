@@ -47,8 +47,8 @@ type HeaderBooking = Awaited<
 type PermissionResult = Awaited<
   ReturnType<typeof rolesServer.requirePermission>
 >;
-/** The loader's data payload; the `Response` branch is the `?orgId=` redirect. */
-type LoaderPayload = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
+/** The loader's data payload. */
+type LoaderPayload = Awaited<ReturnType<typeof loader>>;
 
 /** The viewer. */
 const CALLER_ID = "user-caller";
@@ -78,23 +78,19 @@ const othersBooking: HeaderBooking = {
   approvedAt: null,
 };
 
-function callLoader() {
+function callLoader(url = "http://localhost/bookings/booking-1") {
   return loader(
     createLoaderArgs({
-      request: new Request("http://localhost/bookings/booking-1"),
+      request: new Request(url),
       params: { bookingId: "booking-1" },
       context: mockContext,
     })
   );
 }
 
-/** Runs the loader and returns its payload, failing on a redirect. */
-async function loadPayload(): Promise<LoaderPayload> {
-  const result = await callLoader();
-  if (result instanceof Response) {
-    throw new Error(`expected a payload, got a ${result.status} response`);
-  }
-  return result;
+/** Runs the loader and returns its payload. */
+function loadPayload(): Promise<LoaderPayload> {
+  return callLoader();
 }
 
 /** Runs the loader and returns what it threw, failing if it resolved. */
@@ -201,5 +197,27 @@ describe("bookings.$bookingId layout loader: booking visibility", () => {
 
     expect(result.header.title).toBe(othersBooking.name);
     expect(JSON.stringify(result)).not.toContain(HOLDER_ID);
+  });
+});
+
+describe("bookings.$bookingId layout loader: a link naming a workspace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    withBooking({});
+  });
+
+  it("serves the booking in the selected workspace and writes no cookie", async () => {
+    // Switching the workspace a link names belongs to the server middleware
+    // (`server/workspace-switch.ts`), which checks membership first. The
+    // loader never acts on `orgId` itself.
+    asRole(["ADMIN"]);
+
+    const result = await callLoader(
+      "http://localhost/bookings/booking-1?orgId=org-of-others"
+    );
+
+    expect(result).not.toBeInstanceOf(Response);
+    expect(result.booking.id).toBe("booking-1");
+    expect(rolesServer.requirePermission).toHaveBeenCalledTimes(1);
   });
 });

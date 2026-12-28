@@ -17,7 +17,6 @@
  * @see {@link file://./clash-reservations.server.ts}
  * @see {@link file://../../routes/_layout+/bookings.$bookingId.overview.tsx}
  */
-import { AssetType } from "@prisma/client";
 import { db } from "~/database/db.server";
 import {
   findClashingReservations,
@@ -106,9 +105,7 @@ export async function loadNextReservations({
   const activeAssetIds = getAssetsStillOutForExtend(
     booking.bookingAssets.map((ba) => ba.asset),
     booking.partialCheckins.flatMap((c) => c.assetIds)
-  )
-    .filter((a) => a.type !== AssetType.QUANTITY_TRACKED)
-    .map((a) => a.id);
+  ).map((a) => a.id);
   const heldKits = await resolveHeldKits({
     client: db,
     organizationId,

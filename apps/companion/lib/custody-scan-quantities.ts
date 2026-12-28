@@ -348,6 +348,17 @@ type CustodySubmitOutcome = {
    * request, but only these rows are at fault, so only they carry an error.
    */
   archivedAssetIds?: string[];
+  /**
+   * With `assetError`: the assets the server refused because they are out of
+   * service (`outOfServiceIdsFromError`). As with archived ones, only these
+   * rows carry the error, which is the server's sentence word for word.
+   */
+  outOfServiceAssetIds?: string[];
+  /**
+   * With `kitError`: the kits the server refused because a member is out of
+   * service. Only these kit rows carry the error.
+   */
+  outOfServiceKitIds?: string[];
 };
 
 /** Shown on rows that may have been skipped as quantity-tracked assets. */
@@ -468,40 +479,61 @@ export function summarizeCustodySubmit(
 
   // The asset request carries whole assets and quantity rows together, and
   // the server writes none of it when it refuses, so they share one result.
-  // An archived refusal names the archived rows: only they are marked, and
-  // the rest wait unmarked for the next submit.
-  const archivedIds = new Set(outcome.archivedAssetIds ?? []);
-  const archivedRows = [
-    ...plan.individual
-      .filter((row) => archivedIds.has(row.targetId))
-      .map((row) => ({ qrId: row.qrId, title: row.title })),
-    ...plan.quantityRows
-      .filter((row) => archivedIds.has(row.assetId))
-      .map((row) => ({ qrId: row.qrId, title: row.title })),
-  ];
+  // An archived or out-of-service refusal names the rows at fault: only they
+  // are marked, and the rest wait unmarked for the next submit.
+  const rowsNamed = (ids: string[] | undefined) => {
+    const named = new Set(ids ?? []);
+    return [
+      ...plan.individual
+        .filter((row) => named.has(row.targetId))
+        .map((row) => ({ qrId: row.qrId, title: row.title })),
+      ...plan.quantityRows
+        .filter((row) => named.has(row.assetId))
+        .map((row) => ({ qrId: row.qrId, title: row.title })),
+    ];
+  };
+  const archivedRows = rowsNamed(outcome.archivedAssetIds);
+  const outOfServiceRows = rowsNamed(outcome.outOfServiceAssetIds);
+  /**
+   * Marks the rows a refusal named with `error`, and says the rest of the
+   * asset request waited on them.
+   */
+  const failNamedRows = (
+    named: { qrId: string; title: string }[],
+    error: string,
+    what: string
+  ) => {
+    fail(
+      named.map((row) => row.qrId),
+      describeItems({ individual: named.map((row) => row.title) }),
+      error
+    );
+    const namedQrIds = new Set(named.map((row) => row.qrId));
+    const waiting = {
+      individual: plan.individual
+        .filter((row) => !namedQrIds.has(row.qrId))
+        .map((row) => row.title),
+      quantityRows: plan.quantityRows.filter(
+        (row) => !namedQrIds.has(row.qrId)
+      ),
+    };
+    if (waiting.individual.length + waiting.quantityRows.length > 0) {
+      failureLines.push(
+        `${describeItems(
+          waiting
+        )}: not sent with ${what} in the list. Remove it and submit again.`
+      );
+    }
+  };
   if (plan.individual.length > 0 || plan.quantityRows.length > 0) {
     if (outcome.assetError && archivedRows.length > 0) {
-      fail(
-        archivedRows.map((row) => row.qrId),
-        describeItems({ individual: archivedRows.map((row) => row.title) }),
-        ARCHIVED_ROW_ERROR
+      failNamedRows(archivedRows, ARCHIVED_ROW_ERROR, "an archived asset");
+    } else if (outcome.assetError && outOfServiceRows.length > 0) {
+      failNamedRows(
+        outOfServiceRows,
+        outcome.assetError,
+        "an out-of-service asset"
       );
-      const archivedQrIds = new Set(archivedRows.map((row) => row.qrId));
-      const waiting = {
-        individual: plan.individual
-          .filter((row) => !archivedQrIds.has(row.qrId))
-          .map((row) => row.title),
-        quantityRows: plan.quantityRows.filter(
-          (row) => !archivedQrIds.has(row.qrId)
-        ),
-      };
-      if (waiting.individual.length + waiting.quantityRows.length > 0) {
-        failureLines.push(
-          `${describeItems(
-            waiting
-          )}: not sent with an archived asset in the list. Remove it and submit again.`
-        );
-      }
     } else if (outcome.assetError) {
       fail(
         [
@@ -567,7 +599,29 @@ export function summarizeCustodySubmit(
   }
 
   if (plan.kits.length > 0) {
-    if (outcome.kitError) {
+    const outOfServiceKitIds = new Set(outcome.outOfServiceKitIds ?? []);
+    const refusedKits = plan.kits.filter((row) =>
+      outOfServiceKitIds.has(row.targetId)
+    );
+    if (outcome.kitError && refusedKits.length > 0) {
+      // Only the kits holding an out-of-service asset are at fault; the
+      // others were not sent with them and wait unmarked.
+      fail(
+        refusedKits.map((row) => row.qrId),
+        describeItems({ kits: refusedKits.map((row) => row.title) }),
+        outcome.kitError
+      );
+      const waitingKits = plan.kits.filter(
+        (row) => !outOfServiceKitIds.has(row.targetId)
+      );
+      if (waitingKits.length > 0) {
+        failureLines.push(
+          `${describeItems({
+            kits: waitingKits.map((row) => row.title),
+          })}: not sent with a kit holding an out-of-service asset in the list. Remove it and submit again.`
+        );
+      }
+    } else if (outcome.kitError) {
       fail(
         plan.kits.map((row) => row.qrId),
         describeItems({ kits: plan.kits.map((row) => row.title) }),

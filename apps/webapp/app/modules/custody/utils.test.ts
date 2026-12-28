@@ -4,7 +4,7 @@
  * @see {@link file://./utils.ts}
  */
 import { describe, expect, it } from "vitest";
-import { getCustodyCardHolderUserId } from "./utils";
+import { getCustodyCardHolderUserId, holderNameForViewer } from "./utils";
 
 describe("getCustodyCardHolderUserId", () => {
   const directCustody = [
@@ -106,5 +106,57 @@ describe("getCustodyCardHolderUserId", () => {
     expect(
       getCustodyCardHolderUserId({ custody: null, booking: undefined })
     ).toBeUndefined();
+  });
+});
+
+describe("holderNameForViewer", () => {
+  const custodian = {
+    name: "ZZ First Borrower",
+    user: {
+      id: "user-holder",
+      displayName: null,
+      firstName: "ZZ",
+      lastName: "First",
+    },
+  };
+
+  it("names the holder to a viewer who sees everyone's custody", () => {
+    expect(
+      holderNameForViewer({
+        custodian,
+        viewerUserId: "user-viewer",
+        canSeeAllCustody: true,
+      })
+    ).toBe("ZZ First");
+  });
+
+  it("names the holder to the holder themselves", () => {
+    expect(
+      holderNameForViewer({
+        custodian,
+        viewerUserId: "user-holder",
+        canSeeAllCustody: false,
+      })
+    ).toBe("ZZ First");
+  });
+
+  it("hides another member's name from a viewer who sees only their own", () => {
+    expect(
+      holderNameForViewer({
+        custodian,
+        viewerUserId: "user-viewer",
+        canSeeAllCustody: false,
+      })
+    ).toBe("another team member");
+  });
+
+  it("names a member with no user account by their stored name", () => {
+    expect(
+      holderNameForViewer({
+        custodian: { name: "ZZ Tool Desk", user: null },
+        viewerUserId: "user-viewer",
+        canSeeAllCustody: true,
+      })
+    ).toBe("ZZ Tool Desk");
   });
 });

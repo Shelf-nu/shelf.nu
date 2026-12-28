@@ -34,6 +34,7 @@ import {
   selectedBulkItemsAtom,
 } from "~/atoms/list";
 import { useDisabled } from "~/hooks/use-disabled";
+import { unitsLeavingNow } from "~/modules/booking/checkout-source-location";
 import {
   makeCheckoutEligibility,
   isReservationExpired,
@@ -802,6 +803,11 @@ export default function BulkPartialCheckoutDialog({
                                 disabled={disabled}
                                 variant="inline"
                                 className="pl-7"
+                                // A source is measured against the units typed.
+                                quantity={unitsLeavingNow(
+                                  qtyByBookingAssetId[bookingAssetId] ?? "",
+                                  qtyInfo?.remaining ?? sourceQuestion.quantity
+                                )}
                               />
                             ) : null}
                           </li>

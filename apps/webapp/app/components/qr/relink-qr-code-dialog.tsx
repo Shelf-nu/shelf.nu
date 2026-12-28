@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Form, useNavigation } from "react-router";
 import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { isFormProcessing } from "~/utils/form";
+import { resolveRelinkScanOutcome } from "./relink-scan-outcome";
 import Icon from "../icons/icon";
 import { ArrowLeftIcon, ArrowRightIcon } from "../icons/library";
 import { Dialog, DialogPortal } from "../layout/dialog";
@@ -45,26 +46,20 @@ export function RelinkQrCodeDialog({
 
   const isNewCodeSameAsCurrent = currentQrId === newQrId;
 
-  function handleQrDetectionSuccess({
-    value: qrId,
-    error,
-    type,
-  }: OnCodeDetectionSuccessProps) {
-    if (type === "barcode") {
-      setErrorMessage("Please scan a QR code, not a barcode.");
-      return;
-    }
+  /**
+   * Shows the answer to a scan. Every detection replaces the previous message,
+   * so a refused code never keeps the Link button disabled for the next one.
+   */
+  function handleQrDetectionSuccess(detection: OnCodeDetectionSuccessProps) {
+    const outcome = resolveRelinkScanOutcome({
+      detection,
+      currentQrId,
+      itemLabel,
+    });
 
-    if (error && error !== "") {
-      setErrorMessage(error);
-    }
-
-    setNewQrId(qrId);
-
-    if (currentQrId === qrId) {
-      setErrorMessage(
-        `The new code you scanned is the same as the current code of the ${itemLabel}. Please scan a different code.`
-      );
+    setErrorMessage(outcome.errorMessage);
+    if (outcome.newQrId) {
+      setNewQrId(outcome.newQrId);
     }
   }
 
@@ -118,37 +113,26 @@ export function RelinkQrCodeDialog({
         <When truthy={currentState === "initial"}>
           <>
             {/*
-             * The scanner PREFERS 450px (the explicit height doubles as the
-             * flex basis) but `shrink` lets it compress down to 200px when a
-             * short viewport leaves less room, so the code confirmation and
-             * the Link/Rescan actions below stay on screen instead of being
-             * pushed under the fold. `min-h-[200px]` deliberately overrides
+             * The scanner prefers 450px (the explicit height doubles as the
+             * flex basis) and `shrink` lets it compress down to 200px on a
+             * short viewport, so the code confirmation and the Link/Rescan
+             * actions below stay on screen. `min-h-[200px]` overrides
              * CodeScanner's own `min-h-[400px]` floor for this dialog only.
              *
-             * why an explicit `!h-[450px]` and not `!h-auto basis-[450px]`:
-             * ScannerMode paints its dark area with `h-full`, and a
-             * percentage height only resolves against a DEFINITE parent.
-             * Chromium treats a flex item sized by a fixed flex-basis as
-             * definite, but WebKit/Safari does not — there the item stayed
-             * 450px tall while the dark UI collapsed to ~150px of content
-             * with a dead white void below it, at EVERY window size (the
-             * regression DonKoko screenshotted). An explicit height is
-             * definite in every engine, and when flex shrinks the item the
-             * used height stays definite, so `h-full` children keep filling.
+             * The height is an explicit `!h-[450px]`, never `!h-auto
+             * basis-[450px]`: ScannerMode paints its dark area with `h-full`,
+             * and a percentage height only resolves against a definite
+             * parent. Chromium treats a flex item sized by a fixed flex-basis
+             * as definite, WebKit does not, and there the dark area collapses
+             * to its content with a white void below it. An explicit height
+             * is definite in every engine and stays definite when flex
+             * shrinks the item.
              *
-             * The removed `[&_.info-overlay]:h-[450px]` and
-             * `scannerModeClassName="h-[450px]"` were only there to match the
-             * fixed 450px: InfoOverlay is already `absolute inset-0` and
-             * ScannerMode is already `h-full`, so both track the height on
-             * their own.
-             *
-             * overlayPosition="centered" is REQUIRED once the scanner can
-             * shrink. The default is "fullscreen", which pins the paused
-             * "Code detected" overlay at `top-[75px]` with a fixed height; at a
-             * ~200px scanner that overflowed the `overflow-hidden` container by
-             * ~190px and cropped 60% of the confirmation card. The centered
-             * variant caps itself at `max-h-[90%] md:max-h-[95%]` of the
-             * scanner and scrolls, so it fits at any height.
+             * overlayPosition="centered" is required because the scanner can
+             * shrink. The default "fullscreen" pins the paused "Code
+             * detected" overlay at `top-[75px]` with a fixed height, which a
+             * 200px scanner crops. The centered variant caps itself to the
+             * scanner's height and scrolls, so it fits at any height.
              */}
             <CodeScanner
               className="!h-[450px] !min-h-[200px] shrink"
@@ -190,8 +174,13 @@ export function RelinkQrCodeDialog({
               </div>
             </div>
 
+            {/* An alert, so a screen reader announces why the scanned code
+                was refused. */}
             <When truthy={!!errorMessage}>
-              <p className="mt-4 px-8 text-center text-sm text-error-500">
+              <p
+                role="alert"
+                className="px-6 pb-4 text-center text-sm text-error-500"
+              >
                 {errorMessage}
               </p>
             </When>

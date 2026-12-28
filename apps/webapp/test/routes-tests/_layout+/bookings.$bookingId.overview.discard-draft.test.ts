@@ -117,6 +117,9 @@ async function postDiscard({
     to: null,
     creatorId,
     custodianUserId: null,
+    // The creator holds their draft through the team-member link, so they
+    // still see it with the workspace see-toggle off.
+    custodianTeamMember: { userId: creatorId },
   });
 
   return (await action({

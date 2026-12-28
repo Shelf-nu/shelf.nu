@@ -543,6 +543,60 @@ export declare function reinstatedOutOfServiceSentence(args: {
 }): string;
 
 /**
+ * Fewest characters a problem report ("Report an issue") may have, counted
+ * after the text is trimmed.
+ */
+export declare const PROBLEM_REPORT_MIN_LENGTH: 3;
+
+/** Most characters a problem report may have, counted as sent. */
+export declare const PROBLEM_REPORT_MAX_LENGTH: 1000;
+
+/** The words of the "Report an issue" form, in both apps. */
+export declare const PROBLEM_REPORT_LABELS: {
+  /** The menu row and button that open the form, and the form's title. */
+  readonly ACTION: "Report an issue";
+  /** The form's title once the report is saved. */
+  readonly SENT_TITLE: "Issue reported";
+  /** The text field's label. */
+  readonly FIELD: "What is wrong?";
+  readonly PLACEHOLDER: "For example: the battery does not charge.";
+  readonly SEND: "Send";
+  /** The send button while the report is on its way. */
+  readonly SENDING: "Sending...";
+};
+
+/**
+ * Why a problem report is refused. The first three are the server's own
+ * validation messages; `FAILED` is shown when a refusal carries no message.
+ */
+export declare const PROBLEM_REPORT_MESSAGES: {
+  readonly REQUIRED: "Describe the issue.";
+  readonly TOO_SHORT: "Describe the issue in at least 3 characters.";
+  readonly TOO_LONG: "Keep the description to 1,000 characters or fewer.";
+  readonly FAILED: "The issue could not be reported. Try again.";
+};
+
+/**
+ * The sentence above the report field, up to the asset's name. Each app
+ * appends the asset title in bold and a full stop.
+ *
+ * @param audience - who is emailed, e.g. "owners, administrators and managers"
+ */
+export declare function problemReportPrompt(audience: string): string;
+
+/**
+ * The confirmation once a report is saved. Never says the emails arrived:
+ * they go out after the server answers.
+ *
+ * @param args.emailed - the server's answer: whether anyone is being emailed
+ * @param args.audience - who, as {@link problemReportPrompt} takes it
+ */
+export declare function problemReportSentMessage(args: {
+  emailed: boolean;
+  audience: string;
+}): string;
+
+/**
  * The semantic weight a status badge carries, independent of any palette. Each
  * app maps a tone onto its own colours (the webapp's fixed hex `BADGE_COLORS`,
  * the companion's light/dark theme), so the VALUES stay app-owned while the

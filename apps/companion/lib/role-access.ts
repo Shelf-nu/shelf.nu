@@ -134,63 +134,14 @@ export function canRemoveItemsFromBooking(
 }
 
 /**
- * Whether the server's ownership check accepts this member adding items to a
- * booking (scan or browse to add, model requests, fulfil).
- *
- * A role whose booking writes are scoped (`!access.bookings.writeAll`) may
- * add only to bookings whose direct custodian user it is: the mobile add and
- * model-request endpoints key on that link, not the creator. Removal accepts
- * the team member link too; see `mayRemoveBookingItemsAsCustodian`. Seeing
- * every booking (a workspace see-toggle) does not widen this.
- *
- * @param args.access - The member's access
- * @param args.userId - The signed-in user; missing while loading
- * @param args.custodianUserId - The booking's custodian user, if any
- * @returns `true` when the member may change this booking's items
+ * The booking write rule, from `@shelf/permissions`: whether the member may
+ * change this booking (add or remove items, reserve models, check out, ...).
+ * Someone else's draft is refused for every role; otherwise `writeAll` roles
+ * write every booking and everyone else only one they created or hold through
+ * the user custody link. Every mobile booking write endpoint asks the same
+ * function, so an affordance gated on it never leads to a 403.
  */
-export function mayWriteBookingItems({
-  access,
-  userId,
-  custodianUserId,
-}: {
-  access: RoleAccess;
-  userId: string | undefined;
-  custodianUserId: string | undefined;
-}): boolean {
-  if (access.bookings.writeAll) return true;
-  return !!userId && custodianUserId === userId;
-}
-
-/**
- * Whether the server's ownership check accepts this member removing items from
- * a booking.
- *
- * The remove endpoint is looser than add: a scoped role (`!writeAll`) passes
- * when it is the custodian through EITHER link, the booking's direct custodian
- * user or the custodian team member's user. A booking assigned before its
- * custodian accepted their invite keeps only the team member link.
- *
- * @param args.access - The member's access
- * @param args.userId - The signed-in user; missing while loading
- * @param args.custodianUserId - The booking's direct custodian user, if any
- * @param args.custodianTeamMemberUserId - The custodian team member's user, if any
- * @returns `true` when the member may remove items from this booking
- */
-export function mayRemoveBookingItemsAsCustodian({
-  access,
-  userId,
-  custodianUserId,
-  custodianTeamMemberUserId,
-}: {
-  access: RoleAccess;
-  userId: string | undefined;
-  custodianUserId: string | undefined;
-  custodianTeamMemberUserId: string | null | undefined;
-}): boolean {
-  if (access.bookings.writeAll) return true;
-  if (!userId) return false;
-  return custodianUserId === userId || custodianTeamMemberUserId === userId;
-}
+export { canWriteBooking } from "@shelf/permissions";
 
 /**
  * Whether the member may release an asset's current custody.

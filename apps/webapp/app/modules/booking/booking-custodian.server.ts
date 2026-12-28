@@ -1,5 +1,6 @@
 /**
- * Booking custodian resolution for the web booking forms.
+ * Booking custodian resolution for the web booking forms and the mobile
+ * booking update.
  *
  * The booking form posts the picked custodian as JSON (`{ id, name, userId }`).
  * Only the team member id is trusted, and only after it is found in the
@@ -8,11 +9,12 @@
  * custodian is fixed to themself (`bookingCustodianIsSelf`) may only name a
  * team member linked to their own user.
  *
- * The mobile routes apply the same rule inline.
+ * The mobile create route applies the same rule inline.
  *
  * @see {@link file://./../../routes/_layout+/bookings.new.tsx}
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.tsx}
  * @see {@link file://./../../routes/api+/mobile+/bookings.create.ts}
+ * @see {@link file://./../../routes/api+/mobile+/bookings.update.ts}
  */
 import type { TeamMember, User } from "@prisma/client";
 import { getTeamMember } from "~/modules/team-member/service.server";
@@ -43,8 +45,8 @@ type ResolveBookingCustodianArgs = {
  * self-only custodian rule.
  *
  * @param args - See {@link ResolveBookingCustodianArgs}
- * @returns The team member id and the user id linked to it (`null` for a
- *   non-registered member). Write these to the booking.
+ * @returns The team member id, its name, and the user id linked to it
+ *   (`null` for a non-registered member). Write the ids to the booking.
  * @throws {ShelfError} 404 when the team member is not in the workspace
  * @throws {ShelfError} 403 when a self-only caller names another member
  */
@@ -56,12 +58,13 @@ export async function resolveBookingCustodian({
   currentCustodianTeamMemberId,
 }: ResolveBookingCustodianArgs): Promise<{
   id: TeamMember["id"];
+  name: TeamMember["name"];
   userId: User["id"] | null;
 }> {
   const custodian = await getTeamMember({
     id: custodianTeamMemberId,
     organizationId,
-    select: { id: true, userId: true },
+    select: { id: true, name: true, userId: true },
   }).catch((cause) => {
     // A missing team member is the caller's mistake (404, not reported); a
     // database failure keeps its own status and still reaches Sentry.
@@ -100,5 +103,9 @@ export async function resolveBookingCustodian({
     });
   }
 
-  return { id: custodian.id, userId: custodian.userId ?? null };
+  return {
+    id: custodian.id,
+    name: custodian.name,
+    userId: custodian.userId ?? null,
+  };
 }

@@ -227,6 +227,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -266,6 +267,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -300,6 +302,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -344,6 +347,7 @@ describe("ListAssetContent", () => {
                   },
                 },
               }}
+              hasCheckoutSessions
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -353,6 +357,39 @@ describe("ListAssetContent", () => {
 
     expect(screen.queryByText("Returned")).not.toBeInTheDocument();
     expect(assetStatusBadgeMock).toHaveBeenCalled();
+  });
+
+  it("does not show Returned for a never-scanned asset when the only check-out session names an asset no longer on the booking", () => {
+    // The booking checked out by session, but the one asset that session sent
+    // out was removed since, so the per-asset records are empty. The asset
+    // here was never scanned: it must not read as returned.
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: "COMPLETE",
+        assets: [],
+        custodianUser: null,
+      },
+    });
+
+    render(
+      <table>
+        <tbody>
+          <tr>
+            <ListAssetContent
+              item={baseAsset}
+              partialCheckinDetails={basePartialDetails}
+              shouldShowCheckinColumns={false}
+              partialCheckoutDetails={{}}
+              hasCheckoutSessions
+              shouldShowCheckoutColumns={false}
+            />
+          </tr>
+        </tbody>
+      </table>
+    );
+
+    expect(screen.queryByText("Returned")).not.toBeInTheDocument();
   });
 
   it("shows the returned badge for a checked-out asset on a complete booking with progressive checkout", () => {
@@ -386,6 +423,7 @@ describe("ListAssetContent", () => {
                   },
                 },
               }}
+              hasCheckoutSessions
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -416,6 +454,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -446,6 +485,7 @@ describe("ListAssetContent", () => {
               partialCheckinDetails={basePartialDetails}
               shouldShowCheckinColumns={false}
               partialCheckoutDetails={{}}
+              hasCheckoutSessions={false}
               shouldShowCheckoutColumns={false}
             />
           </tr>
@@ -536,6 +576,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -575,6 +616,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -617,6 +659,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -672,6 +715,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -708,6 +752,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -751,6 +796,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -793,6 +839,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -854,6 +901,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -920,6 +968,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -957,6 +1006,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -998,6 +1048,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -1048,26 +1099,135 @@ describe("ListAssetContent", () => {
       expect(tooltip.textContent).toMatch(/counts toward it/i);
     });
 
-    it("says which location a checked-out pool slice left from, even when its unit counter reads 0", () => {
-      mockUseLoaderData.mockReturnValue(finishedBooking);
+    it("shows a pool slice's split sources in the Location cell", () => {
+      mockUseLoaderData.mockReturnValue({
+        ...finishedBooking,
+        poolSourcesBySlice: {
+          "ba-1": {
+            parts: [
+              {
+                key: "LOCATION:loc-a",
+                kind: "LOCATION",
+                locationId: "loc-a",
+                label: "Demo Warehouse",
+                planned: 8,
+                out: 0,
+                short: false,
+              },
+              {
+                key: "UNPLACED",
+                kind: "UNPLACED",
+                locationId: null,
+                label: "Unplaced",
+                planned: 7,
+                out: 0,
+                short: false,
+              },
+            ],
+          },
+        },
+      });
 
       renderRow({
         ...baseAsset,
+        bookingAssetId: "ba-1",
+        location: { id: "loc-b", name: "Primary Shelf", _count: {} },
+      } as unknown as AssetWithBooking);
+
+      // Two sources: one line each.
+      expect(screen.getByText("Demo Warehouse 8")).toBeInTheDocument();
+      expect(screen.getByText("Unplaced 7")).toBeInTheDocument();
+      expect(screen.queryByText("Primary Shelf")).not.toBeInTheDocument();
+    });
+
+    it("keeps the primary location for a row without sources", () => {
+      mockUseLoaderData.mockReturnValue({
+        ...finishedBooking,
+        poolSourcesBySlice: {},
+      });
+
+      renderRow({
+        ...baseAsset,
+        bookingAssetId: "ba-1",
+        location: { id: "loc-b", name: "Primary Shelf", _count: {} },
+      } as unknown as AssetWithBooking);
+
+      expect(screen.getByText("Primary Shelf")).toBeInTheDocument();
+      expect(screen.queryByText(/ · /)).not.toBeInTheDocument();
+    });
+
+    it("says which location a checked-out LEGACY pool slice left from, even when its unit counter reads 0", () => {
+      mockUseLoaderData.mockReturnValue({
+        ...finishedBooking,
+        poolSourcesBySlice: {},
+        sourceLocationsBySlice: {
+          "ba-1": { id: "loc-studio", name: "Studio" },
+        },
+      });
+
+      renderRow({
+        ...baseAsset,
+        bookingAssetId: "ba-1",
         // A one-click check-out writes no scan session, so the row's
         // session-derived counter stays 0; the recorded source still shows.
         checkedOutQuantity: 0,
-        sourceLocation: { id: "loc-studio", name: "Studio" },
       } as unknown as AssetWithBooking);
 
       expect(screen.getByText("from Studio")).toBeInTheDocument();
     });
 
-    it("says nothing about a source the loader did not resolve", () => {
-      mockUseLoaderData.mockReturnValue(finishedBooking);
+    it("keeps only the sources cell for a slice planned by source", () => {
+      mockUseLoaderData.mockReturnValue({
+        ...finishedBooking,
+        poolSourcesBySlice: {
+          "ba-1": {
+            parts: [
+              {
+                key: "LOCATION:loc-a",
+                kind: "LOCATION",
+                locationId: "loc-a",
+                label: "Demo Warehouse",
+                planned: 8,
+                out: 8,
+                short: false,
+              },
+              {
+                key: "UNPLACED",
+                kind: "UNPLACED",
+                locationId: null,
+                label: "Unplaced",
+                planned: 7,
+                out: 0,
+                short: false,
+              },
+            ],
+          },
+        },
+        sourceLocationsBySlice: {
+          "ba-1": { id: "loc-studio", name: "Studio" },
+        },
+      });
 
       renderRow({
         ...baseAsset,
-        sourceLocation: null,
+        bookingAssetId: "ba-1",
+      } as unknown as AssetWithBooking);
+
+      // Two sources: one line each.
+      expect(screen.getByText("Demo Warehouse 8")).toBeInTheDocument();
+      expect(screen.getByText("Unplaced 7")).toBeInTheDocument();
+      expect(screen.queryByText(/^from /)).not.toBeInTheDocument();
+    });
+
+    it("says nothing about a source the loader did not resolve", () => {
+      mockUseLoaderData.mockReturnValue({
+        ...finishedBooking,
+        sourceLocationsBySlice: {},
+      });
+
+      renderRow({
+        ...baseAsset,
+        bookingAssetId: "ba-1",
       } as unknown as AssetWithBooking);
 
       expect(screen.queryByText(/^from /)).not.toBeInTheDocument();
@@ -1142,6 +1302,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>
@@ -1242,6 +1403,7 @@ describe("ListAssetContent", () => {
                 partialCheckinDetails={basePartialDetails}
                 shouldShowCheckinColumns={false}
                 partialCheckoutDetails={{}}
+                hasCheckoutSessions={false}
                 shouldShowCheckoutColumns={false}
               />
             </tr>

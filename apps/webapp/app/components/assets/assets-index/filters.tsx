@@ -34,7 +34,10 @@ export function AssetIndexFilters({
   disableTeamMemberFilter?: boolean;
 }) {
   /** Used for filtering based on user type */
-  const filterParams = ["category", "tag", "location", "lowStockOnly"];
+  // `id` is the filter a "View in asset index" link arrives with (see
+  // `modules/asset/id-filter.ts`). It has no control of its own in simple
+  // mode, so "Clear all filters" is what removes it.
+  const filterParams = ["category", "tag", "location", "lowStockOnly", "id"];
   if (!disableTeamMemberFilter) {
     filterParams.push("teamMember");
   }
@@ -109,9 +112,11 @@ export function AssetIndexFilters({
           ),
         }}
       >
-        <div className="flex w-full items-center justify-around gap-6 md:w-auto md:justify-end">
+        {/* Below `md` the clear control takes its own row above the dropdowns:
+            it is the only way to lift a filter that has no dropdown (`id`). */}
+        <div className="flex w-full flex-col items-center md:w-auto md:flex-row md:justify-end md:gap-6">
           {hasFiltersToClear ? (
-            <div className="hidden gap-6 md:flex">
+            <div className="flex gap-6 pt-3 md:pt-0">
               <Button
                 as="button"
                 onClick={clearFilters}
@@ -121,7 +126,7 @@ export function AssetIndexFilters({
               >
                 Clear all filters
               </Button>
-              <div className="text-gray-600"> | </div>
+              <div className="hidden text-gray-600 md:block"> | </div>
             </div>
           ) : null}
           <div className="flex w-full items-center justify-around gap-2 p-3 md:w-auto md:justify-end md:p-0 lg:gap-4">

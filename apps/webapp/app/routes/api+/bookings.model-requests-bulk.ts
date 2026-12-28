@@ -68,6 +68,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         status: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 
@@ -107,6 +108,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       additions: models,
     });
 

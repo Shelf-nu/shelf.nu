@@ -1,12 +1,17 @@
 import {
   AssetStatus,
-  AssetType,
   BookingStatus,
   TagUseFor,
   type Prisma,
 } from "@prisma/client";
 import { DateTime } from "luxon";
-import { Outlet, useMatches, data, redirect } from "react-router";
+import {
+  Outlet,
+  useMatches,
+  data,
+  redirect,
+  redirectDocument,
+} from "react-router";
 import type {
   ActionFunctionArgs,
   LinksFunction,
@@ -46,23 +51,23 @@ import {
   computeBookingSliceUnitCounts,
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
-import {
-  isManualSourceSlice,
-  parseSourceLocationsFromFormData,
-} from "~/modules/booking/checkout-source-location";
+import { parseSourceLocationsFromFormData } from "~/modules/booking/checkout-source-location";
 import {
   assertNoCheckoutSourceQuestions,
   getCheckoutSourceQuestions,
-  loadMultiPlacedPoolIds,
-  loadSliceSourceLocations,
 } from "~/modules/booking/checkout-source-location.server";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { isExtendableStatus } from "~/modules/booking/extend-eligibility";
+import { getBookingIdsWithItemsToCheckOut } from "~/modules/booking/list-flags.server";
 import {
   loadNextReservations,
   NO_NEXT_RESERVATIONS,
 } from "~/modules/booking/next-reservations.server";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
+import {
+  REVERTED_NOTICE_MAX_AGE_SECONDS,
+  revertedOutOfSightNotice,
+} from "~/modules/booking/revert-to-draft-notice";
 import {
   assertBookingDeleteConfirmed,
   archiveBooking,
@@ -87,6 +92,16 @@ import {
   updateBookingNotificationRecipients,
 } from "~/modules/booking/service.server";
 import { shapeBookingAssets } from "~/modules/booking/shape-booking-assets";
+import { getBookingSliceAttribution } from "~/modules/booking/slice-attribution.server";
+import {
+  getSliceSourceSummaries,
+  type SliceSourceSummary,
+} from "~/modules/booking/sources/booking-sources.server";
+import {
+  isStandalonePoolSlice,
+  selectPoolSourceCell,
+  type PoolSourceCell,
+} from "~/modules/booking/sources/pool-source-cell";
 import {
   buildArchivedAssets,
   buildOutOfServiceAssets,
@@ -123,10 +138,18 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import {
   assertCanDeleteBooking,
   canSeeBooking,
+  revertToDraftHidesBooking,
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
+import {
+  legacySourceLocationsBySlice,
+  loadLegacySourceLocations,
+} from "~/utils/booking-legacy-source-line.server";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
-import { calculateTotalValueOfAssets } from "~/utils/bookings";
+import {
+  BOOKING_WRITE_RULE_SELECT,
+  calculateTotalValueOfAssets,
+} from "~/utils/bookings";
 import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { getClientHint } from "~/utils/client-hints";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
@@ -145,6 +168,7 @@ import {
   isZodValidationError,
   makeShelfError,
 } from "~/utils/error";
+import { serializeFlashNoticeCookie } from "~/utils/flash-notice";
 import {
   payload,
   error,
@@ -382,20 +406,16 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       booking.status
     );
 
-    // Fetch partial check-in data if there are already partial check-ins OR if the booking could have them
-    const { checkedInAssetIds, partialCheckinDetails } =
-      hasAvailableAssets || canHavePartialCheckins
-        ? await getDetailedPartialCheckinData(booking.id)
-        : { checkedInAssetIds: [] as string[], partialCheckinDetails: {} };
-
     // Progressive checkout: a booking can have items scanned out one-by-one.
     // Fetch the partial-checkout records whenever the booking could have them.
     // This MUST include COMPLETE/ARCHIVED: once a booking is finished all assets
     // are back to AVAILABLE, so a status check alone (`hasCheckedOutAssets`)
-    // would miss them — and then never-checked-out assets would wrongly render
-    // the "Returned" badge again (hasProgressiveCheckout would be false because
-    // checkedOutAssetIds came back empty). DRAFT/CANCELLED never have records.
-    // `booking.assets` no longer exists post-pivot — derive the CHECKED_OUT
+    // would miss them. The rows decide "progressive or all at once" from
+    // `hasCheckoutSessions`, never from the per-asset records being empty: those
+    // are limited to assets whose slice left, so they can be empty on a booking
+    // that did check out by sessions, and every never-scanned item would then
+    // show "Returned". DRAFT/CANCELLED never have records.
+    // `booking.assets` no longer exists post-pivot; derive the CHECKED_OUT
     // probe from `booking.bookingAssets` (whose `asset.status` is selected via
     // BOOKING_WITH_ASSETS_INCLUDE).
     const hasCheckedOutAssets = booking.bookingAssets.some(
@@ -408,13 +428,33 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       "COMPLETE",
       "ARCHIVED",
     ].includes(booking.status);
-    const { checkedOutAssetIds, partialCheckoutDetails } =
+
+    const [
+      { checkedInAssetIds, partialCheckinDetails },
+      { checkedOutAssetIds, partialCheckoutDetails, hasCheckoutSessions },
+      sliceAttribution,
+    ] = await Promise.all([
+      // Fetch partial check-in data if there are already partial check-ins OR
+      // if the booking could have them
+      hasAvailableAssets || canHavePartialCheckins
+        ? getDetailedPartialCheckinData(booking.id)
+        : { checkedInAssetIds: [] as string[], partialCheckinDetails: {} },
       hasCheckedOutAssets || canHavePartialCheckouts
-        ? await getDetailedPartialCheckoutData({
+        ? getDetailedPartialCheckoutData({
             bookingId: booking.id,
             organizationId,
           })
-        : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} };
+        : {
+            checkedOutAssetIds: [] as string[],
+            partialCheckoutDetails: {},
+            hasCheckoutSessions: false,
+          },
+      // Who checked each row out and in, and when, from the slice markers
+      // that every check-out and check-in path writes. Feeds the "Checked out
+      // on/by" and "Checked in on/by" cells; the session details above remain
+      // their fallback for slices the markers do not answer for.
+      getBookingSliceAttribution({ bookingId: booking.id, organizationId }),
+    ]);
 
     // `booking` already has full asset+kit light data via the BookingAsset pivot.
     // Derive all asset IDs and all (current-booking) kit IDs from the
@@ -458,6 +498,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       .filter((ba) => ba.asset?.type === "QUANTITY_TRACKED")
       .map((ba) => ba.assetId);
 
+    /**
+     * The Location cell's source summaries are read only when some standalone
+     * pool slice is allocated by source (`AUTO` or `MANUAL`), so a booking
+     * whose slices are all `LEGACY` or kit-driven costs no extra query.
+     */
+    const hasSourcedPoolSlice = booking.bookingAssets.some(
+      (ba) =>
+        isStandalonePoolSlice(ba) &&
+        (ba.sourceAllocation === "AUTO" || ba.sourceAllocation === "MANUAL")
+    );
+
     // Execute all necessary queries in parallel. Asset + kit enrichment now
     // covers ALL booking assets/kits (not just the current page) so the
     // clientLoader can re-shape from cache without a server round-trip.
@@ -469,6 +520,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       rawKits,
       modelShortfalls,
       nextReservations,
+      sliceSourceSummaries,
+      legacySourceLocationsById,
       outOfServiceKitMembers,
     ] = await Promise.all([
       /**
@@ -686,6 +739,21 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           })
         : NO_NEXT_RESERVATIONS,
 
+      /** Location cell sources per slice; see `hasSourcedPoolSlice`. */
+      hasSourcedPoolSlice
+        ? getSliceSourceSummaries({ organizationId, bookingId })
+        : new Map<string, SliceSourceSummary>(),
+
+      /**
+       * Names of the locations checked-out `LEGACY` pool slices left from,
+       * for their "from <Location>" line. Sends no query when the booking
+       * has no such slice.
+       */
+      loadLegacySourceLocations({
+        organizationId,
+        bookingAssets: booking.bookingAssets,
+      }),
+
       /**
        * The out-of-service members of the kits still to go out, slice or
        * not: `bookingFlags.hasOutOfServiceAssets` counts them, so
@@ -741,25 +809,39 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     );
 
     /**
-     * Where each checked-out pool slice's units left from, for the "from
-     * <Location>" line on its row. Shown only on standalone slices of pools
-     * at two or more placements: a pool at one location, or a kit's units,
-     * shows nothing new.
+     * Location cell sources for standalone pool slices, keyed by
+     * `bookingAssetId` (summaries read in the batch above, only when needed).
+     * Rows without an entry keep their primary location (see
+     * `selectPoolSourceCell`).
      */
-    const poolSliceAssetIds = booking.bookingAssets
-      .filter(
-        (ba) =>
-          ba.asset.type === AssetType.QUANTITY_TRACKED &&
-          isManualSourceSlice(ba)
-      )
-      .map((ba) => ba.assetId);
-    const [sourceLocationsById, multiPlacedPoolIds] = await Promise.all([
-      loadSliceSourceLocations({
-        organizationId,
-        locationIds: booking.bookingAssets.map((ba) => ba.sourceLocationId),
-      }),
-      loadMultiPlacedPoolIds({ organizationId, assetIds: poolSliceAssetIds }),
-    ]);
+    const poolSourcesBySlice: Record<string, PoolSourceCell> = {};
+    if (hasSourcedPoolSlice) {
+      for (const ba of booking.bookingAssets) {
+        const cell = selectPoolSourceCell({
+          summary: sliceSourceSummaries.get(ba.id),
+          isStandalonePoolSlice: isStandalonePoolSlice(ba),
+          // Any placement, kit-driven included: see `selectPoolSourceCell`.
+          hasPlacements:
+            (assetDetailsMap.get(ba.assetId)?.assetLocations.length ?? 0) > 0,
+        });
+        if (cell) poolSourcesBySlice[ba.id] = cell;
+      }
+    }
+
+    /**
+     * The "from <Location>" line per checked-out `LEGACY` pool slice of a
+     * pool at two or more manual placements, keyed by `bookingAssetId`. A
+     * slice whose Location cell shows its sources never gets it.
+     */
+    const sourceLocationsBySlice = legacySourceLocationsBySlice({
+      bookingAssets: booking.bookingAssets,
+      sourceLocationsById: legacySourceLocationsById,
+      manualPlacementCount: (assetId) =>
+        assetDetailsMap
+          .get(assetId)
+          ?.assetLocations.filter((al) => al.assetKitId === null).length ?? 0,
+      hasSourceCell: (bookingAssetId) => bookingAssetId in poolSourcesBySlice,
+    });
 
     const enrichedAssetsForView = booking.bookingAssets.map((ba) => {
       const detail = assetDetailsMap.get(ba.assetId);
@@ -834,6 +916,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         kitId: matchedAssetKit?.kitId ?? snapshotKit?.id ?? null,
         kit: matchedAssetKit?.kit ?? snapshotKit,
         location: getPrimaryLocation(base) ?? null,
+        /**
+         * The location names a pool row's Location cell shows in place of the
+         * primary location (its sources, "Unplaced" included), so the
+         * in-memory search finds the row by what it displays. Carried on
+         * `rawAssets`, so the clientLoader search sees it too.
+         */
+        searchLocationNames: (poolSourcesBySlice[ba.id]?.parts ?? [])
+          .filter(
+            (part) => part.kind === "LOCATION" || part.kind === "UNPLACED"
+          )
+          .map((part) => part.label),
         bookingAssetId: ba.id,
         bookedQuantity: ba.quantity ?? 1,
         isRemovedFromKit,
@@ -855,17 +948,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         fulfilsModelName: ba.bookingModelRequestId
           ? modelNameByRequestId.get(ba.bookingModelRequestId) ?? null
           : null,
-        /**
-         * The location this pool slice's units left from, recorded at
-         * check-out. `null` unless the slice is a standalone slice of a pool
-         * at two or more placements (see above). Derived here for the same
-         * reason as the markers above: the cached row projection does not
-         * carry `sourceLocationId`.
-         */
-        sourceLocation:
-          isManualSourceSlice(ba) && multiPlacedPoolIds.has(ba.assetId)
-            ? sourceLocationsById.get(ba.sourceLocationId) ?? null
-            : null,
       };
     });
 
@@ -953,6 +1035,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId ?? null,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(ba.assetId, arr);
       assetStatusByAsset.set(ba.assetId, ba.asset.status);
@@ -1298,18 +1381,29 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // Always use teamMembersForForm from getTeamMemberForForm - it handles all cases correctly
     const teamMembersForForm = teamMembersForFormData.teamMembers;
 
-    const checkoutSourceQuestions = (
-      [
-        BookingStatus.RESERVED,
-        BookingStatus.ONGOING,
-        BookingStatus.OVERDUE,
-      ] as BookingStatus[]
-    ).includes(booking.status)
-      ? await getCheckoutSourceQuestions({
-          organizationId,
-          bookingId: booking.id,
-        })
-      : [];
+    const [checkoutSourceQuestions, itemsLeftToCheckOut] = await Promise.all([
+      (
+        [
+          BookingStatus.RESERVED,
+          BookingStatus.ONGOING,
+          BookingStatus.OVERDUE,
+        ] as BookingStatus[]
+      ).includes(booking.status)
+        ? getCheckoutSourceQuestions({
+            organizationId,
+            bookingId: booking.id,
+            withPlannedSummary: true,
+          })
+        : Promise.resolve([]),
+      // Whether "Check out remaining" on an underway booking would send
+      // anything, by the same rule as the bookings list and the action.
+      isActiveBooking
+        ? getBookingIdsWithItemsToCheckOut({
+            bookingIds: [booking.id],
+            organizationId,
+          }).then((ids) => ids.has(booking.id))
+        : Promise.resolve(false),
+    ]);
 
     // Only a request still waiting for a decision needs the version.
     const requestVersion =
@@ -1324,6 +1418,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         header,
         booking,
         requestVersion,
+        /**
+         * Whether reverting this booking to draft would hide it from the
+         * viewer (someone else's draft). The revert dialog warns about it.
+         */
+        revertHidesBooking: revertToDraftHidesBooking({
+          access,
+          booking,
+          userId: authSession.userId,
+        }),
         modelShortfalls,
         modelName,
         /**
@@ -1406,6 +1509,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         lifecycleProgress,
         checkedOutAssetIds,
         remainingToCheckOutByAsset,
+        itemsLeftToCheckOut,
         /**
          * Pools on this booking that sit at two or more locations and have
          * not gone out yet: the check-out dialogs render one "From location"
@@ -1426,7 +1530,24 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          * consumers can rely on the key.
          */
         availableUnitsByAsset,
+        /**
+         * Location cell sources per standalone pool slice, keyed by
+         * `bookingAssetId`; read by `list-asset-content.tsx`. Always
+         * serialised, empty `{}` when no slice shows its sources.
+         */
+        poolSourcesBySlice,
+        /**
+         * Where each checked-out `LEGACY` pool slice's units left from,
+         * keyed by `bookingAssetId`; read by `list-asset-content.tsx` for the
+         * "from <Location>" line. Always serialised, empty `{}` when no slice
+         * shows it.
+         */
+        sourceLocationsBySlice,
         partialCheckoutDetails,
+        // Whether the booking checked out by sessions at all; the rows read
+        // it to tell a progressive check-out from an all-at-once one.
+        hasCheckoutSessions,
+        sliceAttribution,
         // Pivot-projected, view-ready raw assets + raw kits + shaping inputs
         // so clientLoader can re-shape without a server round-trip on
         // search/sort/pagination navigations. `rawAssets` here is the per-
@@ -1691,7 +1812,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       // left to `deleteBooking` to report, so a missing row is not refused here.
       const toDelete = await db.booking.findFirst({
         where: { id, organizationId },
-        select: { status: true, creatorId: true, custodianUserId: true },
+        select: BOOKING_WRITE_RULE_SELECT,
       });
       if (toDelete) {
         assertCanDeleteBooking({ access, booking: toDelete, userId });
@@ -1705,7 +1826,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const deletedBooking = await deleteBooking(
         { id, organizationId },
         getClientHint(request),
-        userId
+        userId,
+        access
       );
 
       const actor = wrapUserLinkForNote({ ...user, id: userId });
@@ -1745,7 +1867,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       [
         db.booking.findFirstOrThrow({
           where: { id, organizationId },
-          // creatorId/custodianUserId feed the ownership guard below;
+          // creatorId and both custody links feed the ownership guard below;
           // custodianTeamMemberId tells save/reserve whether the custodian
           // changes.
           select: {
@@ -1756,6 +1878,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             creatorId: true,
             custodianUserId: true,
             custodianTeamMemberId: true,
+            custodianTeamMember: { select: { userId: true } },
           },
         }),
         getWorkingHoursForOrganization(organizationId),
@@ -1884,6 +2007,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           custodianTeamMemberId: custodian.id,
           tags,
           userId,
+          access,
           hints: getClientHint(request),
         });
 
@@ -1953,6 +2077,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           actorApprovalSetting: access.policy.bookings.approvalSetting,
           tags,
           userId,
+          access,
           seesAllBookings: access.bookings.seeAll,
         });
 
@@ -2042,6 +2167,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           from: basicBookingInfo.from,
           to: basicBookingInfo.to,
           userId: user.id,
+          access,
           seesAllBookings: access.bookings.seeAll,
           // The booking header's one-click "Check out".
           provenance: { surface: "web", method: "quick" },
@@ -2084,6 +2210,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           bookingId: id,
           organizationId,
           userId,
+          access,
           authSession,
           provenance: { surface: "web", method: "quick" },
         });
@@ -2144,6 +2271,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           bookingId: id,
           organizationId,
           userId,
+          access,
           authSession,
           provenance: { surface: "web", method: "selected" },
         });
@@ -2176,6 +2304,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           organizationId,
           assets: asset ? [asset] : [],
         });
@@ -2244,6 +2373,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           organizationId,
           hints: getClientHint(request),
           userId: user.id,
+          access,
           cancellationReason,
         });
 
@@ -2302,6 +2432,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           kitIds: [kitId],
           kits: [{ id: kit.id, name: kit.name }],
           // Don't pass individual assets for note generation when removing a single kit
@@ -2376,7 +2507,42 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           userId,
           hints: getClientHint(request),
           reason: revertReason,
+          access,
         });
+
+        /**
+         * A draft is visible only to its creator, so reverting someone else's
+         * booking takes it out of the caller's sight. Reloading this page would
+         * then refuse them; send them to the bookings list and say why.
+         *
+         * The reason rides in the flash-notice cookie, not the live toast: the
+         * caller cannot reopen the draft to find out what happened, so the
+         * explanation must not depend on the notification stream being up. The
+         * layout reads that cookie when it mounts, hence a document redirect.
+         */
+        if (
+          revertToDraftHidesBooking({
+            access,
+            booking: basicBookingInfo,
+            userId,
+          })
+        ) {
+          // Only the notice cookie: re-sending the selected workspace here
+          // could undo a workspace switch made in another tab meanwhile.
+          return redirectDocument("/bookings", {
+            headers: [
+              setCookie(
+                serializeFlashNoticeCookie(
+                  revertedOutOfSightNotice({ userId, organizationId }),
+                  {
+                    secure: process.env.NODE_ENV === "production",
+                    maxAgeSeconds: REVERTED_NOTICE_MAX_AGE_SECONDS,
+                  }
+                )
+              ),
+            ],
+          });
+        }
 
         sendNotification({
           title: "Booking reverted",
@@ -2555,6 +2721,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           organizationId,
         });
 

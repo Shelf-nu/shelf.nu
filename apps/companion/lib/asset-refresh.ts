@@ -21,6 +21,7 @@
 
 let latestVersion = 0;
 const versionByAsset = new Map<string, number>();
+const listenersByAsset = new Map<string, Set<() => void>>();
 
 /**
  * Records that an asset was changed by another screen.
@@ -30,6 +31,30 @@ const versionByAsset = new Map<string, number>();
 export function markAssetChanged(id: string) {
   latestVersion += 1;
   versionByAsset.set(id, latestVersion);
+  // A copy, so a listener that unsubscribes while being told is still safe.
+  for (const listener of [...(listenersByAsset.get(id) ?? [])]) listener();
+}
+
+/**
+ * Tells a screen when one asset is marked changed, for as long as it stays
+ * subscribed. A focused detail screen needs this: the focus check runs once,
+ * when focus arrives, and a save that finishes after that would be missed.
+ *
+ * @param id - The asset to watch
+ * @param listener - Called after each change to that asset
+ * @returns A function that stops the calls
+ */
+export function subscribeAssetChanged(
+  id: string,
+  listener: () => void
+): () => void {
+  const listeners = listenersByAsset.get(id) ?? new Set<() => void>();
+  listenersByAsset.set(id, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) listenersByAsset.delete(id);
+  };
 }
 
 /**

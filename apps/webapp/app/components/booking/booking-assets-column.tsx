@@ -6,6 +6,10 @@ import { useBookingStatusHelpers } from "~/hooks/use-booking-status";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
 import type { AssetWithResolvableImage } from "~/modules/asset/image-resolution";
+import {
+  hasCheckedInSlice,
+  hasCheckedOutSlice,
+} from "~/modules/booking/slice-attribution";
 import type { BookingPageLoaderData } from "~/routes/_layout+/bookings.$bookingId.overview";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
@@ -74,7 +78,9 @@ export function BookingAssetsColumn() {
     partialCheckinDetails,
     partialCheckinProgress,
     partialCheckoutDetails,
+    hasCheckoutSessions,
     checkedOutAssetIds,
+    sliceAttribution,
     modelShortfalls,
   } = useLoaderData<BookingPageLoaderData>();
   // const [searchParams] = useSearchParams();
@@ -89,35 +95,35 @@ export function BookingAssetsColumn() {
     booking.status
   );
 
-  // Determine if we should show the check-in columns
+  // Whether to show the check-in columns: once anything on the booking has
+  // come back, by a slice's check-in marker (written by every check-in path)
+  // or by the progress the session records report.
   const shouldShowCheckinColumns = useMemo(() => {
-    // const currentStatusFilter = searchParams.get("status");
     const hasValidStatus =
       booking.status === BookingStatus.ONGOING ||
       booking.status === BookingStatus.OVERDUE ||
       booking.status === BookingStatus.COMPLETE ||
       booking.status === BookingStatus.ARCHIVED;
-    const hasPartialCheckins = partialCheckinProgress?.hasPartialCheckins;
-    // const isNotCheckedOutFilter =
-    //   currentStatusFilter !== AssetStatus.CHECKED_OUT;
+    const hasCheckins =
+      Boolean(partialCheckinProgress?.hasPartialCheckins) ||
+      hasCheckedInSlice(sliceAttribution);
 
-    return hasValidStatus && hasPartialCheckins;
-    // && isNotCheckedOutFilter;
+    return hasValidStatus && hasCheckins;
   }, [
     booking.status,
     partialCheckinProgress?.hasPartialCheckins,
-    // searchParams,
+    sliceAttribution,
   ]);
 
-  // Determine if we should show the check-OUT columns. Mirrors the check-in
-  // columns above. The gate is RECORD-based (`checkedOutAssetIds`, derived from
-  // PartialBookingCheckout records) — NOT the status-derived
-  // `lifecycleProgress.hasPartialCheckouts`. The cell values come from
-  // `partialCheckoutDetails` (the same records), so gating on status would
-  // render empty columns for ordinary all-at-once checkouts (which flip assets
-  // to CHECKED_OUT without writing any partial-checkout records). RESERVED is a
-  // valid status here (assets can be progressively checked out while the booking
-  // is still reserved), alongside the in-progress and finished states.
+  // Whether to show the check-OUT columns: once anything on the booking has
+  // gone out. A slice's check-out marker is written by every check-out path,
+  // including the header button, which writes no session record.
+  // `checkedOutAssetIds` holds the assets a session names that have a slice
+  // on the booking that left (see `getDetailedPartialCheckoutData`).
+  // The gate reads these recorded facts rather than asset status, which is
+  // global and can be CHECKED_OUT by another booking. RESERVED is a valid
+  // status here (assets can be checked out while the booking is still
+  // reserved), alongside the in-progress and finished states.
   const shouldShowCheckoutColumns = useMemo(() => {
     const hasValidStatus =
       booking.status === BookingStatus.RESERVED ||
@@ -125,10 +131,11 @@ export function BookingAssetsColumn() {
       booking.status === BookingStatus.OVERDUE ||
       booking.status === BookingStatus.COMPLETE ||
       booking.status === BookingStatus.ARCHIVED;
-    const hasPartialCheckouts = checkedOutAssetIds.length > 0;
+    const hasCheckouts =
+      checkedOutAssetIds.length > 0 || hasCheckedOutSlice(sliceAttribution);
 
-    return hasValidStatus && hasPartialCheckouts;
-  }, [booking.status, checkedOutAssetIds.length]);
+    return hasValidStatus && hasCheckouts;
+  }, [booking.status, checkedOutAssetIds.length, sliceAttribution]);
 
   const manageAssetsUrl = `manage-assets?${new URLSearchParams({
     bookingFrom: new Date(booking.from).toISOString(),
@@ -342,8 +349,7 @@ export function BookingAssetsColumn() {
                             iconClassName="size-4"
                             content={
                               <p>
-                                Shows the date when the asset was checked out
-                                via a partial check-out.
+                                Shows the date when the asset was checked out.
                               </p>
                             }
                           />
@@ -353,10 +359,7 @@ export function BookingAssetsColumn() {
                           <InfoTooltip
                             iconClassName="size-4"
                             content={
-                              <p>
-                                Shows the user who checked out the asset via a
-                                partial check-out.
-                              </p>
+                              <p>Shows the user who checked out the asset.</p>
                             }
                           />
                         </Th>
@@ -370,8 +373,7 @@ export function BookingAssetsColumn() {
                             iconClassName="size-4"
                             content={
                               <p>
-                                Shows the date when the asset was checked in via
-                                a partial check-in.
+                                Shows the date when the asset was checked in.
                               </p>
                             }
                           />
@@ -381,10 +383,7 @@ export function BookingAssetsColumn() {
                           <InfoTooltip
                             iconClassName="size-4"
                             content={
-                              <p>
-                                Shows the user who checked in the asset via a
-                                partial check-in.
-                              </p>
+                              <p>Shows the user who checked in the asset.</p>
                             }
                           />
                         </Th>
@@ -418,6 +417,7 @@ export function BookingAssetsColumn() {
                             partialCheckinDetails={partialCheckinDetails}
                             shouldShowCheckinColumns={shouldShowCheckinColumns}
                             partialCheckoutDetails={partialCheckoutDetails}
+                            hasCheckoutSessions={hasCheckoutSessions}
                             shouldShowCheckoutColumns={
                               shouldShowCheckoutColumns
                             }
@@ -434,6 +434,7 @@ export function BookingAssetsColumn() {
                             partialCheckinDetails={partialCheckinDetails}
                             shouldShowCheckinColumns={shouldShowCheckinColumns}
                             partialCheckoutDetails={partialCheckoutDetails}
+                            hasCheckoutSessions={hasCheckoutSessions}
                             shouldShowCheckoutColumns={
                               shouldShowCheckoutColumns
                             }

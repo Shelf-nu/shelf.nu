@@ -59,6 +59,13 @@ describe("resolveMobileAssetSearchWhere", () => {
     expect(queryRawMock).toHaveBeenCalledTimes(1);
   });
 
+  it("searches the whole workspace, with no asset id limit in the query", async () => {
+    await resolveMobileAssetSearchWhere({ ...args, search: "tripod" });
+
+    const [query] = queryRawMock.mock.calls[0] as unknown as [{ sql: string }];
+    expect(query.sql).not.toContain("= ANY(");
+  });
+
   it("matches custodian names only on the viewer's own custody when they may not see all custody", async () => {
     await resolveMobileAssetSearchWhere({
       organizationId: "o1",

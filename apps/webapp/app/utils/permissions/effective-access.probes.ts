@@ -113,16 +113,19 @@ export const RELATIONSHIPS = {
     status: "RESERVED",
     creatorId: "someone-else",
     custodianUserId: "caller",
+    custodianTeamMember: null,
   },
   creatorNotCustodian: {
     status: "RESERVED",
     creatorId: "caller",
     custodianUserId: "someone-else",
+    custodianTeamMember: null,
   },
   neither: {
     status: "RESERVED",
     creatorId: "someone-else",
     custodianUserId: "someone-else",
+    custodianTeamMember: null,
   },
 } as const;
 
@@ -319,6 +322,7 @@ function bookingWriteGate({
     status: BookingStatus;
     creatorId: string;
     custodianUserId: string | null;
+    custodianTeamMember: { userId: string | null } | null;
   };
   checkCustodianOnly: boolean;
   blockBaseEntirely: boolean;

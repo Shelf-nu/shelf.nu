@@ -11,6 +11,7 @@ import { isSessionServerMismatched } from "../server/contract";
 import { reportServerMismatch } from "../sentry";
 import { postMultipart } from "./multipart-upload";
 import { CLIENT_USER_AGENT } from "./user-agent";
+import { clientCapabilityHeaders } from "./client-capabilities";
 import { chainAbort } from "../latest-request";
 import { extractErrorDetails, type ApiErrorDetails } from "./error-details";
 import { notifyForbidden, recheckAfterRefusal } from "./forbidden";
@@ -264,6 +265,10 @@ export type ApiFetchOptions = RequestInit & { retry?: boolean };
  * - On any HTTP error, `status` carries the response status, so a caller can
  *   tell "the server refused" (404 for a route an older server lacks) from
  *   "no answer", where `status` is absent.
+ * - `notSent` is set when the request was never made: the session failed its
+ *   checks before the first attempt (server mismatch, expired session, the
+ *   account changed during the token read). A caller can then show `error`
+ *   rather than treat the call as one that may have landed.
  * - Detects 401/session-expired and notifies global auth listeners.
  * - Enforces a request timeout to avoid hanging on slow networks.
  * - Its automatic retry never crosses an account change: a retry after the
@@ -281,6 +286,7 @@ export async function apiFetch<T>(
   error: string | null;
   errorDetails?: ApiErrorDetails | null;
   status?: number;
+  notSent?: true;
 }> {
   // A retry belongs to the account that made the first attempt.
   if (_retryCount > 0 && accountGeneration.current() !== _generation) {
@@ -302,8 +308,20 @@ export async function apiFetch<T>(
     chainAbort(controller, options.signal);
 
     const target = await resolveRequestTarget();
-    if (!target.ok) return target.result;
+    // Before the first attempt nothing has been sent. On a retry the first
+    // attempt was, and may have landed, so the flag stays off.
+    if (!target.ok) {
+      return _retryCount === 0
+        ? { ...target.result, notSent: true }
+        : target.result;
+    }
     const { accessToken } = target;
+
+    // The caller gave up while the session was read (a report's deadline):
+    // nothing has been sent, and nothing may be. Checked here rather than
+    // left to `fetch`, so the guarantee does not rest on how each runtime's
+    // fetch treats a signal aborted before the call.
+    if (controller.signal.aborted) return { data: null, error: null };
 
     const url = `${target.baseUrl}${path}`;
     if (__DEV__)
@@ -328,6 +346,9 @@ export async function apiFetch<T>(
         // ("Shelf app on iPhone") instead of an unparseable default UA.
         // Null on web builds, where User-Agent is browser-controlled.
         ...(CLIENT_USER_AGENT ? { "User-Agent": CLIENT_USER_AGENT } : {}),
+        // why: tells the server which newer response and question shapes
+        // this build understands; a build without it keeps the older ones.
+        ...clientCapabilityHeaders(),
         ...options.headers,
       },
     });
@@ -444,6 +465,7 @@ export async function apiUpload<T>(
       headers: {
         Authorization: `Bearer ${accessToken}`,
         ...(CLIENT_USER_AGENT ? { "User-Agent": CLIENT_USER_AGENT } : {}),
+        ...clientCapabilityHeaders(),
       },
       body: formData,
       // Longer than a regular request: the body is a photo.

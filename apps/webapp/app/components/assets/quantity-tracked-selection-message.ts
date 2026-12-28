@@ -7,7 +7,8 @@
  * count the selection here, so they cannot disagree about it.
  *
  * What a dialog can know depends on how the rows were selected. Hand-picked
- * rows are all in memory. Under "select all" only the loaded page is, and
+ * rows are all in memory. Under "select all" only the rows loaded so far are
+ * (paging keeps the selection, so they need not be the page on screen), and
  * whether the rest of the selection is acted on is up to the dialog's route:
  * a route that expands "select all" reaches every asset the filters match,
  * one that does not acts on nothing beyond the rows it was sent.
@@ -49,17 +50,19 @@ export function quantityTrackedSelectionMessage(
   outcome: string,
   then: string
 ): string | null {
-  const onThisPage = countQuantityTrackedRows(selectedItems);
+  const inMemory = countQuantityTrackedRows(selectedItems);
 
   if (isSelectingAllItems(selectedItems)) {
-    // The rows in memory are one page of a larger selection, so their count
-    // is a floor, never the total. With none in sight the selection may hold
-    // none at all, so the sentence says "any".
-    return onThisPage > 0
-      ? `Quantity-tracked assets in your selection ${outcome} (${onThisPage} on this page, and any on others). ${then}`
+    // The rows in memory are part of a larger selection, so their count is a
+    // floor, never the total. They are the rows loaded when "select all" was
+    // ticked, which paging does not refresh, so the sentence never ties them
+    // to the page on screen. With none in memory the selection may hold none
+    // at all, so the sentence says "any".
+    return inMemory > 0
+      ? `Quantity-tracked assets in your selection ${outcome} (at least ${inMemory}). ${then}`
       : `Any quantity-tracked assets in your selection ${outcome}. ${then}`;
   }
 
-  if (onThisPage === 0) return null;
-  return `${onThisPage} quantity-tracked asset(s) in your selection ${outcome}. ${then}`;
+  if (inMemory === 0) return null;
+  return `${inMemory} quantity-tracked asset(s) in your selection ${outcome}. ${then}`;
 }

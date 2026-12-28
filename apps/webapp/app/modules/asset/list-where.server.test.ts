@@ -14,6 +14,7 @@ import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
+import { MAX_ASSET_ID_FILTER_IDS } from "./id-filter";
 import { bookableListScopeWhere } from "./list-scope.server";
 import { getAssetListWhereForSelectAll } from "./list-where.server";
 import { buildLowStockWhere } from "./utils.server";
@@ -37,6 +38,7 @@ const pickerOptions = {
   locationIdsOverride: undefined,
   honorArchivedView: false,
   honorLowStockFilter: false,
+  honorIdFilter: false,
 };
 
 /** Every group in `where.AND`, as an array. */
@@ -51,6 +53,47 @@ beforeEach(() => {
 });
 
 describe("getAssetListWhereForSelectAll", () => {
+  it("narrows the asset index to the ids of an id filter", async () => {
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "id=matchesAny:a1,a2",
+      ...pickerOptions,
+      honorIdFilter: true,
+    });
+
+    expect(where.organizationId).toBe(ORG);
+    expect(andGroups(where)).toContainEqual({ id: { in: ["a1", "a2"] } });
+  });
+
+  it("refuses an id filter that names more assets than the cap", async () => {
+    const tooMany = Array.from(
+      { length: MAX_ASSET_ID_FILTER_IDS + 1 },
+      (_, index) => `a${index}`
+    );
+
+    await expect(
+      getAssetListWhereForSelectAll({
+        custodySearchScope: "all",
+        organizationId: ORG,
+        currentSearchParams: `id=matchesAny:${tooMany.join(",")}`,
+        ...pickerOptions,
+        honorIdFilter: true,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("ignores an id filter on a list that does not honour it", async () => {
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "id=matchesAny:a1,a2",
+      ...pickerOptions,
+    });
+
+    expect(andGroups(where)).toEqual([]);
+  });
+
   it("matches a search through the search id set, not the title alone", async () => {
     const where = await getAssetListWhereForSelectAll({
       custodySearchScope: "all",

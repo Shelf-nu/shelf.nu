@@ -46,6 +46,19 @@ describe("getAssetsStillOutForExtend", () => {
       getAssetsStillOutForExtend(assets, ["returned"]).map((a) => a.id)
     ).toEqual(["out", "custody"]);
   });
+  it("leaves a pool item to its slice markers, whatever its shared status", () => {
+    // Another booking holds the rest of the pool, so it reads CHECKED_OUT
+    // while this booking's units are all back.
+    const assets = [
+      {
+        id: "pool",
+        status: AssetStatus.CHECKED_OUT,
+        type: AssetType.QUANTITY_TRACKED,
+      },
+    ];
+
+    expect(getAssetsStillOutForExtend(assets, [])).toEqual([]);
+  });
 });
 
 describe("getKitMembershipIdsStillOut", () => {
@@ -159,6 +172,29 @@ describe("hasItemsStillOutToExtend", () => {
         slices: [{ assetKitId: "ak", checkedOutAt: OUT_AT, checkedInAt: null }],
       })
     ).toBe(true);
+  });
+
+  it("is false when a pool's units are all back, though another booking keeps it checked out", () => {
+    expect(
+      hasItemsStillOutToExtend({
+        assets: [
+          {
+            id: "pool",
+            status: AssetStatus.CHECKED_OUT,
+            type: AssetType.QUANTITY_TRACKED,
+          },
+        ],
+        checkedInAssetIds: [],
+        slices: [
+          {
+            assetId: "pool",
+            assetKitId: null,
+            checkedOutAt: OUT_AT,
+            checkedInAt: BACK_AT,
+          },
+        ],
+      })
+    ).toBe(false);
   });
 
   it("is false once everything is back", () => {

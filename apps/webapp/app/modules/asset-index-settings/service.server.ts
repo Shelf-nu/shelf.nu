@@ -569,6 +569,20 @@ async function validateColumns({
       }
     }
 
+    // A custom field type belongs on a custom field column only. The type
+    // decides how a filter on the column is parsed, so a fixed or barcode
+    // column that carries one is put right. No query is needed for this.
+    if (
+      updatedColumns.some((col) => !col.name.startsWith("cf_") && col.cfType)
+    ) {
+      updatedColumns = updatedColumns.map((col) => {
+        if (col.name.startsWith("cf_")) return col;
+        const { cfType: _strayType, ...column } = col;
+        return column;
+      });
+      needsUpdate = true;
+    }
+
     // 3. Validate custom field columns structure
     const customFieldColumns = updatedColumns.filter((col) =>
       col.name.startsWith("cf_")

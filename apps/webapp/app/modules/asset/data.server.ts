@@ -318,6 +318,8 @@ export async function simpleModeLoader({
       honorArchivedView,
       // The simple index renders the "Low stock only" toggle.
       honorLowStockFilter: true,
+      // The simple index clears it with "Clear all filters".
+      honorIdFilter: true,
       filters,
       extraInclude:
         view === "availability"

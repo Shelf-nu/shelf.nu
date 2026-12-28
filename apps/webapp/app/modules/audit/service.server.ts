@@ -18,6 +18,9 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { resolveAssetSearchIds } from "~/modules/asset/search-ids.server";
+import type { CustodySearchScope } from "~/modules/asset/search-union.server";
+import { splitAssetSearchTerms } from "~/modules/asset/search.server";
 import {
   ASSET_IMAGE_RESIGN_LIMITS,
   refreshExpiredAssetImages,
@@ -39,6 +42,7 @@ import type { ErrorLabel } from "~/utils/error";
 import {
   isHandledClientError,
   isLikeShelfError,
+  rethrowIfClientError,
   ShelfError,
 } from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
@@ -87,6 +91,7 @@ import {
 import type { AuditSchedulerData } from "./types";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
 import { resolveAssetImage } from "../asset/image-resolution";
+import { unitsPlacedOnce } from "../asset/placed-units";
 import { getPrimaryLocation, isQuantityTracked } from "../asset/utils";
 import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 const label: ErrorLabel = "Audit";
@@ -460,10 +465,11 @@ type SnapshotForRow = (
  *
  * A scoped audit expects the units in its scope: placed at its locations
  * (`AssetLocation.quantity`), held in its kits (`AssetKit.quantity`) or held
- * by its person (`Custody.quantity`). Never more than the pool: manual and
+ * by its person (`Custody.quantity`). Never more than the pool. Manual and
  * kit-driven placements are separate views of the same units, each bounded by
- * `Asset.quantity` on its own, so their sum can exceed it. A pool with no units
- * in scope, and every pool of an unscoped audit, expects the whole pool (see
+ * `Asset.quantity` on its own, so a location audit counts the units both
+ * claim once (see `unitsPlacedOnce`). A pool with no units in scope, and
+ * every pool of an unscoped audit, expects the whole pool (see
  * `scopedExpectedUnits`). Individual assets get null.
  *
  * @param assets - the assets getting rows, with their type and stock
@@ -486,14 +492,43 @@ async function snapshotExpectedQuantities(
   if (!scope || pools.length === 0) return snapshots;
 
   const poolIds = { in: pools.map((asset) => asset.id) };
+  if (scope.kind === "locations") {
+    // Every placement of the pools, not only those in scope: how many units
+    // the two axes both claim depends on the totals.
+    const placements = await client.assetLocation.findMany({
+      where: { assetId: poolIds },
+      select: {
+        assetId: true,
+        locationId: true,
+        assetKitId: true,
+        quantity: true,
+      },
+    });
+    const placementsByPool = new Map<string, typeof placements>();
+    for (const placement of placements) {
+      const rows = placementsByPool.get(placement.assetId) ?? [];
+      rows.push(placement);
+      placementsByPool.set(placement.assetId, rows);
+    }
+    const locationIds = new Set(scope.locationIds);
+    for (const pool of pools) {
+      const poolUnits = pool.quantity ?? 0;
+      snapshots.set(
+        pool.id,
+        scopedExpectedUnits(
+          unitsPlacedOnce({
+            placements: placementsByPool.get(pool.id) ?? [],
+            pool: poolUnits,
+            locationIds,
+          }),
+          poolUnits
+        )
+      );
+    }
+    return snapshots;
+  }
   const sums =
-    scope.kind === "locations"
-      ? await client.assetLocation.groupBy({
-          by: ["assetId"],
-          where: { assetId: poolIds, locationId: { in: scope.locationIds } },
-          _sum: { quantity: true },
-        })
-      : scope.kind === "kits"
+    scope.kind === "kits"
       ? await client.assetKit.groupBy({
           by: ["assetId"],
           where: { assetId: poolIds, kitId: { in: scope.kitIds } },
@@ -1341,20 +1376,31 @@ async function cancelAuditReminders(auditId: string, organizationId: string) {
 }
 
 /**
- * Get paginated and filterable assets for an audit session.
- * Similar to getAssetsForKits but for audit expected assets.
+ * The assets of an audit session, filtered by the request's audit status
+ * (`?auditStatus=`) and search (`?s=`). Returned as one page: the audit
+ * overview lists every match.
  *
- * @param input - Contains audit session ID, organization ID, and request for search/pagination
- * @returns Paginated list of expected assets with full details
+ * The search is the shared asset search, so it reads the same input as the
+ * asset index (see `.claude/rules/asset-lists-use-the-shared-search.md`).
+ *
+ * @param input.request - Carries the status filter and the search
+ * @param input.organizationId - Tenant scope
+ * @param input.auditSessionId - The audit whose assets are listed
+ * @param input.custodySearchScope - Whose custody the search may match by
+ *   custodian name (see `custodySearchScopeFor`)
+ * @returns The matching assets with their audit data
+ * @throws {ShelfError} If the assets cannot be loaded
  */
 export async function getAssetsForAuditSession({
   request,
   organizationId,
   auditSessionId,
+  custodySearchScope,
 }: {
   request: Request;
   organizationId: string;
   auditSessionId: string;
+  custodySearchScope: CustodySearchScope;
 }) {
   const searchParams = new URL(request.url).searchParams;
   const search = searchParams.get("s") || null;
@@ -1476,39 +1522,25 @@ export async function getAssetsForAuditSession({
       id: { in: assetIds },
     };
 
-    // Apply search filter if provided
+    // Search through the shared asset search (comma means "any of these",
+    // across every source the asset index searches), limited to this audit's
+    // assets so a broad term is only weighed against the audit.
     if (search) {
-      const searchTerm = search.toLowerCase().trim();
-      where.OR = [
-        { title: { contains: searchTerm, mode: "insensitive" } },
-        {
-          category: {
-            name: { contains: searchTerm, mode: "insensitive" },
-          },
-        },
-        {
-          assetLocations: {
-            some: {
-              location: {
-                name: { contains: searchTerm, mode: "insensitive" },
-              },
-            },
-          },
-        },
-        // Search by QR id and barcode values — audits are where field
-        // workers scan/read physical labels, so this is the most useful
-        // place to support searching by what's printed on the asset.
-        {
-          qrCodes: {
-            some: { id: { contains: searchTerm, mode: "insensitive" } },
-          },
-        },
-        {
-          barcodes: {
-            some: { value: { contains: searchTerm, mode: "insensitive" } },
-          },
-        },
-      ];
+      const terms = splitAssetSearchTerms(search);
+      const matchingIds =
+        terms.length > 0
+          ? new Set(
+              await resolveAssetSearchIds({
+                organizationId,
+                terms,
+                custodySearchScope,
+                withinAssetIds: assetIds,
+              })
+            )
+          : // Typed input with no searchable term (whitespace, bare commas)
+            // matches nothing, as on the asset index.
+            new Set<string>();
+      where.id = { in: assetIds.filter((id) => matchingIds.has(id)) };
     }
 
     // Fetch assets with full details
@@ -1603,6 +1635,9 @@ export async function getAssetsForAuditSession({
       search,
     };
   } catch (cause) {
+    // A search that matched too many assets is the reader's to fix: they get
+    // the message that tells them to narrow it, not a generic failure.
+    rethrowIfClientError(cause);
     throw new ShelfError({
       cause,
       message: "Failed to load assets for audit session",

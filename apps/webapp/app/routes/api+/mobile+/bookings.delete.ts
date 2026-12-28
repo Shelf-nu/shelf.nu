@@ -67,6 +67,7 @@ export async function action({ request }: ActionFunctionArgs) {
         id: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         status: true,
       },
     });
@@ -83,7 +84,8 @@ export async function action({ request }: ActionFunctionArgs) {
     await deleteBooking(
       { id: bookingId, organizationId },
       getClientHint(request),
-      user.id
+      user.id,
+      access
     );
 
     return data({ success: true });

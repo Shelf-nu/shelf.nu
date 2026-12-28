@@ -27,9 +27,10 @@ import {
   assertNotKitMembers,
   refuseKitMembers,
 } from "~/modules/custody/service.server";
-import { hasCustody } from "~/modules/custody/utils";
+import { hasCustody, holderNameForViewer } from "~/modules/custody/utils";
 import { createNote } from "~/modules/note/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { getUserByID } from "~/modules/user/service.server";
 import styles from "~/styles/layout/custom-modal.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -357,7 +358,21 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       actorUserId: userId,
     });
 
-    // Use transaction to ensure custody assignment and activity event are atomic
+    /** The system note the assignment writes, with its activity event. */
+    const actor = wrapUserLinkForNote(user);
+    const custodianDisplay = wrapCustodianForNote({
+      teamMember: {
+        name: custodianDisplayName,
+        user: custodianTeamMember.user,
+      },
+    });
+    const noteContent = assignsSelfOnly
+      ? `${actor} took custody.`
+      : `${actor} assigned custody to ${custodianDisplay}.`;
+
+    // One transaction for the custody, its activity event and its note: a
+    // failure in any of them leaves the asset AVAILABLE, so the assignment
+    // can simply be tried again.
     const asset = await db
       .$transaction(async (tx) => {
         // Custody of an individually tracked kit member comes from its kit.
@@ -381,34 +396,30 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         );
 
         /**
-         * Refuse to take custody of an asset that is checked out on a booking.
+         * Claim the asset only while it is AVAILABLE.
          *
-         * `Asset.status` is a single column, so an unguarded write would
-         * silently overwrite `CHECKED_OUT` and the asset would stop being
-         * counted as off the shelf. Precedence is
-         * `CHECKED_OUT` > `IN_CUSTODY` > `AVAILABLE`, per
-         * `reconcileAssetStatusForBookingExit`.
+         * An INDIVIDUAL asset is one physical item: one already in someone's
+         * custody or checked out on a booking cannot be handed to another
+         * custodian. Without this, the stale-custody cleanup below would
+         * delete the current holder's custody row and grant a second one.
          *
          * The predicate lives on the UPDATE itself, not in a preceding read.
          * Postgres runs at READ COMMITTED here, where a plain `SELECT` takes no
-         * row lock, so a read-then-write leaves exactly the last-writer-wins
-         * window this PR exists to close: a checkout committing between the two
-         * statements would be overwritten. Constraining the UPDATE makes the
-         * check atomic — the same pattern as `checkOutQuantity`,
-         * `releaseQuantity` and every kit custody path.
+         * row lock, so a read-then-write would let another assignment or a
+         * checkout commit between the two statements. A concurrent UPDATE of
+         * the row makes this one wait, then re-evaluate the predicate against
+         * the committed row, so exactly one of two racing claims matches.
          *
          * `count === 0` means the row was filtered out, so we read only on that
-         * failure path to tell "checked out" apart from "no such asset" and to
-         * name the asset in the message. Rejecting rather than skipping mirrors
-         * `bulkCheckOutAssets`: an INDIVIDUAL asset is one physical item, so a
-         * custody claim while it is out is a real conflict the operator must
-         * see.
+         * failure path to tell the causes apart and name the asset in the
+         * message. The row lock `assertNotKitMembers` took is held, so that
+         * read sees every committed custody row.
          */
         const claimed = await tx.asset.updateMany({
           where: {
             id: assetId,
             organizationId,
-            status: { not: AssetStatus.CHECKED_OUT },
+            status: AssetStatus.AVAILABLE,
             // The archived check above is a read outside this claim, so an
             // archive committed in between would otherwise still be handed a
             // custodian. Riding the predicate on the UPDATE closes that gap;
@@ -422,7 +433,21 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           const blocked = await tx.asset.findFirst({
             // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: tells the zero-row claim's causes apart, so it must read an archived row's archivedAt
             where: { id: assetId, organizationId },
-            select: { title: true, archivedAt: true },
+            select: {
+              title: true,
+              archivedAt: true,
+              status: true,
+              custody: {
+                select: {
+                  custodian: {
+                    select: {
+                      name: true,
+                      user: { select: { id: true, ...USER_NAME_SELECT } },
+                    },
+                  },
+                },
+              },
+            },
           });
 
           if (blocked?.archivedAt) {
@@ -443,17 +468,49 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             });
           }
 
-          throw new ShelfError({
-            cause: null,
-            title: "Asset is checked out",
-            message: blocked
-              ? `"${blocked.title}" is currently checked out on a booking, so it cannot be given to a custodian. Check the booking in first.`
-              : "This asset could not be found in your workspace.",
-            additionalData: { userId, assetId, custodianId },
-            label: "Assets",
-            shouldBeCaptured: false,
-            status: blocked ? 400 : 404,
-          });
+          /**
+           * IN_CUSTODY with no custody row at all means nobody holds it: the
+           * status and the custody rows disagree. Assigning it is how that
+           * state is repaired, so it proceeds as if it were AVAILABLE (its
+           * status is already IN_CUSTODY). An assignment that won a race
+           * always commits its custody row with the status, so it is never
+           * mistaken for this.
+           */
+          const heldByNobody =
+            blocked?.status === AssetStatus.IN_CUSTODY &&
+            blocked.custody.length === 0;
+
+          if (blocked?.status === AssetStatus.IN_CUSTODY && !heldByNobody) {
+            throw new ShelfError({
+              cause: null,
+              title: "Asset is already in custody",
+              message: `"${
+                blocked.title
+              }" is already in the custody of ${holderNameForViewer({
+                custodian: blocked.custody[0]?.custodian,
+                viewerUserId: userId,
+                canSeeAllCustody: access.custody.seeAll,
+              })}. Release it first to give it to someone else.`,
+              additionalData: { userId, assetId, custodianId },
+              label: "Assets",
+              shouldBeCaptured: false,
+              status: 409,
+            });
+          }
+
+          if (!heldByNobody) {
+            throw new ShelfError({
+              cause: null,
+              title: "Asset is checked out",
+              message: blocked
+                ? `"${blocked.title}" is currently checked out on a booking, so it cannot be given to a custodian. Check the booking in first.`
+                : "This asset could not be found in your workspace.",
+              additionalData: { userId, assetId, custodianId },
+              label: "Assets",
+              shouldBeCaptured: false,
+              status: blocked ? 400 : 404,
+            });
+          }
         }
 
         // `kitCustodyId: null` — this assign owns only operator-assigned rows.
@@ -506,6 +563,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           tx
         );
 
+        await createNote(
+          {
+            content: noteContent,
+            type: "UPDATE",
+            userId,
+            assetId: updated.id,
+            organizationId,
+          },
+          tx
+        );
+
         return updated;
       })
       .catch((cause) => {
@@ -528,28 +596,6 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           label: "Assets",
         });
       });
-
-    /** Once the asset is updated, we create the note */
-    const actor = wrapUserLinkForNote(user);
-
-    const custodianDisplay = wrapCustodianForNote({
-      teamMember: {
-        name: custodianDisplayName,
-        user: custodianTeamMember.user,
-      },
-    });
-
-    const content = assignsSelfOnly
-      ? `${actor} took custody.`
-      : `${actor} assigned custody to ${custodianDisplay}.`;
-
-    await createNote({
-      content,
-      type: "UPDATE",
-      userId: userId,
-      assetId: asset.id,
-      organizationId,
-    });
 
     sendNotification({
       title: `‘${asset.title}’ is now in custody of ${custodianDisplayName}`,

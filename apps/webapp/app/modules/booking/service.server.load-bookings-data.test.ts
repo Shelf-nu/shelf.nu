@@ -61,9 +61,18 @@ const CUSTODIAN_RESTRICTION = {
   ],
 };
 
-/** The WRITE restriction, mirroring `validateBookingOwnership`. */
-const WRITE_RESTRICTION = {
-  OR: [{ creatorId: USER_ID }, { custodianUserId: USER_ID }],
+/**
+ * The WRITE restriction, mirroring `validateBookingOwnership`, with the
+ * workspace setting OFF (creators write only what they still see) and ON.
+ */
+const WRITE_RESTRICTION_OFF = {
+  OR: [
+    { custodianUserId: USER_ID },
+    { creatorId: USER_ID, custodianTeamMember: { userId: USER_ID } },
+  ],
+};
+const WRITE_RESTRICTION_ON = {
+  OR: [{ custodianUserId: USER_ID }, { creatorId: USER_ID }],
 };
 
 /**
@@ -154,7 +163,9 @@ describe("loadBookingsData booking visibility", () => {
         const where = await whereFor(role, true);
 
         expect(where.AND).toEqual(
-          expect.arrayContaining([expect.objectContaining(WRITE_RESTRICTION)])
+          expect.arrayContaining([
+            expect.objectContaining(WRITE_RESTRICTION_ON),
+          ])
         );
       }
     );
@@ -167,7 +178,7 @@ describe("loadBookingsData booking visibility", () => {
         expect(where.AND).toEqual(
           expect.arrayContaining([
             expect.objectContaining(CUSTODIAN_RESTRICTION),
-            expect.objectContaining(WRITE_RESTRICTION),
+            expect.objectContaining(WRITE_RESTRICTION_OFF),
           ])
         );
       }
@@ -180,7 +191,7 @@ describe("loadBookingsData booking visibility", () => {
 
         // Asserting on the clause, not on the string "creatorId" — the
         // draft-visibility clause legitimately carries that key.
-        expect(where.AND ?? []).not.toContainEqual(WRITE_RESTRICTION);
+        expect(where.AND ?? []).not.toContainEqual(WRITE_RESTRICTION_ON);
       }
     );
   });

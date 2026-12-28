@@ -165,6 +165,7 @@ export function ScanBarcodeTab({
           onSuccess={onSuccess}
           onRefetchData={onRefetchData}
           hideFields={true}
+          stickyActions={true}
           initialBarcodeType={detectedType}
           initialBarcodeValue={scannedValue}
         />
@@ -172,31 +173,34 @@ export function ScanBarcodeTab({
     ) : null;
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Scanner Interface */}
-      <div className="flex-1">
-        <CodeScanner
-          onCodeDetectionSuccess={handleScanSuccess}
-          paused={paused}
-          setPaused={handleSetPaused}
-          allowNonShelfCodes={true}
-          hideBackButtonText={true}
-          scanMessage={barcodeForm}
-          // The camera is bounded to 400px but never more than half the
-          // viewport, so on a short window the dialog still fits instead of
-          // running off the bottom. The height is explicit because `h-full`
-          // does not constrain it: the percentage has no definite parent to
-          // resolve against, so the video's intrinsic height would size the
-          // dialog. The 200px floor keeps it usable, and `size-full
-          // object-cover` on the video crops it to whatever height it gets.
-          className="!h-[min(400px,50vh)] min-h-[200px]"
-          forceMode="camera"
-          overlayPosition="centered"
-          errorMessage={refusal?.message}
-          errorTitle={refusal?.title}
-          savedCameraId={savedCameraId}
-        />
-      </div>
+    // On a phone the dialog is the full screen, so the camera takes all the
+    // height the dialog has left: this wrapper grows in the dialog's flex
+    // column and the scanner is pinned to its edges. Pinning (`absolute
+    // inset-0`) and not `h-full`, because a percentage height does not resolve
+    // against a flex-sized parent in every engine, while an absolutely
+    // positioned box always has a definite size for the video to fill.
+    //
+    // From `md` up the dialog is as tall as its content, so there is no height
+    // to fill and the camera is given one: 400px, or half the viewport when
+    // that is less, so the dialog still fits a short window. It never goes
+    // under 200px, the least it stays usable at, so below a 400px-tall
+    // viewport it is more than half. `size-full object-cover` on the video
+    // crops it to whatever height it gets.
+    <div className="relative min-h-[200px] flex-1 md:flex-none">
+      <CodeScanner
+        onCodeDetectionSuccess={handleScanSuccess}
+        paused={paused}
+        setPaused={handleSetPaused}
+        allowNonShelfCodes={true}
+        hideBackButtonText={true}
+        scanMessage={barcodeForm}
+        className="absolute inset-0 min-h-0 md:relative md:inset-auto md:!h-[min(400px,50vh)] md:min-h-[200px]"
+        forceMode="camera"
+        overlayPosition="centered"
+        errorMessage={refusal?.message}
+        errorTitle={refusal?.title}
+        savedCameraId={savedCameraId}
+      />
     </div>
   );
 }

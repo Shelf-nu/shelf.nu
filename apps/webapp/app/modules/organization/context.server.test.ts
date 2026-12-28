@@ -1,10 +1,11 @@
 /**
- * Resolving the selected workspace for an SSO user with no workspace at all.
+ * Resolving the selected workspace for SSO users.
  *
- * SSO users never see their personal workspace, so one with no team workspace
- * has nowhere to land and is sent to the pending-assignment page. That decision
- * needs to know the user is SSO even when they hold no membership to read the
- * flag from.
+ * SSO users never see their personal workspace. One with a team workspace
+ * lands there, whatever points at the personal one; one with no team
+ * workspace has nowhere to land and is sent to the pending-assignment page.
+ * That decision needs to know the user is SSO even when they hold no
+ * membership to read the flag from.
  *
  * @see {@link file://./context.server.ts}
  * @see {@link file://./service.server.ts} isSsoUser
@@ -63,5 +64,33 @@ describe("getSelectedOrganization — no memberships", () => {
     }));
 
     expect(result.noVisibleOrganizations).not.toBe(true);
+  });
+});
+
+describe("getSelectedOrganization - SSO user with a personal and a team workspace", () => {
+  /** One membership as `getUserOrganizations` returns it. */
+  const membershipOf = (id: string, type: "PERSONAL" | "TEAM") => ({
+    organizationId: id,
+    roles: [],
+    organization: { id, type, name: id },
+    user: { sso: true, lastSelectedOrganizationId: "org-personal" },
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getUserOrganizations).mockResolvedValue([
+      membershipOf("org-personal", "PERSONAL"),
+      membershipOf("org-team", "TEAM"),
+    ] as never);
+  });
+
+  it("lands in the team workspace even when the last selected one is personal", async () => {
+    const result = await getSelectedOrganization({
+      userId: "user-1",
+      request: request(),
+    });
+
+    expect(result.organizationId).toBe("org-team");
+    expect(result.organizations.map((org) => org.id)).toEqual(["org-team"]);
   });
 });

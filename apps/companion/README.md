@@ -21,6 +21,7 @@ A native iOS/Android companion app for [Shelf.nu](https://shelf.nu) built with *
 | **Audits**               | View audits, scan assets (QR + barcode), mark found/unexpected, complete audits |
 | **Bookings**             | List, filter by status, checkout/checkin flows                                  |
 | **Custody**              | Assign/release custody with bulk operations                                     |
+| **Report an issue**      | Report a problem with an asset from its screen, as on the web                   |
 | **Dashboard**            | Stats overview, pull-to-refresh, quick actions                                  |
 | **Dark Mode**            | Full theme support with system preference detection                             |
 | **Offline Support**      | Network detection, cached API responses, offline audit persistence              |
@@ -361,6 +362,7 @@ All at `/api/mobile/*` — JWT Bearer auth required.
 | `/api/mobile/asset/add-note`           | POST   | Add note to asset                       |
 | `/api/mobile/qr/:qrId`                 | GET    | Resolve QR code to asset                |
 | `/api/mobile/barcode/:value`           | GET    | Resolve barcode to asset                |
+| `/api/mobile/barcodes/add`             | POST   | Add a barcode to an asset or kit        |
 | `/api/mobile/audits`                   | GET    | Audit list                              |
 | `/api/mobile/audits/:auditId`          | GET    | Audit detail with scans                 |
 | `/api/mobile/audits/record-scan`       | POST   | Record audit scan                       |

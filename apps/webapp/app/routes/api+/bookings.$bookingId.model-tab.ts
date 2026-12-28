@@ -71,6 +71,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         modelRequests: {
           select: {
             assetModelId: true,

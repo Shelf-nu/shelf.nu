@@ -18,7 +18,8 @@ export const LOCATION_WITH_HIERARCHY = {
  * An asset's placement rows, shared by every surface that resolves a location.
  *
  * `quantity` lets loaders show per-location slices and derive the
- * "placed / unplaced" split for qty-tracked assets. `assetKitId` plus the
+ * "placed / unplaced" split for qty-tracked assets. `locationId` pairs a manual
+ * placement with a kit-driven one at the same location. `assetKitId` plus the
  * nested `assetKit.kit` discriminate manual from kit-driven placements, so the
  * UI can render the "via kit" badge alongside the kit-driven rows.
  *
@@ -35,6 +36,7 @@ export const ASSET_LOCATIONS_INCLUDE = {
   orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   select: {
     quantity: true,
+    locationId: true,
     assetKitId: true,
     location: LOCATION_WITH_HIERARCHY,
     assetKit: {

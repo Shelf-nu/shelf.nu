@@ -146,6 +146,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
       assetIds: finalAssetIds,
       // Re-checks the add rule against the locked booking status.
       access,
+      // Re-checks the draft rule under the lock, and names the actor on the
+      // booking note.
+      userId,
       hints: getClientHint(request),
     });
 

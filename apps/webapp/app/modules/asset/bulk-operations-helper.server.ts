@@ -378,6 +378,7 @@ export async function resolveAssetIdsForBulkOperation({
       locationIdsOverride: undefined,
       honorArchivedView,
       honorLowStockFilter: true,
+      honorIdFilter: true,
     });
 
     const assets = await db.asset.findMany({

@@ -30,7 +30,8 @@ await recordStockChanges(tx, {
 ```
 
 Name each change of the total as a signed event; a pure move needs none.
-CHECKOUT / RETURN change no stock and use `createConsumptionLog`, whose type
-allows nothing else. Kit-driven placements stay out. Pin a new path in a CI
+CHECKOUT / RETURN change no stock and use `createConsumptionLog` (or
+`createConsumptionLogs` for several in one transaction), whose type allows
+nothing else. Kit-driven placements stay out. Pin a new path in a CI
 test (the in-memory replay in `asset/service.custody-source.test.ts`) and in
 `consumption-log/stock-ledger.db.test.ts`.

@@ -1,19 +1,21 @@
 // @vitest-environment node
 /**
- * Tests for the host-only `user-prefs` expiry shim.
+ * Tests for the cookie helpers in `cookies.server.ts`.
  *
- * The shim exists to clear a leftover host-only cookie once `user-prefs`
- * became domain-scoped. It is emitted on every authenticated page load, so
- * when there is no domain to scope to it targets the same cookie the response
- * is writing — and every stored preference (sidebar notice card, the Team
- * upgrade banner's fold) is discarded on the next request.
- *
- * That is the state of any deployment leaving `COOKIE_DOMAIN` unset, local
- * development included.
+ * Two groups. The host-only `user-prefs` expiry shim: it clears a leftover
+ * host-only cookie and is emitted only when `COOKIE_DOMAIN` is set, because
+ * without a domain the real cookie is host-only too and the shim would delete
+ * it. And the list filter cookies: what a request saves, restores, cleans and
+ * forgets for the simple and the Advanced asset index.
  *
  * @see {@link file://./cookies.server.ts}
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "~/modules/asset/filter-param";
 
 // why: the shim reads `COOKIE_DOMAIN` per call, so a getter lets each test set
 // the deployment shape without re-importing the module under test.
@@ -118,6 +120,45 @@ const SIMPLE_LISTS = [
   { name: "bookingFilter_v2", path: "/" },
   { name: "kitFilter_v2", path: "/" },
 ] as const;
+
+describe("filter cookies never keep the workspace a link named", () => {
+  it.each(SIMPLE_LISTS)(
+    "$name saves the filters without orgId",
+    async (cookie) => {
+      const { serializedCookie } = await getFiltersFromRequest(
+        listRequest("http://localhost/list?orgId=org-2&status=ONGOING"),
+        "org-1",
+        cookie
+      );
+
+      const saved = await createFilterCookie({
+        orgId: "org-1",
+        ...cookie,
+      }).parse(storedValue(serializedCookie as string));
+      expect(saved).toBe("status=ONGOING");
+    }
+  );
+
+  it.each(SIMPLE_LISTS)(
+    "$name does not send a person back to the workspace an older cookie names",
+    async (cookie) => {
+      const stale = storedValue(
+        await createFilterCookie({ orgId: "org-1", ...cookie }).serialize(
+          "orgId=org-2"
+        )
+      );
+
+      const { filters, redirectNeeded } = await getFiltersFromRequest(
+        listRequest("http://localhost/list", [stale]),
+        "org-1",
+        cookie
+      );
+
+      expect(redirectNeeded).toBe(false);
+      expect(filters).toBe("");
+    }
+  );
+});
 
 describe("filter cookies never keep a typed search", () => {
   it.each(SIMPLE_LISTS)(
@@ -255,17 +296,76 @@ describe("filter cookies never keep a typed search", () => {
         isLastAuditDateParam
       );
 
-    // The redirect lands on the cleaned URL, which is also what gets saved.
     expect(redirectNeeded).toBe(true);
     expect(new URLSearchParams(filters)).toEqual(
       new URLSearchParams("status=is:AVAILABLE&sortBy=name:desc")
     );
+    // The redirect itself saves nothing.
+    expect(serializedCookie).toBeUndefined();
+
+    // The cleaned URL the redirect lands on is what gets saved.
+    const landed = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${filters}`),
+      "org-1",
+      settings,
+      isLastAuditDateParam
+    );
+    expect(landed.redirectNeeded).toBe(false);
     const saved = await createAdvancedAssetFilterCookie("org-1").parse(
-      storedValue(serializedCookie as string)
+      storedValue(landed.serializedCookie as string)
     );
     expect(new URLSearchParams(saved)).toEqual(
       new URLSearchParams("status=is:AVAILABLE&sortBy=name:desc")
     );
+  });
+
+  it("forgets the remembered view when the URL is cleaned down to nothing", async () => {
+    // A parameterless landing would otherwise restore the remembered view in
+    // place of the unfiltered index the cleaned URL stands for.
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=is:AVAILABLE"
+      )
+    );
+
+    const { filters, redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest("http://localhost/assets?lastAuditDate=isEmpty:", [
+          remembered,
+        ]),
+        "org-1",
+        settings,
+        isLastAuditDateParam
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(filters).toBe("");
+    expect(serializedCookie).toMatch(
+      /^org-1_advancedAssetFilter_v2=;.*Max-Age=0/
+    );
+  });
+
+  it("leaves the remembered view alone while a URL is only being redirected", async () => {
+    // The view behind the redirect has not been accepted by the query yet.
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=is:AVAILABLE"
+      )
+    );
+
+    const { redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest(
+          "http://localhost/assets?lastAuditDate=isEmpty:&type=is:INDIVIDUAL",
+          [remembered]
+        ),
+        "org-1",
+        settings,
+        isLastAuditDateParam
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(serializedCookie).toBeUndefined();
   });
 
   it("drops params the caller may not use from a restored cookie", async () => {
@@ -301,6 +401,58 @@ describe("filter cookies never keep a typed search", () => {
     expect(serializedCookie).toMatch(
       /^org-1_advancedAssetFilter_v2=;.*Max-Age=0/
     );
+  });
+});
+
+describe("a link to exact assets is a visit, not a remembered filter", () => {
+  const cookie = SIMPLE_LISTS[0];
+  const settings = { columns: [] } as never;
+  const linked = "http://localhost/assets?id=matchesAny:a1,a2&archived=all";
+
+  it("the simple assets cookie is left as it was", async () => {
+    const remembered = storedValue(
+      await createFilterCookie({ orgId: "org-1", ...cookie }).serialize(
+        "status=AVAILABLE"
+      )
+    );
+
+    const { filters, serializedCookie } = await getFiltersFromRequest(
+      listRequest(linked, [remembered]),
+      "org-1",
+      cookie
+    );
+
+    // The linked list is still answered as typed.
+    expect(new URLSearchParams(filters).get("id")).toBe("matchesAny:a1,a2");
+    expect(serializedCookie).toBeNull();
+  });
+
+  it("the Advanced assets cookie is left as it was", async () => {
+    const { filters, serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(linked),
+      "org-1",
+      settings
+    );
+
+    expect(new URLSearchParams(filters).get("id")).toBe("matchesAny:a1,a2");
+    expect(serializedCookie).toBeUndefined();
+  });
+
+  it("an older cookie that holds an id filter is restored without it", async () => {
+    const stale = storedValue(
+      await createFilterCookie({ orgId: "org-1", ...cookie }).serialize(
+        "id=matchesAny:a1,a2&status=AVAILABLE"
+      )
+    );
+
+    const { filters, redirectNeeded } = await getFiltersFromRequest(
+      listRequest("http://localhost/assets", [stale]),
+      "org-1",
+      cookie
+    );
+
+    expect(redirectNeeded).toBe(true);
+    expect(filters).toBe("status=AVAILABLE");
   });
 });
 
@@ -392,6 +544,103 @@ describe("the Advanced assets index reads simple-mode filter links", () => {
   });
 });
 
+describe("the Advanced assets cookie never keeps a filter list the query refuses", () => {
+  const settings = { columns: [{ name: "tags" }, { name: "type" }] } as never;
+
+  /** The filters the cookie holds after answering `query`. */
+  const savedAfter = async (query: string) => {
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      settings
+    );
+    return new URLSearchParams(
+      await createAdvancedAssetFilterCookie("org-1").parse(
+        storedValue(serializedCookie as string)
+      )
+    );
+  };
+
+  /** A comma-separated list of `count` values. */
+  const values = (count: number) =>
+    Array.from({ length: count }, (_, index) => `t${index}`).join(",");
+
+  it("saves only the filters within the per-filter limit", async () => {
+    // Restoring the long list would put its 400 back on every visit to the
+    // list, with no page left to clear it from.
+    const saved = await savedAfter(
+      `tags=containsAny:${values(
+        MAX_FILTER_LIST_VALUES + 1
+      )}&type=is:INDIVIDUAL`
+    );
+
+    expect(saved).toEqual(new URLSearchParams("type=is:INDIVIDUAL"));
+  });
+
+  it("keeps an OPTION list at the limit whose options hold commas", async () => {
+    const options = Array.from(
+      { length: MAX_FILTER_LIST_VALUES },
+      (_, index) => `Red, size ${index}`
+    );
+    const query = new URLSearchParams({
+      cf_colour: `containsAny:${JSON.stringify(options)}`,
+    }).toString();
+
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      { columns: [{ name: "cf_colour", cfType: "OPTION" }] } as never
+    );
+
+    const saved = new URLSearchParams(
+      await createAdvancedAssetFilterCookie("org-1").parse(
+        storedValue(serializedCookie as string)
+      )
+    );
+    expect(saved.get("cf_colour")).toContain("Red, size 0");
+  });
+
+  it("drops an over-limit list on a fixed column that carries an OPTION type", async () => {
+    const oneElement = JSON.stringify([values(MAX_FILTER_LIST_VALUES + 1)]);
+    const query = new URLSearchParams({
+      tags: `containsAny:${oneElement}`,
+      type: "is:INDIVIDUAL",
+    }).toString();
+
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      {
+        columns: [{ name: "tags", cfType: "OPTION" }, { name: "type" }],
+      } as never
+    );
+
+    const saved = new URLSearchParams(
+      await createAdvancedAssetFilterCookie("org-1").parse(
+        storedValue(serializedCookie as string)
+      )
+    );
+    expect(saved).toEqual(new URLSearchParams("type=is:INDIVIDUAL"));
+  });
+
+  it("saves nothing when the filters together pass the request limit", async () => {
+    const repeats = MAX_FILTER_VALUES_PER_REQUEST / MAX_FILTER_LIST_VALUES + 1;
+    const query = Array.from(
+      { length: repeats },
+      () => `tags=containsAny:${values(MAX_FILTER_LIST_VALUES)}`
+    ).join("&");
+
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      settings
+    );
+
+    // With no filters worth keeping and none saved before, no cookie is set.
+    expect(serializedCookie).toBeFalsy();
+  });
+});
+
 describe("the Advanced assets cookie never keeps an enum value the query rejects", () => {
   const settings = { columns: [{ name: "status" }, { name: "type" }] } as never;
 
@@ -415,6 +664,26 @@ describe("the Advanced assets cookie never keeps an enum value the query rejects
     );
   });
 
+  it("keeps the saved filters when a bad value arrives in a URL that is redirected", async () => {
+    // The simple-grammar value is rewritten with a redirect. The query refuses
+    // the URL it lands on, so the remembered view must still be there.
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=is:AVAILABLE"
+      )
+    );
+
+    const { redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest("http://localhost/assets?status=ARCHIVED", [remembered]),
+        "org-1",
+        settings
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(serializedCookie).toBeUndefined();
+  });
+
   it("forgets the saved filters when the bad value was all the URL held", async () => {
     const remembered = storedValue(
       await createAdvancedAssetFilterCookie("org-1").serialize(
@@ -423,7 +692,7 @@ describe("the Advanced assets cookie never keeps an enum value the query rejects
     );
 
     const { serializedCookie } = await getAdvancedFiltersFromRequest(
-      listRequest("http://localhost/assets?status=ARCHIVED", [remembered]),
+      listRequest("http://localhost/assets?status=is:ARCHIVED", [remembered]),
       "org-1",
       settings
     );
@@ -559,14 +828,21 @@ describe("filter cookies keep the Out of service status filter", () => {
   });
 
   it("the Advanced assets cookie saves a simple-grammar link to Out of service as `is`", async () => {
-    const { filters, serializedCookie } = await getAdvancedFiltersFromRequest(
+    const statusColumn = { columns: [{ name: "status" }] } as never;
+    const { filters } = await getAdvancedFiltersFromRequest(
       listRequest("http://localhost/assets?status=OUT_OF_SERVICE"),
       "org-1",
-      { columns: [{ name: "status" }] } as never
+      statusColumn
     );
 
     expect(new URLSearchParams(filters)).toEqual(
       new URLSearchParams("status=is:OUT_OF_SERVICE")
+    );
+    // The rewritten URL the redirect lands on is the request that saves.
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${filters}`),
+      "org-1",
+      statusColumn
     );
     const saved = await createAdvancedAssetFilterCookie("org-1").parse(
       storedValue(serializedCookie as string)

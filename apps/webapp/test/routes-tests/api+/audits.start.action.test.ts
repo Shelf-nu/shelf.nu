@@ -18,7 +18,7 @@
  *
  * @see {@link file://../../../app/routes/api+/audits.start.ts}
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { action } from "~/routes/api+/audits.start";
 import { requirePermission } from "~/utils/roles.server";
@@ -34,7 +34,9 @@ const {
   resolveUserFormatPrefsById,
   sendAuditAssignedEmails,
   resolveAssetIdsForBulkOperation,
+  scheduleNextAuditJob,
 } = vi.hoisted(() => ({
+  scheduleNextAuditJob: vi.fn(),
   resolveAssetIdsForBulkOperation: vi.fn(),
   createAuditSession: vi.fn(),
   resolveAssetIdsForAudit: vi.fn(),
@@ -79,7 +81,7 @@ vi.mock("~/modules/audit/context-helpers.server", () => ({
 // the downstream reminder-scheduling branch is skipped.
 vi.mock("~/modules/audit/service.server", () => ({
   createAuditSession,
-  scheduleNextAuditJob: vi.fn(),
+  scheduleNextAuditJob,
 }));
 
 // why: a select-all resolves through the bulk helper, which reads the asset
@@ -363,5 +365,101 @@ describe("start-audit action, select all", () => {
     expect(createAuditSession).toHaveBeenCalledWith(
       expect.objectContaining({ assetIds: ["asset-1", "asset-2"] })
     );
+  });
+});
+
+describe("start-audit action, reminder queue down", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveAssetIdsForAudit.mockResolvedValue({
+      assetIds: ["asset-1"],
+      unitScope: null,
+    });
+    resolveUserFormatPrefsById.mockResolvedValue({ timeZone: "Europe/London" });
+  });
+
+  it("still reports the started audit when its first reminder cannot be queued", async () => {
+    createAuditSession.mockResolvedValue({
+      session: {
+        id: "session-1",
+        dueDate: new Date(Date.now() + 48 * 60 * 60 * 1000),
+      },
+    });
+    // scheduleNextAuditJob logs its own failure before rethrowing.
+    scheduleNextAuditJob.mockRejectedValue(new Error("queue down"));
+
+    const response = await action(buildArgs());
+
+    expect(scheduleNextAuditJob).toHaveBeenCalledTimes(1);
+    expect(response.data).toEqual(
+      expect.objectContaining({
+        success: true,
+        redirectTo: "/audits/session-1/scan",
+      })
+    );
+  });
+});
+
+describe("start-audit action, first reminder", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2099-06-01T12:00:00Z"));
+    resolveAssetIdsForAudit.mockResolvedValue({
+      assetIds: ["asset-1"],
+      unitScope: null,
+    });
+    resolveUserFormatPrefsById.mockResolvedValue({ timeZone: "Europe/London" });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Starts an audit whose saved session is due `hoursAway` from now. */
+  async function startAuditDueIn(hoursAway: number) {
+    const dueDate = new Date(Date.now() + hoursAway * HOUR);
+    createAuditSession.mockResolvedValue({
+      session: { id: "session-1", dueDate },
+    });
+    await action(buildArgs());
+    return dueDate;
+  }
+
+  it.each([
+    ["more than a day away", 48, "audit-reminder-24h", 24],
+    ["under a day away", 10, "audit-reminder-4h", 4],
+    ["under 4 hours away", 2, "audit-reminder-1h", 1],
+  ])(
+    "queues the reminder for a due date %s",
+    async (_label, hoursAway, eventType, hoursBefore) => {
+      const dueDate = await startAuditDueIn(hoursAway);
+
+      expect(scheduleNextAuditJob).toHaveBeenCalledTimes(1);
+      expect(scheduleNextAuditJob).toHaveBeenCalledWith({
+        data: expect.objectContaining({ id: "session-1", eventType }),
+        when: new Date(dueDate.getTime() - hoursBefore * HOUR),
+      });
+    }
+  );
+
+  it("queues the overdue notice at the due date when it is under an hour away", async () => {
+    const dueDate = await startAuditDueIn(0.5);
+
+    expect(scheduleNextAuditJob).toHaveBeenCalledWith({
+      data: expect.objectContaining({ eventType: "audit-overdue-notice" }),
+      when: dueDate,
+    });
+  });
+
+  it("queues nothing for an audit without a due date", async () => {
+    createAuditSession.mockResolvedValue({
+      session: { id: "session-1", dueDate: null },
+    });
+    await action(buildArgs());
+
+    expect(scheduleNextAuditJob).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,9 @@ import type {
   AssetNote,
   QrResponse,
   QrMutationResponse,
+  AddBarcodeResponse,
+  AddBarcodeTarget,
+  BarcodeSymbology,
   BarcodeResponse,
   TeamMembersResponse,
   LocationsResponse,
@@ -181,6 +184,30 @@ export const assetsApi = {
       // still LOSE a concurrent race and 403, and it would write a second
       // "changed QR code" note; the caller's re-resolve fallback is the
       // honest recovery.
+      retry: false,
+    }),
+
+  /**
+   * Adds a barcode to an asset or kit.
+   *
+   * @param orgId - Caller's current workspace id.
+   * @param target - The asset or kit (in the caller's org) to attach it to.
+   * @param barcodeType - The stored symbology.
+   * @param barcodeValue - The already normalized value.
+   * @returns `{ barcode }` on success or `{ error, status }`; a 404 status
+   *   means the server has no such route.
+   */
+  addBarcode: (
+    orgId: string,
+    target: AddBarcodeTarget,
+    barcodeType: BarcodeSymbology,
+    barcodeValue: string
+  ) =>
+    apiFetch<AddBarcodeResponse>(mobilePaths.addBarcode(orgId), {
+      method: "POST",
+      body: JSON.stringify({ barcodeType, barcodeValue, ...target }),
+      // why: not retried. A retry after a lost response would hit the
+      // duplicate-value check and report an error for a code that was added.
       retry: false,
     }),
 

@@ -21,12 +21,12 @@ import {
   type AppliedBookedQuantityChange,
   type BookedQuantityChange,
 } from "~/modules/booking/booked-quantity.server";
-import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   addScannedAssetsToBooking,
   buildKitSlicesForBooking,
   countArchivedKitMembers,
 } from "~/modules/booking/service.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { getClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertAssetsBelongToOrg } from "~/utils/org-validation.server";
@@ -169,6 +169,7 @@ export async function action({ request }: ActionFunctionArgs) {
         from: true,
         to: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         /**
          * The kit memberships already on the booking, and nothing else. This
          * is the set `buildKitSlicesForBooking` subtracts, so re-scanning a
@@ -205,12 +206,11 @@ export async function action({ request }: ActionFunctionArgs) {
     // rule below to the statuses their policy allows.
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    // A caller who does not write every booking may only modify their own.
-    // Someone else's draft is out of reach for every role.
-    if (
-      isOthersDraft({ booking, userId: user.id }) ||
-      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
-    ) {
+    // The booking write rule, as on web: someone else's draft is out of reach
+    // for every role, and a caller who does not write every booking may only
+    // modify one they hold, or created and still see. The service asks it again under the
+    // booking lock.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -406,10 +406,6 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     });
 
-    const window =
-      booking.from && booking.to
-        ? { from: booking.from, to: booking.to }
-        : null;
     const resizes: BookedQuantityChange[] = slicesToResize.map((slice) => ({
       bookingAssetId: slice.id,
       assetId: slice.assetId,
@@ -434,13 +430,18 @@ export async function action({ request }: ActionFunctionArgs) {
       // Locale from Accept-Language; the guard reads the user's own date
       // preferences (by `userId`) for the day a pool refusal names.
       hints: getClientHint(request),
-      inSameTransaction: async (tx) => {
+      // The resized assets join the add's first sorted asset lock, so the
+      // transaction takes its asset locks in one batch.
+      alsoLockAssetIds: resizes.map((resize) => resize.assetId),
+      inSameTransaction: async (tx, { sourcesInPlay }) => {
         appliedResizes = await setStandaloneBookedQuantitiesWithinTx(tx, {
           bookingId,
           organizationId,
           actorUserId: user.id,
-          window,
+          actorAccess: access,
           changes: resizes,
+          // The add's answer when it asked, so the probe is not sent twice.
+          sourcesInPlay,
         });
       },
     });

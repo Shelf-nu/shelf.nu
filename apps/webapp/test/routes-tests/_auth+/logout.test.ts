@@ -108,6 +108,16 @@ describe("logout session", () => {
   });
 });
 
+describe("logout cookies", () => {
+  it("deletes a notice waiting for the person signing out", async () => {
+    const response = await logout({});
+
+    expect(response.headers.getSetCookie()).toContainEqual(
+      expect.stringMatching(/^flash-notice=; Path=\/; Max-Age=0/)
+    );
+  });
+});
+
 describe("logout redirect", () => {
   it("goes to the login page by default", async () => {
     expect(await logoutRedirect({})).toBe("/login");

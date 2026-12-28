@@ -45,8 +45,8 @@ function row(overrides: Record<string, unknown> = {}) {
     id: "b-2",
     name: "Camera day",
     from: new Date("2026-11-03T08:00:00.000Z"),
-    creatorId: "user-2",
     custodianUserId: "user-2",
+    custodianTeamMember: null,
     bookingAssets: [
       { assetId: "cam-1", assetKitId: null, asset: { title: "Cam 1" } },
     ],
@@ -181,22 +181,27 @@ describe("findClashingReservations", () => {
     });
   });
 
-  it("hides other members' bookings but keeps the viewer's own", async () => {
+  it("hides bookings the viewer does not hold, even ones they created", async () => {
     const { client } = clientWith({
       bookings: [
         row(),
         row({
-          id: "b-own",
-          name: "My shoot",
-          creatorId: "user-1",
+          id: "b-created",
+          name: "Made for someone",
           from: new Date("2026-11-04T08:00:00.000Z"),
         }),
         row({
           id: "b-custody",
           name: "Held for me",
-          creatorId: "user-3",
           custodianUserId: "user-1",
           from: new Date("2026-11-04T09:00:00.000Z"),
+        }),
+        row({
+          id: "b-team-member",
+          name: "Held as a team member",
+          custodianUserId: null,
+          custodianTeamMember: { userId: "user-1" },
+          from: new Date("2026-11-04T10:00:00.000Z"),
         }),
       ],
     });
@@ -213,8 +218,9 @@ describe("findClashingReservations", () => {
 
     expect(clashes.map((c) => [c.id, c.name])).toEqual([
       [null, "another booking"],
-      ["b-own", "My shoot"],
+      [null, "another booking"],
       ["b-custody", "Held for me"],
+      ["b-team-member", "Held as a team member"],
     ]);
     // The items and the start stay, so the reader knows what to free.
     expect(clashes[0].items).toEqual([

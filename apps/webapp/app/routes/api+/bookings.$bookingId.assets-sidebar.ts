@@ -159,6 +159,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: slice.assetKitId,
         checkedOutAt: slice.checkedOutAt,
         checkedOutQuantity: slice.checkedOutQuantity,
+        sourceAllocation: slice.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(slice.asset.id, rows);
     }

@@ -947,6 +947,77 @@ export function reinstatedOutOfServiceSentence({ availableToBook }) {
 }
 
 /**
+ * Fewest characters a problem report ("Report an issue") may have, counted
+ * after the text is trimmed. The server's `problemReportContentSchema`
+ * enforces it; both apps check it before sending.
+ */
+export const PROBLEM_REPORT_MIN_LENGTH = 3;
+
+/**
+ * Most characters a problem report may have, counted as sent. The note the
+ * server stores is longer: it adds the reporter and escapes the text.
+ */
+export const PROBLEM_REPORT_MAX_LENGTH = 1000;
+
+/**
+ * The words of the "Report an issue" form, as the website's dialog and the
+ * phone's sheet show them.
+ */
+export const PROBLEM_REPORT_LABELS = Object.freeze({
+  /** The menu row and button that open the form, and the form's title. */
+  ACTION: "Report an issue",
+  /** The form's title once the report is saved. */
+  SENT_TITLE: "Issue reported",
+  /** The text field's label. */
+  FIELD: "What is wrong?",
+  PLACEHOLDER: "For example: the battery does not charge.",
+  SEND: "Send",
+  /** The send button while the report is on its way. */
+  SENDING: "Sending...",
+});
+
+/**
+ * Why a problem report is refused. The first three are the server's own
+ * validation messages, so a refusal reads the same whichever side caught it.
+ * `FAILED` is shown when a refusal carries no message of its own.
+ */
+export const PROBLEM_REPORT_MESSAGES = Object.freeze({
+  REQUIRED: "Describe the issue.",
+  TOO_SHORT: `Describe the issue in at least ${PROBLEM_REPORT_MIN_LENGTH} characters.`,
+  TOO_LONG: `Keep the description to ${PROBLEM_REPORT_MAX_LENGTH.toLocaleString(
+    "en-US"
+  )} characters or fewer.`,
+  FAILED: "The issue could not be reported. Try again.",
+});
+
+/**
+ * The sentence above the report field, up to the asset's name. Each app
+ * appends the asset title in bold and a full stop.
+ *
+ * @param {string} audience - who is emailed, as `describeRoleAudience` in
+ *   `@shelf/permissions` words it, e.g. "owners, administrators and managers"
+ * @returns {string}
+ */
+export function problemReportPrompt(audience) {
+  return `Tell the ${audience} of this workspace what is wrong with`;
+}
+
+/**
+ * The confirmation once a report is saved. The emails go out after the
+ * server answers, so the sentence never says they arrived.
+ *
+ * @param {{ emailed: boolean; audience: string }} args - `emailed` is the
+ *   server's answer: whether anyone is being emailed. `audience` is who, as
+ *   {@link problemReportPrompt} takes it.
+ * @returns {string}
+ */
+export function problemReportSentMessage({ emailed, audience }) {
+  return emailed
+    ? `The issue is saved in the asset's history and is being emailed to the ${audience} of this workspace.`
+    : "The issue is saved in the asset's history. No email was sent.";
+}
+
+/**
  * The semantic weight a status badge carries, independent of any palette.
  *
  * The two apps cannot share colour VALUES — the webapp has one fixed hex

@@ -125,12 +125,167 @@ const renderRow = (status: BookingStatus, roles: OrganizationRoles[]) => {
           partialCheckinDetails={{}}
           shouldShowCheckinColumns={false}
           partialCheckoutDetails={{}}
+          hasCheckoutSessions={false}
           shouldShowCheckoutColumns={false}
         />
       </tbody>
     </table>
   );
 };
+
+describe("KitRow Returned badge on a finished booking", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** Renders the kit on a COMPLETE booking with the given check-out records. */
+  const renderFinished = (hasCheckoutSessions: boolean) => {
+    mockRoles = [OrganizationRoles.ADMIN];
+    mockUseOrganizationRoles.mockReturnValue(mockRoles);
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: BookingStatus.COMPLETE,
+        assets: [],
+        custodianUser: null,
+      },
+    });
+    render(
+      <table>
+        <tbody>
+          <KitRow
+            kit={kit}
+            isExpanded={false}
+            bookingStatus={BookingStatus.COMPLETE}
+            bookingId="booking-1"
+            assets={assets}
+            partialCheckinDetails={{}}
+            shouldShowCheckinColumns={false}
+            partialCheckoutDetails={{}}
+            hasCheckoutSessions={hasCheckoutSessions}
+            shouldShowCheckoutColumns={false}
+          />
+        </tbody>
+      </table>
+    );
+  };
+
+  it("does not show Returned when the only check-out session names an asset no longer on the booking", () => {
+    // Sessions exist, but none of them names this kit's members: the kit
+    // never went out.
+    renderFinished(true);
+
+    expect(screen.queryByText("Returned")).not.toBeInTheDocument();
+  });
+
+  it("shows Returned after an all-at-once check-out, which writes no session", () => {
+    renderFinished(false);
+
+    expect(screen.getByText("Returned")).toBeInTheDocument();
+  });
+
+  it("shows Returned when the kit went out with the Check out button on a booking that also has sessions", () => {
+    // A session exists (for an asset removed since), but the kit itself left
+    // by the button: its members' slice markers say so.
+    mockRoles = [OrganizationRoles.ADMIN];
+    mockUseOrganizationRoles.mockReturnValue(mockRoles);
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: BookingStatus.COMPLETE,
+        assets: [],
+        custodianUser: null,
+      },
+      sliceAttribution: {
+        slices: {
+          "ba-kit-1": {
+            checkedOut: { at: "2026-12-21T07:27:00.000Z", byId: "user-1" },
+            checkedIn: { at: "2026-12-21T16:00:00.000Z", byId: "user-1" },
+          },
+        },
+        users: {},
+      },
+    });
+    render(
+      <table>
+        <tbody>
+          <KitRow
+            kit={kit}
+            isExpanded={false}
+            bookingStatus={BookingStatus.COMPLETE}
+            bookingId="booking-1"
+            assets={
+              [
+                {
+                  ...assets[0],
+                  bookingAssetId: "ba-kit-1",
+                },
+              ] as unknown as AssetWithBooking[]
+            }
+            partialCheckinDetails={{}}
+            shouldShowCheckinColumns={false}
+            partialCheckoutDetails={{}}
+            hasCheckoutSessions
+            shouldShowCheckoutColumns={false}
+          />
+        </tbody>
+      </table>
+    );
+
+    expect(screen.getByText("Returned")).toBeInTheDocument();
+  });
+
+  it("does not show Returned when only some of the kit's members went out", () => {
+    // Every member must have gone out for the kit to read as returned: the
+    // camera was scanned out, the lens never was.
+    mockRoles = [OrganizationRoles.ADMIN];
+    mockUseOrganizationRoles.mockReturnValue(mockRoles);
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: BookingStatus.COMPLETE,
+        assets: [],
+        custodianUser: null,
+      },
+    });
+    render(
+      <table>
+        <tbody>
+          <KitRow
+            kit={kit}
+            isExpanded={false}
+            bookingStatus={BookingStatus.COMPLETE}
+            bookingId="booking-1"
+            assets={
+              [
+                assets[0],
+                { ...assets[0], id: "asset-2", title: "Lens" },
+              ] as unknown as AssetWithBooking[]
+            }
+            partialCheckinDetails={{}}
+            shouldShowCheckinColumns={false}
+            partialCheckoutDetails={{
+              "asset-1": {
+                checkoutDate: "2026-12-21T07:27:00.000Z",
+                checkedOutBy: {
+                  id: "user-1",
+                  firstName: "Test",
+                  lastName: "User",
+                  displayName: null,
+                  profilePicture: null,
+                },
+              },
+            }}
+            hasCheckoutSessions
+            shouldShowCheckoutColumns={false}
+          />
+        </tbody>
+      </table>
+    );
+
+    expect(screen.queryByText("Returned")).not.toBeInTheDocument();
+  });
+});
 
 describe("KitRow bulk-selection checkbox", () => {
   beforeEach(() => {
@@ -265,6 +420,7 @@ describe("KitRow already-booked signal (QT-only kit)", () => {
             partialCheckinDetails={{}}
             shouldShowCheckinColumns={false}
             partialCheckoutDetails={{}}
+            hasCheckoutSessions={false}
             shouldShowCheckoutColumns={false}
           />
         </tbody>
@@ -563,6 +719,7 @@ describe("KitRow unavailable-member marker", () => {
             partialCheckinDetails={{}}
             shouldShowCheckinColumns={false}
             partialCheckoutDetails={{}}
+            hasCheckoutSessions={false}
             shouldShowCheckoutColumns={false}
           />
         </tbody>

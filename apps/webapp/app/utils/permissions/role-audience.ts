@@ -1,34 +1,19 @@
 /**
  * Role Audience Wording
  *
- * Turns a set of roles chosen by a policy field into the plain-English group
- * that UI copy names ("owners, administrators and managers"), so a sentence
- * about who is notified or who can be picked follows the policy table instead
- * of a hand-written list that drifts when a role is added.
+ * The plain-English groups that UI copy names ("owners, administrators and
+ * managers"), built from the policy table by `describeRoleAudience` in
+ * `@shelf/permissions`, so a sentence about who is notified or who can be
+ * picked follows the table instead of a hand-written list that drifts when a
+ * role is added. The companion app builds the same phrases with the same
+ * function.
  *
  * @see {@link file://./role-access.ts}
+ * @see {@link file://../../../../../packages/permissions/src/access.ts}
  */
-import type { RolePolicy } from "./role-access";
-import { ROLE_PLURAL_LABELS, rolesWhere } from "./role-access";
+import { describeRoleAudience } from "./role-access";
 
-/**
- * Names, in lower-case plural and most privileged first, the roles whose
- * policy satisfies `predicate`.
- *
- * @param predicate - Picks the roles from their policy, e.g.
- *   `(p) => p.notifications.orgBookingBroadcasts`
- * @returns e.g. "owners, administrators and managers"; an empty string when no
- *   role matches
- */
-export function describeRoleAudience(
-  predicate: (policy: RolePolicy) => boolean
-): string {
-  const names = rolesWhere(predicate).map((role) =>
-    ROLE_PLURAL_LABELS[role].toLowerCase()
-  );
-  if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
+export { describeRoleAudience };
 
 /** Who hears a new reservation, e.g. "owners, administrators and managers". */
 export const RESERVATION_AUDIENCE = describeRoleAudience(

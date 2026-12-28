@@ -1,13 +1,13 @@
-import type { Booking, Currency } from "@prisma/client";
+import type { Booking, Currency, Prisma } from "@prisma/client";
 import { BookingStatus } from "@prisma/client";
 import type { RolePolicy } from "@shelf/permissions";
-import {
-  type BookingDraftFields,
-  isOthersDraft,
-} from "~/modules/booking/draft-visibility";
+import type { BookingDraftFields } from "~/modules/booking/draft-visibility";
 import { BADGE_COLORS, type BadgeColorScheme } from "./badge-colors";
 import { formatCurrency } from "./currency";
-import { canRemoveBookingItems } from "./permissions/role-access";
+import {
+  canRemoveBookingItems,
+  canWriteBookingRule,
+} from "./permissions/role-access";
 import type { BookingStatusName, RoleAccess } from "./permissions/role-access";
 import type { UserNameFields } from "./user";
 import { resolveTeamMemberName } from "./user";
@@ -186,15 +186,56 @@ export function bookingCustodianIsSelf(
 }
 
 /**
- * Whether the caller may write to this booking: every booking for roles with
- * `bookings.writeAll`, otherwise only ones they created or hold through the
- * user custody link. Someone else's DRAFT is refused for every role
- * (`isOthersDraft`). The non-throwing form of `validateBookingOwnership`
- * (`~/utils/booking-authorization.server`), for surfaces that decide which
- * actions to offer. Pure and client-safe, so the server guard and the UI that
- * hides what it refuses share one rule.
+ * Prisma `select` for the booking fields `canWriteBooking` reads: status,
+ * creator and both custody links.
+ */
+export const BOOKING_WRITE_RULE_SELECT = {
+  status: true,
+  creatorId: true,
+  custodianUserId: true,
+  custodianTeamMember: { select: { userId: true } },
+} as const;
+
+/**
+ * The query form of `canWriteBooking` for a caller without
+ * `bookings.writeAll`: bookings they hold through the user custody link, and
+ * ones they created and still see (every booking when the workspace lets
+ * their role see all, otherwise ones held through their team-member link).
+ * Leaves the DRAFT rule to `bookingDraftVisibilityClause`.
  *
- * @param params.booking - The booking's status, creator and user custody link
+ * @param params.userId - The caller
+ * @param params.access - The caller's access
+ * @returns A `Prisma.BookingWhereInput` to AND into the query
+ */
+export function restrictedWritableBookingsWhere({
+  userId,
+  access,
+}: {
+  userId: string;
+  access: Pick<RoleAccess, "bookings">;
+}): Prisma.BookingWhereInput {
+  return {
+    OR: [
+      { custodianUserId: userId },
+      access.bookings.seeAll
+        ? { creatorId: userId }
+        : { creatorId: userId, custodianTeamMember: { userId } },
+    ],
+  };
+}
+
+/**
+ * Whether the caller may write to this booking: every booking for roles with
+ * `bookings.writeAll`, otherwise ones they hold through the user custody link
+ * or created and still see. Someone else's DRAFT is refused for every role.
+ * The non-throwing form of `validateBookingOwnership`
+ * (`~/utils/booking-authorization.server`), for surfaces that decide which
+ * actions to offer. Delegates to `canWriteBooking` in `@shelf/permissions`,
+ * which the companion calls too, so the server guards, the web UI and the
+ * phone share one rule.
+ *
+ * @param params.booking - The booking's status, creator and both custody
+ *   links (`BOOKING_WRITE_RULE_SELECT`)
  * @param params.userId - The caller
  * @param params.access - The caller's access
  * @returns `true` when writes to this booking are allowed
@@ -204,19 +245,14 @@ export function canWriteBooking({
   userId,
   access,
 }: {
-  booking: BookingDraftFields & { custodianUserId: string | null };
+  booking: BookingDraftFields & {
+    custodianUserId: string | null;
+    custodianTeamMember: { userId: string | null } | null;
+  };
   userId: string;
   access: Pick<RoleAccess, "bookings">;
 }): boolean {
-  // Someone else's draft is out of reach for every role, as in the lists.
-  if (isOthersDraft({ booking, userId })) {
-    return false;
-  }
-  return (
-    access.bookings.writeAll ||
-    booking.creatorId === userId ||
-    booking.custodianUserId === userId
-  );
+  return canWriteBookingRule({ booking, userId, access });
 }
 
 export const bookingStatusColorMap: {

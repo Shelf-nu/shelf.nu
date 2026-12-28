@@ -19,14 +19,22 @@
  * deleted while the dialog was open) therefore never comes back as a refused
  * "pick".
  *
+ * A slice that goes out by its plan pre-selects "As planned". The option names
+ * the plan ("As planned: Demo Warehouse 8 · Unplaced 7") and a line under the
+ * picker names the plan and says what leaving it alone does, linked to the
+ * picker's trigger by `aria-describedby`. The line shows only while "As
+ * planned" is the selected option.
+ *
  * @see {@link file://../../modules/booking/checkout-source-location.ts} the rule and the option labels
  */
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { SourceLocationPicker } from "~/components/location/source-location-picker";
 import type { CheckoutSourceQuestion } from "~/modules/booking/checkout-source-location";
 import {
+  ALLOCATION_SOURCE_FORM_VALUE,
   checkoutSourceOptions,
+  plannedDispatchSummary,
   sourceLocationFieldName,
   sourceUnitLabel,
   UNPLACED_SOURCE_FORM_VALUE,
@@ -44,6 +52,8 @@ type CheckoutSourceSelectProps = {
     | "placements"
     | "unplaced"
     | "defaultLocationId"
+    | "plannedSummary"
+    | "plannedPending"
   >;
   /**
    * What the answer is keyed by: the slice id (`BookingAsset.id`) when the
@@ -61,6 +71,24 @@ type CheckoutSourceSelectProps = {
    */
   variant?: "titled" | "inline";
   className?: string;
+  /**
+   * Called with the operator's answer each time they pick one (the value the
+   * hidden input posts), for a surface whose checks depend on the source.
+   */
+  onPick?: (value: string) => void;
+  /**
+   * Called when a pick is dropped because its source can no longer cover the
+   * units leaving: nothing is posted for the slice any more, so a surface
+   * keeping its own copy of the pick (the scanner drawer's blockers) must
+   * forget it too.
+   */
+  onPickCleared?: () => void;
+  /**
+   * Units leaving in this check-out, when it sends part of the slice (the
+   * scanner drawer, the bulk partial check-out). A source that cannot cover
+   * them is disabled; defaults to the slice's whole quantity.
+   */
+  quantity?: number;
 };
 
 /**
@@ -76,21 +104,46 @@ export function CheckoutSourceSelect({
   disabled,
   variant = "titled",
   className,
+  onPick,
+  onPickCleared,
+  quantity,
 }: CheckoutSourceSelectProps) {
   const id = useId();
-  const options = checkoutSourceOptions(question);
-  /** The pre-selected option: what the server records if nothing is posted. */
-  const [value, setValue] = useState(
-    question.defaultLocationId ?? UNPLACED_SOURCE_FORM_VALUE
-  );
+  const hintId = `${id}-hint`;
+  const options = checkoutSourceOptions({
+    ...question,
+    quantity: quantity ?? question.quantity,
+  });
+  /** What the server records when nothing is posted. */
+  const defaultValue = question.defaultLocationId ?? UNPLACED_SOURCE_FORM_VALUE;
+  /** The pre-selected option, then the operator's pick. */
+  const [value, setValue] = useState(defaultValue);
   /** Whether the operator picked an answer: only then is it posted. */
   const [picked, setPicked] = useState(false);
+  /**
+   * True when the picked source can no longer cover the units leaving (the
+   * quantity was raised after the pick). The pick is then dropped back to
+   * the default rather than posted as an answer the server refuses.
+   */
+  const pickNoLongerFits =
+    picked && options.some((o) => o.value === value && o.disabled);
+  useEffect(() => {
+    if (!pickNoLongerFits) return;
+    setValue(defaultValue);
+    setPicked(false);
+    onPickCleared?.();
+  }, [pickNoLongerFits, defaultValue, onPickCleared]);
   const isInline = variant === "inline";
+  /** The plan hint describes "As planned" only while it is the live choice. */
+  const hint =
+    value === ALLOCATION_SOURCE_FORM_VALUE
+      ? asPlannedHint({ ...question, quantity: quantity ?? question.quantity })
+      : null;
 
   return (
     <div
       className={tw(
-        isInline ? "flex items-center gap-2" : "flex flex-col gap-1",
+        isInline ? "flex flex-wrap items-center gap-2" : "flex flex-col gap-1",
         className
       )}
     >
@@ -133,15 +186,59 @@ export function CheckoutSourceSelect({
             if (next === value) return;
             setValue(next);
             setPicked(true);
+            onPick?.(next);
           }}
           listLabel={`From location for ${question.title}`}
           triggerAriaLabel={
             isInline ? `From location for ${question.title}` : undefined
           }
+          triggerDescribedBy={hint ? hintId : undefined}
           disabled={disabled}
           triggerClassName="rounded-md"
         />
       </div>
+      {hint ? (
+        <p
+          id={hintId}
+          // The scanner drawers render this inside a `Td`, whose
+          // `whitespace-nowrap` would run the hint past its card.
+          className={tw(
+            "whitespace-normal text-xs text-gray-600",
+            isInline && "basis-full"
+          )}
+        >
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
+}
+
+/**
+ * The line under a select that pre-selects "As planned": it names the stored
+ * plan and says that leaving the option alone sends the units out by it. On a
+ * partial check-out (`quantity` below the plan's pending units) it also names
+ * which of the planned units go out now. Nothing for any other default.
+ *
+ * @param question - The pool being asked about, `quantity` being the units
+ *   leaving now
+ * @returns The hint, or `null`
+ */
+export function asPlannedHint(
+  question: Pick<
+    CheckoutSourceQuestion,
+    "defaultLocationId" | "plannedSummary" | "plannedPending"
+  > &
+    Partial<Pick<CheckoutSourceQuestion, "quantity">>
+): string | null {
+  if (question.defaultLocationId !== ALLOCATION_SOURCE_FORM_VALUE) return null;
+  if (!question.plannedSummary) {
+    return "Shelf picks the locations with room for these units. Pick a location to take them from it instead.";
+  }
+  const now = plannedDispatchSummary(question);
+  const leaving =
+    now && now !== question.plannedSummary
+      ? ` The ${question.quantity} going out now: ${now}.`
+      : "";
+  return `Planned: ${question.plannedSummary}.${leaving} These units go out by that plan; pick a location to take them from it instead.`;
 }

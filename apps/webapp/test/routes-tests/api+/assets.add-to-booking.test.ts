@@ -214,9 +214,12 @@ describe("add assets to an existing booking", () => {
     );
 
     // `bookings.seeAll` decides whether a pool refusal names other members'
-    // bookings; the hints carry the time zone its day is written in.
+    // bookings; the hints carry the time zone its day is written in. The
+    // signed-in member is passed so the draft rule is re-checked under the
+    // booking lock.
     expect(updateBookingAssets).toHaveBeenCalledWith(
       expect.objectContaining({
+        userId: "user-1",
         access: expect.objectContaining({
           bookings: expect.objectContaining({ seeAll: true }),
         }),

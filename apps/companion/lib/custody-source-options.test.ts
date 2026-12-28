@@ -11,12 +11,14 @@ import { test } from "node:test";
 
 import {
   ALL_SOURCES,
+  AS_PLANNED_SOURCE,
   UNPLACED_SOURCE,
   UNRECORDED_SOURCE,
   assignSourceOptions,
   assignSourceRequestValue,
   checkoutSourceAnswers,
   checkoutSourceOptions,
+  checkoutSourceRowA11yLabel,
   defaultAssignSourceOption,
   defaultCheckoutSource,
   describeHolderSources,
@@ -266,6 +268,46 @@ test("check-out rows list each location, then Unplaced when there are unplaced u
   );
 });
 
+test("check-out rows lead with what the booking can take and disable a source that cannot cover it", () => {
+  const rows = checkoutSourceOptions(
+    question({
+      quantity: 10,
+      unitOfMeasure: "pcs",
+      placements: [
+        {
+          locationId: "wh",
+          name: "Demo Warehouse",
+          placed: 8,
+          inCustody: 0,
+          onBooking: 0,
+          left: 8,
+          available: 8,
+        },
+        {
+          locationId: "st",
+          name: "Demo Studio",
+          placed: 5,
+          inCustody: 0,
+          onBooking: 3,
+          left: 2,
+          available: 2,
+        },
+      ],
+      unplaced: 12,
+      unplacedAvailable: 12,
+    })
+  );
+
+  assert.deepEqual(
+    rows.map((row) => [row.value, row.hint, row.disabled ?? false]),
+    [
+      ["wh", "8 of 8 pcs available · not enough for 10", true],
+      ["st", "2 of 5 pcs available · 3 on a booking · not enough for 10", true],
+      [UNPLACED_SOURCE, "12 of 12 pcs available", false],
+    ]
+  );
+});
+
 test("check-out default follows the server; a null default means Unplaced", () => {
   assert.equal(defaultCheckoutSource(question()), "cam");
   // Every location empty, unplaced units left: the server says null = Unplaced.
@@ -295,6 +337,75 @@ test("check-out answers carry only the rows the operator changed, Unplaced as nu
     { "slice-1": "stu", "slice-2": null }
   );
   assert.deepEqual(checkoutSourceAnswers({ "slice-1": "stu" }, []), {});
+});
+
+test("a question that defaults to the plan lists As planned first, naming the plan", () => {
+  const planned = question({
+    defaultLocationId: AS_PLANNED_SOURCE,
+    plannedSummary: "Camera Room 6 · Studio 4",
+    fromAllocation: true,
+  });
+  const rows = checkoutSourceOptions(planned);
+  assert.deepEqual(rows[0], {
+    value: AS_PLANNED_SOURCE,
+    label: "As planned",
+    hint: "Camera Room 6 · Studio 4",
+  });
+  assert.deepEqual(
+    rows.map((row) => row.value),
+    [AS_PLANNED_SOURCE, "cam", "stu"]
+  );
+  // The sheet opens on it.
+  assert.equal(defaultCheckoutSource(planned), AS_PLANNED_SOURCE);
+});
+
+test("As planned with nothing planned yet has no hint", () => {
+  const [first] = checkoutSourceOptions(
+    question({ defaultLocationId: AS_PLANNED_SOURCE })
+  );
+  assert.deepEqual(first, { value: AS_PLANNED_SOURCE, label: "As planned" });
+});
+
+test("a question that defaults to a location gets no As planned row", () => {
+  assert.ok(
+    !checkoutSourceOptions(question()).some(
+      (row) => row.value === AS_PLANNED_SOURCE
+    )
+  );
+});
+
+test("picking As planned again sends nothing for that slice", () => {
+  assert.deepEqual(
+    checkoutSourceAnswers({ "slice-1": AS_PLANNED_SOURCE, "slice-2": "stu" }, [
+      "slice-1",
+      "slice-2",
+    ]),
+    { "slice-2": "stu" }
+  );
+});
+
+test("a screen reader hears As planned as a choice, not a place", () => {
+  const rows = checkoutSourceOptions(
+    question({
+      defaultLocationId: AS_PLANNED_SOURCE,
+      plannedSummary: "Camera Room 6 · Studio 4",
+    })
+  );
+  assert.equal(
+    checkoutSourceRowA11yLabel("Gloves", rows[0]),
+    "Gloves, as planned, Camera Room 6 · Studio 4"
+  );
+  assert.equal(
+    checkoutSourceRowA11yLabel("Gloves", rows[1]),
+    "Gloves from Camera Room, 60 boxes"
+  );
+  assert.equal(
+    checkoutSourceRowA11yLabel("Gloves", {
+      value: AS_PLANNED_SOURCE,
+      label: "As planned",
+    }),
+    "Gloves, as planned"
+  );
 });
 
 test("questionsForCheckouts asks only about pools in the check-out", () => {

@@ -49,6 +49,9 @@ vitest.mock("~/database/db.server", () => ({
       fields: { quantity: "BookingAsset.quantity" },
       findMany: vitest.fn().mockResolvedValue([]),
     },
+    bookingAssetSource: {
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
   },
 }));
 
@@ -280,6 +283,7 @@ describe("getBookingIdsWithItemsToCheckOut", () => {
     assetKitId: string | null;
     checkedOutAt: Date | null;
     checkedInAt: Date | null;
+    sourceAllocation?: "LEGACY" | "AUTO" | "MANUAL" | "KIT";
     asset: { type: "INDIVIDUAL" | "QUANTITY_TRACKED"; status: string };
   };
 
@@ -460,6 +464,48 @@ describe("getBookingIdsWithItemsToCheckOut", () => {
       },
       partialCheckins: { select: { assetIds: true } },
     });
+  });
+
+  it("flags a converted pool slice raised while out, by its pending source units", async () => {
+    // Booked 5, all 5 sent with the Check out button, then raised to 8.
+    const sourceFindMany = db.bookingAssetSource
+      .findMany as unknown as ReturnType<typeof vitest.fn>;
+    sourceFindMany.mockResolvedValueOnce([
+      {
+        bookingAssetId: "s1",
+        quantity: 5,
+        outQuantity: 5,
+        releasedQuantity: 0,
+      },
+      {
+        bookingAssetId: "s1",
+        quantity: 3,
+        outQuantity: 0,
+        releasedQuantity: 0,
+      },
+    ]);
+
+    const ids = await flagged(
+      lookupRow("b1", {
+        slices: [
+          slice({
+            id: "s1",
+            assetId: "pens",
+            quantity: 8,
+            checkedOutAt: OUT,
+            sourceAllocation: "AUTO",
+            asset: { type: "QUANTITY_TRACKED", status: "CHECKED_OUT" },
+          }),
+        ],
+      })
+    );
+
+    expect(ids).toEqual(new Set(["b1"]));
+    expect(sourceFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: ORG_ID, bookingAssetId: { in: ["s1"] } },
+      })
+    );
   });
 
   it("skips the query for an empty page", async () => {
