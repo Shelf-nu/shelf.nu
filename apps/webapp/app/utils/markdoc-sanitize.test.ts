@@ -57,6 +57,38 @@ describe("stripMarkdocDelimiters", () => {
     });
   });
 
+  it.each([
+    ["a{{%{%%b", "ab"],
+    ["%{%}}", "}"],
+    ["{%}", "}"],
+    ["{ % }", "{ % }"],
+    ["100%{new", "100%{new"],
+    [" {% Café 📷 %} ", "Café 📷"],
+  ])("turns %j into %j", (typed, expected) => {
+    expect(stripMarkdocDelimiters(typed)).toBe(expected);
+  });
+
+  it("leaves no delimiter in any short mix of braces, percents and text", () => {
+    let mixes = [""];
+    for (let length = 0; length < 7; length++) {
+      mixes = mixes.flatMap((mix) =>
+        ["{", "}", "%", "a"].map((char) => mix + char)
+      );
+    }
+
+    const cleaned = mixes.map(stripMarkdocDelimiters);
+
+    expect(cleaned.filter((text) => /\{%|%\}/.test(text))).toEqual([]);
+    // Cleaning a second time changes nothing.
+    expect(cleaned.map(stripMarkdocDelimiters)).toEqual(cleaned);
+  });
+
+  it("cleans a long nested text", () => {
+    const nested = "{".repeat(100_000) + "%".repeat(100_000);
+
+    expect(stripMarkdocDelimiters(`Box ${nested} 2`)).toBe("Box  2");
+  });
+
   it("produces no tag nodes for a plain injected payload", () => {
     const payload = '{% link to="javascript:alert(1)" text="x" /%}';
 
