@@ -51,7 +51,10 @@ import { useReducedMotion, announce } from "@/lib/a11y";
 import {
   auditRowResultKey,
   auditRowResultLabel,
+  auditRowsFromPayload,
   auditSummaryFigures,
+  countLabelBeside,
+  scannedPercent,
   type AuditRowResultKey,
 } from "@/lib/audit-result";
 import { auditRowStateWord } from "@/lib/out-of-service";
@@ -441,7 +444,10 @@ function AuditDetailContent({ id }: { id: string }) {
     setCanComplete(data.canComplete);
 
     // Animate progress bar
-    const summary = auditSummaryFigures(data.audit);
+    const summary = auditSummaryFigures(
+      data.audit,
+      auditRowsFromPayload(data.expectedAssets, data.existingScans)
+    );
     const progress =
       summary.expected > 0 ? summary.located / summary.expected : 0;
     const progressTarget = Math.min(progress, 1);
@@ -747,7 +753,11 @@ function AuditDetailContent({ id }: { id: string }) {
         });
       }
       if (item.countLabel) {
-        metaParts.push({ icon: "layers-outline", text: item.countLabel });
+        // Not repeated when it says what the badge says ("Not counted").
+        const countText = countLabelBeside(statusLabel, item.countLabel);
+        if (countText) {
+          metaParts.push({ icon: "layers-outline", text: countText });
+        }
       }
       if (item.locationName) {
         metaParts.push({ icon: "location-outline", text: item.locationName });
@@ -974,10 +984,12 @@ function AuditDetailContent({ id }: { id: string }) {
   const isCompleted = isAuditCompleted(audit);
   // The summary's figures, all from one read (the server's `result` when it
   // sends one, see `auditSummaryFigures`).
-  const figures = auditSummaryFigures(audit);
-  const progress =
-    figures.expected > 0 ? figures.located / figures.expected : 0;
-  const progressPercent = Math.round(Math.min(progress, 1) * 100);
+  const figures = auditSummaryFigures(
+    audit,
+    auditRowsFromPayload(expectedAssets, existingScans)
+  );
+  // Never 100 while a line is still to scan (`scannedPercent`).
+  const progressPercent = scannedPercent(figures.located, figures.expected);
   // Expected assets not yet accounted for: "pending" mid-audit, "missing"
   // once completed (label switches with the audit state, see hero below).
   const notFoundCount = figures.missing;
@@ -1260,7 +1272,7 @@ function AuditDetailContent({ id }: { id: string }) {
                   ]}
                   accessibilityLabel={`${progressPercent}% scanned`}
                 >
-                  {progressPercent}%
+                  {progressPercent}% scanned
                 </Text>
               </View>
 

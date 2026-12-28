@@ -13,6 +13,7 @@ import {
 import { auditDeletedAssetLabel } from "@shelf/labels";
 import { announce } from "@/lib/a11y";
 import { reportAuditDurabilityEvent } from "@/lib/sentry";
+import { auditRowsFromPayload, auditSummaryFigures } from "@/lib/audit-result";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -181,9 +182,16 @@ export function useAuditInit({
       }
 
       setAuditName(data.audit.name);
-      setExpectedTotal(data.audit.expectedAssetCount);
-      setFoundCount(data.audit.foundAssetCount);
-      setUnexpectedCount(data.audit.unexpectedAssetCount);
+      // The same figures as the audit's detail and the web: the server's
+      // result (an open audit's rows), not the session counters, which still
+      // count an asset deleted since it was scanned.
+      const summary = auditSummaryFigures(
+        data.audit,
+        auditRowsFromPayload(data.expectedAssets, data.existingScans)
+      );
+      setExpectedTotal(summary.expected);
+      setFoundCount(summary.located);
+      setUnexpectedCount(summary.unexpected);
 
       // Build O(1) lookup sets
       const expectedIds = new Set<string>();
@@ -234,9 +242,7 @@ export function useAuditInit({
 
       // Set initial progress
       const progress =
-        data.audit.expectedAssetCount > 0
-          ? data.audit.foundAssetCount / data.audit.expectedAssetCount
-          : 0;
+        summary.expected > 0 ? summary.located / summary.expected : 0;
       progressAnim.setValue(Math.min(progress, 1));
 
       // ── Crash recovery ───────────────────────────────
@@ -402,7 +408,7 @@ export function useAuditInit({
               }
               if (extraFound > 0) {
                 setFoundCount((prev) => prev + extraFound);
-                animateProgress(data.audit.foundAssetCount + extraFound);
+                animateProgress(summary.located + extraFound);
               }
               if (extraUnexpected > 0) {
                 setUnexpectedCount((prev) => prev + extraUnexpected);

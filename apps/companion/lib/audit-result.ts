@@ -4,15 +4,15 @@
  * uses (`locatedLineKind` and `summarizeAudit` in `@shelf/quantity-control`).
  *
  * Three places read it:
- * - the audit detail's summary, from the `result` the server sends
- *   ({@link auditSummaryFigures});
+ * - the audit detail's summary and the scanner's starting figures, from the
+ *   `result` the server sends ({@link auditSummaryFigures});
  * - each row's badge, from the row's own unit counts ({@link auditRowResultKey});
  * - the scanner's live counter, from the scanned rows ({@link scannedResult}),
  *   as the web scan drawer does from its own rows.
  *
- * Without a `result` (a server too old to send one) the summary reads the
- * session counters with every located line as found, and a row without unit
- * counts reads as found.
+ * Without a `result` (a server too old to send one) the summary reads its
+ * lines from the session counters and splits the located ones with the
+ * payload's rows; a row without unit counts reads as found.
  *
  * @see {@link file://./../app/(tabs)/audits/[id].tsx}
  * @see {@link file://./../app/(tabs)/audits/scan.tsx}
@@ -26,6 +26,7 @@ import {
 import {
   locatedLineKind,
   summarizeAudit,
+  type AuditResultRow,
   type AuditRowQuantity,
 } from "@shelf/quantity-control";
 
@@ -52,29 +53,152 @@ export type AuditSummary = AuditResultSplit & {
 };
 
 /**
- * The figures an audit's summary shows, all from one read.
+ * One audit row as the detail payload gives it, for splitting the located
+ * lines when the server sends no `result`.
+ */
+export type AuditPayloadRow = AuditResultRow & {
+  status: "FOUND" | "PENDING";
+};
+
+/**
+ * The audit's rows from the detail payload: each expected asset, located when
+ * scanned, with its unit counts. Rows the audit did not expect are left out:
+ * they never split the located lines.
+ *
+ * @param expectedAssets - the payload's expected assets
+ * @param existingScans - the payload's scans
+ */
+export function auditRowsFromPayload(
+  expectedAssets: readonly ({ id: string } & Partial<AuditRowQuantity>)[],
+  existingScans: readonly { assetId: string }[]
+): AuditPayloadRow[] {
+  const scanned = new Set(existingScans.map((scan) => scan.assetId));
+  return expectedAssets.map((asset) => ({
+    expected: true,
+    status: scanned.has(asset.id) ? "FOUND" : "PENDING",
+    expectedQuantity: asset.expectedQuantity,
+    foundQuantity: asset.foundQuantity,
+  }));
+}
+
+/**
+ * The figures an audit's summary shows.
+ *
+ * With the server's `result`, its figures, all from one read (an open audit's
+ * rows, a completed audit's stored lines). Without it (a server too old to
+ * send one), the session counters give the lines and the payload's rows split
+ * the located ones by the same rule (`summarizeAudit`), so a pool counted
+ * short reads as such in the summary as on its row.
  *
  * @param audit - the audit from the detail payload; `result` is absent on a
  *   server that does not send it
- * @returns the server's figures, or, without them, the session counters with
- *   every located line as found
+ * @param rows - the payload's rows (`auditRowsFromPayload`), read only
+ *   without `result`
+ * @returns the summary's figures
  */
-export function auditSummaryFigures(audit: {
-  expectedAssetCount: number;
-  foundAssetCount: number;
-  unexpectedAssetCount: number;
-  result?: AuditSummary | null;
-}): AuditSummary {
+export function auditSummaryFigures(
+  audit: {
+    expectedAssetCount: number;
+    foundAssetCount: number;
+    unexpectedAssetCount: number;
+    result?: AuditSummary | null;
+  },
+  rows: readonly AuditPayloadRow[] = []
+): AuditSummary {
   if (audit.result) return audit.result;
+  const located = audit.foundAssetCount;
+  const { found, countedShort, notCounted } = summarizeAudit({
+    lines: {
+      expected: audit.expectedAssetCount,
+      found: located,
+      missing: Math.max(0, audit.expectedAssetCount - located),
+      unexpected: audit.unexpectedAssetCount,
+    },
+    rows,
+    isAuditCompleted: false,
+  });
   return {
     expected: audit.expectedAssetCount,
-    located: audit.foundAssetCount,
-    found: audit.foundAssetCount,
-    countedShort: 0,
-    notCounted: 0,
-    missing: Math.max(0, audit.expectedAssetCount - audit.foundAssetCount),
+    located,
+    found,
+    countedShort,
+    notCounted,
+    missing: Math.max(0, audit.expectedAssetCount - located),
     unexpected: audit.unexpectedAssetCount,
   };
+}
+
+/**
+ * The share of expected lines scanned, as the progress bars show it: rounded
+ * to the nearest percent, but never 100 while a line is still to scan.
+ *
+ * @param located - expected lines scanned, at any count
+ * @param expected - lines the audit expects
+ */
+export function scannedPercent(located: number, expected: number): number {
+  if (expected <= 0) return 0;
+  const percent = Math.round(Math.min(located / expected, 1) * 100);
+  return located < expected ? Math.min(percent, 99) : percent;
+}
+
+/**
+ * The figures the scanner's progress line names beside "found": pools counted
+ * short and pools without a count, each when above 0.
+ *
+ * @param countedShort - located pools counted below what was expected
+ * @param notCounted - located pools without a count
+ */
+export function progressExtras(
+  countedShort: number,
+  notCounted: number
+): string[] {
+  return [
+    countedShort > 0
+      ? `${countedShort} ${AUDIT_RESULT_LABELS.countedShort.toLowerCase()}`
+      : null,
+    notCounted > 0
+      ? `${notCounted} ${AUDIT_RESULT_LABELS.notCounted.toLowerCase()}`
+      : null,
+  ].filter((part): part is string => part !== null);
+}
+
+/**
+ * The subtitle of the toast for an expected asset just scanned.
+ *
+ * @param args.count - the units counted on a pool, or null for an individual
+ *   asset
+ * @param args.fullyFound - expected lines fully found, this one included
+ * @param args.expectedTotal - lines the audit expects
+ */
+export function scanToastSubtitle({
+  count,
+  fullyFound,
+  expectedTotal,
+}: {
+  count: { foundQuantity: number; expectedQuantity: number } | null;
+  fullyFound: number;
+  expectedTotal: number;
+}): string {
+  return count
+    ? `Counted ${count.foundQuantity} of ${count.expectedQuantity} · ${fullyFound}/${expectedTotal} found`
+    : `Found · ${fullyFound}/${expectedTotal}`;
+}
+
+/**
+ * A row's count label, unless it says the same as the row's status word (a
+ * pool without a count is "Not counted" in both), so it is shown and read once.
+ *
+ * @param statusLabel - the word the row's badge or spoken label carries
+ * @param countLabel - `auditCountLabel` for the row, or null
+ */
+export function countLabelBeside(
+  statusLabel: string,
+  countLabel: string | null
+): string | null {
+  if (!countLabel) return null;
+  return countLabel.toLowerCase() === statusLabel.toLowerCase()
+    ? null
+    : countLabel;
 }
 
 /**

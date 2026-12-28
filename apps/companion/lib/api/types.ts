@@ -1878,10 +1878,12 @@ export type AuditDetailResponse = {
     missingAssetCount: number;
     unexpectedAssetCount: number;
     /**
-     * The summary's figures from one read of the audit's rows, with the
-     * located lines split into fully found, counted short and not counted.
-     * Absent on a server that does not send it: the phone then reads the
-     * counters above, with every located line as found.
+     * The summary's figures as the web overview shows them (an open audit's
+     * from its rows, a completed audit's lines from its stored counters),
+     * with the located lines split into fully found, counted short and not
+     * counted. Absent on a server that does not send it: the phone then reads
+     * the lines from the counters above and splits the located ones with the
+     * payload's rows (`auditSummaryFigures`).
      */
     result?: AuditSummary;
     dueDate: string | null;

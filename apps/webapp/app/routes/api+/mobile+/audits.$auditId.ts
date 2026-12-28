@@ -142,9 +142,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         foundAssetCount: session.foundAssetCount,
         missingAssetCount: session.missingAssetCount,
         unexpectedAssetCount: session.unexpectedAssetCount,
-        // The summary's figures, all from one read of the audit's rows (its
-        // record, see `getAuditResult`), as the web overview shows them. The
-        // session counters above are kept apart and are not mixed with these.
+        // The summary's figures as the web overview shows them, from one read
+        // (`getAuditResult`): an open audit's from its rows, a completed
+        // audit's lines from its stored counters with its rows splitting the
+        // located ones. The session counters above are kept apart.
         result: {
           expected: result.expected,
           located: result.located,

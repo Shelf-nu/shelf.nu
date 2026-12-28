@@ -63,7 +63,12 @@ import {
   type ScanResult,
 } from "@/hooks/use-toast-notification";
 import { ProgressHeader } from "@/components/audit/progress-header";
-import { scanFeedback, scannedResult } from "@/lib/audit-result";
+import {
+  scanFeedback,
+  scannedPercent,
+  scannedResult,
+  scanToastSubtitle,
+} from "@/lib/audit-result";
 import { ScannedItemsList } from "@/components/audit/scanned-items-list";
 import {
   RemainingAssetsList,
@@ -868,9 +873,7 @@ function AuditScannerContent() {
                 showToast(
                   "found",
                   asset.title,
-                  count
-                    ? `Counted ${count.foundQuantity} of ${count.expectedQuantity} · ${fullyFound}/${expectedTotal} found`
-                    : `Found · ${fullyFound}/${expectedTotal}`
+                  scanToastSubtitle({ count, fullyFound, expectedTotal })
                 );
               } else {
                 // Unexpected asset
@@ -1586,10 +1589,8 @@ function AuditScannerContent() {
 
   // ── Computed values ──────────────────────────────────
 
-  const progressPercent =
-    expectedTotal > 0
-      ? Math.round(Math.min(foundCount / expectedTotal, 1) * 100)
-      : 0;
+  // Never 100 while a line is still to scan (`scannedPercent`).
+  const progressPercent = scannedPercent(foundCount, expectedTotal);
 
   const scanLineTranslate = scanLineAnim.interpolate({
     inputRange: [0, 1],

@@ -25,7 +25,11 @@ import React, { useCallback } from "react";
 import { View, Text, FlatList, TouchableOpacity, Image } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { auditCountLabel } from "@shelf/labels";
-import { auditRowResultKey, auditRowResultLabel } from "@/lib/audit-result";
+import {
+  auditRowResultKey,
+  auditRowResultLabel,
+  countLabelBeside,
+} from "@/lib/audit-result";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
@@ -91,6 +95,11 @@ export function ScannedItemsList({
         foundQuantity: item.foundQuantity,
       });
       const isShort = resultKey === "countedShort";
+      // Not read twice when the count says what the status says ("not
+      // counted" for a pool scanned without a count).
+      const spokenCount = item.isExpected
+        ? countLabelBeside(auditRowResultLabel(resultKey), countLabel)
+        : countLabel;
 
       // A scan whose asset was deleted has nothing left to attach evidence to:
       // the AuditAsset row went with the asset, so the evidence sheet has no
@@ -121,16 +130,21 @@ export function ScannedItemsList({
             item.isExpected
               ? auditRowResultLabel(resultKey).toLowerCase()
               : "unexpected, not on this audit"
-          }${countLabel ? `, ${countLabel}` : ""}${
+          }${spokenCount ? `, ${spokenCount}` : ""}${
             item.locationName ? `, at ${item.locationName}` : ""
           }${hasEvidence ? `, ${evidenceLabel}` : ""}${
             syncFailed ? ", not synced" : ""
           }${isDeleted ? "." : ". Tap to add notes or photos."}`}
         >
           <Ionicons
-            name={item.isExpected ? "checkmark-circle" : "alert-circle"}
+            name={
+              item.isExpected && !isShort ? "checkmark-circle" : "alert-circle"
+            }
             size={18}
-            color={item.isExpected ? colors.success : colors.warning}
+            // A pool counted short was found, but not in full: no green tick.
+            color={
+              item.isExpected && !isShort ? colors.success : colors.warning
+            }
           />
           {item.thumbnailImage ? (
             <Image

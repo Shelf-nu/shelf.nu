@@ -13,7 +13,7 @@
  */
 import React from "react";
 import { View, Text, Animated } from "react-native";
-import { AUDIT_RESULT_LABELS } from "@shelf/labels";
+import { progressExtras } from "@/lib/audit-result";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing } from "@/lib/constants";
@@ -55,16 +55,11 @@ export function ProgressHeader({
         <Text style={styles.progressLabel}>
           {foundCount}/{expectedCount} found
         </Text>
-        {countedShort > 0 && (
-          <Text style={styles.progressUnexpected}>
-            {countedShort} {AUDIT_RESULT_LABELS.countedShort.toLowerCase()}
+        {progressExtras(countedShort, notCounted).map((extra) => (
+          <Text key={extra} style={styles.progressUnexpected}>
+            {extra}
           </Text>
-        )}
-        {notCounted > 0 && (
-          <Text style={styles.progressUnexpected}>
-            {notCounted} {AUDIT_RESULT_LABELS.notCounted.toLowerCase()}
-          </Text>
-        )}
+        ))}
         {unexpectedCount > 0 && (
           <Text style={styles.progressUnexpected}>
             +{unexpectedCount} unexpected
@@ -74,7 +69,7 @@ export function ProgressHeader({
           style={styles.progressPercent}
           accessibilityLabel={`${progressPercent}% scanned`}
         >
-          {progressPercent}%
+          {progressPercent}% scanned
         </Text>
       </View>
       <View style={styles.progressTrack}>
@@ -102,8 +97,12 @@ const useStyles = createStyles((colors) => ({
   },
   progressHeader: {
     flexDirection: "row",
+    // Up to four figures and the percentage: on a narrow phone, or with large
+    // text, they wrap to a second line instead of running off the edge.
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: spacing.sm,
+    columnGap: spacing.sm,
+    rowGap: spacing.xs,
   },
   progressLabel: {
     fontSize: fontSize.sm,
