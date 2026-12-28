@@ -26,7 +26,6 @@ import {
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
-import { useRevealFocusedField } from "@/hooks/use-reveal-focused-field";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type BookingTag } from "@/lib/api";
@@ -44,7 +43,7 @@ import {
 import { useDateFormatter } from "@/lib/use-date-formatter";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
-import { labelForRequired } from "@/lib/a11y";
+import { announce, labelForRequired } from "@/lib/a11y";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { DateTimeField } from "@/components/date-time-field";
 import { CharacterCount } from "@/components/shared/character-count";
@@ -64,7 +63,6 @@ function EditBookingContent() {
   const { currentOrg } = useOrg();
   const { colors } = useTheme();
   const styles = useStyles();
-  const descriptionReveal = useRevealFocusedField();
   // `from`/`to` are the booking's real instants throughout. Both pickers are
   // driven in the preference zone via `timeZoneName`, so the times shown here
   // match the detail screen the user just came from.
@@ -201,6 +199,9 @@ function EditBookingContent() {
     description,
     snap?.description
   );
+  useEffect(() => {
+    if (descriptionTooLong) announce(BOOKING_DESCRIPTION_TOO_LONG_MESSAGE);
+  }, [descriptionTooLong]);
 
   // ── Submit ──────────────────────────────────────
   const handleSubmit = async () => {
@@ -285,7 +286,6 @@ function EditBookingContent() {
       keyboardVerticalOffset={100}
     >
       <ScrollView
-        {...descriptionReveal.scrollViewProps}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
@@ -327,10 +327,9 @@ function EditBookingContent() {
         </View>
 
         {/* ── Description ───────────────────────────── */}
-        <View style={styles.field} {...descriptionReveal.fieldProps}>
+        <View style={styles.field}>
           <Text style={styles.label}>Description</Text>
           <TextInput
-            {...descriptionReveal.inputProps}
             style={[styles.input, styles.textArea]}
             value={description}
             onChangeText={setDescription}
@@ -345,11 +344,7 @@ function EditBookingContent() {
             max={BOOKING_DESCRIPTION_MAX_LENGTH}
           />
           {descriptionTooLong && (
-            <Text
-              style={styles.errorHint}
-              accessibilityRole="alert"
-              accessibilityLiveRegion="polite"
-            >
+            <Text style={styles.errorHint} accessibilityRole="alert">
               {BOOKING_DESCRIPTION_TOO_LONG_MESSAGE}
             </Text>
           )}
