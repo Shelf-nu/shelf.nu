@@ -1958,9 +1958,9 @@ export async function findModelReservationsShortAfterArchive({
   const modelIds = [...new Set(assetModelIds)];
   if (modelIds.length === 0) return [];
 
-  // The reservations themselves are untouched by the archive, so the plain
-  // client reads them; only the pool below needs the transaction's view.
-  const requests = await db.bookingModelRequest.findMany({
+  // Read through the archive transaction too: the archive already holds a
+  // connection, and a second one from the pool per archive can starve it.
+  const requests = await tx.bookingModelRequest.findMany({
     where: {
       assetModelId: { in: modelIds },
       fulfilledAt: null,

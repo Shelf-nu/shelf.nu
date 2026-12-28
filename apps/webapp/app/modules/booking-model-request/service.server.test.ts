@@ -1173,6 +1173,9 @@ describe("findModelReservationsShortAfterArchive (issue #382)", () => {
       },
       custody: { findMany: vitest.fn().mockResolvedValue([]) },
       booking: { findMany: vitest.fn().mockResolvedValue([]) },
+      // The reservations each test arranges on the mocked `db`, read through
+      // the transaction.
+      bookingModelRequest: { findMany: db.bookingModelRequest.findMany },
     };
   }
 

@@ -106,7 +106,7 @@ import {
 import { assertNoShelfQrBarcodes } from "~/modules/barcode/shelf-qr-guard.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
 import {
-  LockSetChangedError,
+  assertBookingsLockedFirst,
   lockBookingsForUpdate,
   lockOrderedTransaction,
 } from "~/modules/booking/out-of-service-guard.server";
@@ -3867,34 +3867,6 @@ const ARCHIVE_BLOCKING_BOOKING_STATUSES: BookingStatus[] = [
 ];
 
 /**
- * Archives a single asset (soft "out of view").
- *
- * Archiving is orthogonal to `status`: it sets `archivedAt` so the asset drops
- * out of default lists and can no longer be booked or assigned custody, while
- * its live `status`, history and SAM-ID stay intact. It is fully reversible via
- * {@link unarchiveAsset}.
- *
- * Guards (mirroring the agreed conditions in issue #382):
- * - 404 if the asset doesn't exist in the caller's workspace.
- * - 409 if it is already archived.
- * - 400 for QUANTITY_TRACKED assets. Their `status` reads AVAILABLE even when
- *   some units are out, so the status guard below can't be trusted for them,
- *   and consumable-archiving semantics (stock across locations, consumption
- *   history) are an open product decision. v1 archives INDIVIDUAL assets only.
- * - 400 if the asset is IN_CUSTODY or CHECKED_OUT (actively held).
- *
- * The write is an atomic `updateMany` whose WHERE re-asserts every precondition,
- * so a concurrent checkout/custody-assign cannot race an active asset into the
- * archive.
- *
- * @param args.id - The asset to archive.
- * @param args.organizationId - The caller's workspace (org-scopes the write).
- * @param args.actorUserId - Optional user the ASSET_ARCHIVED event is attributed to.
- * @returns The archived asset id, the archive timestamp, and the draft
- *   bookings that still hold it (they can't be reserved until it is removed).
- * @throws {ShelfError} On a failed guard or a database error.
- */
-/**
  * Refuses an archive that would leave a model reservation short, unless the
  * user has confirmed it (issue #382).
  *
@@ -3951,61 +3923,61 @@ async function assertNoModelShortfallUnlessConfirmed({
  * foreign key check), and a booking start locks its booking and then its
  * assets. So the booking rows come first here too (tier 1 of the lock order in
  * `booking/out-of-service-guard.server.ts`): every booking holding an open
- * reservation on one of the archived assets' models, read before any lock.
+ * reservation with units still owed on one of the archived assets' models,
+ * the same reservations {@link findModelReservationsShortAfterArchive} can
+ * name. Both reads run before any lock, on every attempt, so a model changed
+ * since an earlier attempt is read afresh.
+ *
  * Nothing is locked for an unconfirmed archive, which writes no note: a
  * shortfall refuses it and no shortfall leaves no booking to note.
  *
+ * A reservation made after this read names a booking that is not locked. The
+ * caller checks the shortfalls against the returned set with
+ * `assertBookingsLockedFirst`, which throws `LockSetChangedError`, and
+ * `lockOrderedTransaction` runs the archive again so this read locks it too.
+ *
  * @param tx - The archive transaction, before its asset lock
- * @param args.assetModelIds - Models of the assets being archived
+ * @param args.assetIds - The assets being archived
  * @param args.organizationId - The caller's workspace
  * @param args.confirmed - The user chose to archive anyway
- * @returns The bookings locked; {@link assertShortfallBookingsLocked} checks
- *   the shortfalls found under the asset lock against them
+ * @returns The bookings locked
  */
 async function lockBookingsForShortfallNotes(
-  tx: Pick<ExtendedPrismaClient, "$queryRaw" | "bookingModelRequest">,
+  tx: Pick<ExtendedPrismaClient, "$queryRaw" | "asset" | "bookingModelRequest">,
   {
-    assetModelIds,
+    assetIds,
     organizationId,
     confirmed,
-  }: { assetModelIds: string[]; organizationId: string; confirmed: boolean }
+  }: { assetIds: string[]; organizationId: string; confirmed: boolean }
 ): Promise<Set<string>> {
-  if (!confirmed || assetModelIds.length === 0) return new Set();
+  if (!confirmed || assetIds.length === 0) return new Set();
+  const assets = await tx.asset.findMany({
+    where: { id: { in: assetIds }, organizationId, archivedAt: null },
+    select: { assetModelId: true },
+  });
+  const assetModelIds = [
+    ...new Set(assets.flatMap((a) => (a.assetModelId ? [a.assetModelId] : []))),
+  ];
+  if (assetModelIds.length === 0) return new Set();
+
   const requests = await tx.bookingModelRequest.findMany({
     where: {
-      assetModelId: { in: [...new Set(assetModelIds)] },
+      assetModelId: { in: assetModelIds },
       fulfilledAt: null,
       booking: {
         organizationId,
         status: { in: [...MODEL_SHORTFALL_BOOKING_STATUSES] },
       },
     },
-    select: { bookingId: true },
+    select: { bookingId: true, quantity: true, fulfilledQuantity: true },
   });
   const locked = await lockBookingsForUpdate(tx, {
-    bookingIds: requests.map((request) => request.bookingId),
+    bookingIds: requests
+      .filter((request) => request.quantity - request.fulfilledQuantity > 0)
+      .map((request) => request.bookingId),
     organizationId,
   });
   return new Set(locked.keys());
-}
-
-/**
- * Refuses to note a booking the archive did not lock first: a reservation
- * made after {@link lockBookingsForShortfallNotes} read its bookings. Locking
- * it now would take a booking after the asset lock, so the transaction runs
- * again through `lockOrderedTransaction` and the new read locks it too.
- *
- * @param shortfalls - Bookings the archive leaves short
- * @param lockedBookingIds - Bookings locked before the asset lock
- * @throws {LockSetChangedError} When a shortfall names an unlocked booking
- */
-function assertShortfallBookingsLocked(
-  shortfalls: ModelReservationShortfall[],
-  lockedBookingIds: ReadonlySet<string>
-): void {
-  if (shortfalls.some((s) => !lockedBookingIds.has(s.bookingId))) {
-    throw new LockSetChangedError();
-  }
 }
 
 /**
@@ -4059,6 +4031,37 @@ async function noteModelShortfallsOnBookings(
   );
 }
 
+/**
+ * Archives a single asset (soft "out of view").
+ *
+ * Archiving is orthogonal to `status`: it sets `archivedAt` so the asset drops
+ * out of default lists and can no longer be booked or assigned custody, while
+ * its live `status`, history and SAM-ID stay intact. It is fully reversible via
+ * {@link unarchiveAsset}.
+ *
+ * Guards (mirroring the agreed conditions in issue #382):
+ * - 404 if the asset doesn't exist in the caller's workspace.
+ * - 409 if it is already archived.
+ * - 400 for QUANTITY_TRACKED assets. Their `status` reads AVAILABLE even when
+ *   some units are out, so the status guard below can't be trusted for them,
+ *   and consumable-archiving semantics (stock across locations, consumption
+ *   history) are an open product decision. v1 archives INDIVIDUAL assets only.
+ * - 400 if the asset is IN_CUSTODY or CHECKED_OUT (actively held).
+ * - 409 when the archive leaves a model reservation short and the user has not
+ *   confirmed it ({@link assertNoModelShortfallUnlessConfirmed}).
+ *
+ * The write is an atomic `updateMany` whose WHERE re-asserts every precondition,
+ * so a concurrent checkout/custody-assign cannot race an active asset into the
+ * archive.
+ *
+ * @param args.id - The asset to archive.
+ * @param args.organizationId - The caller's workspace (org-scopes the write).
+ * @param args.actorUserId - Optional user the ASSET_ARCHIVED event is attributed to.
+ * @param args.confirmModelShortfall - The user chose to archive anyway.
+ * @returns The archived asset id, the archive timestamp, and the draft
+ *   bookings that still hold it (they can't be reserved until it is removed).
+ * @throws {ShelfError} On a failed guard or a database error.
+ */
 export async function archiveAsset({
   id,
   organizationId,
@@ -4084,7 +4087,6 @@ export async function archiveAsset({
         type: true,
         status: true,
         archivedAt: true,
-        assetModelId: true,
       },
     });
 
@@ -4157,10 +4159,9 @@ export async function archiveAsset({
     const archivedAt = new Date();
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
-    const assetModelIds = asset.assetModelId ? [asset.assetModelId] : [];
     const draftBookings = await lockOrderedTransaction(async (tx) => {
       const lockedBookingIds = await lockBookingsForShortfallNotes(tx, {
-        assetModelIds,
+        assetIds: [id],
         organizationId,
         confirmed: confirmModelShortfall,
       });
@@ -4203,13 +4204,22 @@ export async function archiveAsset({
         });
       }
 
+      // The model as it stands under the asset lock, which the shortfall
+      // measures and the booking lock above must cover.
+      const archived = await tx.asset.findFirst({
+        where: { id, organizationId, archivedAt },
+        select: { assetModelId: true },
+      });
       const shortfalls = await assertNoModelShortfallUnlessConfirmed({
-        assetModelIds,
+        assetModelIds: archived?.assetModelId ? [archived.assetModelId] : [],
         organizationId,
         confirmed: confirmModelShortfall,
         tx,
       });
-      assertShortfallBookingsLocked(shortfalls, lockedBookingIds);
+      assertBookingsLockedFirst(
+        shortfalls.map((s) => s.bookingId),
+        lockedBookingIds
+      );
       await noteModelShortfallsOnBookings(tx, {
         shortfalls,
         archivedTitles: [asset.title],
@@ -4510,7 +4520,7 @@ export async function bulkArchiveAssets({
           },
         },
       },
-      select: { id: true, assetModelId: true },
+      select: { id: true },
     });
     const eligibleIds = eligible.map((a) => a.id);
 
@@ -4538,11 +4548,8 @@ export async function bulkArchiveAssets({
 
     const draftBookings = await lockOrderedTransaction(async (tx) => {
       archivedIds = [];
-      // The written assets' models are a subset of the eligible ones' models.
       const lockedBookingIds = await lockBookingsForShortfallNotes(tx, {
-        assetModelIds: eligible.flatMap((a) =>
-          a.assetModelId ? [a.assetModelId] : []
-        ),
+        assetIds: eligibleIds,
         organizationId,
         confirmed: confirmModelShortfall,
       });
@@ -4585,7 +4592,10 @@ export async function bulkArchiveAssets({
         confirmed: confirmModelShortfall,
         tx,
       });
-      assertShortfallBookingsLocked(shortfalls, lockedBookingIds);
+      assertBookingsLockedFirst(
+        shortfalls.map((s) => s.bookingId),
+        lockedBookingIds
+      );
       await noteModelShortfallsOnBookings(tx, {
         shortfalls,
         archivedTitles: written.map((a) => a.title),
