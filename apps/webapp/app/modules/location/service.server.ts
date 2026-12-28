@@ -92,6 +92,7 @@ import {
 } from "../asset/utils.server";
 import type { ArchivedFilter } from "../asset/utils.server";
 import { KIT_MEMBER_OUT_OF_SERVICE_SELECT } from "../kit/out-of-service-members";
+import { cascadeKitLocationToAssets } from "../kit/service.server";
 import { getKitsWhereInput } from "../kit/utils.server";
 import {
   createAssetLocationMoveNotes,
@@ -2990,10 +2991,8 @@ export async function updateLocationKits({
     );
 
     if (kitIds.length > 0) {
-      // Get all asset IDs from the kits that are being added to this
-      // location. Pull `type` + `quantity` on the kit's assets to compute
-      // the new `AssetLocation.quantity`, and read each asset's previous
-      // placement through the `assetLocations` pivot.
+      // The submitted kits with their members, read before the move: the
+      // notes name where each kit and asset came from.
       const kitsToAdd = await db.kit.findMany({
         where: { id: { in: kitIds }, organizationId },
         select: {
@@ -3012,7 +3011,6 @@ export async function updateLocationKits({
                   id: true,
                   title: true,
                   type: true,
-                  quantity: true,
                   assetLocations: {
                     select: {
                       location: { select: { id: true, name: true } },
@@ -3030,15 +3028,11 @@ export async function updateLocationKits({
       );
 
       /**
-       * Kits remain a direct relation on Location, but assets are placed
-       * via the `AssetLocation` pivot. We wrap the `kits.connect`
-       * mutation and the pivot inserts in a single transaction so the
-       * cascade is atomic. `skipDuplicates` matters because an asset
-       * already placed at this location (e.g. added solo before its kit
-       * was reparented) would violate `@@unique([assetId, locationId])`
-       * — the no-op is the desired behaviour.
+       * Connects the kits and moves their members, atomically. The picker
+       * submits every ticked kit, so the ones already here are left out of
+       * both steps: connecting a kit without moving its members would part
+       * them when another save moves that kit away at the same time.
        */
-      const flattenedKitAssets = kitsToAdd.flatMap((kit) => kit.assetKits);
       await db
         .$transaction(async (tx) => {
           await tx.location.update({
@@ -3048,56 +3042,24 @@ export async function updateLocationKits({
             },
             data: {
               kits: {
-                connect: kitIds.map((id) => ({ id })),
+                connect: actuallyNewKitIds.map((id) => ({ id })),
               },
             },
           });
 
-          if (flattenedKitAssets.length > 0) {
-            // A kit being attached to this location should drive
-            // kit-driven AssetLocation rows (`assetKitId` set) rather
-            // than manual ones, so the "via kit" badge and the
-            // kit-cascade flow downstream still work. Drop any
-            // pre-existing kit-driven rows for these AssetKits (the
-            // kit might be moving in from another location), then
-            // create fresh kit-driven rows here.
-            const newKitIds = kitsToAdd.map((k) => k.id);
-            // Active members only: an archived member's placement is frozen.
-            await tx.assetLocation.deleteMany({
-              where: {
-                assetKit: {
-                  kitId: { in: newKitIds },
-                  asset: { archivedAt: null },
-                },
-              },
-            });
-            const assetKitsForKits = await tx.assetKit.findMany({
-              where: {
-                kitId: { in: newKitIds },
-                asset: { archivedAt: null },
-              },
-              select: { id: true, assetId: true, quantity: true },
-            });
-            if (assetKitsForKits.length > 0) {
-              await tx.assetLocation.createMany({
-                data: assetKitsForKits.map((ak) => ({
-                  assetId: ak.assetId,
-                  locationId,
-                  organizationId,
-                  quantity: ak.quantity,
-                  assetKitId: ak.id,
-                })),
-              });
-            }
-          }
+          await cascadeKitLocationToAssets(
+            {
+              kitIds: actuallyNewKitIds,
+              newLocationId: locationId,
+              organizationId,
+            },
+            tx
+          );
         })
         .catch((cause) => {
-          // Adding kit-driven `AssetLocation` rows can trip two DB triggers.
-          // Translate both into friendly 400s (no-op for any other error):
-          // - a QUANTITY_TRACKED member exceeding Asset.quantity across
-          //   locations, and
-          // - an INDIVIDUAL member still placed at another location.
-          // See SHELF-WEBAPP-1P4.
+          // A member that another save places at the same time trips a
+          // database trigger. Translate that into a friendly 400 (no-op for
+          // any other error).
           throwIfAssetQuantityOverAllocation(cause, {
             label,
             additionalData: { kitIds, userId, locationId },
@@ -3201,7 +3163,15 @@ export async function updateLocationKits({
       if (assetIds.length > 0) {
         const allAssets = kitsToAdd
           .flatMap((kit) => kit.assetKits.map((ak) => ak.asset))
-          .filter((asset) => !existingKitAssetIds.has(asset.id));
+          .filter(
+            (asset) =>
+              !existingKitAssetIds.has(asset.id) &&
+              // An INDIVIDUAL asset that already sits here has not moved.
+              !(
+                asset.type === AssetType.INDIVIDUAL &&
+                getPrimaryLocation(asset)?.id === locationId
+              )
+          );
 
         // Create individual notes for each asset — previous placement
         // comes from the `AssetLocation` pivot.
@@ -3231,9 +3201,10 @@ export async function updateLocationKits({
 
     /** If some kits were removed, we also need to handle those */
     if (removedKitIds.length > 0) {
-      // Get asset IDs from the kits being removed
+      // The kits that are still here: a stale page can name one that has
+      // moved away, whose members are no longer this location's to clear.
       const kitsBeingRemoved = await db.kit.findMany({
-        where: { id: { in: removedKitIds }, organizationId },
+        where: { id: { in: removedKitIds }, organizationId, locationId },
         select: {
           id: true,
           name: true,
@@ -3245,6 +3216,7 @@ export async function updateLocationKits({
         },
       });
 
+      const kitIdsToRemove = kitsBeingRemoved.map((kit) => kit.id);
       const removedAssetIds = kitsBeingRemoved.flatMap((kit) =>
         kit.assetKits.map((ak) => ak.asset.id)
       );
@@ -3261,23 +3233,30 @@ export async function updateLocationKits({
             },
             data: {
               kits: {
-                disconnect: removedKitIds.map((id) => ({ id })),
+                disconnect: kitIdsToRemove.map((id) => ({ id })),
               },
             },
           });
 
           if (removedAssetIds.length > 0) {
-            // Only drop the kit-driven rows for the kits being
-            // detached from this location. Manual rows the user
-            // created at this location for the same assets survive.
+            // The kits' own rows here: every row linked to them, and an
+            // INDIVIDUAL member's one placement, which is a plain row (see
+            // `cascadeKitLocationToAssets`). Units of a QUANTITY_TRACKED
+            // asset placed here by hand are not the kit's and stay.
             await tx.assetLocation.deleteMany({
               where: {
-                assetKit: {
-                  kitId: { in: removedKitIds },
-                  asset: { archivedAt: null },
-                },
                 locationId,
                 organizationId,
+                asset: { archivedAt: null },
+                OR: [
+                  { assetKit: { kitId: { in: kitIdsToRemove } } },
+                  {
+                    asset: {
+                      type: AssetType.INDIVIDUAL,
+                      assetKits: { some: { kitId: { in: kitIdsToRemove } } },
+                    },
+                  },
+                ],
               },
             });
           }

@@ -925,6 +925,36 @@ describe("location service activity logging", () => {
     });
   });
 
+  describe("updateLocationKits with a kit that is already there", () => {
+    it("connects and moves only the kit that is new to the location", async () => {
+      dbMocks.location.findUniqueOrThrow.mockResolvedValueOnce({
+        id: "loc-1",
+        organizationId: "org-1",
+        kits: [{ id: "kit-here", assetKits: [] }],
+      });
+      dbMocks.kit.findMany.mockResolvedValue([]);
+
+      await updateLocationKits({
+        locationId: "loc-1",
+        kitIds: ["kit-here", "kit-new"],
+        removedKitIds: [],
+        organizationId: "org-1",
+        userId: "user-1",
+        request: new Request("https://example.com"),
+      });
+
+      expect(dbMocks.location.update).toHaveBeenCalledExactlyOnceWith({
+        where: { id: "loc-1", organizationId: "org-1" },
+        data: { kits: { connect: [{ id: "kit-new" }] } },
+      });
+      expect(dbMocks.assetKit.findMany).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          where: { kitId: { in: ["kit-new"] }, asset: { archivedAt: null } },
+        })
+      );
+    });
+  });
+
   describe("updateLocationKits with archived kit members", () => {
     it("moves and notes only active members, leaving archived ones where they are", async () => {
       dbMocks.location.findUniqueOrThrow.mockResolvedValueOnce({

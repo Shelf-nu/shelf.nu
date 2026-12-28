@@ -6175,7 +6175,11 @@ describe("moveAssetKitUnits", () => {
     // the destination kit are cleared before the write.
     expect(db.assetLocation.deleteMany).toHaveBeenCalledWith({
       where: {
-        assetKit: { kitId: { in: ["kit-to"] }, assetId: { in: ["asset-1"] } },
+        assetKit: {
+          kitId: { in: ["kit-to"] },
+          asset: { archivedAt: null },
+          assetId: { in: ["asset-1"] },
+        },
       },
     });
   });
@@ -6446,7 +6450,9 @@ describe("updateKitLocation - cascade to member assets", () => {
     // A QT member's existing manual placements are NOT wiped — only the
     // kit's own kit-driven rows are dropped first.
     expect(db.assetLocation.deleteMany).toHaveBeenCalledWith({
-      where: { assetKit: { kitId: { in: ["kit-1"] } } },
+      where: {
+        assetKit: { kitId: { in: ["kit-1"] }, asset: { archivedAt: null } },
+      },
     });
   });
 
@@ -6672,7 +6678,12 @@ describe("bulkUpdateKitLocation - cascade to member assets", () => {
     });
 
     expect(db.assetLocation.deleteMany).toHaveBeenCalledWith({
-      where: { assetKit: { kitId: { in: ["kit-a", "kit-b"] } } },
+      where: {
+        assetKit: {
+          kitId: { in: ["kit-a", "kit-b"] },
+          asset: { archivedAt: null },
+        },
+      },
     });
     // INDIVIDUAL member: plain row at the new location.
     expect(db.assetLocation.createMany).toHaveBeenCalledWith({

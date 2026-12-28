@@ -64,6 +64,17 @@ async function placements(): Promise<Placement[]> {
     );
 }
 
+/** Where each kit is, by kit name. */
+async function kitLocations(): Promise<Record<string, string | null>> {
+  const kits = await getTestDb().kit.findMany({
+    where: { organizationId },
+    select: { name: true, location: { select: { name: true } } },
+  });
+  return Object.fromEntries(
+    kits.map((kit) => [kit.name, kit.location?.name ?? null])
+  );
+}
+
 /** The ids of an asset's placement rows. */
 async function rowIds(assetId: string): Promise<string[]> {
   const rows = await getTestDb().assetLocation.findMany({
@@ -190,6 +201,14 @@ async function placeByHand(assetId: string, locationId: string) {
   });
 }
 
+/** Archives an asset. */
+async function archive(assetId: string) {
+  await getTestDb().asset.update({
+    where: { id: assetId, organizationId },
+    data: { archivedAt: new Date() },
+  });
+}
+
 describe("setting a kit's location", () => {
   it.each([
     {
@@ -222,6 +241,49 @@ describe("setting a kit's location", () => {
       ...FILTERS_BY_HAND,
     ]);
   });
+
+  it.each([
+    {
+      shape: "plain",
+      from: "bulk",
+      move: () => bulkMove([cameraKitId], vanId),
+    },
+    {
+      shape: "linked",
+      from: "bulk",
+      move: () => bulkMove([cameraKitId], vanId),
+    },
+    {
+      shape: "plain",
+      from: "picker",
+      move: () => savePicker(vanId, [cameraKitId]),
+    },
+    {
+      shape: "linked",
+      from: "picker",
+      move: () => savePicker(vanId, [cameraKitId]),
+    },
+  ])(
+    "leaves an archived member's $shape row where it is ($from)",
+    async ({ shape, move }) => {
+      await bulkMove([cameraKitId], warehouseId);
+      if (shape === "linked") await linkPlacementToKit(cameraId, cameraKitId);
+      await archive(cameraId);
+
+      await move();
+
+      expect(await placements()).toEqual([
+        {
+          asset: "Camera",
+          at: "Warehouse",
+          units: 1,
+          kit: shape === "linked" ? "Camera kit" : null,
+        },
+        { asset: "Pool asset", at: "Van", units: 3, kit: "Camera kit" },
+        ...FILTERS_BY_HAND,
+      ]);
+    }
+  );
 });
 
 describe("saving a location's Add kits picker", () => {
@@ -247,6 +309,10 @@ describe("saving a location's Add kits picker", () => {
 
       await savePicker(vanId, [cameraKitId]);
 
+      expect(await kitLocations()).toEqual({
+        "Camera kit": "Van",
+        "Lens kit": null,
+      });
       expect(await placements()).toEqual([
         { asset: "Camera", at: "Van", units: 1, kit: null },
         { asset: "Pool asset", at: "Van", units: 3, kit: "Camera kit" },
@@ -265,6 +331,10 @@ describe("saving a location's Add kits picker", () => {
       await savePicker(vanId, [cameraKitId, lensKitId]);
 
       expect(await rowIds(cameraId)).toEqual(before);
+      expect(await kitLocations()).toEqual({
+        "Camera kit": "Van",
+        "Lens kit": "Van",
+      });
       expect(await placements()).toEqual([
         {
           asset: "Camera",
@@ -307,6 +377,10 @@ describe("saving a location's Add kits picker", () => {
 
       await savePicker(vanId, [], [cameraKitId]);
 
+      expect(await kitLocations()).toEqual({
+        "Camera kit": null,
+        "Lens kit": "Van",
+      });
       expect(await placements()).toEqual([
         { asset: "Lens", at: "Van", units: 1, kit: null },
         { asset: "Pool asset", at: "Van", units: 4, kit: "Lens kit" },
@@ -316,11 +390,50 @@ describe("saving a location's Add kits picker", () => {
     }
   );
 
-  it("leaves a removed kit's archived member where it is", async () => {
+  it.each(["plain", "linked"])(
+    "leaves a removed kit's archived member where it is when its row is %s",
+    async (shape) => {
+      await bulkMove([cameraKitId], vanId);
+      if (shape === "linked") await linkPlacementToKit(cameraId, cameraKitId);
+      await archive(cameraId);
+
+      await savePicker(vanId, [], [cameraKitId]);
+
+      expect(await placements()).toEqual([
+        {
+          asset: "Camera",
+          at: "Van",
+          units: 1,
+          kit: shape === "linked" ? "Camera kit" : null,
+        },
+        ...FILTERS_BY_HAND,
+      ]);
+    }
+  );
+
+  it("leaves a removed kit's member that is placed somewhere else", async () => {
     await bulkMove([cameraKitId], vanId);
-    await getTestDb().asset.update({
-      where: { id: cameraId, organizationId },
-      data: { archivedAt: new Date() },
+    await getTestDb().assetLocation.updateMany({
+      where: { assetId: cameraId, organizationId },
+      data: { locationId: warehouseId },
+    });
+
+    await savePicker(vanId, [], [cameraKitId]);
+
+    expect(await placements()).toEqual([
+      { asset: "Camera", at: "Warehouse", units: 1, kit: null },
+      ...FILTERS_BY_HAND,
+    ]);
+  });
+
+  it("clears nothing when the removed kit has already left the location", async () => {
+    await bulkMove([cameraKitId], vanId);
+    await updateKitLocation({
+      id: cameraKitId,
+      organizationId,
+      currentLocationId: vanId,
+      newLocationId: null,
+      userId,
     });
 
     await savePicker(vanId, [], [cameraKitId]);

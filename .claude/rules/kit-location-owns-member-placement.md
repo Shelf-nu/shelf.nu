@@ -68,7 +68,10 @@ const cascadedAssetIds = await cascadeKitLocationToAssets(
 Emit events/notes strictly for rows that actually changed — including the
 clear-location path, where INDIVIDUAL members keep their placement and so must
 NOT be reported as unplaced. When you touch one of these flows, grep the
-siblings (`updateKitLocation`, `bulkUpdateKitLocation`, `updateKitAssets`,
-`bulkRemoveAssetsFromKits`, `moveAssetKitUnits`, `performKitDeletion`) — this
-bug class travels in packs. See [[kit-members-via-kit-slices]] and
-[[quantity-semantics-per-surface]].
+siblings (`updateKitLocation`, `bulkUpdateKitLocation`, `updateLocationKits`,
+`updateKitAssets`, `bulkRemoveAssetsFromKits`, `moveAssetKitUnits`,
+`performKitDeletion`): this bug class travels in packs. See
+[[kit-members-via-kit-slices]] and [[quantity-semantics-per-surface]].
+
+Removing a kit on a **location's page** (`updateLocationKits`) does unplace its
+INDIVIDUAL members there: its dialogs say the assets leave with the kit.
