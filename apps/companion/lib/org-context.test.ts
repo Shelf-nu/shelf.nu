@@ -191,8 +191,12 @@ describe("OrgProvider", () => {
       organizations: [org("active-team", false)],
       lastSelectedOrganizationId: null,
     };
+    heldReads = [];
+    const reads = heldReads;
     mounted = await renderProvider();
+    await act(async () => reads[0](meSuccess()));
     assert.equal(meReads, 1, "the first load");
+    assert.equal(mounted.org().isLoading, false);
 
     // An add-on switched on from the web shows up on the next /me answer.
     meAnswer = {
@@ -203,11 +207,17 @@ describe("OrgProvider", () => {
     assert.equal(meReads, 1, "going to the background reads nothing");
 
     await act(async () => changeAppState("active"));
-    await act(async () => {});
+    assert.equal(reads.length, 2, "the quiet re-read started");
+    assert.equal(
+      mounted.org().isLoading,
+      false,
+      "no spinner while the quiet read waits"
+    );
 
-    assert.equal(meReads, 2);
+    await act(async () => reads[1](meSuccess()));
+
     assert.equal(mounted.org().currentOrg?.barcodesEnabled, true);
-    assert.equal(mounted.org().isLoading, false, "no spinner for a quiet read");
+    assert.equal(mounted.org().isLoading, false);
   });
 
   it("re-reads /me once for several returns to the foreground inside the gap", async () => {

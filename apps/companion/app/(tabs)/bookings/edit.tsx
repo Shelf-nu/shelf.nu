@@ -97,49 +97,52 @@ function EditBookingContent() {
   } | null>(null);
 
   // ── Load booking + tags ─────────────────────────
+  // Keyed on the workspace id, not the workspace object: a quiet `/me` re-read
+  // replaces the object when a flag of the same workspace changes (an add-on,
+  // say), and reloading then would overwrite the person's unsaved edits.
+  const orgId = currentOrg?.id;
   useEffect(() => {
-    if (!id || !currentOrg) return;
+    if (!id || !orgId) return;
     let active = true;
     setIsLoading(true);
-    Promise.all([
-      api.booking(id, currentOrg.id),
-      api.bookingTags(currentOrg.id),
-    ]).then(([bookingRes, tagsRes]) => {
-      if (!active) return;
-      if (bookingRes.error || !bookingRes.data) {
-        setLoadError(bookingRes.error || "Failed to load booking.");
+    Promise.all([api.booking(id, orgId), api.bookingTags(orgId)]).then(
+      ([bookingRes, tagsRes]) => {
+        if (!active) return;
+        if (bookingRes.error || !bookingRes.data) {
+          setLoadError(bookingRes.error || "Failed to load booking.");
+          setIsLoading(false);
+          return;
+        }
+        const b = bookingRes.data.booking;
+        setName(b.name);
+        setDescription(b.description ?? "");
+        setCustodian(
+          b.custodianTeamMember
+            ? { id: b.custodianTeamMember.id, name: b.custodianTeamMember.name }
+            : null
+        );
+        setFrom(new Date(b.from));
+        setTo(new Date(b.to));
+        setSelectedTagIds(new Set(b.tags.map((t) => t.id)));
+        setIsDraft(b.status === "DRAFT");
+        // Snapshot the loaded values so the discard guard only fires on a REAL
+        // change (and never on the load-error path).
+        initialRef.current = {
+          name: b.name,
+          description: b.description ?? "",
+          custodianId: b.custodianTeamMember?.id ?? null,
+          from: new Date(b.from).getTime(),
+          to: new Date(b.to).getTime(),
+          tagIds: [...b.tags.map((t) => t.id)].sort().join(","),
+        };
+        if (tagsRes.data?.tags) setTags(tagsRes.data.tags);
         setIsLoading(false);
-        return;
       }
-      const b = bookingRes.data.booking;
-      setName(b.name);
-      setDescription(b.description ?? "");
-      setCustodian(
-        b.custodianTeamMember
-          ? { id: b.custodianTeamMember.id, name: b.custodianTeamMember.name }
-          : null
-      );
-      setFrom(new Date(b.from));
-      setTo(new Date(b.to));
-      setSelectedTagIds(new Set(b.tags.map((t) => t.id)));
-      setIsDraft(b.status === "DRAFT");
-      // Snapshot the loaded values so the discard guard only fires on a REAL
-      // change (and never on the load-error path).
-      initialRef.current = {
-        name: b.name,
-        description: b.description ?? "",
-        custodianId: b.custodianTeamMember?.id ?? null,
-        from: new Date(b.from).getTime(),
-        to: new Date(b.to).getTime(),
-        tagIds: [...b.tags.map((t) => t.id)].sort().join(","),
-      };
-      if (tagsRes.data?.tags) setTags(tagsRes.data.tags);
-      setIsLoading(false);
-    });
+    );
     return () => {
       active = false;
     };
-  }, [id, currentOrg]);
+  }, [id, orgId]);
 
   // ── Unsaved-changes guard (only after a REAL edit) ─────
   // Compare the current form against the loaded snapshot so the discard prompt
