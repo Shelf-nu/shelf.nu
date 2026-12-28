@@ -1957,7 +1957,12 @@ function AuditScannerContent() {
         <SegmentedControl
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          scannedCount={scannedItems.length}
+          // The rows the header counts (`rowsOnAudit`): a scan whose asset
+          // has left the audit is listed, marked not synced, but counted in
+          // neither.
+          scannedCount={
+            rowsOnAudit(expectedAssetIdsRef.current, scannedItems).length
+          }
           remainingCount={remainingCount}
           unexpectedCount={unexpectedCount}
           unexpectedFilterActive={showUnexpectedOnly}

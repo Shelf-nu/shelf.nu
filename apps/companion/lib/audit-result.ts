@@ -314,14 +314,17 @@ export type ScannedRowMark = {
 /**
  * The mark of a scanned row, wherever it shows (the scanned list, the sheet
  * its row opens, the scan toast), by the shared rule: a tick only for a line
- * found in full; a pool counted short gets the warning mark, a pool without a
- * count the neutral one (the tones of their badges), an unexpected row the
- * warning mark.
+ * found in full and saved; a pool counted short, a scan the server did not
+ * save and an unexpected row get the warning mark, a pool without a count the
+ * neutral one (the tones of their badges).
  *
  * @param item - the scanned row
  */
 export function scannedRowMark(
-  item: { isExpected: boolean } & Partial<AuditRowQuantity>
+  item: {
+    isExpected: boolean;
+    syncFailed?: boolean;
+  } & Partial<AuditRowQuantity>
 ): ScannedRowMark {
   const key = auditRowResultKey({
     status: item.isExpected ? "FOUND" : "UNEXPECTED",
@@ -331,9 +334,12 @@ export function scannedRowMark(
   if (key === "notCounted") {
     return { key, icon: "ellipse-outline", tone: "neutral" };
   }
-  if (key === "FOUND") {
+  // A scan the server did not save (refused, or out of retries) has found
+  // nothing yet: no tick, whatever its count.
+  if (key === "FOUND" && !item.syncFailed) {
     return { key, icon: "checkmark-circle", tone: "success" };
   }
+  if (key === "FOUND") return { key, icon: "alert-circle", tone: "warning" };
   return { key, icon: "alert-circle", tone: "warning" };
 }
 

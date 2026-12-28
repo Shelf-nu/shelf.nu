@@ -287,6 +287,18 @@ describe("scannedRowMark", () => {
     );
   });
 
+  it("gives no tick to a scan the server did not save", () => {
+    assert.deepEqual(scannedRowMark({ isExpected: true, syncFailed: true }), {
+      key: "FOUND",
+      icon: "alert-circle",
+      tone: "warning",
+    });
+    assert.equal(
+      scannedRowMark({ isExpected: true, syncFailed: false }).tone,
+      "success"
+    );
+  });
+
   it("keeps an unexpected row on the warning mark", () => {
     assert.equal(
       scannedRowMark({
@@ -715,6 +727,11 @@ describe("screens read the split", () => {
       /setUnexpectedCount\(\s*scannerLineCounts\(expectedAssetIdsRef\.current, rowsWithScan\)\s*\.unexpected\s*\);/
     );
     assert.equal((scan.match(/setUnexpectedCount\(/g) ?? []).length, 2);
+    // The Scanned tab counts the rows the header counts.
+    assert.match(
+      scan,
+      /scannedCount=\{\s*rowsOnAudit\(expectedAssetIdsRef\.current, scannedItems\)\.length\s*\}/
+    );
     // The rows a new scan counts from hold every earlier scan at once, not
     // only once React has run its list update.
     assert.match(
@@ -775,6 +792,17 @@ describe("screens read the split", () => {
     assert.match(header, /\{progressPercent\}% scanned\s*<\/Text>/);
     assert.match(header, /progressExtras\(countedShort, notCounted\)\.map/);
     assert.match(header, /flexWrap: "wrap"/);
+    // The header follows text size up to iOS's largest standard size only.
+    assert.match(header, /PROGRESS_HEADER_MAX_FONT_SCALE = 23 \/ 17;/);
+    assert.equal(
+      (
+        header.match(
+          /maxFontSizeMultiplier=\{PROGRESS_HEADER_MAX_FONT_SCALE\}/g
+        ) ?? []
+      ).length,
+      4
+    );
+    assert.equal((header.match(/<Text\b/g) ?? []).length, 4);
     const detail = source("app", "(tabs)", "audits", "[id].tsx");
     assert.match(
       detail,

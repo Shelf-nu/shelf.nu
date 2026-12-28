@@ -18,6 +18,15 @@ import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing } from "@/lib/constants";
 
+/**
+ * The largest text scale the header follows: iOS's largest standard text size
+ * (body 23 pt against the default 17 pt). Above it, at the accessibility
+ * sizes, four wrapped figures would push the scanned list under the Complete
+ * Audit button in the fixed-height panel; the figures stay readable at this
+ * size and the list stays reachable.
+ */
+export const PROGRESS_HEADER_MAX_FONT_SCALE = 23 / 17;
+
 /** Props for {@link ProgressHeader}. */
 type ProgressHeaderProps = {
   /** Expected lines fully found (pools counted short left out). */
@@ -52,22 +61,33 @@ export function ProgressHeader({
   return (
     <View style={styles.progressSection}>
       <View style={styles.progressHeader}>
-        <Text style={styles.progressLabel}>
+        <Text
+          style={styles.progressLabel}
+          maxFontSizeMultiplier={PROGRESS_HEADER_MAX_FONT_SCALE}
+        >
           {foundCount}/{expectedCount} found
         </Text>
         {progressExtras(countedShort, notCounted).map((extra) => (
-          <Text key={extra} style={styles.progressUnexpected}>
+          <Text
+            key={extra}
+            style={styles.progressUnexpected}
+            maxFontSizeMultiplier={PROGRESS_HEADER_MAX_FONT_SCALE}
+          >
             {extra}
           </Text>
         ))}
         {unexpectedCount > 0 && (
-          <Text style={styles.progressUnexpected}>
+          <Text
+            style={styles.progressUnexpected}
+            maxFontSizeMultiplier={PROGRESS_HEADER_MAX_FONT_SCALE}
+          >
             +{unexpectedCount} unexpected
           </Text>
         )}
         <Text
           style={styles.progressPercent}
           accessibilityLabel={`${progressPercent}% scanned`}
+          maxFontSizeMultiplier={PROGRESS_HEADER_MAX_FONT_SCALE}
         >
           {progressPercent}% scanned
         </Text>
