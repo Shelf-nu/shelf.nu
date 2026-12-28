@@ -26,6 +26,7 @@ import {
 import { allocateSources } from "@shelf/quantity-control";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 import { accessFor } from "@helpers/role-access";
+import { withSliceAssetsKitGuard } from "@mocks/kit-membership-guard";
 
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
@@ -152,6 +153,13 @@ function sliceMatches(
   return true;
 }
 
+// why: the db mock echoes AssetKit rows by id and cannot know each row's
+// asset; the wrapper runs the real kit membership guard with each row's asset
+// taken from the slices the call sent, unless the test returns one itself.
+vitest.mock("~/utils/org-validation.server", async (importOriginal) =>
+  withSliceAssetsKitGuard(await importOriginal())
+);
+
 // why: the database is the boundary for every writer here. The fake serves
 // the few reads each writer makes from `store`, and `$transaction` hands its
 // callback a client of its own (see `openTx`), so a facade call made through
@@ -252,21 +260,14 @@ vitest.mock("~/database/db.server", () => {
       assetKit: {
         findMany: vitest
           .fn()
-          // The org guard asks by (membership, asset) pairs.
-          .mockImplementation(
-            (args: {
-              where?: { id?: { in?: string[] }; OR?: { id: string }[] };
-            }) =>
-              Promise.resolve(
-                (args?.where?.OR
-                  ? args.where.OR.map(({ id }) => ({ id }))
-                  : echoIds(args)
-                ).map((row) => ({
-                  ...row,
-                  kitId: "kit-1",
-                  quantity: 2,
-                }))
-              )
+          .mockImplementation((args: { where?: { id?: { in?: string[] } } }) =>
+            Promise.resolve(
+              echoIds(args).map((row) => ({
+                ...row,
+                kitId: "kit-1",
+                quantity: 2,
+              }))
+            )
           ),
       },
       kit: {

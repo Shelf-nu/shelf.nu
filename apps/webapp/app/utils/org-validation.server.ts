@@ -140,12 +140,12 @@ export type OrgValidationTxClient = {
   };
   assetKit: {
     // `kitId` rides along so `assertAssetKitsBelongToOrg` can hand callers an
-    // org-proven `assetKitId -> kitId` map without a second round-trip. The
-    // `OR` form asks for each (membership, asset) pair a kit slice names.
+    // org-proven `assetKitId -> kitId` map without a second round-trip, and
+    // `assetId` so it can prove each membership is the slice's own asset.
     findMany: (args: {
-      where: { organizationId: string; OR: { id: string; assetId: string }[] };
-      select: { id: true; kitId: true };
-    }) => Promise<{ id: string; kitId: string }[]>;
+      where: { id: { in: string[] }; organizationId: string };
+      select: { id: true; kitId: true; assetId: true };
+    }) => Promise<{ id: string; kitId: string; assetId: string }[]>;
   };
   assetModel: {
     // `name` is selected (not just `id`) because the guard hands the row back —
@@ -531,31 +531,27 @@ export async function assertAssetKitsBelongToOrg(
   if (kitSlices.length === 0) return new Map();
 
   const client = tx ?? db;
-  // One entry per distinct (membership, asset) pair. A membership row has one
-  // asset, so it can satisfy at most one pair: two slices naming the same
-  // membership with different assets leave one pair unmatched.
-  const pairs = [
-    ...new Map(
-      kitSlices.map((s) => [
-        `${s.assetKitId}\u0000${s.assetId}`,
-        { id: s.assetKitId, assetId: s.assetId },
-      ])
-    ).values(),
-  ];
+  const uniqueIds = [...new Set(kitSlices.map((s) => s.assetKitId))];
 
   const found = await client.assetKit.findMany({
-    where: { organizationId, OR: pairs },
-    select: { id: true, kitId: true },
+    where: { id: { in: uniqueIds }, organizationId },
+    select: { id: true, kitId: true, assetId: true },
   });
 
-  // A pair with no row is a membership in another workspace, one that does
-  // not exist, or one that belongs to a different asset than the slice.
-  if (found.length !== pairs.length) {
+  // Refused when a membership is in another workspace or does not exist (no
+  // row), or when a slice names a membership of a different asset. The
+  // message stays generic: in practice it means the kit changed after the
+  // page loaded.
+  const assetIdByAssetKitId = new Map(found.map((ak) => [ak.id, ak.assetId]));
+  const allMatch = kitSlices.every(
+    (slice) => assetIdByAssetKitId.get(slice.assetKitId) === slice.assetId
+  );
+  if (!allMatch) {
     throw new ShelfError({
       cause: null,
       title: "Invalid asset kits",
       message:
-        "Some of the selected kit memberships do not exist in your workspace or belong to a different asset. Please reload and try again.",
+        "Some of the selected kit items have changed. Please reload and try again.",
       label,
       status: 400,
       shouldBeCaptured: false,
@@ -563,8 +559,8 @@ export async function assertAssetKitsBelongToOrg(
     });
   }
 
-  // Every requested pair matched (the count check above proves it), so the
-  // map is total over the slices' memberships: callers can treat a miss as
+  // Every slice's membership matched a row (checked above), so the map is
+  // total over the slices' memberships: callers can treat a miss as
   // impossible.
   return new Map(found.map((ak) => [ak.id, ak.kitId]));
 }

@@ -27,6 +27,7 @@ import { onTestFinished } from "vitest";
 import { createBookingSettings } from "@factories";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { accessFor } from "@helpers/role-access";
+import { withSliceAssetsKitGuard } from "@mocks/kit-membership-guard";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 
 import { db } from "~/database/db.server";
@@ -175,6 +176,13 @@ afterAll(() => {
 });
 
 // Mock dependencies
+// why: the db mock echoes AssetKit rows by id and cannot know each row's
+// asset; the wrapper runs the real kit membership guard with each row's asset
+// taken from the slices the call sent, unless the test returns one itself.
+vitest.mock("~/utils/org-validation.server", async (importOriginal) =>
+  withSliceAssetsKitGuard(await importOriginal())
+);
+
 // why: testing booking service business logic without executing actual database operations
 // why: lockAssetsForArchiveGuard runs a raw SELECT ... FOR UPDATE that a
 // mocked tx cannot execute. Stub the lock itself, NOT the archived guard —
@@ -249,17 +257,14 @@ vitest.mock("~/database/db.server", () => ({
     },
     assetKit: {
       // why: assertAssetKitsBelongToOrg (kit-slice cross-org guard) calls
-      // db.assetKit.findMany({ where:{ organizationId, OR: pairs },
+      // db.assetKit.findMany({ where:{ id:{ in }, organizationId },
       // select:{ id, kitId }}) and returns an `assetKitId -> kitId` map that
       // the booking write paths use as the ONLY source for
       // `BookingAsset.sourceKitId`. Echo the requested ids with a derived
       // kitId so the guard passes for happy-path tests; tests that assert a
       // specific sourceKitId override per-case.
       findMany: vitest.fn().mockImplementation((args?: any) => {
-        // The guard asks by (membership, asset) pairs; other reads by ids.
-        const ids =
-          args?.where?.id?.in ??
-          args?.where?.OR?.map((pair: { id: string }) => pair.id);
+        const ids = args?.where?.id?.in;
         return Promise.resolve(
           Array.isArray(ids)
             ? ids.map((id: string) => ({ id, kitId: `kit-of-${id}` }))
@@ -4179,6 +4184,53 @@ describe("updateBookingAssets", () => {
     expect(db.booking.findUniqueOrThrow).toHaveBeenCalled();
   });
 
+  it("refuses a kit slice that names another asset's kit membership", async () => {
+    // A slice books one asset's units inside one kit. A request pairing
+    // asset-1 with asset-other's membership must not reach the insert.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      name: "Test Booking",
+      status: BookingStatus.DRAFT,
+    });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      { id: "asset-1", type: "QUANTITY_TRACKED" },
+    ]);
+    // why: the membership row is the database's answer: ak-1 belongs to
+    // asset-other, not to the asset the slice names.
+    restoreMockImplementationAfterTest(
+      db.assetKit.findMany
+    ).fn.mockResolvedValue([
+      { id: "ak-1", kitId: "kit-1", assetId: "asset-other" },
+    ]);
+
+    await expect(
+      updateBookingAssets({
+        id: "booking-1",
+        organizationId: "org-1",
+        access: accessFor([OrganizationRoles.ADMIN]),
+        assetIds: [],
+        kitIds: ["kit-1"],
+        kitSlices: [
+          {
+            assetId: "asset-1",
+            assetKitId: "ak-1",
+            kitId: "kit-1",
+            quantity: 1,
+          },
+        ],
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    const kitInsertCall = (
+      db.$executeRaw as unknown as ReturnType<typeof vitest.fn>
+    ).mock.calls.find((call: unknown[]) =>
+      call.some((arg) => Array.isArray(arg) && arg.includes("ak-1"))
+    );
+    expect(kitInsertCall).toBeUndefined();
+  });
+
   /**
    * The windowed QUANTITY_TRACKED availability guard wired into
    * `updateBookingAssets` (over-commit-on-add). Only fires for bookings
@@ -4531,19 +4583,6 @@ function archivedAssetRows(rows: { id: string; title: string }[]) {
   });
 }
 
-/** The `where` of an `assetKit.findMany` read by membership id. */
-type KitMembershipLookup = {
-  where?: { id?: { in?: string[] }; OR?: { id: string }[] };
-};
-
-/**
- * The membership ids an `assetKit.findMany` asks for: a plain read by
- * `id: { in }`, or the org guard's read by (membership, asset) pairs.
- */
-function membershipIdsAsked(args?: KitMembershipLookup): string[] {
-  return args?.where?.id?.in ?? args?.where?.OR?.map((pair) => pair.id) ?? [];
-}
-
 /**
  * For the archived-kit-member scan tests: the membership org guard echoes the
  * scanned memberships, and the archived count finds `member-archived` among
@@ -4551,10 +4590,11 @@ function membershipIdsAsked(args?: KitMembershipLookup): string[] {
  */
 function stubArchivedKitMemberScan() {
   const memberships = restoreMockImplementationAfterTest(db.assetKit.findMany);
-  memberships.fn.mockImplementation((args?: KitMembershipLookup) =>
-    Promise.resolve(
-      membershipIdsAsked(args).map((id) => ({ id, kitId: "kit-1" }))
-    )
+  memberships.fn.mockImplementation(
+    (args?: { where?: { id?: { in?: string[] } } }) =>
+      Promise.resolve(
+        (args?.where?.id?.in ?? []).map((id) => ({ id, kitId: "kit-1" }))
+      )
   );
   const counts = restoreMockImplementationAfterTest(db.asset.count);
   counts.fn.mockImplementation(
@@ -4872,6 +4912,21 @@ function lockReadsStagedBookingInEachTest(status?: string) {
 }
 
 /**
+ * Puts back the default `assetKit.findMany` echo (each requested id with a
+ * derived kitId). Earlier suites override it with fixed rows, and
+ * `clearAllMocks` keeps implementations, so suites that rely on the echo
+ * reset it first.
+ */
+function echoKitMemberships() {
+  (db.assetKit.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+    (args?: { where?: { id?: { in?: string[] } } }) =>
+      Promise.resolve(
+        (args?.where?.id?.in ?? []).map((id) => ({ id, kitId: `kit-of-${id}` }))
+      )
+  );
+}
+
+/**
  * Puts `mock`'s current implementation back when the running test finishes.
  *
  * The `beforeEach` blocks in this file call `clearAllMocks`, which resets call
@@ -4929,9 +4984,9 @@ function mockHeldKitElsewhere(
   // why: the kit's memberships live in the database; the lookup under test
   // only needs them resolvable by kit id and by membership id.
   assetKit.fn.mockImplementation(
-    (
-      args?: KitMembershipLookup & { where?: { kitId?: { in?: string[] } } }
-    ) => {
+    (args?: {
+      where?: { id?: { in?: string[] }; kitId?: { in?: string[] } };
+    }) => {
       const kitIds = args?.where?.kitId?.in;
       if (kitIds) {
         return Promise.resolve(
@@ -4947,7 +5002,7 @@ function mockHeldKitElsewhere(
         );
       }
       return Promise.resolve(
-        membershipIdsAsked(args).map((id) => ({
+        (args?.where?.id?.in ?? []).map((id) => ({
           id,
           kitId: HELD_KIT.id,
           quantity: 1,
@@ -24816,6 +24871,7 @@ describe("booking ends refuse a slice that joined after their read", () => {
 describe("addScannedAssetsToBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    echoKitMemberships();
   });
 
   // A scan session can carry a hundred assets that each fill a model
@@ -25702,10 +25758,10 @@ describe("addScannedAssetsToBooking", () => {
     // why: one mock serves both assetKit reads — assertAssetKitsBelongToOrg
     // (which only counts rows) and the quantity/kitId resolution. `kit-real`
     // is the AssetKit's true owner and must win over the caller's value.
-    //@ts-expect-error missing vitest type
-    db.assetKit.findMany.mockResolvedValue([
-      { id: "ak-1", quantity: 7, kitId: "kit-real" },
-    ]);
+    // Restored when the test ends so later scans see the default echo.
+    restoreMockImplementationAfterTest(
+      db.assetKit.findMany
+    ).fn.mockResolvedValue([{ id: "ak-1", quantity: 7, kitId: "kit-real" }]);
 
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({
@@ -26183,6 +26239,7 @@ describe("getExistingBookingDetails — addable statuses", () => {
 describe("addScannedAssetsToBooking asset notes", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    echoKitMemberships();
   });
 
   /**
@@ -28384,9 +28441,9 @@ describe("model reservation guard — write paths", () => {
     // the kit slices in these fixtures pass `assertAssetKitsBelongToOrg`.
     (db.assetKit.findMany as ReturnType<typeof vitest.fn>).mockReset();
     (db.assetKit.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
-      (args?: KitMembershipLookup) =>
+      (args?: { where?: { id?: { in?: string[] } } }) =>
         Promise.resolve(
-          membershipIdsAsked(args).map((id) => ({
+          (args?.where?.id?.in ?? []).map((id) => ({
             id,
             kitId: `kit-of-${id}`,
           }))
