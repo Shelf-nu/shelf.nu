@@ -304,6 +304,22 @@ export function scannerLineCounts(
   };
 }
 
+/**
+ * The Scanned tab's figure: the lines the header counts, expected lines
+ * located plus unexpected lines (`scannerLineCounts`), so the tab and the
+ * header never disagree. Rows that count nowhere stay in the list.
+ *
+ * @param expectedIds - the assets the audit expects
+ * @param items - the scanned rows
+ */
+export function scannedTabCount(
+  expectedIds: ReadonlySet<string>,
+  items: Parameters<typeof scannerLineCounts>[1]
+): number {
+  const lines = scannerLineCounts(expectedIds, items);
+  return lines.located + lines.unexpected;
+}
+
 /** The mark a scanned row carries: its icon and the tone of its colour. */
 export type ScannedRowMark = {
   key: AuditRowResultKey;

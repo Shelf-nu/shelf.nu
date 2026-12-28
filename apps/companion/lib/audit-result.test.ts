@@ -26,6 +26,7 @@ import {
   markColor,
   rowsOnAudit,
   scannedRowMark,
+  scannedTabCount,
   scannerLineCounts,
   scanToastKind,
   scanFeedback,
@@ -227,6 +228,25 @@ describe("scannerLineCounts", () => {
         { assetId: "a", isExpected: true },
       ]).located,
       1
+    );
+  });
+});
+
+describe("scannedTabCount", () => {
+  it("counts the lines the header counts, leaving out rows that count nowhere", () => {
+    const rows = [
+      { assetId: "a", isExpected: true },
+      // An unexpected scan whose asset was deleted, and a resumed scan whose
+      // asset left the audit: both listed, neither counted.
+      { assetId: "", isExpected: false, assetDeleted: true },
+      { assetId: "gone", isExpected: true },
+      { assetId: "x", isExpected: false },
+    ];
+    const lines = scannerLineCounts(new Set(["a", "b"]), rows);
+    assert.equal(scannedTabCount(new Set(["a", "b"]), rows), 2);
+    assert.equal(
+      scannedTabCount(new Set(["a", "b"]), rows),
+      lines.located + lines.unexpected
     );
   });
 });
@@ -730,7 +750,7 @@ describe("screens read the split", () => {
     // The Scanned tab counts the rows the header counts.
     assert.match(
       scan,
-      /scannedCount=\{\s*rowsOnAudit\(expectedAssetIdsRef\.current, scannedItems\)\.length\s*\}/
+      /scannedCount=\{scannedTabCount\(\s*expectedAssetIdsRef\.current,\s*scannedItems\s*\)\}/
     );
     // The rows a new scan counts from hold every earlier scan at once, not
     // only once React has run its list update.

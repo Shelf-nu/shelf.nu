@@ -65,6 +65,7 @@ import {
 import { ProgressHeader } from "@/components/audit/progress-header";
 import {
   rowsOnAudit,
+  scannedTabCount,
   scannerLineCounts,
   scanFeedback,
   scanToastKind,
@@ -1957,12 +1958,13 @@ function AuditScannerContent() {
         <SegmentedControl
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          // The rows the header counts (`rowsOnAudit`): a scan whose asset
-          // has left the audit is listed, marked not synced, but counted in
-          // neither.
-          scannedCount={
-            rowsOnAudit(expectedAssetIdsRef.current, scannedItems).length
-          }
+          // The lines the header counts (`scannedTabCount`): a scan whose
+          // asset has left the audit or was deleted is listed, marked, but
+          // counted in neither.
+          scannedCount={scannedTabCount(
+            expectedAssetIdsRef.current,
+            scannedItems
+          )}
           remainingCount={remainingCount}
           unexpectedCount={unexpectedCount}
           unexpectedFilterActive={showUnexpectedOnly}
