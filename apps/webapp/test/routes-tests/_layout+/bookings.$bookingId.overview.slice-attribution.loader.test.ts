@@ -65,9 +65,12 @@ vi.mock("~/modules/team-member/service.server", async (importOriginal) => ({
   })),
 }));
 
-// why: model reservation shortfalls are a database read with their own tests
+// why: measuring the model reservations is a database read with its own tests
 vi.mock("~/modules/booking-model-request/service.server", async () => ({
-  findModelRequestShortfallsForBooking: vi.fn(async () => []),
+  measureModelRequestsForBooking: vi.fn(async () => ({
+    shortfalls: [],
+    notReturned: [],
+  })),
 }));
 
 // why: the source location lookups are database reads with their own tests

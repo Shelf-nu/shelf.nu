@@ -25,7 +25,11 @@
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
-import { getAssetModelAvailability } from "~/modules/booking-model-request/service.server";
+import {
+  getAssetModelAvailability,
+  unitsNotReturnedForViewer,
+  type AssetModelUnitsNotReturned,
+} from "~/modules/booking-model-request/service.server";
 import { validateBookingOwnership } from "~/utils/booking-authorization.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { error, getParams, payload } from "~/utils/http.server";
@@ -59,6 +63,11 @@ export type BookingModelAvailabilityRow = {
    * holdings — so a projected total may be compared against it directly.
    */
   available: number;
+  /**
+   * The part of `available` still out on a booking whose end has passed. The
+   * bookings are named only for a caller who sees every booking.
+   */
+  notReturned: AssetModelUnitsNotReturned;
 };
 
 /** Query shape: one `assetModelId` parameter per selected model. */
@@ -194,6 +203,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetModelId,
         alreadyReserved: reservedByModel.get(assetModelId) ?? 0,
         available: availability.available,
+        notReturned: unitsNotReturnedForViewer(availability.notReturned, {
+          seesAllBookings: access.bookings.seeAll,
+        }),
       });
     }
 

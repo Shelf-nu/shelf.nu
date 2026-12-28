@@ -33,6 +33,7 @@ import {
   getAssetModelAvailability,
   getBookingModelTabData,
   measureModelPoolPeak,
+  measureModelRequestsForBooking,
   lockAssetModelsForReservation,
   materializeModelRequestForAsset,
   MAX_MODELS_PER_RESERVATION_BATCH,
@@ -644,6 +645,7 @@ describe("getAssetModelAvailability", () => {
           { id: OTHER_BOOKING.id, name: OTHER_BOOKING.name, outstanding: 3 },
         ],
       },
+      notReturned: { count: 0, bookings: [] },
     });
   });
 
@@ -928,6 +930,200 @@ describe("getAssetModelAvailability", () => {
                       assetModelId: { in: [MODEL_ID] },
                     }),
                     checkedOutAt: { lte: day(5) },
+                  },
+                },
+              },
+            ]),
+          }),
+        })
+      );
+    });
+  });
+
+  describe("a unit still out on a booking whose end has passed", () => {
+    /** A unit that left at `leftAt`, and came back at `backAt` if given. */
+    const unitOut = (assetId: string, leftAt: Date, backAt?: Date) => ({
+      ...unit(assetId),
+      checkedOutAt: leftAt,
+      checkedInAt: backAt ?? null,
+    });
+
+    // The fixtures sit in May 2026 and the clock is real, so a booking that
+    // ended in May has an end that has passed.
+
+    it("keeps the unit in the free count and reports it as not returned, with the booking holding it", async () => {
+      expect.assertions(2);
+      stageTotal(3);
+      // The booking ran days 1 to 2 and its unit never came back. The window
+      // is days 4 to 5: by its dates the booking is over, so the unit counts
+      // as free there, and the read says it is not on the shelf yet.
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2), "Late shoot"),
+          bookingAssets: [unitOut("unit-1", day(1))],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.available).toBe(3);
+      expect(result.notReturned).toEqual({
+        count: 1,
+        bookings: [{ id: "late", name: "Late shoot", units: 1 }],
+      });
+    });
+
+    it("reports nothing when the booking's unit is back", async () => {
+      expect.assertions(1);
+      stageTotal(3);
+      stageOtherBookings([
+        {
+          ...otherBooking("done", day(1), day(2)),
+          bookingAssets: [unitOut("unit-1", day(1), day(2))],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+    });
+
+    it("reports nothing for a unit that never left", async () => {
+      expect.assertions(1);
+      stageTotal(3);
+      stageOtherBookings([
+        {
+          ...otherBooking("unused", day(1), day(2)),
+          bookingAssets: [unit("unit-1")],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+    });
+
+    it("takes no unit from the pool for a booking that ended before the window", async () => {
+      expect.assertions(2);
+      stageTotal(1);
+      // The late booking also still owes itself a unit by model. Neither its
+      // named unit nor that request reaches the window.
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2)),
+          bookingAssets: [unitOut("unit-1", day(1))],
+          modelRequests: [request(1)],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.reserved).toBe(0);
+      expect(result.available).toBe(1);
+    });
+
+    it("does not report a unit a custodian holds, which the pool already deducts", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      // why: the late unit is the one a custodian holds, so the custody read
+      // has to name it, not only count it.
+      (db.custody.findMany as unknown as Mock).mockResolvedValue([
+        { assetId: "unit-1", quantity: 1, asset: { assetModelId: MODEL_ID } },
+      ]);
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2)),
+          bookingAssets: [unitOut("unit-1", day(1))],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.available).toBe(1);
+      expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+    });
+
+    it("does not report a unit another booking names inside the window, which the pool already deducts", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      // The late unit is also named on a booking inside the window, so it is
+      // already counted as reserved there, not as free.
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2)),
+          bookingAssets: [unitOut("unit-1", day(1))],
+        },
+        {
+          ...otherBooking("next", day(4), day(5)),
+          bookingAssets: [unit("unit-1")],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.available).toBe(1);
+      expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+    });
+
+    it("never reports more units than the pool counts as free", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      // Both units are late, and a booking inside the window is owed one by
+      // model: one unit is free, so at most one of the free units is late.
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2)),
+          bookingAssets: [unitOut("unit-1", day(1)), unitOut("unit-2", day(1))],
+        },
+        {
+          ...otherBooking("next", day(4), day(5)),
+          modelRequests: [request(1)],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.available).toBe(1);
+      expect(result.notReturned).toEqual({
+        count: 1,
+        bookings: [{ id: "late", name: "late", units: 2 }],
+      });
+    });
+
+    it("reports nothing without a window, where every booking already competes", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2)),
+          bookingAssets: [unitOut("unit-1", day(1))],
+        },
+      ]);
+
+      const result = await measure({ from: null, to: null });
+
+      expect(result.reservedConcrete).toBe(1);
+      expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+    });
+
+    it("asks for bookings that ended before the window with a unit still out", async () => {
+      expect.assertions(1);
+      stageTotal(1);
+
+      await measure({ from: day(4), to: day(5) });
+
+      expect(db.booking.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: expect.arrayContaining([
+              {
+                to: { lt: day(4) },
+                bookingAssets: {
+                  some: {
+                    asset: expect.objectContaining({
+                      assetModelId: { in: [MODEL_ID] },
+                    }),
+                    checkedOutAt: { not: null },
                   },
                 },
               },
@@ -1388,6 +1584,96 @@ describe("findModelRequestShortfallsForBooking", () => {
       })
     ).resolves.toEqual([]);
     expect(db.asset.groupBy).not.toHaveBeenCalled();
+  });
+
+  describe("measureModelRequestsForBooking", () => {
+    /** Another booking that ended before `b1` starts, with `units` still out. */
+    function stageLateUnits(units: number) {
+      stageOtherBookings([
+        {
+          id: "late",
+          name: "Late shoot",
+          from: new Date("2026-10-01T09:00:00Z"),
+          to: new Date("2026-10-02T09:00:00Z"),
+          bookingAssets: Array.from({ length: units }, (_, index) => ({
+            assetId: `unit-${index + 1}`,
+            checkedOutAt: new Date("2026-10-01T09:00:00Z"),
+            checkedInAt: null,
+            asset: { assetModelId: MODEL_ID },
+          })),
+        },
+      ]);
+    }
+
+    it("flags a reservation that fits only if the late units come back", async () => {
+      expect.assertions(1);
+      // Three units, one still out on a booking that should have ended: the
+      // reservation of three fits the pool, but only two are on the shelf.
+      stageTotal(3);
+      stageLateUnits(1);
+
+      await expect(
+        measureModelRequestsForBooking({
+          booking: booking([{ quantity: 3 }]),
+          organizationId: "org-1",
+          viewer: { seesAllBookings: true },
+        })
+      ).resolves.toEqual({
+        shortfalls: [],
+        notReturned: [
+          {
+            assetModelId: MODEL_ID,
+            count: 1,
+            bookings: [{ id: "late", name: "Late shoot", units: 1 }],
+            needed: true,
+          },
+        ],
+      });
+    });
+
+    it("says the late units are not needed when the units on the shelf cover the reservation", async () => {
+      expect.assertions(1);
+      stageTotal(3);
+      stageLateUnits(1);
+
+      const { notReturned } = await measureModelRequestsForBooking({
+        booking: booking([{ quantity: 2 }]),
+        organizationId: "org-1",
+        viewer: { seesAllBookings: true },
+      });
+
+      expect(notReturned.map((entry) => entry.needed)).toEqual([false]);
+    });
+
+    it("leaves the late bookings out for a member who sees only their own", async () => {
+      expect.assertions(1);
+      stageTotal(3);
+      stageLateUnits(1);
+
+      const { notReturned } = await measureModelRequestsForBooking({
+        booking: booking([{ quantity: 3 }]),
+        organizationId: "org-1",
+        viewer: { seesAllBookings: false },
+      });
+
+      expect(notReturned).toEqual([
+        { assetModelId: MODEL_ID, count: 1, bookings: [], needed: true },
+      ]);
+    });
+
+    it("reports no late units when every free unit is back", async () => {
+      expect.assertions(1);
+      stageTotal(3);
+      stageOtherBookings([]);
+
+      const { notReturned } = await measureModelRequestsForBooking({
+        booking: booking([{ quantity: 3 }]),
+        organizationId: "org-1",
+        viewer: { seesAllBookings: true },
+      });
+
+      expect(notReturned).toEqual([]);
+    });
   });
 });
 
@@ -4116,6 +4402,7 @@ describe("getBookingModelTabData", () => {
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
     });
 
     expect(result.showModelsTab).toBe(false);
@@ -4137,6 +4424,7 @@ describe("getBookingModelTabData", () => {
     await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
     });
 
     expect(db.assetModel.findMany).not.toHaveBeenCalled();
@@ -4172,6 +4460,7 @@ describe("getBookingModelTabData", () => {
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
     });
 
     expect(result.showModelsTab).toBe(true);
@@ -4189,6 +4478,7 @@ describe("getBookingModelTabData", () => {
         reservedConcrete: 2,
         reservedViaRequest: 3,
         inCustody: 1,
+        notReturned: { count: 0, bookings: [] },
       },
       {
         id: "model-2",
@@ -4202,6 +4492,7 @@ describe("getBookingModelTabData", () => {
         reservedConcrete: 2,
         reservedViaRequest: 3,
         inCustody: 1,
+        notReturned: { count: 0, bookings: [] },
       },
     ]);
     // The Models tab renders the image and category from this select.
@@ -4227,6 +4518,7 @@ describe("getBookingModelTabData", () => {
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
       page: 3,
     });
 
@@ -4246,6 +4538,7 @@ describe("getBookingModelTabData", () => {
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
     });
 
     const findManyCall = (
@@ -4263,6 +4556,7 @@ describe("getBookingModelTabData", () => {
 
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: {
         ...emptyBooking,
         modelRequests: [
@@ -4336,6 +4630,7 @@ describe("getBookingModelTabData", () => {
 
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: bookingReserving("zebra-camera"),
       pinReservedModels: true,
     });
@@ -4361,6 +4656,7 @@ describe("getBookingModelTabData", () => {
 
     await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: bookingReserving("zebra-camera"),
       page: 2,
       pinReservedModels: true,
@@ -4381,6 +4677,7 @@ describe("getBookingModelTabData", () => {
 
     await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: bookingReserving("zebra-camera"),
     });
 
@@ -4403,6 +4700,7 @@ describe("getBookingModelTabData", () => {
 
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: bookingReserving(...reservedIds),
       pinReservedModels: true,
     });
@@ -4425,6 +4723,7 @@ describe("getBookingModelTabData", () => {
 
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: bookingReserving(...reservedIds),
       page: 2,
       pinReservedModels: true,
@@ -4448,6 +4747,7 @@ describe("getBookingModelTabData", () => {
 
     await getBookingModelTabData({
       organizationId: ORG_ID,
+      viewer: { seesAllBookings: true },
       booking: bookingReserving("zebra-camera"),
       search: "dell",
       pinReservedModels: true,
@@ -4475,6 +4775,7 @@ describe("getBookingModelTabData", () => {
     const clamped = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
       page: 5,
       clampPageToResults: true,
     });
@@ -4487,6 +4788,7 @@ describe("getBookingModelTabData", () => {
     const unclamped = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
       page: 5,
     });
     const unclampedCall = (
@@ -4512,6 +4814,7 @@ describe("getBookingModelTabData", () => {
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
     });
 
     expect(result.assetModels[0]?.namedNotInCustody).toBe(1);
@@ -4546,6 +4849,7 @@ describe("getBookingModelTabData", () => {
     const result = await getBookingModelTabData({
       organizationId: ORG_ID,
       booking,
+      viewer: { seesAllBookings: true },
     });
 
     expect(result.modelRequests).toEqual([
@@ -4566,6 +4870,70 @@ describe("getBookingModelTabData", () => {
     ]);
   });
 
+  describe("units still out on a booking whose end has passed", () => {
+    /** One model whose only other booking ended in the past with a unit out. */
+    function stageOneLateUnit() {
+      // @ts-expect-error mocked
+      db.assetModel.count.mockResolvedValue(1);
+      // @ts-expect-error mocked
+      db.assetModel.findMany.mockResolvedValue([
+        { id: MODEL_ID, name: "Dell Latitude 5550" },
+      ]);
+      stageTotal(3);
+      // The window (`from` to `to`) starts after this booking ended, and its
+      // end is in the past for the real clock too.
+      stageOtherBookings([
+        {
+          id: "late",
+          name: "Late shoot",
+          from: new Date("2026-04-01T09:00:00Z"),
+          to: new Date("2026-04-02T09:00:00Z"),
+          bookingAssets: [
+            {
+              assetId: "unit-1",
+              checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+              checkedInAt: null,
+              asset: { assetModelId: MODEL_ID },
+            },
+          ],
+        },
+      ]);
+    }
+
+    it("names the late booking for a member who sees every booking", async () => {
+      expect.assertions(2);
+      stageOneLateUnit();
+
+      const result = await getBookingModelTabData({
+        organizationId: ORG_ID,
+        booking: emptyBooking,
+        viewer: { seesAllBookings: true },
+      });
+
+      expect(result.assetModels[0].available).toBe(3);
+      expect(result.assetModels[0].notReturned).toEqual({
+        count: 1,
+        bookings: [{ id: "late", name: "Late shoot", units: 1 }],
+      });
+    });
+
+    it("sends the count alone to a member who sees only their own bookings", async () => {
+      expect.assertions(1);
+      stageOneLateUnit();
+
+      const result = await getBookingModelTabData({
+        organizationId: ORG_ID,
+        booking: emptyBooking,
+        viewer: { seesAllBookings: false },
+      });
+
+      expect(result.assetModels[0].notReturned).toEqual({
+        count: 1,
+        bookings: [],
+      });
+    });
+  });
+
   it("scopes the model count + list to the caller's organizationId", async () => {
     expect.assertions(2);
     // @ts-expect-error mocked
@@ -4578,6 +4946,7 @@ describe("getBookingModelTabData", () => {
     await getBookingModelTabData({
       organizationId: ORG_ID,
       booking: emptyBooking,
+      viewer: { seesAllBookings: true },
     });
 
     // A model belonging to another org must never leak into this org's
@@ -6894,6 +7263,7 @@ describe("getAssetModelAvailabilities", () => {
       reserved: 0,
       available: 0,
       peak: { at: null, requestedBy: [] },
+      notReturned: { count: 0, bookings: [] },
     });
   });
 
@@ -6936,6 +7306,7 @@ describe("getAssetModelAvailabilities", () => {
           { id: OTHER_BOOKING.id, name: OTHER_BOOKING.name, outstanding: 3 },
         ],
       },
+      notReturned: { count: 0, bookings: [] },
     });
     // 6 total - 1 custody - 3 booked = 2
     expect(availabilities.get("model-b")).toEqual({
@@ -6946,6 +7317,7 @@ describe("getAssetModelAvailabilities", () => {
       reserved: 3,
       available: 2,
       peak: { at: from, requestedBy: [] },
+      notReturned: { count: 0, bookings: [] },
     });
   });
 

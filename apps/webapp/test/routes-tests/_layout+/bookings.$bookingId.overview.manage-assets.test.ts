@@ -1641,6 +1641,7 @@ describe("manage-assets loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       // Models without assets are hidden unless the URL turns them on.
       showModelsWithoutAssets: false,
       clampPageToResults: true,
@@ -1684,6 +1685,7 @@ describe("manage-assets loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       search: "dell",
       page: 2,
       showModelsWithoutAssets: true,

@@ -538,6 +538,7 @@ export default function AddModelsToExistingBookingDialog() {
           name: model.name,
           alreadyReserved: context?.alreadyReserved,
           available: context?.available,
+          notReturned: context?.notReturned,
         };
       }),
     [modelsToReserve, availabilityByModel]
