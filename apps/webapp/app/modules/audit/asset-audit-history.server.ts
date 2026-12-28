@@ -28,6 +28,11 @@ export type AssetAuditHistoryItem = {
   dueDate: Date | null;
   /** The status of this asset inside the audit (not the audit's status). */
   assetStatus: AuditAssetStatus;
+  /** Whether the audit expected this asset. */
+  expected: boolean;
+  /** Units expected and counted on the asset's row; both null for an individual asset. */
+  expectedQuantity: number | null;
+  foundQuantity: number | null;
 };
 
 /** The columns both history queries read from the audit session. */
@@ -37,6 +42,19 @@ const auditSessionSelect = {
   status: true,
   completedAt: true,
   dueDate: true,
+} as const;
+
+/**
+ * The columns both history queries read from the asset's audit row: its
+ * status, and the counts that split a located pool as the audit's statistics
+ * do (see `getAuditStatusLabel`).
+ */
+const auditRowSelect = {
+  status: true,
+  expected: true,
+  expectedQuantity: true,
+  foundQuantity: true,
+  auditSession: { select: auditSessionSelect },
 } as const;
 
 /**
@@ -78,7 +96,7 @@ export async function getAssetAuditHistory({
         { auditSession: { createdAt: "desc" } },
       ],
       take: limit,
-      select: { status: true, auditSession: { select: auditSessionSelect } },
+      select: auditRowSelect,
     }),
     db.auditAsset.findMany({
       where: {
@@ -93,7 +111,7 @@ export async function getAssetAuditHistory({
         { auditSession: { createdAt: "asc" } },
       ],
       take: limit,
-      select: { status: true, auditSession: { select: auditSessionSelect } },
+      select: auditRowSelect,
     }),
   ]);
 
@@ -106,7 +124,19 @@ export async function getAssetAuditHistory({
 /** Flattens an audit asset row into the card's item shape. */
 function toItem(row: {
   status: AuditAssetStatus;
-  auditSession: Omit<AssetAuditHistoryItem, "assetStatus">;
+  expected: boolean;
+  expectedQuantity: number | null;
+  foundQuantity: number | null;
+  auditSession: Omit<
+    AssetAuditHistoryItem,
+    "assetStatus" | "expected" | "expectedQuantity" | "foundQuantity"
+  >;
 }): AssetAuditHistoryItem {
-  return { ...row.auditSession, assetStatus: row.status };
+  return {
+    ...row.auditSession,
+    assetStatus: row.status,
+    expected: row.expected,
+    expectedQuantity: row.expectedQuantity,
+    foundQuantity: row.foundQuantity,
+  };
 }

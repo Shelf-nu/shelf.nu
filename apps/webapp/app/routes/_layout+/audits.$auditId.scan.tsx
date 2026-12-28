@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { isAuditCompleted } from "@shelf/labels";
 import { useSetAtom, useAtomValue, useStore } from "jotai";
 import type {
   LoaderFunctionArgs,
@@ -8,7 +9,13 @@ import type {
   ShouldRevalidateFunctionArgs,
   ClientActionFunctionArgs,
 } from "react-router";
-import { data, redirect, useFetcher, useLoaderData } from "react-router";
+import {
+  data,
+  redirect,
+  useFetcher,
+  useLoaderData,
+  useRouteLoaderData,
+} from "react-router";
 import { z } from "zod";
 
 import { showNotificationAtom } from "~/atoms/notifications";
@@ -27,9 +34,14 @@ import { scannedItemsAtom } from "~/atoms/qr-scanner";
 import { AuditCountDialog } from "~/components/audit/audit-count-dialog";
 import {
   cancelDiscardsScan,
+  countSavePlan,
   countScansToSave,
+  countsAfterRefusal,
+  countsAfterScanRefusal,
+  duplicateScanAction,
+  failingScanNames,
+  markScansRefused,
   nextFirstCountPrompt,
-  recountPromptFor,
 } from "~/components/audit/audit-count-flow";
 import AuditDrawer from "~/components/audit/audit-drawer";
 import { ErrorContent } from "~/components/errors";
@@ -50,6 +62,7 @@ import {
   requireAuditAssigneeForScopedViewer,
   removeAuditScan,
 } from "~/modules/audit/service.server";
+import type { loader as auditLayoutLoader } from "~/routes/_layout+/audits.$auditId";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -197,6 +210,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         assetId,
         organizationId,
         userId,
+        // A scan this page never saw saved: only the caller's own goes.
+        onlyOwnScan: formData.get("unconfirmed") === "true",
       });
 
       return payload({ success: true });
@@ -278,6 +293,11 @@ export const ErrorBoundary = () => <ErrorContent />;
 export default function AuditSessionRoute() {
   const { session, expectedAssets, existingScans } =
     useLoaderData<typeof loader>();
+  // The audit's saved result, from the audit layout's loader, for the
+  // drawer's Complete Audit dialog.
+  const savedResult = useRouteLoaderData<typeof auditLayoutLoader>(
+    "routes/_layout+/audits.$auditId"
+  )?.auditResult;
   const scanPersistFetcher = useFetcher({ key: "audit-scan-persist" });
 
   const addItem = useSetAtom(addScannedItemAtom);
@@ -385,14 +405,14 @@ export default function AuditSessionRoute() {
    * audit was archived): stop holding "Complete audit" for them and say why.
    */
   const handleCountFailed = useCallback(
-    (assetIds: string[], message: string) => {
-      const counts = store.get(auditCountsAtom);
+    (
+      assetIds: string[],
+      message: string,
+      storedCounts: ReadonlyMap<string, number | null>
+    ) => {
+      // A refused recount of a saved scan puts back the count the audit holds.
       mergeAuditCounts(
-        Object.fromEntries(
-          assetIds
-            .filter((assetId) => counts[assetId])
-            .map((assetId) => [assetId, { ...counts[assetId], unsaved: false }])
-        )
+        countsAfterRefusal(store.get(auditCountsAtom), assetIds, storedCounts)
       );
       showNotification({
         title: "Count not saved",
@@ -402,6 +422,32 @@ export default function AuditSessionRoute() {
       });
     },
     [store, mergeAuditCounts, showNotification]
+  );
+
+  /**
+   * The server refused these scans for good (the asset is gone, no permission
+   * any more, the audit archived): they stop holding "Complete audit", and the
+   * auditor is told why. Each row turns into an error row with the reason,
+   * so it no longer reads as a saved scan and can be removed.
+   */
+  const handleScanRefused = useCallback(
+    (assetIds: string[], message: string) => {
+      store.set(
+        scannedItemsAtom,
+        markScansRefused(store.get(scannedItemsAtom), assetIds, message)
+      );
+      // A count entered with a refused first scan was never saved.
+      mergeAuditCounts(
+        countsAfterScanRefusal(store.get(auditCountsAtom), assetIds)
+      );
+      showNotification({
+        title: "Scan not saved",
+        message,
+        icon: { name: "x", variant: "error" },
+        senderId: null,
+      });
+    },
+    [store, showNotification, mergeAuditCounts]
   );
 
   /** The server refused a scan for want of a count: ask for one. */
@@ -439,7 +485,14 @@ export default function AuditSessionRoute() {
   );
 
   // Persist scans to database as they are resolved
-  useAuditScanPersistence({
+  const {
+    refusedScans,
+    resendSaved,
+    failingAssetIds,
+    failingRecountAssetIds,
+    isSavingScan,
+    isScanConfirmed,
+  } = useAuditScanPersistence({
     auditSession,
     scannedItems,
     expectedAssets: expectedItems,
@@ -451,6 +504,7 @@ export default function AuditSessionRoute() {
     onCountRequired: handleCountRequired,
     onCountSaved: handleCountSaved,
     onCountFailed: handleCountFailed,
+    onScanRefused: handleScanRefused,
   });
 
   /**
@@ -480,19 +534,38 @@ export default function AuditSessionRoute() {
     (foundQuantity: number) => {
       const prompt = store.get(auditCountPromptAtom);
       if (!prompt) return;
-      mergeAuditCounts({
-        [prompt.assetId]: {
-          expectedQuantity: prompt.expectedQuantity,
-          foundQuantity,
-          unitOfMeasure: prompt.unitOfMeasure,
-          unsaved: true,
-        },
+      const plan = countSavePlan({
+        prompt,
+        foundQuantity,
+        auditCounts: store.get(auditCountsAtom),
+        refusedScans,
+        isSaved: persistedItemsRef.current.has(prompt.assetId),
       });
-      // A saved scan sent again with a count replaces its count.
-      persistedItemsRef.current.delete(prompt.assetId);
+      if (plan.kind === "refused") {
+        showNotification({
+          title: "Count not saved",
+          message: plan.message,
+          icon: { name: "x", variant: "error" },
+          senderId: null,
+        });
+        setCountPrompt(null);
+        return;
+      }
+      mergeAuditCounts({ [prompt.assetId]: plan.count });
+      // A recount: the hook sends the saved scan again with the new count.
+      if (plan.heldCount !== undefined) {
+        resendSaved(prompt.assetId, plan.heldCount);
+      }
       setCountPrompt(null);
     },
-    [store, mergeAuditCounts, setCountPrompt]
+    [
+      store,
+      mergeAuditCounts,
+      setCountPrompt,
+      refusedScans,
+      showNotification,
+      resendSaved,
+    ]
   );
 
   /** Closing a first count discards the scan; a recount keeps the old count. */
@@ -504,11 +577,13 @@ export default function AuditSessionRoute() {
     setCountPrompt(null);
   }, [store, removeScannedItem, setCountPrompt]);
 
-  // Resolved scans not saved yet. One waiting for its count is not "saving".
+  // Resolved scans not saved yet. One waiting for its count, or refused for
+  // good, is not "saving".
   const pendingScanCount = countScansToSave(
     scannedItems,
     auditCounts,
-    persistedItemsRef.current
+    persistedItemsRef.current,
+    refusedScans
   );
 
   const scopeMeta =
@@ -550,11 +625,13 @@ export default function AuditSessionRoute() {
   }
 
   /**
-   * Answers a duplicate scan once per event: a counted quantity-tracked asset
-   * opens its count to correct it, anything else gets an "Already scanned"
-   * toast. Same-code duplicates arrive from `handleCodeDetectionSuccess`; a
-   * second code of an asset already listed (a barcode after its QR) is only
-   * known once it resolves, and arrives through the effect below.
+   * Answers a duplicate scan once per event, as `duplicateScanAction`
+   * decides: a row the server refused says to remove it first, a counted
+   * quantity-tracked asset opens its count to correct it, anything else gets
+   * an "Already scanned" toast. Same-code duplicates arrive from
+   * `handleCodeDetectionSuccess`; a second code of an asset already listed (a
+   * barcode after its QR) is only known once it resolves, and arrives through
+   * the effect below.
    */
   function handleDuplicateScan(duplicate: DuplicateScanInfo | null) {
     if (
@@ -565,26 +642,25 @@ export default function AuditSessionRoute() {
     }
     lastHandledDuplicateTimestampRef.current = duplicate.timestamp;
 
-    const duplicateAssetId =
-      store.get(scannedItemsAtom)[duplicate.qrId]?.data?.id;
-    const recount = duplicateAssetId
-      ? recountPromptFor({
-          assetId: duplicateAssetId,
-          qrId: duplicate.qrId,
-          assetTitle: duplicate.assetTitle,
-          auditCounts: store.get(auditCountsAtom),
-          expectedAssetIds,
-        })
-      : null;
-    if (recount && !store.get(auditCountPromptAtom)) {
-      setCountPrompt(recount);
+    const action = duplicateScanAction({
+      listed: store.get(scannedItemsAtom)[duplicate.qrId],
+      qrId: duplicate.qrId,
+      assetTitle: duplicate.assetTitle,
+      auditCounts: store.get(auditCountsAtom),
+      expectedAssetIds,
+      isCountPromptOpen: Boolean(store.get(auditCountPromptAtom)),
+    });
+    if (action.kind === "recount") {
+      setCountPrompt(action.prompt);
       return;
     }
-
     showNotification({
-      title: "Already scanned",
-      message: `Asset "${duplicate.assetTitle}" has already been scanned`,
-      icon: { name: "scan", variant: "gray" },
+      title: action.title,
+      message: action.message,
+      icon:
+        action.kind === "refused"
+          ? { name: "x", variant: "error" }
+          : { name: "scan", variant: "gray" },
       senderId: null,
     });
   }
@@ -614,11 +690,20 @@ export default function AuditSessionRoute() {
         contextLabel={contextLabel}
         contextName={contextName}
         expectedAssets={expectedItems}
+        isAuditCompleted={isAuditCompleted(session)}
+        savedResult={savedResult}
         pendingScanCount={pendingScanCount}
+        failingScanNames={failingScanNames(scannedItems, failingAssetIds)}
+        failingRecountNames={failingScanNames(
+          scannedItems,
+          failingRecountAssetIds
+        )}
         portalContainer={
           typeof document !== "undefined" ? document.body : undefined
         }
         defaultExpanded
+        isSavingScan={isSavingScan}
+        isScanConfirmed={isScanConfirmed}
         onScanRemoved={(assetId) => {
           persistedItemsRef.current.delete(assetId);
           pendingPersistsRef.current.delete(assetId);

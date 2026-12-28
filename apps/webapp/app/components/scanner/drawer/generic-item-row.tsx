@@ -81,6 +81,11 @@ type GenericItemRowProps<T> = {
    * Falls back to a generic message if omitted.
    */
   rejectItemMessage?: string;
+  /**
+   * When set, the remove button is disabled and this says why (on hover,
+   * focus and to screen readers). Unset, the remove button is enabled.
+   */
+  removeDisabledReason?: string;
 };
 
 /**
@@ -97,6 +102,7 @@ export function GenericItemRow<T>({
   className: rowClassName,
   rejectItemType,
   rejectItemMessage,
+  removeDisabledReason,
 }: GenericItemRowProps<T>) {
   const setItem = useSetAtom(updateScannedItemAtom);
 
@@ -251,6 +257,9 @@ export function GenericItemRow<T>({
           className="border-none text-gray-500 hover:text-gray-700"
           variant="ghost"
           icon="trash"
+          disabled={
+            removeDisabledReason ? { reason: removeDisabledReason } : undefined
+          }
           onClick={() => onRemove(qrId)}
           aria-label={
             item?.data && "title" in item.data
@@ -331,12 +340,19 @@ export function TextLoader({
 export function DefaultLoadingState({
   qrId,
   error,
+  title,
 }: {
   qrId: string;
   error?: string;
+  /**
+   * The item's name, when the row knows it: a scan the server refused keeps
+   * its asset's data, so its row names what was scanned.
+   */
+  title?: string | null;
 }) {
   return (
     <div className="max-w-full">
+      {title ? <p className="font-medium text-gray-900">{title}</p> : null}
       <p>
         Code: <span className="font-semibold">{qrId}</span>
       </p>{" "}

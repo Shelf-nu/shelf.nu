@@ -1,6 +1,10 @@
 import { useState, useRef } from "react";
 import { CheckCircle2, X } from "lucide-react";
-import { Form } from "react-router";
+import { Form, useRevalidator } from "react-router";
+import {
+  completeAuditDisabledReason,
+  RESULT_UPDATING_REASON,
+} from "~/components/audit/audit-count-flow";
 import { AuditImageUploadSection } from "~/components/audit/audit-image-upload-box";
 import { ScanSubmitFailureAlert } from "~/components/scanner/drawer/scan-submit-failure-alert";
 import { Button } from "~/components/shared/button";
@@ -14,9 +18,24 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "~/components/shared/modal";
+import { useCompletionResultRefresh } from "~/hooks/use-completion-result-refresh";
 import { useDisabled } from "~/hooks/use-disabled";
-import type { AuditUnitTotals } from "~/modules/audit/quantity";
-import { describeAuditUnits } from "~/modules/audit/quantity";
+import type { AuditResult, AuditResultFigure } from "~/modules/audit/quantity";
+import {
+  auditResultFigures,
+  describeAuditUnits,
+} from "~/modules/audit/quantity";
+import { tw } from "~/utils/tw";
+
+/** Text colour of each figure in the summary; Expected keeps the default. */
+const FIGURE_TONE: Record<AuditResultFigure["key"], string> = {
+  expected: "",
+  found: "text-success-600",
+  countedShort: "text-warning-600",
+  notCounted: "text-warning-600",
+  missing: "text-error-600",
+  unexpected: "text-warning-600",
+};
 
 type CompleteAuditDialogProps = {
   /** Whether the button should be disabled */
@@ -40,15 +59,25 @@ type CompleteAuditDialogProps = {
    * the route that renders the form whatever tab is open.
    */
   intentInActionUrl?: boolean;
-  /** Stats for display in confirmation */
-  stats: {
-    expectedCount: number;
-    foundCount: number;
-    missingCount: number;
-    unexpectedCount: number;
-  };
-  /** Unit totals of the audit's quantity-tracked rows; null when it has none. */
-  units?: AuditUnitTotals | null;
+  /**
+   * What the audit holds right now, from `summarizeAudit`, for the summary in
+   * the confirmation. Lines not located yet read as Missing, and their units
+   * as short (`unitsAtCompletion`): completing the audit is what makes them
+   * so.
+   */
+  result: AuditResult;
+  /**
+   * The saved result is being read again. Until it is back, the figures, the
+   * units line and the no-scans warning are not shown, and a line says why in
+   * their place: they may be from before the latest scans.
+   */
+  isResultUpdating?: boolean;
+  /**
+   * Called when the dialog opens or closes. The scanner refreshes the audit's
+   * result when it opens, and again for scans saved while it is open, so the
+   * summary includes them.
+   */
+  onOpenChange?: (open: boolean) => void;
 };
 
 /**
@@ -66,17 +95,36 @@ export default function CompleteAuditDialog({
   auditName,
   portalContainer,
   intentInActionUrl = false,
-  stats,
-  units = null,
+  result,
+  isResultUpdating = false,
+  onOpenChange,
 }: CompleteAuditDialogProps) {
+  const statusLine = isResultUpdating ? RESULT_UPDATING_REASON : null;
+  // The reason that holds completion is shown above the footer, unless the
+  // status line already says it in place of the figures.
+  const showDisabledReason =
+    Boolean(disabled && disabledReason) && disabledReason !== statusLine;
   const [open, setOpen] = useState(false);
+  // Every open and close goes through here, the header's X included, so the
+  // owner always knows whether the dialog is open.
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formDisabled = useDisabled();
 
   return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
+    <AlertDialog open={open} onOpenChange={changeOpen}>
       <AlertDialogTrigger asChild>
-        <Button disabled={disabled} variant="primary" type="button">
+        <Button
+          // A reason shows on hover and focus, so a held button says why.
+          disabled={
+            disabled && disabledReason ? { reason: disabledReason } : disabled
+          }
+          variant="primary"
+          type="button"
+        >
           Complete Audit
         </Button>
       </AlertDialogTrigger>
@@ -105,7 +153,7 @@ export default function CompleteAuditDialog({
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => changeOpen(false)}
               className="absolute right-6 top-6 rounded-sm opacity-70 ring-offset-white transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:ring-offset-2 disabled:pointer-events-none"
               disabled={formDisabled}
             >
@@ -122,48 +170,52 @@ export default function CompleteAuditDialog({
                 . This action cannot be undone.
               </p>
 
-              {stats.foundCount + stats.unexpectedCount === 0 ? (
-                <div className="rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
-                  No assets were scanned. Completing now marks all{" "}
-                  <span className="font-semibold">{stats.expectedCount}</span>{" "}
-                  expected assets as missing.
-                </div>
-              ) : null}
+              {statusLine ? (
+                <p
+                  role="status"
+                  className="rounded-lg bg-gray-50 p-4 text-sm text-gray-600"
+                >
+                  {statusLine}
+                </p>
+              ) : (
+                <>
+                  {result.located + result.unexpected === 0 ? (
+                    <div className="rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
+                      No assets were scanned. Completing now marks all{" "}
+                      <span className="font-semibold">{result.expected}</span>{" "}
+                      expected assets as missing.
+                    </div>
+                  ) : null}
 
-              <div className="rounded-lg bg-gray-50 p-4">
-                <h4 className="mb-2 text-sm font-semibold text-gray-700">
-                  Audit Summary
-                </h4>
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Expected:</span>
-                    <span className="font-medium">{stats.expectedCount}</span>
+                  <div className="rounded-lg bg-gray-50 p-4">
+                    <h4 className="mb-2 text-sm font-semibold text-gray-700">
+                      Audit Summary
+                    </h4>
+                    <div className="grid grid-cols-2 gap-2 text-sm">
+                      {auditResultFigures(result, {
+                        isAuditCompleted: true,
+                      }).map((figure) => (
+                        <div key={figure.key} className="flex justify-between">
+                          <span className="text-gray-600">{`${figure.label}:`}</span>
+                          <span
+                            className={tw(
+                              "font-medium",
+                              FIGURE_TONE[figure.key]
+                            )}
+                          >
+                            {figure.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {result.unitsAtCompletion ? (
+                      <p className="mt-3 text-sm text-gray-600">
+                        {describeAuditUnits(result.unitsAtCompletion)}
+                      </p>
+                    ) : null}
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Found:</span>
-                    <span className="font-medium text-success-600">
-                      {stats.foundCount}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Missing:</span>
-                    <span className="font-medium text-error-600">
-                      {stats.missingCount}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Unexpected:</span>
-                    <span className="font-medium text-warning-600">
-                      {stats.unexpectedCount}
-                    </span>
-                  </div>
-                </div>
-                {units ? (
-                  <p className="mt-3 text-sm text-gray-600">
-                    {describeAuditUnits(units)}
-                  </p>
-                ) : null}
-              </div>
+                </>
+              )}
 
               <div className="space-y-2">
                 <label
@@ -194,7 +246,7 @@ export default function CompleteAuditDialog({
               operator confirms again. */}
           <ScanSubmitFailureAlert />
 
-          {disabled && disabledReason ? (
+          {showDisabledReason ? (
             <p
               role="alert"
               className="mt-2 rounded border border-warning-300 bg-warning-25 px-3 py-2 text-[13px] text-warning-800"
@@ -223,5 +275,45 @@ export default function CompleteAuditDialog({
         </Form>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/**
+ * The Complete Audit dialog of a page whose loader holds the saved result
+ * (the audit's header). The result is read again when the dialog opens, and
+ * completion waits for that read, as in the scanner, so the summary is never
+ * from before scans saved elsewhere since the page loaded.
+ *
+ * @param props.auditName - the audit's name, for the confirmation
+ * @param props.result - the saved result from the page's loader
+ */
+export function CompleteAuditDialogWithRefresh({
+  auditName,
+  result,
+}: {
+  auditName: string;
+  result: AuditResult;
+}) {
+  const revalidator = useRevalidator();
+  const { isRefreshing, onDialogOpenChange } = useCompletionResultRefresh({
+    pendingScanCount: 0,
+    revalidate: revalidator.revalidate,
+  });
+  const disabledReason = completeAuditDisabledReason({
+    removeRefusal: null,
+    pendingScanCount: 0,
+    isRemovingScan: false,
+    hasUnsavedCount: false,
+    isRefreshingResult: isRefreshing,
+  });
+  return (
+    <CompleteAuditDialog
+      auditName={auditName}
+      result={result}
+      isResultUpdating={isRefreshing}
+      disabled={disabledReason !== null}
+      disabledReason={disabledReason}
+      onOpenChange={onDialogOpenChange}
+    />
   );
 }
