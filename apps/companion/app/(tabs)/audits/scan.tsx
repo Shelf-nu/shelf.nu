@@ -64,7 +64,9 @@ import {
 } from "@/hooks/use-toast-notification";
 import { ProgressHeader } from "@/components/audit/progress-header";
 import {
+  rowsOnAudit,
   scanFeedback,
+  scanToastKind,
   scannedPercent,
   scannedResult,
   scanToastSubtitle,
@@ -862,7 +864,10 @@ function AuditScannerContent() {
                 const { fullyFound, announcement } = scanFeedback(
                   newFound,
                   newItem,
-                  scannedItemsRef.current
+                  rowsOnAudit(
+                    expectedAssetIdsRef.current,
+                    scannedItemsRef.current
+                  )
                 );
                 flashFrame("found");
                 Haptics.notificationAsync(
@@ -871,7 +876,7 @@ function AuditScannerContent() {
                 playScanSound();
                 announce(announcement);
                 showToast(
-                  "found",
+                  scanToastKind(newItem),
                   asset.title,
                   scanToastSubtitle({ count, fullyFound, expectedTotal })
                 );
@@ -918,6 +923,7 @@ function AuditScannerContent() {
       enqueueScan,
       finalizeScan,
       scannedAssetIdsRef,
+      expectedAssetIdsRef,
       setScannedItems,
       scannedItemsRef,
       setFoundCount,
@@ -1465,9 +1471,15 @@ function AuditScannerContent() {
   // The live split of the located lines, from the scanned rows by the shared
   // rule: `foundCount` counts every expected line scanned at any count (the
   // bar), this leaves out pools counted short or without a count.
+  // A row whose asset has left the audit is in no line, the split included
+  // (`rowsOnAudit`). The expected ids are set once per load, with the rows.
   const liveResult = useMemo(
-    () => scannedResult(foundCount, scannedItems),
-    [foundCount, scannedItems]
+    () =>
+      scannedResult(
+        foundCount,
+        rowsOnAudit(expectedAssetIdsRef.current, scannedItems)
+      ),
+    [foundCount, scannedItems, expectedAssetIdsRef]
   );
 
   /**
@@ -1778,6 +1790,8 @@ function AuditScannerContent() {
               right: spacing.lg + cameraEdges.right,
             },
             toast.type === "found" && styles.toastFound,
+            toast.type === "short" && styles.toastUnexpected,
+            toast.type === "uncounted" && styles.toastUncounted,
             toast.type === "unexpected" && styles.toastUnexpected,
             toast.type === "duplicate" && styles.toastDuplicate,
             toast.type === "error" && styles.toastError,
@@ -1798,7 +1812,9 @@ function AuditScannerContent() {
             name={
               toast.type === "found"
                 ? "checkmark-circle"
-                : toast.type === "unexpected"
+                : toast.type === "uncounted"
+                ? "ellipse-outline"
+                : toast.type === "unexpected" || toast.type === "short"
                 ? "alert-circle"
                 : toast.type === "duplicate"
                 ? "copy-outline"
@@ -2272,6 +2288,10 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   toastUnexpected: {
     backgroundColor: "rgba(245,158,11,0.9)",
+  },
+  // A pool scanned without a count: neutral, as its badge.
+  toastUncounted: {
+    backgroundColor: "rgba(82,82,91,0.92)",
   },
   toastDuplicate: {
     backgroundColor: "rgba(161,98,7,0.9)",

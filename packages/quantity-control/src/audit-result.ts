@@ -194,7 +194,7 @@ export type AuditResult = {
  * its row, so a deleted asset leaves every count, its scan included: the
  * overview, the drawer, the receipt and the lists the statistics open all
  * count the same rows. A completed audit's lines come from its counters
- * instead (see {@link auditResultLines}).
+ * instead (`auditResultLines` in `apps/webapp/app/modules/audit/quantity.ts`).
  *
  * @param rows - every row of the audit
  * @returns the line counts

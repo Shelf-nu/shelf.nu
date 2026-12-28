@@ -158,7 +158,9 @@ export function RemainingAssetsList({ items }: RemainingAssetsListProps) {
           size={24}
           color={colors.success}
         />
-        <Text style={styles.emptyText}>All expected assets found!</Text>
+        <Text style={styles.emptyText}>
+          All expected assets have been scanned.
+        </Text>
       </View>
     );
   }

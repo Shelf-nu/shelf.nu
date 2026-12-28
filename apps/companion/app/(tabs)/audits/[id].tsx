@@ -1637,8 +1637,12 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   heroHeadRow: {
     flexDirection: "row",
+    // The count and "N% scanned": on a small phone or with large text the
+    // percentage wraps below the count instead of running off the edge.
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "baseline",
+    columnGap: spacing.sm,
   },
   heroCount: {
     fontSize: fontSize.xxxl,

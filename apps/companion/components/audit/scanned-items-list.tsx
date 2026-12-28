@@ -29,6 +29,8 @@ import {
   auditRowResultKey,
   auditRowResultLabel,
   countLabelBeside,
+  markColor,
+  scannedRowMark,
 } from "@/lib/audit-result";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
@@ -95,6 +97,7 @@ export function ScannedItemsList({
         foundQuantity: item.foundQuantity,
       });
       const isShort = resultKey === "countedShort";
+      const mark = scannedRowMark(item);
       // Not read twice when the count says what the status says ("not
       // counted" for a pool scanned without a count).
       const spokenCount = item.isExpected
@@ -137,14 +140,10 @@ export function ScannedItemsList({
           }${isDeleted ? "." : ". Tap to add notes or photos."}`}
         >
           <Ionicons
-            name={
-              item.isExpected && !isShort ? "checkmark-circle" : "alert-circle"
-            }
+            name={mark.icon}
             size={18}
-            // A pool counted short was found, but not in full: no green tick.
-            color={
-              item.isExpected && !isShort ? colors.success : colors.warning
-            }
+            // A tick only for a line found in full (`scannedRowMark`).
+            color={markColor(mark, colors)}
           />
           {item.thumbnailImage ? (
             <Image

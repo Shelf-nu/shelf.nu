@@ -107,7 +107,7 @@ export function auditSummaryFigures(
 ): AuditSummary {
   if (audit.result) return audit.result;
   const located = audit.foundAssetCount;
-  const { found, countedShort, notCounted } = summarizeAudit({
+  const split = summarizeAudit({
     lines: {
       expected: audit.expectedAssetCount,
       found: located,
@@ -117,6 +117,11 @@ export function auditSummaryFigures(
     rows,
     isAuditCompleted: false,
   });
+  // The rows and the counters are two reads: the split is capped so its three
+  // figures always add up to the lines the counters located.
+  const countedShort = Math.min(split.countedShort, located);
+  const notCounted = Math.min(split.notCounted, located - countedShort);
+  const found = located - countedShort - notCounted;
   return {
     expected: audit.expectedAssetCount,
     located,
@@ -241,6 +246,108 @@ export function auditRowResultLabel(key: AuditRowResultKey): string {
     return AUDIT_RESULT_LABELS[key];
   }
   return AUDIT_ASSET_STATUS_LABELS[key];
+}
+
+/**
+ * The scanned rows that are lines of the audit: expected rows whose asset the
+ * audit still expects, and unexpected rows. An expected row whose asset has
+ * left the audit (deleted, or removed from it) is a line of nothing, so it
+ * counts nowhere: not located, not unexpected, not in the split.
+ *
+ * @param expectedIds - the assets the audit expects, from the same payload
+ * @param items - the scanned rows
+ */
+export function rowsOnAudit<T extends { assetId: string; isExpected: boolean }>(
+  expectedIds: ReadonlySet<string>,
+  items: readonly T[]
+): T[] {
+  return items.filter(
+    (item) => !item.isExpected || expectedIds.has(item.assetId)
+  );
+}
+
+/**
+ * The scanner's expected and located lines, both from what the scanner holds:
+ * the assets the audit expects and the rows scanned. Read at the start and
+ * again after scans are resumed, so the two figures never come from different
+ * reads.
+ *
+ * @param expectedIds - the assets the audit expects
+ * @param items - the scanned rows, restored and resumed
+ * @returns expected lines, and expected lines scanned at any count
+ */
+export function scannerLineCounts(
+  expectedIds: ReadonlySet<string>,
+  items: readonly { assetId: string; isExpected: boolean }[]
+): { expected: number; located: number } {
+  const located = new Set(
+    rowsOnAudit(expectedIds, items)
+      .filter((item) => item.isExpected)
+      .map((item) => item.assetId)
+  );
+  return { expected: expectedIds.size, located: located.size };
+}
+
+/** The mark a scanned row carries: its icon and the tone of its colour. */
+export type ScannedRowMark = {
+  key: AuditRowResultKey;
+  icon: "checkmark-circle" | "alert-circle" | "ellipse-outline";
+  tone: "success" | "warning" | "neutral";
+};
+
+/**
+ * The mark of a scanned row, wherever it shows (the scanned list, the sheet
+ * its row opens, the scan toast), by the shared rule: a tick only for a line
+ * found in full; a pool counted short gets the warning mark, a pool without a
+ * count the neutral one (the tones of their badges), an unexpected row the
+ * warning mark.
+ *
+ * @param item - the scanned row
+ */
+export function scannedRowMark(
+  item: { isExpected: boolean } & Partial<AuditRowQuantity>
+): ScannedRowMark {
+  const key = auditRowResultKey({
+    status: item.isExpected ? "FOUND" : "UNEXPECTED",
+    expectedQuantity: item.expectedQuantity,
+    foundQuantity: item.foundQuantity,
+  });
+  if (key === "notCounted") {
+    return { key, icon: "ellipse-outline", tone: "neutral" };
+  }
+  if (key === "FOUND") {
+    return { key, icon: "checkmark-circle", tone: "success" };
+  }
+  return { key, icon: "alert-circle", tone: "warning" };
+}
+
+/**
+ * The colour of a mark from the theme's tokens.
+ *
+ * @param mark - from {@link scannedRowMark}
+ * @param colors - the theme's colours
+ */
+export function markColor(
+  mark: ScannedRowMark,
+  colors: { success: string; warning: string; muted: string }
+): string {
+  if (mark.tone === "success") return colors.success;
+  if (mark.tone === "warning") return colors.warning;
+  return colors.muted;
+}
+
+/**
+ * The toast an expected scan shows, by the row's mark: found in full, counted
+ * short, or without a count.
+ *
+ * @param item - the row just scanned
+ */
+export function scanToastKind(
+  item: { isExpected: boolean } & Partial<AuditRowQuantity>
+): "found" | "short" | "uncounted" {
+  const { tone } = scannedRowMark(item);
+  if (tone === "success") return "found";
+  return tone === "warning" ? "short" : "uncounted";
 }
 
 /**

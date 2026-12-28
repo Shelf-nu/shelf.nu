@@ -13,7 +13,11 @@ import {
 import { auditDeletedAssetLabel } from "@shelf/labels";
 import { announce } from "@/lib/a11y";
 import { reportAuditDurabilityEvent } from "@/lib/sentry";
-import { auditRowsFromPayload, auditSummaryFigures } from "@/lib/audit-result";
+import {
+  auditRowsFromPayload,
+  auditSummaryFigures,
+  scannerLineCounts,
+} from "@/lib/audit-result";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -182,16 +186,14 @@ export function useAuditInit({
       }
 
       setAuditName(data.audit.name);
-      // The same figures as the audit's detail and the web: the server's
-      // result (an open audit's rows), not the session counters, which still
-      // count an asset deleted since it was scanned.
-      const summary = auditSummaryFigures(
-        data.audit,
-        auditRowsFromPayload(data.expectedAssets, data.existingScans)
+      // Unexpected lines are the server's figure (an open audit's rows);
+      // expected and located come from the rows the scanner holds, below.
+      setUnexpectedCount(
+        auditSummaryFigures(
+          data.audit,
+          auditRowsFromPayload(data.expectedAssets, data.existingScans)
+        ).unexpected
       );
-      setExpectedTotal(summary.expected);
-      setFoundCount(summary.located);
-      setUnexpectedCount(summary.unexpected);
 
       // Build O(1) lookup sets
       const expectedIds = new Set<string>();
@@ -240,9 +242,15 @@ export function useAuditInit({
       setScannedItems(restoredItems);
       scannedItemsRef.current = restoredItems;
 
+      // Expected and located from one source, the expected assets and the
+      // scanned rows of this payload, as the audit's detail counts them: a
+      // scan whose asset has left the audit counts nowhere.
+      const lines = scannerLineCounts(expectedIds, restoredItems);
+      setExpectedTotal(lines.expected);
+      setFoundCount(lines.located);
+
       // Set initial progress
-      const progress =
-        summary.expected > 0 ? summary.located / summary.expected : 0;
+      const progress = lines.expected > 0 ? lines.located / lines.expected : 0;
       progressAnim.setValue(Math.min(progress, 1));
 
       // ── Crash recovery ───────────────────────────────
@@ -399,17 +407,14 @@ export function useAuditInit({
                 setTimeout(() => processQueue(), 100);
               }
 
-              // Recalculate counters
-              let extraFound = 0;
-              let extraUnexpected = 0;
-              for (const item of allRecovered) {
-                if (item.isExpected) extraFound++;
-                else extraUnexpected++;
-              }
-              if (extraFound > 0) {
-                setFoundCount((prev) => prev + extraFound);
-                animateProgress(summary.located + extraFound);
-              }
+              // Located again from the one source, now with the resumed rows:
+              // a resumed scan whose asset left the audit counts nowhere.
+              const resumedLines = scannerLineCounts(expectedIds, merged);
+              setFoundCount(resumedLines.located);
+              animateProgress(resumedLines.located);
+              const extraUnexpected = allRecovered.filter(
+                (item) => !item.isExpected
+              ).length;
               if (extraUnexpected > 0) {
                 setUnexpectedCount((prev) => prev + extraUnexpected);
               }

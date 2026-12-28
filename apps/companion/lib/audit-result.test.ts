@@ -23,6 +23,11 @@ import {
   scannedPercent,
   scanToastSubtitle,
   auditRowsFromPayload,
+  markColor,
+  rowsOnAudit,
+  scannedRowMark,
+  scannerLineCounts,
+  scanToastKind,
   scanFeedback,
   scannedResult,
 } from "./audit-result";
@@ -83,26 +88,209 @@ describe("auditSummaryFigures", () => {
     });
   });
 
-  it("starts the scanner from the rows, not counters that still count a deleted asset", () => {
-    // An open audit expected two assets; one was scanned, then deleted. The
-    // counters still count it; the server's result, from the rows, does not.
-    const summary = auditSummaryFigures({
-      expectedAssetCount: 2,
-      foundAssetCount: 1,
-      unexpectedAssetCount: 0,
-      result: {
-        expected: 1,
-        located: 0,
-        found: 0,
-        countedShort: 0,
-        notCounted: 0,
-        missing: 1,
-        unexpected: 0,
-      },
-    });
+  it("keeps the split within the lines the counters located", () => {
+    // The counters located one line; the rows hold two pools counted short.
+    const rows = auditRowsFromPayload(
+      [
+        { id: "a", expectedQuantity: 2, foundQuantity: 1 },
+        { id: "b", expectedQuantity: 2, foundQuantity: 1 },
+      ],
+      [{ assetId: "a" }, { assetId: "b" }]
+    );
+    const figures = auditSummaryFigures(
+      { expectedAssetCount: 2, foundAssetCount: 1, unexpectedAssetCount: 0 },
+      rows
+    );
+    assert.equal(figures.found + figures.countedShort + figures.notCounted, 1);
+    assert.equal(figures.countedShort, 1);
+  });
+
+  it("splits nothing when the counters located nothing, whatever the rows say", () => {
+    // A scan committed between the two reads: the counters say 0 located,
+    // the rows hold one pool scanned without a count.
+    const rows = auditRowsFromPayload(
+      [{ id: "a", expectedQuantity: 2, foundQuantity: null }],
+      [{ assetId: "a" }]
+    );
+    const figures = auditSummaryFigures(
+      { expectedAssetCount: 1, foundAssetCount: 0, unexpectedAssetCount: 0 },
+      rows
+    );
     assert.deepEqual(
-      { expected: summary.expected, located: summary.located },
+      [
+        figures.located,
+        figures.found,
+        figures.countedShort,
+        figures.notCounted,
+      ],
+      [0, 0, 0, 0]
+    );
+  });
+});
+
+describe("scannerLineCounts", () => {
+  const expectedIds = new Set(["a", "b"]);
+
+  it("counts the expected assets and the scanned rows among them", () => {
+    assert.deepEqual(
+      scannerLineCounts(expectedIds, [
+        { assetId: "a", isExpected: true },
+        { assetId: "x", isExpected: false },
+      ]),
+      { expected: 2, located: 1 }
+    );
+  });
+
+  it("counts a synced scan whose asset was deleted nowhere", () => {
+    // The payload no longer expects the deleted asset; its scan survives
+    // with a blank id.
+    assert.deepEqual(
+      scannerLineCounts(new Set(["b"]), [{ assetId: "", isExpected: true }]),
       { expected: 1, located: 0 }
+    );
+  });
+
+  it("resumes a normal unsent scan as located", () => {
+    const restored = [{ assetId: "a", isExpected: true }];
+    const resumed = [{ assetId: "b", isExpected: true }, ...restored];
+    assert.deepEqual(scannerLineCounts(expectedIds, resumed), {
+      expected: 2,
+      located: 2,
+    });
+  });
+
+  it("resumes an unsent scan whose asset left the audit as nothing", () => {
+    // Scanned while expected, the app was killed, the asset was deleted.
+    const resumed = [
+      { assetId: "gone", isExpected: true },
+      { assetId: "a", isExpected: true },
+    ];
+    assert.deepEqual(scannerLineCounts(expectedIds, resumed), {
+      expected: 2,
+      located: 1,
+    });
+  });
+
+  it("counts an asset scanned twice once", () => {
+    assert.equal(
+      scannerLineCounts(expectedIds, [
+        { assetId: "a", isExpected: true },
+        { assetId: "a", isExpected: true },
+      ]).located,
+      1
+    );
+  });
+});
+
+describe("rowsOnAudit", () => {
+  it("leaves out expected rows whose asset left the audit, from the split too", () => {
+    const rows = rowsOnAudit(new Set(["a"]), [
+      { assetId: "a", isExpected: true, expectedQuantity: 2, foundQuantity: 1 },
+      {
+        assetId: "gone",
+        isExpected: true,
+        expectedQuantity: 2,
+        foundQuantity: 1,
+      },
+      { assetId: "x", isExpected: false },
+    ]);
+    assert.deepEqual(
+      rows.map((row) => row.assetId),
+      ["a", "x"]
+    );
+    assert.equal(scannedResult(1, rows).countedShort, 1);
+  });
+});
+
+describe("scannedRowMark", () => {
+  it("ticks only a line found in full", () => {
+    assert.deepEqual(scannedRowMark({ isExpected: true }), {
+      key: "FOUND",
+      icon: "checkmark-circle",
+      tone: "success",
+    });
+    assert.equal(
+      scannedRowMark({
+        isExpected: true,
+        expectedQuantity: 2,
+        foundQuantity: 2,
+      }).tone,
+      "success"
+    );
+  });
+
+  it("gives a pool counted short the warning mark and one without a count the neutral one", () => {
+    assert.deepEqual(
+      scannedRowMark({
+        isExpected: true,
+        expectedQuantity: 2,
+        foundQuantity: 1,
+      }),
+      { key: "countedShort", icon: "alert-circle", tone: "warning" }
+    );
+    assert.deepEqual(
+      scannedRowMark({
+        isExpected: true,
+        expectedQuantity: 2,
+        foundQuantity: null,
+      }),
+      { key: "notCounted", icon: "ellipse-outline", tone: "neutral" }
+    );
+  });
+
+  it("keeps an unexpected row on the warning mark", () => {
+    assert.equal(
+      scannedRowMark({
+        isExpected: false,
+        expectedQuantity: 2,
+        foundQuantity: 2,
+      }).tone,
+      "warning"
+    );
+  });
+
+  it("gives the toast the same kind", () => {
+    assert.equal(scanToastKind({ isExpected: true }), "found");
+    assert.equal(
+      scanToastKind({
+        isExpected: true,
+        expectedQuantity: 2,
+        foundQuantity: 1,
+      }),
+      "short"
+    );
+    assert.equal(
+      scanToastKind({
+        isExpected: true,
+        expectedQuantity: 2,
+        foundQuantity: null,
+      }),
+      "uncounted"
+    );
+  });
+
+  it("colours each tone from the theme", () => {
+    const colors = { success: "g", warning: "w", muted: "m" };
+    assert.equal(
+      markColor(
+        { key: "FOUND", icon: "checkmark-circle", tone: "success" },
+        colors
+      ),
+      "g"
+    );
+    assert.equal(
+      markColor(
+        { key: "countedShort", icon: "alert-circle", tone: "warning" },
+        colors
+      ),
+      "w"
+    );
+    assert.equal(
+      markColor(
+        { key: "notCounted", icon: "ellipse-outline", tone: "neutral" },
+        colors
+      ),
+      "m"
     );
   });
 });
@@ -405,7 +593,14 @@ describe("screens read the split", () => {
 
   it("the scanner's header and Complete sheet read the live split", () => {
     const scan = source("app", "(tabs)", "audits", "scan.tsx");
-    assert.match(scan, /scannedResult\(foundCount, scannedItems\)/);
+    assert.match(
+      scan,
+      /scannedResult\(\s*foundCount,\s*rowsOnAudit\(expectedAssetIdsRef\.current, scannedItems\)\s*\)/
+    );
+    assert.match(scan, /scanFeedback\(\s*newFound,\s*newItem,\s*rowsOnAudit\(/);
+    assert.match(scan, /showToast\(\s*scanToastKind\(newItem\),/);
+    assert.match(scan, /toast\.type === "short" && styles\.toastUnexpected/);
+    assert.match(scan, /toast\.type === "uncounted" && styles\.toastUncounted/);
     assert.match(scan, /foundCount=\{liveResult\.found\}/);
     const header = scan.slice(scan.indexOf("<ProgressHeader"));
     const headerProps = header.slice(0, header.indexOf("/>"));
@@ -424,15 +619,36 @@ describe("screens read the split", () => {
     assert.match(sheetProps, /notCounted=\{liveResult\.notCounted\}/);
   });
 
-  it("the scanner starts from the summary, as the detail does", () => {
+  it("the scanner takes expected and located from one source, at the start and after Resume", () => {
     const init = source("hooks", "use-audit-init.ts");
     assert.match(
       init,
-      /auditSummaryFigures\(\s*data\.audit,\s*auditRowsFromPayload\(data\.expectedAssets, data\.existingScans\)\s*\)/
+      /const lines = scannerLineCounts\(expectedIds, restoredItems\);/
     );
-    assert.match(init, /setExpectedTotal\(summary\.expected\);/);
-    assert.match(init, /setFoundCount\(summary\.located\);/);
-    assert.match(init, /setUnexpectedCount\(summary\.unexpected\);/);
+    assert.match(init, /setExpectedTotal\(lines\.expected\);/);
+    assert.match(init, /setFoundCount\(lines\.located\);/);
+    assert.match(
+      init,
+      /const resumedLines = scannerLineCounts\(expectedIds, merged\);/
+    );
+    assert.match(init, /setFoundCount\(resumedLines\.located\);/);
+    assert.doesNotMatch(init, /setFoundCount\(\(prev\) => prev \+/);
+  });
+
+  it("the Remaining tab says what it measures when nothing is left", () => {
+    const remaining = source(
+      "components",
+      "audit",
+      "remaining-assets-list.tsx"
+    );
+    assert.match(remaining, /All expected assets have been scanned\./);
+    assert.doesNotMatch(remaining, /All expected assets found/);
+  });
+
+  it("the detail's count and percentage wrap on a small phone", () => {
+    const detail = source("app", "(tabs)", "audits", "[id].tsx");
+    const row = detail.slice(detail.indexOf("heroHeadRow: {"));
+    assert.match(row.slice(0, row.indexOf("}")), /flexWrap: "wrap"/);
   });
 
   it("both Complete sheets print the consequence and the pools not found in full", () => {
@@ -452,9 +668,14 @@ describe("screens read the split", () => {
       list,
       /countLabelBeside\(auditRowResultLabel\(resultKey\), countLabel\)/
     );
+    assert.match(list, /const mark = scannedRowMark\(item\);/);
+    assert.match(list, /name=\{mark\.icon\}/);
+    assert.match(list, /color=\{markColor\(mark, colors\)\}/);
+    const modal = source("components", "audit", "evidence-modal.tsx");
+    assert.match(modal, /name=\{scannedRowMark\(item\)\.icon\}/);
     assert.match(
-      list,
-      /item\.isExpected && !isShort \? colors\.success : colors\.warning/
+      modal,
+      /color=\{markColor\(scannedRowMark\(item\), colors\)\}/
     );
     const header = source("components", "audit", "progress-header.tsx");
     assert.match(
