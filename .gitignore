@@ -37,6 +37,10 @@ tsconfig.tsbuildinfo
 .claude/.credentials*
 CLAUDE.local.md
 
+# shelf-browser-tester: each developer's local role logins and saved flows
+.claude/browser-testing/accounts.json
+.claude/browser-testing/flows/
+
 **/coverage
 
 # Benchmark results (regenerated on each run)
