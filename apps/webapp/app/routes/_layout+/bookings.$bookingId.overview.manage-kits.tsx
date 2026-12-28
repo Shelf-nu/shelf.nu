@@ -879,7 +879,13 @@ export default function AddKitsToBooking() {
   const totalAssetsSelected = booking.bookingAssets.filter(
     (ba) => ba.asset.assetKits.length === 0
   ).length;
-  const hasUnsavedChanges = selectedBulkItems.length !== bookingKitIds.length;
+  /**
+   * Whether a save would change the booking. A removal counts by itself:
+   * swapping one kit for another keeps the count and is still a change.
+   */
+  const hasUnsavedChanges =
+    removedKitIds.length > 0 ||
+    selectedBulkItems.length !== bookingKitIds.length;
 
   /**
    * Total quantity reserved via model-level requests — shown as a count

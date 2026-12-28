@@ -101,9 +101,11 @@ import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
 import {
-  hasPickerQuantityEdits,
-  withOutQuantitiesShown,
-} from "~/modules/booking/picker-removal-guard";
+  itemsRemovedByUser,
+  newlyBookedItems,
+  quantitiesChangedByUser,
+  withBookedQuantitiesShown,
+} from "~/modules/booking/picker-changes";
 import {
   assertPickerRemovalKeepsOutSlices,
   refusalAfterSavedChanges,
@@ -1550,42 +1552,59 @@ export default function AddAssetsToNewBooking() {
   const { isLocked: isOutOnBooking } = useKeepOutItemsTicked(pickerRows);
 
   /**
-   * The quantities the picker shows. A quantity-tracked row that
-   * is out is ticked again after it was unticked, which dropped its entry in
-   * `quantities`; it reads its booked quantity from the booking as last
-   * loaded. The form still submits `quantities`: a row with no entry there
-   * sends nothing.
+   * The ids the picker has shown as ticked because they are on the booking:
+   * the rows it opened with, plus rows someone else added since. Only these
+   * can be submitted as removed (see `itemsRemovedByUser`).
+   */
+  const [knownBookedIds, setKnownBookedIds] = useState(
+    () => new Set(booking.bookingAssets.map((ba) => ba.asset.id))
+  );
+  const setSelectedBulkItems = useSetAtom(selectedBulkItemsAtom);
+  useEffect(() => {
+    // A reload of the rows (search, page change, refused save) can bring in
+    // an item someone else added. It is on the booking, so it shows ticked.
+    const added = newlyBookedItems(bookingAssets, knownBookedIds);
+    if (added.length === 0) return;
+    setKnownBookedIds(
+      (prev) => new Set([...prev, ...added.map((asset) => asset.id)])
+    );
+    setSelectedBulkItems((prev) => [
+      ...prev,
+      ...added.filter((asset) => !prev.some((item) => item.id === asset.id)),
+    ]);
+  }, [bookingAssets, knownBookedIds, setSelectedBulkItems]);
+
+  /**
+   * The quantities the picker shows. A booked quantity-tracked row with no
+   * entry in `quantities` (someone else added it, or it is out and was ticked
+   * again after an untick dropped its entry) reads its booked quantity from
+   * the booking as last loaded.
    */
   const shownQuantities = useMemo(
     () =>
-      withOutQuantitiesShown(
+      withBookedQuantitiesShown(
         quantities,
         booking.bookingAssets
           .filter((ba) => isQuantityTracked(ba.asset))
-          .map((ba) => ({
-            assetId: ba.asset.id,
-            quantity: ba.quantity,
-            checkedOutAt: ba.checkedOutAt,
-            checkedInAt: ba.checkedInAt,
-          }))
+          .map((ba) => ({ assetId: ba.asset.id, quantity: ba.quantity }))
       ),
     [quantities, booking.bookingAssets]
   );
 
+  /** Booked rows the user unticked. Never a row the picker has not ticked. */
   const removedAssets = useMemo(
     () =>
-      bookingAssets.filter(
-        (asset) =>
-          !selectedBulkItems.some(
-            (selectedItem) => selectedItem.id === asset.id
-          )
-      ),
-    [bookingAssets, selectedBulkItems]
+      itemsRemovedByUser({
+        booked: bookingAssets,
+        knownIds: knownBookedIds,
+        selectedIds: new Set(selectedBulkItems.map((item) => item.id)),
+      }),
+    [bookingAssets, knownBookedIds, selectedBulkItems]
   );
 
   /**
-   * Build a stable map of the initial booked quantities so we can
-   * detect whether the user changed any quantity values.
+   * The booked quantities when the picker opened. Built once: quantities are
+   * compared with what the user started from, not with a later reload.
    */
   const initialQuantities = useMemo(() => {
     const m: Record<string, number> = {};
@@ -1600,18 +1619,25 @@ export default function AddAssetsToNewBooking() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const hasQuantityChanges = useMemo(
-    () =>
-      hasPickerQuantityEdits({
-        initial: initialQuantities,
-        quantities,
-        shown: shownQuantities,
-      }),
-    [initialQuantities, quantities, shownQuantities]
+  /**
+   * The quantities the form submits: only those the user changed, so an
+   * untouched row cannot write an old quantity over someone else's change.
+   */
+  const changedQuantities = useMemo(
+    () => quantitiesChangedByUser(initialQuantities, quantities),
+    [initialQuantities, quantities]
   );
 
+  /**
+   * Whether a save would change the booking. Compared by item, not by count:
+   * swapping one item for another keeps the count and is still a change.
+   */
   const hasUnsavedChanges =
-    selectedBulkItemsCount !== bookingAssets.length || hasQuantityChanges;
+    removedAssets.length > 0 ||
+    selectedBulkItems.some(
+      (item) => !bookingAssets.some((asset) => asset.id === item.id)
+    ) ||
+    Object.keys(changedQuantities).length > 0;
 
   const manageKitsUrl = `/bookings/${
     booking.id
@@ -1993,11 +2019,11 @@ export default function AddAssetsToNewBooking() {
                 value={asset.id}
               />
             ))}
-            {/* JSON-encoded quantities for QUANTITY_TRACKED assets */}
+            {/* JSON-encoded quantities the user changed (QUANTITY_TRACKED assets) */}
             <input
               type="hidden"
               name="quantities"
-              value={JSON.stringify(quantities)}
+              value={JSON.stringify(changedQuantities)}
             />
             {hasUnsavedChanges && isAlertOpen ? (
               <input name="redirectTo" value={manageKitsUrl} type="hidden" />

@@ -241,7 +241,6 @@ export default function ManageLocationKits() {
 
   const totalAssetsSelected = location.assetLocations.length;
   const locationKitsCount = location.kits.length;
-  const hasUnsavedChanges = selectedBulkItemsCount !== locationKitsCount;
 
   const manageAssetsUrl = `/locations/${location.id}/assets/manage-assets`;
 
@@ -253,6 +252,13 @@ export default function ManageLocationKits() {
       ),
     [location.kits, selectedBulkItems]
   );
+
+  /**
+   * Whether a save would change the location. A removal counts by itself:
+   * swapping one kit for another keeps the count and is still a change.
+   */
+  const hasUnsavedChanges =
+    removedKits.length > 0 || selectedBulkItemsCount !== locationKitsCount;
 
   /**
    * Pre-tick the kits already at this location, once per location. The loader

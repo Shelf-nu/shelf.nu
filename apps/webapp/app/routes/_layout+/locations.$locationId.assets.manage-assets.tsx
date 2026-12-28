@@ -296,7 +296,6 @@ export default function AddAssetsToLocation() {
     [location.assetLocations]
   );
   const locationAssetsCount = locationAssets.length;
-  const hasUnsavedChanges = selectedBulkItemsCount !== locationAssetsCount;
 
   const manageKitsUrl = `/locations/${location.id}/kits/manage-kits`;
 
@@ -324,6 +323,13 @@ export default function AddAssetsToLocation() {
       ),
     [locationAssets, selectedBulkItems]
   );
+
+  /**
+   * Whether a save would change the location. A removal counts by itself:
+   * swapping one asset for another keeps the count and is still a change.
+   */
+  const hasUnsavedChanges =
+    removedAssets.length > 0 || selectedBulkItemsCount !== locationAssetsCount;
 
   /**
    * Per-asset quantity for QUANTITY_TRACKED rows. Submitted as a hidden
