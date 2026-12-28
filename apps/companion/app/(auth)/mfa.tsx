@@ -316,7 +316,9 @@ const useStyles = createStyles((colors, shadows) => ({
   form: {
     gap: spacing.xs,
   },
-  // Wider letter spacing and centred digits read as a code, not a sentence.
+  // Large, centred digits read as a code, not a sentence. No `letterSpacing`:
+  // on iOS it carries over to the text field of the next screen, which then
+  // shows a stretched placeholder.
   input: {
     borderWidth: 1,
     borderColor: colors.gray300,
@@ -324,7 +326,6 @@ const useStyles = createStyles((colors, shadows) => ({
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: fontSize.xxl,
-    letterSpacing: 6,
     textAlign: "center",
     color: colors.foreground,
     backgroundColor: colors.white,

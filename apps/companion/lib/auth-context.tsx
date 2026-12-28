@@ -40,11 +40,16 @@ import {
 } from "./supabase";
 import { signInWithPreparedSession } from "./session-storage";
 import { onForbidden } from "./api/forbidden";
+import { onAuthError } from "./api/auth-error";
 import {
   createSecondStepRecheck,
   SECOND_STEP_RECHECK_GAP_MS,
   secondStepOwed,
 } from "./mfa";
+import {
+  refreshShowsSessionEnded,
+  SESSION_END_CHECK_GAP_MS,
+} from "./session-ended";
 
 /**
  * Where the signed-in session stands on the second sign-in step: being
@@ -348,6 +353,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void decideSecondStep(null);
     }
   }, [decideSecondStep]);
+
+  // A request the server could not authenticate (401) usually means the
+  // session was ended elsewhere, such as a backup code used on the web. The
+  // access token stays valid until it expires, so only a sign-out takes the
+  // person to the login screen. Supabase is asked for a new token first: a
+  // refusal confirms the session is gone, while a network failure, or a
+  // refresh that works, leaves the person signed in. A burst of refusals
+  // costs one check, folded the same way as the second-step re-check.
+  useEffect(() => {
+    const check = createSecondStepRecheck({
+      gapMs: SESSION_END_CHECK_GAP_MS,
+      run: async () => {
+        if (!sessionRef.current) return;
+        const serverAtStart = getServerVersion();
+        const signInsAtStart = signInsRef.current;
+        const { error } = await getSupabase().auth.refreshSession();
+        if (!refreshShowsSessionEnded(error)) return;
+        // A sign-in or a server switch during the refresh is a different
+        // session, which this answer says nothing about.
+        if (
+          getServerVersion() !== serverAtStart ||
+          signInsRef.current !== signInsAtStart
+        ) {
+          return;
+        }
+        await signOut();
+      },
+    });
+    const unsubscribe = onAuthError(check.request);
+    return () => {
+      unsubscribe();
+      check.cancel();
+    };
+  }, [signOut]);
 
   const value = useMemo(() => {
     const fullySignedIn = session && secondStep === "done" ? session : null;

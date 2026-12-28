@@ -2,7 +2,9 @@
  * Tests for the second sign-in step in `AuthProvider`: a session that still
  * owes the code from an authenticator app is held back (`session` null,
  * `mfaPending` true) after a password sign-in, on launch and after a refused
- * request, and handed out once the code is verified.
+ * request, and handed out once the code is verified. Also the sign-out after a
+ * request the server could not authenticate, once Supabase confirms the
+ * session ended.
  *
  * Runs under `node --test`; the provider renders in a plain React test tree.
  * `lib/mfa.ts`, the session-storage sign-in helper and the 403 listeners run
@@ -16,9 +18,10 @@ import { pathToFileURL } from "node:url";
 import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import { act, createElement } from "react";
 import { create } from "react-test-renderer";
-// The real 403 listeners, so the test refuses requests the way the API
-// client does and the provider hears them through its real subscription.
+// The real 403 and 401 listeners, so the test refuses requests the way the
+// API client does and the provider hears them through its real subscriptions.
 import * as forbidden from "./api/forbidden";
+import { notifyAuthError } from "./api/auth-error";
 
 // why: React Native defines `__DEV__`; the provider and lib/mfa.ts log behind it.
 (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
@@ -74,6 +77,10 @@ const fake = {
   holdAssurance: false,
   /** Releases each held lookup, in the order they started. */
   heldAssurance: [] as (() => void)[],
+  /** What the next token refresh answers: null when it works. */
+  refreshError: null as null | { status?: number; name: string },
+  /** How many token refreshes ran. */
+  refreshes: 0,
 };
 
 /** Emits an auth event as supabase-js does, storing its session first. */
@@ -100,6 +107,13 @@ mock.module(pathToFileURL(join(__dirname, "supabase.ts")).href, {
           return { data: { subscription: { unsubscribe: () => {} } } };
         },
         startAutoRefresh: async () => {},
+        refreshSession: async () => {
+          fake.refreshes += 1;
+          return {
+            data: { session: fake.refreshError ? null : fake.stored },
+            error: fake.refreshError,
+          };
+        },
         signInWithPassword: async () => {
           const next = fake.nextSignIn;
           if (!next) {
@@ -192,6 +206,8 @@ beforeEach(() => {
   fake.assuranceFails = false;
   fake.holdAssurance = false;
   fake.heldAssurance = [];
+  fake.refreshError = null;
+  fake.refreshes = 0;
 });
 
 /** Renders the provider and returns a handle to what it provides. */
@@ -435,5 +451,58 @@ describe("AuthProvider re-checks for the same person", () => {
     for (const state of during) {
       assert.deepEqual(state, { isLoading: false, mfaPending: true });
     }
+  });
+});
+
+describe("AuthProvider and a request it could not authenticate", () => {
+  it("signs out when Supabase refuses to refresh the session", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+    mounted = await renderProvider();
+    assert.ok(mounted.auth().session);
+    fake.refreshError = { status: 400, name: "AuthApiError" };
+
+    await act(async () => {
+      notifyAuthError();
+      notifyAuthError();
+    });
+
+    assert.equal(fake.refreshes, 1);
+    assert.equal(mounted.auth().session, null);
+    assert.equal(mounted.auth().mfaPending, false);
+  });
+
+  it("stays signed in when the refresh works", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+    mounted = await renderProvider();
+
+    await act(async () => {
+      notifyAuthError();
+    });
+
+    assert.equal(fake.refreshes, 1);
+    assert.equal(mounted.auth().session?.access_token, "token-aal2");
+  });
+
+  it("stays signed in when the refresh cannot reach Supabase", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+    mounted = await renderProvider();
+    fake.refreshError = { status: 0, name: "AuthRetryableFetchError" };
+
+    await act(async () => {
+      notifyAuthError();
+    });
+
+    assert.equal(fake.refreshes, 1);
+    assert.equal(mounted.auth().session?.access_token, "token-aal2");
+  });
+
+  it("does nothing while signed out", async () => {
+    mounted = await renderProvider();
+
+    await act(async () => {
+      notifyAuthError();
+    });
+
+    assert.equal(fake.refreshes, 0);
   });
 });

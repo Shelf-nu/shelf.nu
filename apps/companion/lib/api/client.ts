@@ -15,8 +15,10 @@ import { clientCapabilityHeaders } from "./client-capabilities";
 import { chainAbort } from "../latest-request";
 import { extractErrorDetails, type ApiErrorDetails } from "./error-details";
 import { notifyForbidden } from "./forbidden";
+import { notifyAuthError } from "./auth-error";
 
 export type { ApiErrorDetails };
+export { onAuthError, notifyAuthError } from "./auth-error";
 
 /**
  * Base URL of the Shelf server the app is currently connected to.
@@ -33,21 +35,6 @@ export type { ApiErrorDetails };
  */
 export function getApiBaseUrl(): string {
   return getActiveServer().baseUrl;
-}
-
-/**
- * Global auth error listener.
- * Screens can subscribe to be notified when the session expires
- * so they can redirect to the login screen.
- */
-type AuthErrorListener = () => void;
-const authErrorListeners = new Set<AuthErrorListener>();
-export function onAuthError(listener: AuthErrorListener): () => void {
-  authErrorListeners.add(listener);
-  return () => authErrorListeners.delete(listener);
-}
-export function notifyAuthError() {
-  authErrorListeners.forEach((fn) => fn());
 }
 
 /** Default request timeout (20 seconds -- generous for first cold-start request) */
