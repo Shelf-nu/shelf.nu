@@ -6,7 +6,9 @@
  * `asset-refresh.ts`). These are the rules for that, kept free of React so
  * they run under the node test runner.
  *
- * @see {@link file://./../app/(tabs)/assets/index.tsx} the only consumer
+ * @see {@link file://./../app/(tabs)/assets/index.tsx} the assets list
+ * @see {@link file://./../app/(tabs)/assets/kits/index.tsx} the kits list, which
+ *   places its errors with `listErrorView`
  * @see {@link file://./asset-refresh.ts} the cross-screen change signal
  */
 

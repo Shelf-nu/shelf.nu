@@ -32,6 +32,7 @@ import { useDateFormatter } from "@/lib/use-date-formatter";
 import { CompleteAuditSheet } from "@/components/audit/complete-audit-sheet";
 import { EvidenceViewer } from "@/components/audit/evidence-viewer";
 import {
+  ASSET_DISPLAY_STATE_LABELS,
   auditCountLabel,
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_STATUS_LABELS,
@@ -46,7 +47,7 @@ import { ErrorBoundary } from "@/components/error-boundary";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { AuditDetailSkeleton } from "@/components/skeleton-loader";
 import { useReducedMotion, announce } from "@/lib/a11y";
-import { isArchivedAsset } from "@/lib/archived-assets";
+import { auditRowStateWord } from "@/lib/out-of-service";
 
 // ── Asset filter pills ──────────────────────────────────
 
@@ -147,10 +148,11 @@ type DisplayAsset = {
   notesCount: number;
   imagesCount: number;
   /**
-   * The asset is archived (out of service). The row keeps its audit outcome
-   * badge and says "Archived" on its meta line.
+   * What the row's meta line names first: "Archived" for an archived asset,
+   * "Out of service" for one that is out of service, null otherwise
+   * (`auditRowStateWord`). The row keeps its audit outcome as its badge.
    */
-  archived: boolean;
+  stateWord: string | null;
   /** Units on a quantity-tracked row ("8 of 14 pcs"); null otherwise. */
   countLabel: string | null;
 };
@@ -588,7 +590,7 @@ function AuditDetailContent({ id }: { id: string }) {
         auditAssetId: asset.auditAssetId ?? scan?.auditAssetId ?? null,
         notesCount: asset.auditNotesCount ?? scan?.auditNotesCount ?? 0,
         imagesCount: asset.auditImagesCount ?? scan?.auditImagesCount ?? 0,
-        archived: isArchivedAsset(asset),
+        stateWord: auditRowStateWord(asset),
         countLabel: auditCountLabel(
           {
             status: scan ? "FOUND" : notFoundStatus,
@@ -651,7 +653,7 @@ function AuditDetailContent({ id }: { id: string }) {
           auditAssetId: scan.auditAssetId,
           notesCount: scan.auditNotesCount,
           imagesCount: scan.auditImagesCount,
-          archived: isArchivedAsset(scan),
+          stateWord: auditRowStateWord(scan),
           countLabel: auditCountLabel(
             {
               status: scan.isExpected ? "FOUND" : "UNEXPECTED",
@@ -709,10 +711,17 @@ function AuditDetailContent({ id }: { id: string }) {
         icon: React.ComponentProps<typeof Ionicons>["name"];
         text: string;
       }[] = [];
-      // The audit outcome keeps the badge; that the asset is out of service
-      // leads the meta line, so it is read before where it should be.
-      if (item.archived) {
-        metaParts.push({ icon: "archive-outline", text: "Archived" });
+      // The audit outcome keeps the badge; that the asset is archived or out
+      // of service leads the meta line, so it is read before where it should
+      // be.
+      if (item.stateWord) {
+        metaParts.push({
+          icon:
+            item.stateWord === ASSET_DISPLAY_STATE_LABELS.ARCHIVED
+              ? "archive-outline"
+              : "construct-outline",
+          text: item.stateWord,
+        });
       }
       if (item.countLabel) {
         metaParts.push({ icon: "layers-outline", text: item.countLabel });

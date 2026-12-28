@@ -117,7 +117,7 @@ vitest.mock("~/database/db.server", () => ({
 // why: `vitest.mock` calls above are hoisted above all imports by Vitest's
 // transform regardless of source position, so importing the module under
 // test here (after the mocks are declared) is only for readability.
-import { adjustQuantity } from "./service.server";
+import { adjustQuantity, createConsumptionLogs } from "./service.server";
 
 const ASSET_ID = "asset-1";
 const ORG_ID = "org-1";
@@ -563,5 +563,112 @@ describe("adjustQuantity: location activity", () => {
     });
 
     expect(locationLog()).toEqual([]);
+  });
+});
+
+describe("createConsumptionLogs", () => {
+  /** A transaction client whose `consumptionLog.createMany` records its rows. */
+  function fakeTx() {
+    const createMany = vitest.fn(({ data }: { data: unknown[] }) =>
+      Promise.resolve({ count: data.length })
+    );
+    return { createMany, tx: { consumptionLog: { createMany } } };
+  }
+
+  it("writes every entry in one insert, with no stock change", async () => {
+    const { createMany, tx } = fakeTx();
+
+    const written = await createConsumptionLogs(
+      [
+        {
+          assetId: "pens",
+          category: "RETURN",
+          quantity: 3,
+          userId: "user-1",
+          bookingId: "booking-1",
+          bookingAssetId: "slice-loose",
+          locationId: "loc-store",
+        },
+        {
+          assetId: "pens",
+          category: "RETURN",
+          quantity: 2,
+          userId: "user-1",
+          bookingId: "booking-1",
+          bookingAssetId: "slice-kit",
+        },
+      ],
+      tx
+    );
+
+    expect(written).toBe(2);
+    expect(createMany).toHaveBeenCalledTimes(1);
+    expect(createMany.mock.calls[0][0].data).toEqual([
+      {
+        assetId: "pens",
+        category: "RETURN",
+        quantity: 3,
+        userId: "user-1",
+        note: null,
+        bookingId: "booking-1",
+        bookingAssetId: "slice-loose",
+        custodianId: null,
+        locationId: "loc-store",
+        stockChange: 0,
+      },
+      {
+        assetId: "pens",
+        category: "RETURN",
+        quantity: 2,
+        userId: "user-1",
+        note: null,
+        bookingId: "booking-1",
+        bookingAssetId: "slice-kit",
+        custodianId: null,
+        locationId: null,
+        stockChange: 0,
+      },
+    ]);
+  });
+
+  it("writes nothing for no entries", async () => {
+    const { createMany, tx } = fakeTx();
+
+    expect(await createConsumptionLogs([], tx)).toBe(0);
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed insert as a ShelfError naming the entries", async () => {
+    const { createMany, tx } = fakeTx();
+    createMany.mockRejectedValueOnce(new Error("connection lost"));
+
+    const error = await createConsumptionLogs(
+      [{ assetId: "pens", category: "RETURN", quantity: 3, userId: "u" }],
+      tx
+    ).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error).toMatchObject({
+      additionalData: {
+        entries: [
+          { assetId: "pens", category: "RETURN", quantity: 3, userId: "u" },
+        ],
+      },
+    });
+  });
+
+  it("refuses the whole batch when any quantity is not positive", async () => {
+    const { createMany, tx } = fakeTx();
+
+    await expect(
+      createConsumptionLogs(
+        [
+          { assetId: "pens", category: "RETURN", quantity: 3, userId: "u" },
+          { assetId: "pens", category: "RETURN", quantity: 0, userId: "u" },
+        ],
+        tx
+      )
+    ).rejects.toMatchObject({ status: 400 });
+    expect(createMany).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,6 @@ import { test } from "node:test";
 import {
   archivedIdsFromError,
   archivedLeftOutNote,
-  assetBadgeStatus,
   isArchivedAsset,
   kitAssignCustodyBlockedReason,
   markArchivedRows,
@@ -31,20 +30,6 @@ test("an active asset, or one from a server that predates archiving, is not", ()
   assert.equal(isArchivedAsset(null), false);
 });
 
-test("the badge says Archived instead of the live status", () => {
-  assert.equal(
-    assetBadgeStatus({
-      status: "AVAILABLE",
-      archivedAt: "2026-10-09T13:44:00.000Z",
-    }),
-    "ARCHIVED"
-  );
-  assert.equal(
-    assetBadgeStatus({ status: "IN_CUSTODY", archivedAt: null }),
-    "IN_CUSTODY"
-  );
-});
-
 test("only an archived refusal names archived ids", () => {
   assert.deepEqual(
     archivedIdsFromError({ reason: "archived", archivedAssetIds: ["a", "b"] }),
@@ -57,6 +42,16 @@ test("only an archived refusal names archived ids", () => {
   );
   assert.deepEqual(archivedIdsFromError({ reason: "archived" }), []);
   assert.deepEqual(archivedIdsFromError(null), []);
+});
+
+test("an out-of-service refusal is never read as an archived one", () => {
+  assert.deepEqual(
+    archivedIdsFromError({
+      reason: "out-of-service",
+      archivedAssetIds: ["a"],
+    }),
+    []
+  );
 });
 
 test("a refusal marks only the asset rows it names as archived", () => {

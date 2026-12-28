@@ -1,3 +1,21 @@
+/**
+ * QuickActions: the asset screen's action block. A primary custody button
+ * (Assign or Take when the asset is available, Release when it is held; for a
+ * quantity-tracked asset always Assign), and a secondary row with Move or
+ * Placements, Edit, and "More".
+ *
+ * "More" opens a menu built from `moreActions` (`assetMoreMenu` in
+ * `lib/out-of-service.ts`): the out-of-service action for members holding
+ * `asset: out-of-service`, and Delete for members holding `asset: delete`. It
+ * shows whenever that list is not empty, so a manager, who may not edit or
+ * delete, still reaches "Take out of service" here.
+ *
+ * Every button is cosmetic gating: the server enforces each permission and
+ * refuses custody on an archived or out-of-service asset either way.
+ *
+ * @see {@link file://../../app/(tabs)/assets/[id].tsx} the consumer
+ * @see {@link file://../../lib/out-of-service.ts} assetMoreMenu
+ */
 import { memo } from "react";
 import {
   View,
@@ -12,6 +30,7 @@ import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import type { AssetDetail } from "@/lib/api";
 import { kitMemberCustodyBlock } from "@/lib/kit-member-custody";
+import type { AssetMoreMenuItem } from "@/lib/out-of-service";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
@@ -22,7 +41,8 @@ interface QuickActionsProps {
   onReleaseCustody: () => void;
   onLocationPress: () => void;
   onEditPress: () => void;
-  onDeletePress: () => void;
+  /** Called with the entry picked from the "More" menu. */
+  onMoreAction: (key: AssetMoreMenuItem["key"]) => void;
   isActionLoading: boolean;
   showOverflowMenu: boolean;
   setShowOverflowMenu: (show: boolean) => void;
@@ -43,8 +63,11 @@ interface QuickActionsProps {
   isSelfService?: boolean;
   /** Role can update the asset (location/edit). */
   canUpdate: boolean;
-  /** Role can delete the asset. */
-  canDelete: boolean;
+  /**
+   * The "More" menu's entries, in order (`assetMoreMenu`). "More" shows only
+   * when there is at least one.
+   */
+  moreActions: AssetMoreMenuItem[];
   /**
    * QUANTITY_TRACKED rendering. When true the green "Release Custody" primary
    * is never shown (release moves to the per-holder custody rows on the
@@ -67,6 +90,13 @@ interface QuickActionsProps {
    * More stays live, because an archived asset can still be deleted.
    */
   archivedReason?: string;
+  /**
+   * Set when the asset is out of service: why it cannot be put in custody (the
+   * server's own sentence, from `@shelf/labels`). Assign / Take Custody then
+   * renders disabled with this line under it. Release, Move and Edit stay
+   * live: anything running may end, and the asset may move and change.
+   */
+  outOfServiceReason?: string;
 }
 
 export const QuickActions = memo(function QuickActions({
@@ -75,17 +105,18 @@ export const QuickActions = memo(function QuickActions({
   onReleaseCustody,
   onLocationPress,
   onEditPress,
-  onDeletePress,
+  onMoreAction,
   isActionLoading,
   setShowOverflowMenu,
   canCustody,
   canReleaseCustody = true,
   isSelfService = false,
   canUpdate,
-  canDelete,
+  moreActions,
   isQtyTracked = false,
   custodyAvailable,
   archivedReason,
+  outOfServiceReason,
 }: QuickActionsProps) {
   const { colors } = useTheme();
   const styles = useStyles();
@@ -101,7 +132,11 @@ export const QuickActions = memo(function QuickActions({
   const showPrimary =
     canCustody &&
     (isQtyTracked || (hasCustody ? canReleaseCustody : isAvailable));
-  const showSecondary = canUpdate || canDelete;
+  const showMore = moreActions.length > 0;
+  const showSecondary = canUpdate || showMore;
+  // Archived wins: its notice already says why custody is off.
+  const assignOffReason = archivedReason ?? outOfServiceReason;
+  const assignOff = assignOffReason !== undefined;
   // Disabled only when the server SENT a cap and it is exhausted; an absent
   // cap (older server) keeps the button live and lets the server validate.
   const assignQtyDisabled =
@@ -197,7 +232,7 @@ export const QuickActions = memo(function QuickActions({
             <TouchableOpacity
               style={[
                 styles.primaryActionBlack,
-                (kitBlock || isArchived) && styles.primaryActionDisabled,
+                (kitBlock || assignOff) && styles.primaryActionDisabled,
               ]}
               onPress={() => {
                 if (kitBlock) {
@@ -207,19 +242,20 @@ export const QuickActions = memo(function QuickActions({
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
                 onAssignCustody();
               }}
-              // Archived wins over the kit block: nothing about the kit makes
-              // an archived asset assignable, so there is nothing to explain
-              // on tap. The notice above the actions already says why.
-              disabled={isArchived}
+              // Archived and out of service win over the kit block: nothing
+              // about the kit makes such an asset assignable, so there is
+              // nothing to explain on tap. The line under the button, or the
+              // notice above the actions, already says why.
+              disabled={assignOff}
               activeOpacity={0.7}
               accessibilityLabel={
                 isSelfService
                   ? "Take custody of asset"
                   : "Assign custody of asset"
               }
-              accessibilityHint={archivedReason ?? kitBlock?.reason}
+              accessibilityHint={assignOffReason ?? kitBlock?.reason}
               accessibilityRole="button"
-              accessibilityState={{ disabled: !!kitBlock || isArchived }}
+              accessibilityState={{ disabled: !!kitBlock || assignOff }}
             >
               <Ionicons
                 name="person-add-outline"
@@ -230,9 +266,16 @@ export const QuickActions = memo(function QuickActions({
                 {isSelfService ? "Take Custody" : "Assign Custody"}
               </Text>
             </TouchableOpacity>
-            {kitBlock && !isArchived && (
+            {outOfServiceReason && !isArchived ? (
+              <Text
+                style={styles.assignDisabledHint}
+                testID="assign-out-of-service-reason"
+              >
+                {outOfServiceReason}
+              </Text>
+            ) : kitBlock && !isArchived ? (
               <Text style={styles.assignDisabledHint}>{kitBlock.reason}</Text>
-            )}
+            ) : null}
           </>
         ) : null)}
 
@@ -293,20 +336,29 @@ export const QuickActions = memo(function QuickActions({
               <Text style={styles.secondaryActionText}>Edit</Text>
             </TouchableOpacity>
           )}
-          {canDelete && (
+          {showMore && (
             <TouchableOpacity
               style={styles.secondaryAction}
               onPress={() => {
                 if (Platform.OS === "ios") {
+                  // Index 0 is Cancel, so entry i sits at i + 1.
+                  const destructive = moreActions.findIndex(
+                    (item) => item.destructive
+                  );
                   ActionSheetIOS.showActionSheetWithOptions(
                     {
-                      options: ["Cancel", "Delete Asset"],
-                      destructiveButtonIndex: 1,
+                      options: [
+                        "Cancel",
+                        ...moreActions.map((item) => item.label),
+                      ],
+                      destructiveButtonIndex:
+                        destructive >= 0 ? destructive + 1 : undefined,
                       cancelButtonIndex: 0,
                       title: "Asset Actions",
                     },
                     (buttonIndex) => {
-                      if (buttonIndex === 1) onDeletePress();
+                      const picked = moreActions[buttonIndex - 1];
+                      if (picked) onMoreAction(picked.key);
                     }
                   );
                 } else {
@@ -316,6 +368,7 @@ export const QuickActions = memo(function QuickActions({
               activeOpacity={0.7}
               accessibilityLabel="More actions"
               accessibilityRole="button"
+              testID="asset-more-actions"
             >
               <Ionicons
                 name="ellipsis-horizontal"

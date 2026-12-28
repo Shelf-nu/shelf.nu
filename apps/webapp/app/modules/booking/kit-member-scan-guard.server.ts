@@ -51,16 +51,20 @@ type AssertScannedUnitsAreNotKitMembersArgs = {
  *   kits scanned alongside them
  * @throws {ShelfError} 400 naming the units that belong to a kit
  */
-export async function assertScannedUnitsAreNotKitMembers({
-  bookingId,
-  organizationId,
-  looseAssetIds,
-  exemptKitIds,
-}: AssertScannedUnitsAreNotKitMembersArgs): Promise<void> {
+export async function assertScannedUnitsAreNotKitMembers(
+  {
+    bookingId,
+    organizationId,
+    looseAssetIds,
+    exemptKitIds,
+  }: AssertScannedUnitsAreNotKitMembersArgs,
+  /** The caller's transaction, when the check runs inside one. */
+  client: Pick<typeof db, "asset"> = db
+): Promise<void> {
   if (looseAssetIds.length === 0) return;
 
   const exempt = new Set(exemptKitIds);
-  const kitMembers = await db.asset.findMany({
+  const kitMembers = await client.asset.findMany({
     // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: guard read by id; must see every scanned unit, archived or not
     where: {
       id: { in: looseAssetIds },
