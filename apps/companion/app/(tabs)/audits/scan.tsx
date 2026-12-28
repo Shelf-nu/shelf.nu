@@ -512,29 +512,17 @@ function AuditScannerContent() {
       } else {
         void debouncedSaverRef.current?.clear();
       }
-      // Located from the one source the scanner counts by (`scannerLineCounts`):
-      // the expected assets and the rows left, queued and failed scans
-      // included, so an asset that has left the audit counts nowhere.
-      const located = scannerLineCounts(
+      // Located and unexpected from the one source the scanner counts by
+      // (`scannerLineCounts`): the expected assets and the rows left, queued
+      // and failed scans included. An asset that has left the audit counts
+      // nowhere, and a queued scan the server already holds counts once.
+      const linesLeft = scannerLineCounts(
         expectedAssetIdsRef.current,
         remaining
-      ).located;
-      setFoundCount(located);
-      animateProgress(located);
-
-      // Unexpected lines are the server's figure, which leaves out scans still
-      // waiting in the queue: add them back, deduped by asset so a requeued
-      // entry counts once.
-      const outstandingUnexpected = new Set<string>();
-      for (const queued of [
-        ...scanQueueRef.current,
-        ...failedQueueRef.current,
-      ]) {
-        if (!queued.isExpected) outstandingUnexpected.add(queued.assetId);
-      }
-      setUnexpectedCount(
-        data.unexpectedAssetCount + outstandingUnexpected.size
       );
+      setFoundCount(linesLeft.located);
+      setUnexpectedCount(linesLeft.unexpected);
+      animateProgress(linesLeft.located);
 
       handleCloseEvidenceModal();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -897,7 +885,10 @@ function AuditScannerContent() {
                 );
               } else {
                 // Unexpected asset
-                setUnexpectedCount((prev) => prev + 1);
+                setUnexpectedCount(
+                  scannerLineCounts(expectedAssetIdsRef.current, rowsWithScan)
+                    .unexpected
+                );
                 flashFrame("unexpected");
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
                 announce("Asset not in audit");

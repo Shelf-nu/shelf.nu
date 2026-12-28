@@ -137,7 +137,7 @@ describe("scannerLineCounts", () => {
         { assetId: "a", isExpected: true },
         { assetId: "x", isExpected: false },
       ]),
-      { expected: 2, located: 1 }
+      { expected: 2, located: 1, unexpected: 1 }
     );
   });
 
@@ -146,7 +146,7 @@ describe("scannerLineCounts", () => {
     // with a blank id.
     assert.deepEqual(
       scannerLineCounts(new Set(["b"]), [{ assetId: "", isExpected: true }]),
-      { expected: 1, located: 0 }
+      { expected: 1, located: 0, unexpected: 0 }
     );
   });
 
@@ -156,6 +156,7 @@ describe("scannerLineCounts", () => {
     assert.deepEqual(scannerLineCounts(expectedIds, resumed), {
       expected: 2,
       located: 2,
+      unexpected: 0,
     });
   });
 
@@ -168,6 +169,7 @@ describe("scannerLineCounts", () => {
     assert.deepEqual(scannerLineCounts(expectedIds, resumed), {
       expected: 2,
       located: 1,
+      unexpected: 0,
     });
   });
 
@@ -180,7 +182,42 @@ describe("scannerLineCounts", () => {
     assert.deepEqual(scannerLineCounts(expectedIds, remaining), {
       expected: 2,
       located: 0,
+      unexpected: 0,
     });
+  });
+
+  it("counts an unexpected asset once, whether synced, queued or recounted", () => {
+    // Y's scan reached the server but its answer was lost, so it is restored
+    // and still queued; a recount of it queued as well. One unexpected line.
+    assert.equal(
+      scannerLineCounts(new Set(["a"]), [
+        { assetId: "Y", isExpected: false },
+        { assetId: "Y", isExpected: false },
+      ]).unexpected,
+      1
+    );
+  });
+
+  it("leaves an unexpected scan whose asset was deleted out", () => {
+    assert.equal(
+      scannerLineCounts(new Set(["a"]), [
+        { assetId: "", isExpected: false, assetDeleted: true },
+        { assetId: "Z", isExpected: false },
+      ]).unexpected,
+      1
+    );
+  });
+
+  it("counts a resumed unexpected scan the server already counts once", () => {
+    // X is in the restored rows (another auditor scanned it) and resumed from
+    // this phone's draft too.
+    assert.equal(
+      scannerLineCounts(new Set(["a"]), [
+        { assetId: "X", isExpected: false },
+        { assetId: "X", isExpected: false },
+      ]).unexpected,
+      1
+    );
   });
 
   it("counts an asset scanned twice once", () => {
@@ -649,7 +686,10 @@ describe("screens read the split", () => {
       /const resumedLines = scannerLineCounts\(expectedIds, merged\);/
     );
     assert.match(init, /setFoundCount\(resumedLines\.located\);/);
-    assert.doesNotMatch(init, /setFoundCount\(\(prev\) => prev \+/);
+    assert.match(init, /setUnexpectedCount\(lines\.unexpected\);/);
+    assert.match(init, /setUnexpectedCount\(resumedLines\.unexpected\);/);
+    assert.doesNotMatch(init, /\(prev\) => prev \+/);
+    assert.doesNotMatch(init, /auditSummaryFigures/);
   });
 
   it("every scanner count of located lines comes from the one source", () => {
@@ -657,7 +697,7 @@ describe("screens read the split", () => {
     // The undo: from the rows left, queued and failed scans included.
     assert.match(
       scan,
-      /const located = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*remaining\s*\)\.located;\s*setFoundCount\(located\);/
+      /const linesLeft = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*remaining\s*\);\s*setFoundCount\(linesLeft\.located\);/
     );
     // A new scan: from the rows with it.
     assert.match(
@@ -668,6 +708,15 @@ describe("screens read the split", () => {
     const writes = scan.match(/setFoundCount\(/g) ?? [];
     assert.equal(writes.length, 2);
     assert.doesNotMatch(scan, /data\.foundAssetCount/);
+    // Unexpected the same way, after an undo and on a new unexpected scan.
+    assert.match(scan, /setUnexpectedCount\(linesLeft\.unexpected\);/);
+    assert.match(
+      scan,
+      /setUnexpectedCount\(\s*scannerLineCounts\(expectedAssetIdsRef\.current, rowsWithScan\)\s*\.unexpected\s*\);/
+    );
+    assert.equal((scan.match(/setUnexpectedCount\(/g) ?? []).length, 2);
+    assert.doesNotMatch(scan, /data\.unexpectedAssetCount/);
+    assert.doesNotMatch(scan, /\(prev\) => prev \+ 1/);
   });
 
   it("the Remaining tab says what it measures when nothing is left", () => {

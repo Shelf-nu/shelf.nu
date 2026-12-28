@@ -269,25 +269,39 @@ export function rowsOnAudit<T extends { assetId: string; isExpected: boolean }>(
 }
 
 /**
- * The scanner's expected and located lines, both from what the scanner holds:
- * the assets the audit expects and the rows scanned. Read at the start and
- * again after scans are resumed, so the two figures never come from different
- * reads.
+ * The scanner's lines, all from what the scanner holds: the assets the audit
+ * expects and the rows scanned, queued and failed scans included. Every write
+ * of the scanner's counters reads it (the start, each scan, an undo, Resume),
+ * so no figure mixes reads or counts a row twice.
  *
  * @param expectedIds - the assets the audit expects
- * @param items - the scanned rows, restored and resumed
- * @returns expected lines, and expected lines scanned at any count
+ * @param items - the scanned rows
+ * @returns expected lines; expected lines scanned at any count; and unexpected
+ *   lines, an unexpected scan whose asset was deleted left out, as the
+ *   audit's rows leave it out
  */
 export function scannerLineCounts(
   expectedIds: ReadonlySet<string>,
-  items: readonly { assetId: string; isExpected: boolean }[]
-): { expected: number; located: number } {
+  items: readonly {
+    assetId: string;
+    isExpected: boolean;
+    assetDeleted?: boolean;
+  }[]
+): { expected: number; located: number; unexpected: number } {
+  const onAudit = rowsOnAudit(expectedIds, items);
   const located = new Set(
-    rowsOnAudit(expectedIds, items)
-      .filter((item) => item.isExpected)
+    onAudit.filter((item) => item.isExpected).map((item) => item.assetId)
+  );
+  const unexpected = new Set(
+    onAudit
+      .filter((item) => !item.isExpected && !item.assetDeleted)
       .map((item) => item.assetId)
   );
-  return { expected: expectedIds.size, located: located.size };
+  return {
+    expected: expectedIds.size,
+    located: located.size,
+    unexpected: unexpected.size,
+  };
 }
 
 /** The mark a scanned row carries: its icon and the tone of its colour. */
