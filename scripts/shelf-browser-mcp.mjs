@@ -73,11 +73,9 @@ export function parseAccounts(text) {
   let data;
   try {
     data = JSON.parse(text);
-  } catch (cause) {
-    return {
-      accounts: null,
-      error: `accounts.json is not valid JSON (${cause.message})`,
-    };
+  } catch {
+    // The parser's message quotes nearby file text, which can be a password.
+    return { accounts: null, error: "accounts.json is not valid JSON" };
   }
   if (!data || typeof data.roles !== "object" || data.roles === null) {
     return { accounts: null, error: 'accounts.json needs a "roles" object' };

@@ -63,6 +63,14 @@ test("parseAccounts reports invalid JSON instead of throwing", () => {
   assert.ok(result.error && result.error.length > 0);
 });
 
+test("parseAccounts never echoes file contents in its error", () => {
+  const result = parseAccounts(
+    '{"roles":{"OWNER":{"password":hunter2secret}}}'
+  );
+  assert.equal(result.accounts, null);
+  assert.ok(!(result.error ?? "").includes("hunter2"));
+});
+
 test("parseAccounts requires a roles object", () => {
   const result = parseAccounts("{}");
   assert.equal(result.accounts, null);
