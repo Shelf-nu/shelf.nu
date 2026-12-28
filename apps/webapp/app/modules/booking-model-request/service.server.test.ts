@@ -792,7 +792,7 @@ describe("getAssetModelAvailability", () => {
     });
 
     it("counts one unit once across its early stretch and the booking's own dates", async () => {
-      expect.assertions(1);
+      expect.assertions(2);
       stageTotal(2);
       stageOtherBookings([
         {
@@ -803,7 +803,108 @@ describe("getAssetModelAvailability", () => {
 
       const result = await measure({ from: day(1), to: day(5) });
 
+      // One unit at every instant, and held from the departure on day 2: the
+      // booking's own dates alone would put the first claim on day 3.
       expect(result.reservedConcrete).toBe(1);
+      expect(result.peak.at).toEqual(day(2));
+    });
+
+    it("treats a unit that left exactly at the booking's start as an ordinary booked unit", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("on-time", day(4), day(5)),
+          bookingAssets: [unitOut("unit-1", day(4))],
+        },
+      ]);
+
+      // Days 1 to 3 end before the start: nothing is out yet.
+      expect((await measure({ from: day(1), to: day(3) })).available).toBe(2);
+      // Over the booking's own dates the unit counts once.
+      expect((await measure({ from: day(1), to: day(5) })).available).toBe(1);
+    });
+
+    it("counts a unit sent out again after a return from its latest departure", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      // Out on day 1, back on day 2, out again on day 3: the return marker
+      // is older than the departure, so the unit is out.
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [
+            { ...unit("unit-1"), checkedOutAt: day(3), checkedInAt: day(2) },
+          ],
+        },
+      ]);
+
+      const result = await measure({ from: day(1), to: day(5) });
+
+      expect(result.available).toBe(1);
+      expect(result.peak.at).toEqual(day(3));
+    });
+
+    it("counts the unit once on a read without dates", async () => {
+      expect.assertions(1);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [unitOut("unit-1", day(2))],
+        },
+      ]);
+
+      // Without a window every claim is concurrent: the early stretch and the
+      // booking's own dates name the same unit, which is one unit.
+      const result = await measure({ from: null, to: null });
+
+      expect(result.reservedConcrete).toBe(1);
+    });
+
+    it("does not charge a unit in custody a second time for leaving early", async () => {
+      expect.assertions(2);
+      stageTotal(2);
+      // why: custody is deducted in full, so the same unit named on a booking
+      // must not be deducted again, whichever stretch names it.
+      (db.custody.findMany as unknown as Mock).mockResolvedValue([
+        {
+          assetId: "unit-1",
+          quantity: 1,
+          asset: { assetModelId: MODEL_ID },
+        },
+      ]);
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [unitOut("unit-1", day(2))],
+        },
+      ]);
+
+      const result = await measure({ from: day(1), to: day(5) });
+
+      expect(result.inCustody).toBe(1);
+      expect(result.reservedConcrete).toBe(0);
+    });
+
+    it("measures a single instant by the units out at it, not a later booking's whole claim", async () => {
+      expect.assertions(2);
+      stageTotal(3);
+      // The booking runs days 6 to 7, names two units and is owed one more.
+      // One unit left on day 2. At the instant of day 3 only that unit is
+      // off the shelf.
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [unitOut("unit-1", day(2)), unit("unit-2")],
+          modelRequests: [request(1)],
+        },
+      ]);
+
+      const result = await measure({ from: day(3), to: day(3) });
+
+      expect(result.reservedConcrete).toBe(1);
+      expect(result.available).toBe(2);
     });
 
     it("asks for bookings that start after the window with a unit already out", async () => {
@@ -816,6 +917,9 @@ describe("getAssetModelAvailability", () => {
         expect.objectContaining({
           where: expect.objectContaining({
             OR: expect.arrayContaining([
+              // The bookings whose own dates overlap the window, as before.
+              { from: { lte: day(5) }, to: { gte: day(1) } },
+              { from: { gte: day(1) }, to: { lte: day(5) } },
               {
                 from: { gt: day(5) },
                 bookingAssets: {

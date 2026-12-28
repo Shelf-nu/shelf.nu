@@ -504,9 +504,16 @@ export function measureModelPoolPeak(
   const windowFrom = window.from.getTime();
   const windowTo = window.to.getTime();
   // A window that is a single instant has no half-open interior; the claims
-  // that reach that instant are the ones active on it, so no claim ends.
+  // that reach that instant are the ones active on it, so no claim ends. A
+  // claim that starts after the instant, or ended before it, does not reach
+  // it: the pool read also returns bookings that start later with a unit
+  // already out, and only their early stretch can reach the instant.
   const degenerate = windowTo <= windowFrom;
+  const reachesInstant = (claim: ModelPoolClaim) =>
+    (claim.from?.getTime() ?? windowFrom) <= windowFrom &&
+    (claim.to?.getTime() ?? windowFrom) >= windowFrom;
   const bounded = claims
+    .filter((claim) => !degenerate || reachesInstant(claim))
     .map((claim) => ({
       claim,
       start: Math.max(claim.from?.getTime() ?? windowFrom, windowFrom),
