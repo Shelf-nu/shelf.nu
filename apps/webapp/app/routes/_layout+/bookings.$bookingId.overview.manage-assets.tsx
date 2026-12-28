@@ -9,7 +9,7 @@
  * conflict and quantity guards. Also exports `AssetWithBooking`, the row
  * shape the booking overview list renders.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Asset,
   BarcodeType,
@@ -63,6 +63,8 @@ import { assetPickerDisabledRows } from "~/components/booking/picker-disabled-ro
 import { PickerSaveError } from "~/components/booking/picker-save-error";
 import { StatusFilter } from "~/components/booking/status-filter";
 import styles from "~/components/booking/styles.css?url";
+import type { BookedPickerRow } from "~/components/booking/use-booking-asset-picker-changes";
+import { useBookingAssetPickerChanges } from "~/components/booking/use-booking-asset-picker-changes";
 import { useKeepOutItemsTicked } from "~/components/booking/use-keep-out-items-ticked";
 import type { PickerBookingRow } from "~/components/booking/use-keep-out-items-ticked";
 import { Form } from "~/components/custom-form";
@@ -100,12 +102,6 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
-import {
-  itemsRemovedByUser,
-  newlyBookedItems,
-  quantitiesChangedByUser,
-  withBookedQuantitiesShown,
-} from "~/modules/booking/picker-changes";
 import {
   assertPickerRemovalKeepsOutSlices,
   refusalAfterSavedChanges,
@@ -730,6 +726,44 @@ const quantitiesSchema = z.record(
 );
 
 /**
+ * Parses a JSON-encoded assetId → quantity map from the picker's form.
+ *
+ * @param raw - The field's value, absent when the form did not send it
+ * @returns The validated map, empty when the field is absent
+ * @throws {ShelfError} 400 when the JSON is malformed or a quantity is not a
+ *   positive integer within the schema's bound
+ */
+function parseQuantitiesField(
+  raw: string | null | undefined
+): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const result = quantitiesSchema.safeParse(JSON.parse(raw));
+    if (!result.success) {
+      throw new ShelfError({
+        cause: null,
+        status: 400,
+        label: "Booking",
+        message:
+          "Invalid quantities payload: each quantity must be a positive integer.",
+        additionalData: { issues: result.error.issues },
+        shouldBeCaptured: false,
+      });
+    }
+    return result.data;
+  } catch (cause) {
+    if (cause instanceof ShelfError) throw cause;
+    throw new ShelfError({
+      cause,
+      status: 400,
+      label: "Booking",
+      message: "Invalid quantities JSON: could not parse.",
+      shouldBeCaptured: false,
+    });
+  }
+}
+
+/**
  * Saves the drawer's selection onto the booking.
  *
  * Adds the newly selected assets, removes the unselected ones and updates
@@ -761,6 +795,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       removedAssetIds,
       redirectTo,
       quantities: rawQuantities,
+      bookedQuantities: rawBookedQuantities,
     } = parseData(
       await request.formData(),
       z.object({
@@ -777,6 +812,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         redirectTo: z.string().optional().nullable(),
         /** JSON-encoded map of assetId → quantity for QUANTITY_TRACKED assets */
         quantities: z.string().optional().nullable(),
+        /**
+         * JSON-encoded map of assetId → quantity the picker showed for the
+         * ticked rows the user set no quantity on. Read only for a row this
+         * save has to add.
+         */
+        bookedQuantities: z.string().optional().nullable(),
       }),
       {
         additionalData: { userId, bookingId },
@@ -800,36 +841,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      *
      * Both failure branches throw a ShelfError, which the outer
      * try/catch converts into the action's standard 400 JSON response
-     * via `makeShelfError` + `data(error(reason), { status })`.
+     * via `makeShelfError` + `data(error(reason), { status })`. See
+     * `parseQuantitiesField`.
      */
-    let quantities: Record<string, number> = {};
-    if (rawQuantities) {
-      try {
-        const parsed = JSON.parse(rawQuantities);
-        const result = quantitiesSchema.safeParse(parsed);
-        if (!result.success) {
-          throw new ShelfError({
-            cause: null,
-            status: 400,
-            label: "Booking",
-            message:
-              "Invalid quantities payload — each quantity must be a positive integer.",
-            additionalData: { issues: result.error.issues },
-            shouldBeCaptured: false,
-          });
-        }
-        quantities = result.data;
-      } catch (cause) {
-        if (cause instanceof ShelfError) throw cause;
-        throw new ShelfError({
-          cause,
-          status: 400,
-          label: "Booking",
-          message: "Invalid quantities JSON — could not parse.",
-          shouldBeCaptured: false,
-        });
-      }
-    }
+    const quantities = parseQuantitiesField(rawQuantities);
+    const bookedQuantities = parseQuantitiesField(rawBookedQuantities);
 
     /**
      * If user has selected all assets, then we have to get ids of all those assets
@@ -1068,13 +1084,16 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /** We only update the booking if there are NEW assets to add */
     if (newAssetIds.length > 0) {
       /**
-       * Filter the quantities map to only include entries for newly added assets.
-       * This avoids attempting to update quantities for assets already in the booking.
+       * Quantities of the newly added assets only: the one the user set, else
+       * the one the picker showed. The second covers a row someone else took
+       * off the booking while the picker was open: it is still ticked, so it
+       * is added back here, with the quantity the user was looking at.
        */
       const newQuantities: Record<string, number> = {};
       for (const assetId of newAssetIds) {
-        if (quantities[assetId] != null) {
-          newQuantities[assetId] = quantities[assetId];
+        const quantity = quantities[assetId] ?? bookedQuantities[assetId];
+        if (quantity != null) {
+          newQuantities[assetId] = quantity;
         }
       }
 
@@ -1474,47 +1493,6 @@ export default function AddAssetsToNewBooking() {
   const [isAlertOpen, setIsAlertOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
 
-  /**
-   * Stores the selected quantity for each QUANTITY_TRACKED asset.
-   * Keys are asset IDs, values are the number of units to reserve.
-   * Only populated for QUANTITY_TRACKED assets; INDIVIDUAL assets are excluded.
-   *
-   * Initialized from existing booking data so that qty-tracked assets
-   * already in the booking show their current booked quantity rather
-   * than defaulting to 1.
-   */
-  const [quantities, setQuantities] = useState<Record<string, number>>(() => {
-    const initial: Record<string, number> = {};
-    // Loader scopes `bookingAssets` to standalone rows
-    // (`assetKitId IS NULL`), so the kit-membership exclusion that used
-    // to live here is redundant. Qty-tracked-in-kit assets can have an
-    // editable standalone slice alongside their kit-driven slice
-    // (managed separately via kit removal).
-    for (const ba of booking.bookingAssets) {
-      if (isQuantityTracked(ba.asset)) {
-        initial[ba.asset.id] = ba.quantity;
-      }
-    }
-    return initial;
-  });
-
-  /** Updates the quantity for a specific QUANTITY_TRACKED asset */
-  const handleQuantityChange = useCallback(
-    (assetId: string, quantity: number) => {
-      setQuantities((prev) => ({ ...prev, [assetId]: quantity }));
-    },
-    []
-  );
-
-  /** Removes a quantity entry when an asset is deselected */
-  const removeQuantity = useCallback((assetId: string) => {
-    setQuantities((prev) => {
-      const next = { ...prev };
-      delete next[assetId];
-      return next;
-    });
-  }, []);
-
   const navigate = useNavigate();
   const navigation = useNavigation();
   const isSearching = isFormProcessing(navigation.state);
@@ -1552,92 +1530,27 @@ export default function AddAssetsToNewBooking() {
   const { isLocked: isOutOnBooking } = useKeepOutItemsTicked(pickerRows);
 
   /**
-   * The ids the picker has shown as ticked because they are on the booking:
-   * the rows it opened with, plus rows someone else added since. Only these
-   * can be submitted as removed (see `itemsRemovedByUser`).
+   * What the user changed: removals, quantities and whether there is anything
+   * to save. Kept apart from what a reload of the rows brings in.
    */
-  const [knownBookedIds, setKnownBookedIds] = useState(
-    () => new Set(booking.bookingAssets.map((ba) => ba.asset.id))
-  );
-  const setSelectedBulkItems = useSetAtom(selectedBulkItemsAtom);
-  useEffect(() => {
-    // A reload of the rows (search, page change, refused save) can bring in
-    // an item someone else added. It is on the booking, so it shows ticked.
-    const added = newlyBookedItems(bookingAssets, knownBookedIds);
-    if (added.length === 0) return;
-    setKnownBookedIds(
-      (prev) => new Set([...prev, ...added.map((asset) => asset.id)])
-    );
-    setSelectedBulkItems((prev) => [
-      ...prev,
-      ...added.filter((asset) => !prev.some((item) => item.id === asset.id)),
-    ]);
-  }, [bookingAssets, knownBookedIds, setSelectedBulkItems]);
-
-  /**
-   * The quantities the picker shows. A booked quantity-tracked row with no
-   * entry in `quantities` (someone else added it, or it is out and was ticked
-   * again after an untick dropped its entry) reads its booked quantity from
-   * the booking as last loaded.
-   */
-  const shownQuantities = useMemo(
+  const bookedPickerRows = useMemo<BookedPickerRow[]>(
     () =>
-      withBookedQuantitiesShown(
-        quantities,
-        booking.bookingAssets
-          .filter((ba) => isQuantityTracked(ba.asset))
-          .map((ba) => ({ assetId: ba.asset.id, quantity: ba.quantity }))
-      ),
-    [quantities, booking.bookingAssets]
+      booking.bookingAssets.map((ba) => ({
+        asset: ba.asset,
+        quantity: ba.quantity,
+        isQuantityTracked: isQuantityTracked(ba.asset),
+      })),
+    [booking.bookingAssets]
   );
-
-  /** Booked rows the user unticked. Never a row the picker has not ticked. */
-  const removedAssets = useMemo(
-    () =>
-      itemsRemovedByUser({
-        booked: bookingAssets,
-        knownIds: knownBookedIds,
-        selectedIds: new Set(selectedBulkItems.map((item) => item.id)),
-      }),
-    [bookingAssets, knownBookedIds, selectedBulkItems]
-  );
-
-  /**
-   * The booked quantities when the picker opened. Built once: quantities are
-   * compared with what the user started from, not with a later reload.
-   */
-  const initialQuantities = useMemo(() => {
-    const m: Record<string, number> = {};
-    for (const ba of booking.bookingAssets) {
-      // Loader scopes to standalone rows; see comment on the
-      // `quantities` state initializer above.
-      if (isQuantityTracked(ba.asset)) {
-        m[ba.asset.id] = ba.quantity;
-      }
-    }
-    return m;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  /**
-   * The quantities the form submits: only those the user changed, so an
-   * untouched row cannot write an old quantity over someone else's change.
-   */
-  const changedQuantities = useMemo(
-    () => quantitiesChangedByUser(initialQuantities, quantities),
-    [initialQuantities, quantities]
-  );
-
-  /**
-   * Whether a save would change the booking. Compared by item, not by count:
-   * swapping one item for another keeps the count and is still a change.
-   */
-  const hasUnsavedChanges =
-    removedAssets.length > 0 ||
-    selectedBulkItems.some(
-      (item) => !bookingAssets.some((asset) => asset.id === item.id)
-    ) ||
-    Object.keys(changedQuantities).length > 0;
+  const {
+    removedAssets,
+    quantities,
+    bookedQuantities,
+    shownQuantities,
+    hasUnsavedChanges,
+    setQuantity,
+    onRowToggled,
+  } = useBookingAssetPickerChanges(bookedPickerRows);
 
   const manageKitsUrl = `/bookings/${
     booking.id
@@ -1917,13 +1830,11 @@ export default function AddAssetsToNewBooking() {
               return;
             }
 
-            if (isCurrentlySelected) {
-              /** Clean up quantity state when a QUANTITY_TRACKED asset is deselected */
-              removeQuantity(asset.id);
-            } else if (isQuantityTracked(asset)) {
-              /** Initialize quantity to 1 when a QUANTITY_TRACKED asset is first selected */
-              handleQuantityChange(asset.id, 1);
-            }
+            onRowToggled({
+              assetId: asset.id,
+              wasSelected: isCurrentlySelected,
+              isQuantityTracked: isQuantityTracked(asset),
+            });
 
             updateItem(asset);
           }}
@@ -1936,7 +1847,7 @@ export default function AddAssetsToNewBooking() {
           }}
           extraItemComponentProps={{
             quantities: shownQuantities,
-            onQuantityChange: handleQuantityChange,
+            onQuantityChange: setQuantity,
           }}
           bulkActions={<> </>}
           disableSelectAllItems
@@ -2019,11 +1930,17 @@ export default function AddAssetsToNewBooking() {
                 value={asset.id}
               />
             ))}
-            {/* JSON-encoded quantities the user changed (QUANTITY_TRACKED assets) */}
+            {/* JSON-encoded quantities the user set (QUANTITY_TRACKED assets) */}
             <input
               type="hidden"
               name="quantities"
-              value={JSON.stringify(changedQuantities)}
+              value={JSON.stringify(quantities)}
+            />
+            {/* Booked quantities of the other ticked rows: the action's fallback for a row it has to add */}
+            <input
+              type="hidden"
+              name="bookedQuantities"
+              value={JSON.stringify(bookedQuantities)}
             />
             {hasUnsavedChanges && isAlertOpen ? (
               <input name="redirectTo" value={manageKitsUrl} type="hidden" />

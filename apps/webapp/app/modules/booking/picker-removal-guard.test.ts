@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   describePickerRemovalBlock,
-  withOutItemsTicked,
+  withItemsTicked,
 } from "./picker-removal-guard";
 
 const outAt = new Date("2026-12-21T07:27:00Z");
@@ -55,14 +55,14 @@ describe("describePickerRemovalBlock", () => {
   });
 });
 
-describe("withOutItemsTicked", () => {
+describe("withItemsTicked", () => {
   type Item = { id: string };
   const camera: Item = { id: "asset-camera" };
   const lens: Item = { id: "asset-lens" };
   const tripod: Item = { id: "asset-tripod" };
 
   it("ticks again the out items a bulk clear unticked", () => {
-    expect(withOutItemsTicked<Item>([tripod], [camera, lens])).toEqual([
+    expect(withItemsTicked<Item>([tripod], [camera, lens])).toEqual([
       tripod,
       camera,
       lens,
@@ -71,10 +71,10 @@ describe("withOutItemsTicked", () => {
 
   it("returns the same selection when every out item is ticked", () => {
     const selected = [camera, tripod];
-    expect(withOutItemsTicked<Item>(selected, [camera])).toBe(selected);
+    expect(withItemsTicked<Item>(selected, [camera])).toBe(selected);
   });
 
   it("never ticks an out item twice", () => {
-    expect(withOutItemsTicked<Item>([camera], [camera])).toEqual([camera]);
+    expect(withItemsTicked<Item>([camera], [camera])).toEqual([camera]);
   });
 });

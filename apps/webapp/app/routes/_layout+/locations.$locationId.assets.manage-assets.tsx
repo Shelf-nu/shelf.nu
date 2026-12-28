@@ -55,6 +55,7 @@ import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server"
 import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import type { PickerAssetMeta } from "~/modules/location/picker-meta.server";
 import { getLocationPickerMeta } from "~/modules/location/picker-meta.server";
 import { updateLocationAssets } from "~/modules/location/service.server";
@@ -324,12 +325,11 @@ export default function AddAssetsToLocation() {
     [locationAssets, selectedBulkItems]
   );
 
-  /**
-   * Whether a save would change the location. A removal counts by itself:
-   * swapping one asset for another keeps the count and is still a change.
-   */
-  const hasUnsavedChanges =
-    removedAssets.length > 0 || selectedBulkItemsCount !== locationAssetsCount;
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedAssets.length,
+    selectedCount: selectedBulkItemsCount,
+    attachedCount: locationAssetsCount,
+  });
 
   /**
    * Per-asset quantity for QUANTITY_TRACKED rows. Submitted as a hidden

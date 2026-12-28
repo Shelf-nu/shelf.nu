@@ -55,6 +55,7 @@ import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useSeedFormSelection } from "~/hooks/use-seed-form-selection";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import {
   KIT_MEMBER_OUT_OF_SERVICE_SELECT,
   outOfServiceKitMembers,
@@ -253,12 +254,11 @@ export default function ManageLocationKits() {
     [location.kits, selectedBulkItems]
   );
 
-  /**
-   * Whether a save would change the location. A removal counts by itself:
-   * swapping one kit for another keeps the count and is still a change.
-   */
-  const hasUnsavedChanges =
-    removedKits.length > 0 || selectedBulkItemsCount !== locationKitsCount;
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedKits.length,
+    selectedCount: selectedBulkItemsCount,
+    attachedCount: locationKitsCount,
+  });
 
   /**
    * Pre-tick the kits already at this location, once per location. The loader

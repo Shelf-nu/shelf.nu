@@ -62,21 +62,21 @@ export function describePickerRemovalBlock(
 }
 
 /**
- * The picker selection with every attached item that is out ticked again.
+ * The picker selection with the given attached items ticked.
  *
- * Manage assets keeps such items ticked whatever clears the selection (the
- * header checkbox, the "N selected" clear): unticking one would take it off
- * the booking while it is out.
+ * Manage assets uses it for items that must show as ticked whatever cleared
+ * the selection: one that is out (unticking it would take it off the booking
+ * while it is out), and one someone else added while the picker was open.
  *
  * @param selected - The selection as it stands
- * @param outItems - Attached items that are out on the booking
+ * @param items - Attached items that must be ticked
  * @returns `selected` itself when nothing is missing, else it plus the missing items
  */
-export function withOutItemsTicked<T extends { id: string }>(
+export function withItemsTicked<T extends { id: string }>(
   selected: T[],
-  outItems: T[]
+  items: T[]
 ): T[] {
   const selectedIds = new Set(selected.map((item) => item.id));
-  const missing = outItems.filter((item) => !selectedIds.has(item.id));
+  const missing = items.filter((item) => !selectedIds.has(item.id));
   return missing.length > 0 ? [...selected, ...missing] : selected;
 }

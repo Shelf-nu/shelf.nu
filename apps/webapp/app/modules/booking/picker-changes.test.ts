@@ -5,9 +5,11 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  bookedQuantitiesOfTickedRows,
+  hasPickerChanges,
+  hasSelectionChanges,
   itemsRemovedByUser,
   newlyBookedItems,
-  quantitiesChangedByUser,
   withBookedQuantitiesShown,
 } from "./picker-changes";
 
@@ -59,36 +61,9 @@ describe("itemsRemovedByUser", () => {
   });
 });
 
-describe("quantitiesChangedByUser", () => {
-  it("sends nothing for a row the user did not edit", () => {
-    expect(
-      quantitiesChangedByUser({ "asset-gloves": 5 }, { "asset-gloves": 5 })
-    ).toEqual({});
-  });
-
-  it("sends an edited quantity", () => {
-    expect(
-      quantitiesChangedByUser(
-        { "asset-gloves": 5, "asset-tape": 2 },
-        { "asset-gloves": 3, "asset-tape": 2 }
-      )
-    ).toEqual({ "asset-gloves": 3 });
-  });
-
-  it("sends the quantity of a row added in the picker, even when it is 1", () => {
-    expect(quantitiesChangedByUser({}, { "asset-tape": 1 })).toEqual({
-      "asset-tape": 1,
-    });
-  });
-
-  it("sends nothing for an unticked row, whose entry is gone", () => {
-    expect(quantitiesChangedByUser({ "asset-gloves": 5 }, {})).toEqual({});
-  });
-});
+const gloves = { assetId: "asset-gloves", quantity: 5 };
 
 describe("withBookedQuantitiesShown", () => {
-  const gloves = { assetId: "asset-gloves", quantity: 5 };
-
   it("shows the booked quantity of a booked row with no entry", () => {
     expect(withBookedQuantitiesShown({ "asset-tape": 2 }, [gloves])).toEqual({
       "asset-tape": 2,
@@ -101,9 +76,118 @@ describe("withBookedQuantitiesShown", () => {
     expect(withBookedQuantitiesShown(quantities, [gloves])).toBe(quantities);
   });
 
-  it("adds no entry the form would submit: a filled-in row is not an edit", () => {
-    const shown = withBookedQuantitiesShown({}, [gloves]);
-    expect(shown).toEqual({ "asset-gloves": 5 });
-    expect(quantitiesChangedByUser({ "asset-gloves": 1 }, {})).toEqual({});
+  it("leaves the picker's own quantities untouched", () => {
+    const quantities = { "asset-tape": 2 };
+    withBookedQuantitiesShown(quantities, [gloves]);
+    expect(quantities).toEqual({ "asset-tape": 2 });
+  });
+});
+
+describe("bookedQuantitiesOfTickedRows", () => {
+  it("carries the booked quantity of a ticked row the user did not edit", () => {
+    expect(
+      bookedQuantitiesOfTickedRows({
+        quantities: {},
+        booked: [gloves],
+        selectedIds: new Set(["asset-gloves"]),
+      })
+    ).toEqual({ "asset-gloves": 5 });
+  });
+
+  it("leaves out a row the user set a quantity on", () => {
+    expect(
+      bookedQuantitiesOfTickedRows({
+        quantities: { "asset-gloves": 3 },
+        booked: [gloves],
+        selectedIds: new Set(["asset-gloves"]),
+      })
+    ).toEqual({});
+  });
+
+  it("leaves out an unticked row", () => {
+    expect(
+      bookedQuantitiesOfTickedRows({
+        quantities: {},
+        booked: [gloves],
+        selectedIds: new Set(),
+      })
+    ).toEqual({});
+  });
+});
+
+describe("hasPickerChanges", () => {
+  const untouched = {
+    removedCount: 0,
+    selectedIds: new Set(["asset-gloves", tripod.id]),
+    bookedIds: new Set(["asset-gloves", tripod.id]),
+    quantities: {},
+    booked: [gloves],
+  };
+
+  it("reports nothing for an untouched picker", () => {
+    expect(hasPickerChanges(untouched)).toBe(false);
+  });
+
+  it("reports a swap, which keeps the count", () => {
+    expect(
+      hasPickerChanges({
+        ...untouched,
+        removedCount: 1,
+        selectedIds: new Set(["asset-gloves", camera.id]),
+      })
+    ).toBe(true);
+  });
+
+  it("reports an addition", () => {
+    expect(
+      hasPickerChanges({
+        ...untouched,
+        selectedIds: new Set(["asset-gloves", tripod.id, camera.id]),
+      })
+    ).toBe(true);
+  });
+
+  it("reports a quantity the user changed", () => {
+    expect(
+      hasPickerChanges({ ...untouched, quantities: { "asset-gloves": 3 } })
+    ).toBe(true);
+  });
+
+  it("reports nothing for a quantity set to what the booking holds", () => {
+    expect(
+      hasPickerChanges({ ...untouched, quantities: { "asset-gloves": 5 } })
+    ).toBe(false);
+  });
+});
+
+describe("hasSelectionChanges", () => {
+  it("reports a swap, which keeps the count", () => {
+    expect(
+      hasSelectionChanges({
+        removedCount: 1,
+        selectedCount: 3,
+        attachedCount: 3,
+      })
+    ).toBe(true);
+  });
+
+  it("reports an addition", () => {
+    expect(
+      hasSelectionChanges({
+        removedCount: 0,
+        selectedCount: 4,
+        attachedCount: 3,
+      })
+    ).toBe(true);
+  });
+
+  it("reports nothing for an untouched picker", () => {
+    expect(
+      hasSelectionChanges({
+        removedCount: 0,
+        selectedCount: 3,
+        attachedCount: 3,
+      })
+    ).toBe(false);
   });
 });
