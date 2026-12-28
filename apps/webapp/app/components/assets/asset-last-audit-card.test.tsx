@@ -51,6 +51,9 @@ function item(overrides: Partial<AuditHistoryListItem>): AuditHistoryListItem {
     completedAt: null,
     dueDate: null,
     assetStatus: "FOUND",
+    expected: true,
+    expectedQuantity: null,
+    foundQuantity: null,
     ...overrides,
   };
 }
@@ -117,6 +120,29 @@ describe("AssetLastAuditCard", () => {
     expect(
       screen.getByRole("link", { name: "View all audits" })
     ).toHaveAttribute("href", "/audits?assetId=asset-1");
+  });
+
+  it("reads a pool counted short as Counted short, as the audit's statistics do", () => {
+    render(
+      <AssetLastAuditCard
+        assetId="asset-1"
+        history={{
+          recent: [
+            item({
+              name: "Pool audit",
+              completedAt: new Date("2026-07-31T08:00:00Z"),
+              expectedQuantity: 2,
+              foundQuantity: 0,
+            }),
+          ],
+          upcoming: [],
+        }}
+      />
+    );
+
+    const row = screen.getByRole("link", { name: "Pool audit" }).closest("li");
+    expect(row).toHaveTextContent("Counted short");
+    expect(row).not.toHaveTextContent("Found");
   });
 
   it("keeps the full list link when the last audit is the only one", () => {
