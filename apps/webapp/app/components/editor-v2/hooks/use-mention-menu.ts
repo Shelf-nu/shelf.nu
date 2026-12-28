@@ -414,29 +414,36 @@ export function useMentionMenu(
 
   const open = Boolean(mentionState?.active);
 
-  // The menu follows the caret when the visible area changes under it: an
-  // on-screen keyboard opens, the phone turns, or the page scrolls behind the
-  // keyboard. None of these is an editor update.
+  // The menu follows the caret when it moves without an editor update: the
+  // page scrolls, an on-screen keyboard opens, or the phone turns.
   useEffect(() => {
+    if (!open) return;
     const viewport = window.visualViewport;
-    if (!open || !viewport) return;
     const follow = () => {
       const view = viewRef.current;
       if (view) updateMention(view.state, view);
     };
+    // A scroll event does not bubble, so it is caught on its way down. Only a
+    // scroll that moves the editor counts, not one of the menu's own list.
+    const scrolled = ({ target }: Event) => {
+      const dom = viewRef.current?.dom;
+      if (dom && target instanceof Node && target.contains(dom)) follow();
+    };
     const resized = () => {
       const view = viewRef.current;
       // Part of the window is covered: keep the caret in the part that is not.
-      if (view && viewport.height < window.innerHeight) {
+      if (view && viewport && viewport.height < window.innerHeight) {
         view.dispatch(view.state.tr.scrollIntoView());
       }
       follow();
     };
-    viewport.addEventListener("resize", resized);
-    viewport.addEventListener("scroll", follow);
+    document.addEventListener("scroll", scrolled, true);
+    viewport?.addEventListener("resize", resized);
+    viewport?.addEventListener("scroll", follow);
     return () => {
-      viewport.removeEventListener("resize", resized);
-      viewport.removeEventListener("scroll", follow);
+      document.removeEventListener("scroll", scrolled, true);
+      viewport?.removeEventListener("resize", resized);
+      viewport?.removeEventListener("scroll", follow);
     };
   }, [open, updateMention, viewRef]);
 

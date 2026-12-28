@@ -167,6 +167,35 @@ describe("useMentionMenu", () => {
     expect(hook.result.current.mentionState).toBeNull();
   });
 
+  it("follows the caret when what holds the editor scrolls, and nothing else", async () => {
+    const { editor, hook, press } = await setup("hi @");
+    const page = document.createElement("main");
+    const list = document.createElement("ul");
+    document.body.append(page, list);
+    page.append(editor.dom);
+    let caretTop = 300;
+    vi.spyOn(editor, "coordsAtPos").mockImplementation(() => ({
+      left: 0,
+      right: 0,
+      top: caretTop,
+      bottom: caretTop + 20,
+    }));
+
+    act(() => void page.dispatchEvent(new Event("scroll")));
+    expect(hook.result.current.mentionState?.caretTop).toBe(300);
+
+    // The menu's own list, or any other part of the page, moves no caret.
+    caretTop = 200;
+    act(() => void list.dispatchEvent(new Event("scroll")));
+    expect(hook.result.current.mentionState?.caretTop).toBe(300);
+
+    press("Escape");
+    act(() => void page.dispatchEvent(new Event("scroll")));
+    expect(hook.result.current.mentionState).toBeNull();
+    page.remove();
+    list.remove();
+  });
+
   it("says the list could not be loaded when the route keeps failing", async () => {
     fetchMock.mockRejectedValue(new TypeError("offline"));
     const { hook } = await setup("hi @");

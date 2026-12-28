@@ -5,8 +5,8 @@
  * person's notifications changed, or the stream (re)connects, the tab fetches
  * the count with a plain `fetch` and the item follows without a page load.
  * A failed fetch changes nothing and never reaches an error boundary; events
- * for another workspace, and a read this tab made itself, are ignored; of two
- * counts, the one the server read last wins.
+ * for another workspace are ignored; of two counts, the one the server read last
+ * wins.
  *
  * Each test renders with its own jotai store, so no count leaks between them.
  *
