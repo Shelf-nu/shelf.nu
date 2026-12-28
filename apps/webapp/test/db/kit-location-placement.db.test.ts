@@ -80,24 +80,22 @@ async function kitLocations(): Promise<Record<string, string | null>> {
 const readable = (content: string) =>
   content.replace(/\{% link [^%]*text="([^"]*)" \/%\}/g, "$1").trim();
 
-/** An asset's history, oldest first. */
+/** An asset's history, sorted by text: notes of one save share a moment. */
 async function assetHistory(assetId: string): Promise<string[]> {
   const notes = await getTestDb().note.findMany({
     where: { assetId },
-    orderBy: { createdAt: "asc" },
     select: { content: true },
   });
-  return notes.map((note) => readable(note.content));
+  return notes.map((note) => readable(note.content)).sort();
 }
 
-/** A location's activity, oldest first. */
+/** A location's activity, sorted by text: lines of one save share a moment. */
 async function locationActivity(locationId: string): Promise<string[]> {
   const notes = await getTestDb().locationNote.findMany({
     where: { locationId },
-    orderBy: { createdAt: "asc" },
     select: { content: true },
   });
-  return notes.map((note) => readable(note.content));
+  return notes.map((note) => readable(note.content)).sort();
 }
 
 /** The ids of an asset's placement rows. */
@@ -395,9 +393,9 @@ describe("saving a location's Add kits picker", () => {
       "Db removed Camera from Warehouse. Moved to Van.",
     ]);
     expect(await locationActivity(vanId)).toEqual([
+      "Db added 3 units of Pool asset to Van.",
       "Db added Camera kit to Van.",
       "Db added Camera to Van. Moved from Warehouse.",
-      "Db added 3 units of Pool asset to Van.",
     ]);
   });
 
@@ -407,9 +405,8 @@ describe("saving a location's Add kits picker", () => {
 
     await savePicker(vanId, [cameraKitId, lensKitId]);
 
-    // The 6 units placed at Warehouse by hand did not move. The two notes are
-    // written together, so their order is not fixed.
-    expect((await assetHistory(filtersId)).sort()).toEqual([
+    // The 6 units placed at Warehouse by hand did not move.
+    expect(await assetHistory(filtersId)).toEqual([
       "Db moved 3 units from Warehouse to Van via parent kit assignment.",
       "Db placed 4 units at Van via parent kit assignment.",
     ]);
