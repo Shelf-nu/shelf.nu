@@ -22061,6 +22061,25 @@ function assertSelectAllWithinLimit({
 }
 
 /**
+ * The distinct assets on a selection of bookings, the ones a bulk delete or
+ * cancel writes an asset note for.
+ *
+ * @param bookings - The selected bookings with their slices' assets
+ * @returns Each asset id once
+ */
+function assetIdsOfBookings(
+  bookings: { bookingAssets: { asset: { id: string } }[] }[]
+): string[] {
+  return [
+    ...new Set(
+      bookings.flatMap((booking) =>
+        booking.bookingAssets.map((ba) => ba.asset.id)
+      )
+    ),
+  ];
+}
+
+/**
  * Deletes a selection of bookings in one request.
  *
  * The selection is the explicit ids, or with select-all every booking the
@@ -22238,9 +22257,12 @@ export async function bulkDeleteBookings({
         kitIds: releasedKitIds,
         organizationId,
       });
+      // Every selected booking's assets, not only the released ones: each gets
+      // an asset note below, whose foreign key takes a key-share lock on the
+      // asset, so all of them join the one sorted asset pass.
       await lockAssetsForArchiveGuard(
         tx,
-        releasedAssets.map((asset) => asset.id),
+        assetIdsOfBookings(bookings),
         organizationId
       );
 
@@ -22818,9 +22840,12 @@ export async function bulkCancelBookings({
         kitIds: releasedKitIds,
         organizationId,
       });
+      // Every selected booking's assets, not only the released ones: each gets
+      // an asset note below, whose foreign key takes a key-share lock on the
+      // asset, so all of them join the one sorted asset pass.
       await lockAssetsForArchiveGuard(
         tx,
-        releasedAssets.map((asset) => asset.id),
+        assetIdsOfBookings(bookings),
         organizationId
       );
 
