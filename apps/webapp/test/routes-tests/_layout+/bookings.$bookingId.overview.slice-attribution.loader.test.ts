@@ -11,6 +11,7 @@
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.tsx}
  */
 
+import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { permissionContext } from "@helpers/role-access";
 import { createLoaderArgs } from "@mocks/remix";
@@ -102,6 +103,7 @@ vi.mock("~/database/db.server", () => ({
   },
 }));
 
+import { measureModelRequestsForBooking } from "~/modules/booking-model-request/service.server";
 import { loader } from "~/routes/_layout+/bookings.$bookingId.overview";
 
 const ORG_ID = "org-1";
@@ -189,5 +191,46 @@ describe("booking overview loader: slice attribution", () => {
     const payload = await loadOverview();
 
     expect(payload.sliceAttribution).toEqual(ATTRIBUTION);
+  });
+});
+
+describe("booking overview loader: model reservations", () => {
+  /** One reserved model with a late unit, as the service reports it. */
+  const MEASURE = {
+    shortfalls: [],
+    notReturned: [
+      { assetModelId: "model-zz-1", count: 1, bookings: [], needed: true },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.mocked(measureModelRequestsForBooking).mockResolvedValue(MEASURE);
+  });
+
+  it("ships the late units to the page and lets an admin have their bookings named", async () => {
+    const payload = await loadOverview();
+
+    expect(payload.modelUnitsNotReturned).toEqual(MEASURE.notReturned);
+    expect(payload.modelShortfalls).toEqual([]);
+    expect(measureModelRequestsForBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: true } })
+    );
+  });
+
+  it("does not let a member who sees only their own bookings have them named", async () => {
+    const context = permissionContext({
+      organizationId: ORG_ID,
+      roles: [OrganizationRoles.SELF_SERVICE],
+    });
+    requirePermissionMock.mockResolvedValue({
+      ...context,
+      currentOrganization: { ...context.currentOrganization, currency: "USD" },
+    });
+
+    await loadOverview();
+
+    expect(measureModelRequestsForBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 });

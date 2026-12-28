@@ -12,7 +12,7 @@
  */
 import Markdoc from "@markdoc/markdoc";
 import { AssetType, BookingStatus, OrganizationRoles } from "@prisma/client";
-import { beforeEach, describe, expect, it, vitest } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vitest } from "vitest";
 import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { accessFor } from "@helpers/role-access";
@@ -1103,6 +1103,73 @@ describe("getAssetModelAvailability", () => {
       const result = await measure({ from: null, to: null });
 
       expect(result.reservedConcrete).toBe(1);
+      expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+    });
+
+    describe("with the clock inside the other booking", () => {
+      beforeEach(() => {
+        // why: "late" depends on the current instant; the clock is pinned to
+        // the middle of a booking that runs days 1 to 2.
+        vitest.useFakeTimers({ toFake: ["Date"] });
+        vitest.setSystemTime(new Date(day(1).getTime() + 60 * 60 * 1000));
+      });
+      afterEach(() => {
+        vitest.useRealTimers();
+      });
+
+      it("reports nothing, and claims nothing, for a booking that is still running", async () => {
+        expect.assertions(3);
+        stageTotal(3);
+        // Out as planned and due back on day 2, before the window opens.
+        stageOtherBookings([
+          {
+            ...otherBooking("running", day(1), day(2)),
+            bookingAssets: [unitOut("unit-1", day(1))],
+          },
+        ]);
+
+        const result = await measure({ from: day(4), to: day(5) });
+
+        expect(result.available).toBe(3);
+        expect(result.reservedConcrete).toBe(0);
+        expect(result.notReturned).toEqual({ count: 0, bookings: [] });
+      });
+
+      it("asks only for bookings whose end has passed", async () => {
+        expect.assertions(1);
+        stageTotal(1);
+
+        await measure({ from: day(4), to: day(5) });
+
+        expect(db.booking.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              OR: expect.arrayContaining([
+                expect.objectContaining({
+                  to: { lt: new Date(day(1).getTime() + 60 * 60 * 1000) },
+                }),
+              ]),
+            }),
+          })
+        );
+      });
+    });
+
+    it("counts an ended booking in full when the window has no end", async () => {
+      expect.assertions(2);
+      stageTotal(3);
+      // With one end of the window missing every booking competes, so the
+      // unit is deducted, and nothing is reported as late.
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2), "Late shoot"),
+          bookingAssets: [unitOut("unit-1", day(1))],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: null });
+
+      expect(result.available).toBe(2);
       expect(result.notReturned).toEqual({ count: 0, bookings: [] });
     });
 
@@ -5970,6 +6037,46 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     );
     expect(shortfall.availability.peak).toBeUndefined();
     expect(shortfall.availability.peakAt).toEqual(from);
+  });
+
+  it("keeps the bookings holding late units out of the error payload", async () => {
+    expect.assertions(2);
+    // Three units: two promised to another booking in the window, and one
+    // free but still out on a booking that ended in April. Two units by name
+    // do not fit, and the refusal says a unit is late without saying where.
+    stagePool({ total: 3, requestedElsewhere: 2 });
+    stageOtherBookings([
+      {
+        ...OTHER_BOOKING,
+        modelRequests: [
+          { assetModelId: MODEL_ID, quantity: 2, fulfilledQuantity: 0 },
+        ],
+      },
+      {
+        id: "booking-late",
+        name: "Late shoot",
+        from: new Date("2026-04-01T09:00:00Z"),
+        to: new Date("2026-04-02T09:00:00Z"),
+        bookingAssets: [
+          {
+            assetId: "unit-late",
+            checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+            checkedInAt: null,
+            asset: { assetModelId: MODEL_ID },
+          },
+        ],
+      },
+    ]);
+
+    const error = await guard([
+      NEW_UNIT,
+      { ...NEW_UNIT, id: "asset-new-2" },
+    ]).catch((cause) => cause);
+
+    expect(error.additionalData.shortfalls[0].availability.notReturned).toEqual(
+      { count: 1, bookings: [] }
+    );
+    expect(JSON.stringify(error.additionalData)).not.toContain("Late shoot");
   });
 
   it("does not name other bookings to a user who may not see them", async () => {

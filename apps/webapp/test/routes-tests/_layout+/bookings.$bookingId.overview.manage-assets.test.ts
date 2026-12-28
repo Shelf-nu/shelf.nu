@@ -1661,6 +1661,28 @@ describe("manage-assets loader — Models tab payload", () => {
     });
   });
 
+  it("tells the Models tab a member who sees only their own bookings may not have late bookings named", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+      ...permissionContext({
+        organizationId: "org123",
+        roles: [OrganizationRoles.SELF_SERVICE],
+      }),
+      userOrganizations: [],
+      organizations: [],
+      currentOrganization: {} as any,
+      canUseBarcodes: false,
+      canUseAudits: false,
+    });
+
+    await loader(
+      createLoaderArgs({ context: mockContext, params: mockParams })
+    );
+
+    expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
+  });
+
   it("forwards the Models tab search and page from the URL", async () => {
     // why: this file stubs the URL reader to an empty set; this test needs the
     // Models tab keys beside the asset list's own `s`. Restored after, because
@@ -1910,6 +1932,7 @@ describe("manage-assets loader — units reserved by model elsewhere", () => {
       reserved: 3 - 1 - available,
       available,
       peak: { at: null, requestedBy: [] },
+      notReturned: { count: 0, bookings: [] },
     });
   }
 

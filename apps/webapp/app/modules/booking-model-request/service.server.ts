@@ -253,18 +253,24 @@ function earlyDepartureOf(
  * many of its free units are not back on the shelf yet
  * ({@link AssetModelUnitsNotReturned}).
  *
+ * Only bookings whose end has also passed are read. One that ends before the
+ * window but is still running has nothing late on it, and by its dates it has
+ * no place in this window's pool at all.
+ *
  * @param from - Start of the window
+ * @param now - The current instant
  * @param unitOfTheseModels - The asset filter of the pool being measured
  * @returns A where clause, or `null` without a window: every booking competes
  *   then, so no unit out on one is counted as free
  */
 function bookingsEndedBeforeWindowWithUnitOut(
   from: Date | null | undefined,
+  now: Date,
   unitOfTheseModels: Prisma.AssetWhereInput
 ): Prisma.BookingWhereInput | null {
   if (!from) return null;
   return {
-    to: { lt: from },
+    to: { lt: from.getTime() < now.getTime() ? from : now },
     bookingAssets: {
       some: { asset: unitOfTheseModels, checkedOutAt: { not: null } },
     },
@@ -272,22 +278,18 @@ function bookingsEndedBeforeWindowWithUnitOut(
 }
 
 /**
- * Whether a booking is over by its dates, both for the window (it ended
- * before the window starts, so it claims nothing in it) and for the clock (its
- * end has passed, so a unit still out on it is late, not merely out).
+ * Whether a booking ended before the window starts, so by its dates it claims
+ * nothing in it.
  *
  * @param booking - The booking's stored end
- * @param from - Start of the window
- * @param now - The current instant
+ * @param windowStart - Start of the window, `null` when no full window is known
  */
-function endedBeforeWindowAndNow(
+function endedBeforeWindow(
   booking: { to: Date | null },
-  from: Date | null | undefined,
-  now: Date
+  windowStart: Date | null
 ): boolean {
-  if (!from || !booking.to) return false;
-  const endedAt = booking.to.getTime();
-  return endedAt < from.getTime() && endedAt < now.getTime();
+  if (!windowStart || !booking.to) return false;
+  return booking.to.getTime() < windowStart.getTime();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -914,8 +916,12 @@ async function readModelPools({
     };
     const windowReach = bookingsReachingWindow(from, to, unitOfTheseModels);
     const now = new Date();
+    // A window is known only with both ends, the same test `windowReach`
+    // applies. With one end missing every booking competes, so none is late.
+    const windowStart = from && to ? from : null;
     const endedWithUnitOut = bookingsEndedBeforeWindowWithUnitOut(
-      from,
+      windowStart,
+      now,
       unitOfTheseModels
     );
     // Without a window `windowReach` is empty and every booking is read.
@@ -1059,8 +1065,12 @@ async function readModelPools({
       Map<string, { name: string; unitIds: Set<string> }>
     >();
     for (const booking of otherBookings) {
-      if (endedBeforeWindowAndNow(booking, from, now)) {
-        for (const row of booking.bookingAssets) {
+      if (endedBeforeWindow(booking, windowStart)) {
+        // Late only once its end has passed: until then its units are out as
+        // planned, and due back before the window.
+        const endHasPassed =
+          booking.to !== null && booking.to.getTime() < now.getTime();
+        for (const row of endHasPassed ? booking.bookingAssets : []) {
           const { checkedOutAt = null, checkedInAt = null } = row;
           if (!row.asset.assetModelId || unitsInCustody.has(row.assetId)) {
             continue;
@@ -1354,11 +1364,19 @@ function describePoolAtPeak(
  * holding reservations at the peak are named in the message only for a reader
  * allowed to see them (`revealOtherBookings`); their ids never leave the
  * server, because a user who may only see their own bookings must not be able
- * to enumerate other people's.
+ * to enumerate other people's. The same goes for the bookings still holding
+ * late units: a refusal carries how many units are not back, never on which
+ * bookings.
  */
 function availabilityForErrorData(availability: AssetModelAvailability) {
-  const { peak, ...numbers } = availability;
-  return { ...numbers, peakAt: peak.at };
+  const { peak, notReturned, ...numbers } = availability;
+  return {
+    ...numbers,
+    notReturned: unitsNotReturnedForViewer(notReturned, {
+      seesAllBookings: false,
+    }),
+    peakAt: peak.at,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
