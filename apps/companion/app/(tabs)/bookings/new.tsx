@@ -30,6 +30,7 @@ import {
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
+import { useRevealFocusedField } from "@/hooks/use-reveal-focused-field";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type BookingTag, type TeamMember } from "@/lib/api";
@@ -40,13 +41,20 @@ import {
   wallClockOnDayInZone,
   wallClockWireInZone,
 } from "@shelf/datetime";
+import { countCharacters } from "@/lib/asset-description";
 import { keepEndAfterStart } from "@/lib/booking-dates";
+import {
+  BOOKING_DESCRIPTION_MAX_LENGTH,
+  BOOKING_DESCRIPTION_TOO_LONG_MESSAGE,
+  isBookingDescriptionTooLong,
+} from "@/lib/booking-description";
 import { useDateFormatter } from "@/lib/use-date-formatter";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { labelForRequired } from "@/lib/a11y";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { DateTimeField } from "@/components/date-time-field";
+import { CharacterCount } from "@/components/shared/character-count";
 import { ErrorBoundary } from "@/components/error-boundary";
 
 /**
@@ -129,6 +137,7 @@ function CreateBookingContent() {
   const { currentOrg } = useOrg();
   const { colors } = useTheme();
   const styles = useStyles();
+  const descriptionReveal = useRevealFocusedField();
   // `from`/`to` are real instants throughout. Both pickers are driven in the
   // preference zone via `timeZoneName`, so what the user picks, what the labels
   // render, and what the detail screen shows after saving are one wall clock.
@@ -233,11 +242,17 @@ function CreateBookingContent() {
     });
   }, []);
 
+  const descriptionTooLong = isBookingDescriptionTooLong(description);
+
   // ── Submit ──────────────────────────────────────
   const handleSubmit = async () => {
     if (!currentOrg) return;
     if (name.trim().length < 2) {
       Alert.alert("Validation", "Name must be at least 2 characters.");
+      return;
+    }
+    if (descriptionTooLong) {
+      Alert.alert("Validation", BOOKING_DESCRIPTION_TOO_LONG_MESSAGE);
       return;
     }
     if (!custodian) {
@@ -280,7 +295,12 @@ function CreateBookingContent() {
   };
 
   const canSubmit =
-    name.trim().length >= 2 && !!custodian && !!from && !!to && !isSubmitting;
+    name.trim().length >= 2 &&
+    !descriptionTooLong &&
+    !!custodian &&
+    !!from &&
+    !!to &&
+    !isSubmitting;
 
   return (
     <KeyboardAvoidingView
@@ -289,6 +309,7 @@ function CreateBookingContent() {
       keyboardVerticalOffset={100}
     >
       <ScrollView
+        {...descriptionReveal.scrollViewProps}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
@@ -321,9 +342,10 @@ function CreateBookingContent() {
         </View>
 
         {/* ── Description (optional) ───────────────── */}
-        <View style={styles.field}>
+        <View style={styles.field} {...descriptionReveal.fieldProps}>
           <Text style={styles.label}>Description</Text>
           <TextInput
+            {...descriptionReveal.inputProps}
             style={[styles.input, styles.textArea]}
             value={description}
             onChangeText={setDescription}
@@ -331,9 +353,21 @@ function CreateBookingContent() {
             placeholderTextColor={colors.placeholderText}
             multiline
             textAlignVertical="top"
-            maxLength={1000}
             accessibilityLabel="Description"
           />
+          <CharacterCount
+            count={countCharacters(description)}
+            max={BOOKING_DESCRIPTION_MAX_LENGTH}
+          />
+          {descriptionTooLong && (
+            <Text
+              style={styles.errorHint}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+            >
+              {BOOKING_DESCRIPTION_TOO_LONG_MESSAGE}
+            </Text>
+          )}
         </View>
 
         {/* ── Custodian (required) ─────────────────── */}
