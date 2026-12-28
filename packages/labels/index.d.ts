@@ -107,6 +107,16 @@ export declare const AUDIT_ASSET_STATUS_LABELS: {
 };
 
 /**
+ * How an audit's result splits the expected lines it located: a
+ * quantity-tracked pool counted below what was expected (a count of 0
+ * included), and one located without a count, which is not a count of 0.
+ */
+export declare const AUDIT_RESULT_LABELS: {
+  readonly countedShort: "Counted short";
+  readonly notCounted: "Not counted";
+};
+
+/**
  * Wording for an audit scan whose asset no longer exists.
  *
  * Deleting an asset leaves the scan row behind with nothing to name it but the

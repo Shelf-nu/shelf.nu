@@ -10,6 +10,7 @@
  *  - `uploadAuditImage({ returnParsedFormData: true })` (bounded parse)
  *  - `createAuditImageEvidenceNote` (sanitized, transactional note writer)
  */
+import { AUDIT_LOCK_TRANSACTION_OPTIONS } from "~/modules/audit/service.server";
 import { action } from "~/routes/api+/mobile+/audits.image";
 import { createActionArgs } from "@mocks/remix";
 
@@ -385,7 +386,12 @@ describe("POST /api/mobile/audits/image", () => {
       })
     );
 
-    expect(db.$transaction).toHaveBeenCalled();
+    // It locks the audit's session row, so it waits on the budget every
+    // writer of that row shares, not Prisma's 5 s default.
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
     expect(createAuditImageEvidenceNote).toHaveBeenCalled();
   });
 });
