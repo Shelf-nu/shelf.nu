@@ -83,8 +83,12 @@ const fake = {
   heldAssurance: [] as (() => void)[],
   /** What Supabase answers about a token: null when it accepts it. */
   userError: null as null | { status?: number; name: string },
-  /** The token of each `getUser` check. */
+  /** The token of each `checkAccessToken` call. */
   userChecks: [] as string[],
+  /** Holds each token check until the test releases it. */
+  holdUserCheck: false,
+  /** Releases the held token check. */
+  releaseUserCheck: null as null | (() => void),
   /** How many times the server module ended a session on this device. */
   sessionEnds: 0,
   /** Holds `runBeforeSessionEnd` until the test releases it. */
@@ -117,19 +121,6 @@ mock.module(pathToFileURL(join(__dirname, "supabase.ts")).href, {
           return { data: { subscription: { unsubscribe: () => {} } } };
         },
         startAutoRefresh: async () => {},
-        getUser: async (jwt: string) => {
-          fake.userChecks.push(jwt);
-          const error = fake.userError;
-          // supabase-js drops the stored session itself when Supabase says
-          // the session is gone.
-          if (error?.name === "AuthSessionMissingError") {
-            emit("SIGNED_OUT", null);
-          }
-          return {
-            data: { user: error ? null : fake.stored?.user ?? null },
-            error,
-          };
-        },
         signInWithPassword: async () => {
           const next = fake.nextSignIn;
           if (!next) {
@@ -179,6 +170,17 @@ mock.module(pathToFileURL(join(__dirname, "supabase.ts")).href, {
         },
       },
     }),
+    // A throwaway client in the app; it never touches the stored session.
+    checkAccessToken: async (accessToken: string) => {
+      fake.userChecks.push(accessToken);
+      const error = fake.userError;
+      if (fake.holdUserCheck) {
+        await new Promise<void>((release) => {
+          fake.releaseUserCheck = release;
+        });
+      }
+      return { error };
+    },
     getSupabaseClientUrl: () => "https://project.supabase.test",
     blockStoredSession: async () => true,
     currentSessionStorageKey: () => "test-session-key",
@@ -231,6 +233,8 @@ beforeEach(() => {
   fake.heldAssurance = [];
   fake.userError = null;
   fake.userChecks = [];
+  fake.holdUserCheck = false;
+  fake.releaseUserCheck = null;
   fake.sessionEnds = 0;
   fake.holdBeforeSessionEnd = false;
   fake.releaseBeforeSessionEnd = null;
@@ -559,6 +563,28 @@ describe("AuthProvider and a request it could not authenticate", () => {
     }
   });
 
+  it("ignores a refusal of a token that was refreshed during the check", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+    mounted = await renderProvider();
+    fake.userError = { status: 401, name: "AuthApiError" };
+    fake.holdUserCheck = true;
+
+    await act(async () => {
+      notifyAuthError();
+    });
+    await act(async () => {
+      emit("TOKEN_REFRESHED", {
+        ...session("aal2", { factors: 1 }),
+        access_token: "token-refreshed",
+      });
+    });
+    await act(async () => fake.releaseUserCheck?.());
+
+    assert.deepEqual(fake.userChecks, ["token-aal2"]);
+    assert.equal(fake.sessionEnds, 0);
+    assert.equal(mounted.auth().session?.access_token, "token-refreshed");
+  });
+
   it("leaves a token at its expiry to the normal refresh", async () => {
     fake.stored = session("aal2", { factors: 1, expired: true });
     mounted = await renderProvider();
@@ -590,8 +616,7 @@ describe("AuthProvider and a request it could not authenticate", () => {
     await act(async () => {
       notifyAuthError();
     });
-    // The ended session is gone and the login screen is reachable; someone
-    // signs in before the sign-out reaches its end.
+    // Someone signs in before the sign-out reaches its end.
     fake.nextSignIn = session("aal1");
     await act(async () => {
       await mounted!.auth().signIn("test@example.com", "test-password");

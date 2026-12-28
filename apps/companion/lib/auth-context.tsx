@@ -32,6 +32,7 @@ import {
 import { reportSignOutIncomplete } from "./sentry";
 import {
   blockStoredSession,
+  checkAccessToken,
   currentSessionStorageKey,
   getSupabase,
   getSupabaseClientUrl,
@@ -362,8 +363,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A request the server could not authenticate (401) usually means the
   // session was ended elsewhere, such as a backup code used on the web. The
   // access token stays valid until it expires, so only a sign-out takes the
-  // person to the login screen. Supabase is asked about the same token first
-  // (see lib/session-ended.ts for why never with a refresh): a refusal
+  // person to the login screen. Supabase is asked about the same token first,
+  // through a client that cannot touch the live session (see
+  // lib/session-ended.ts and `checkAccessToken`): a refusal
   // confirms the session is gone, while a network failure, a server error,
   // or an accepted token leaves the person signed in. A token at its expiry
   // is left to the normal refresh. A burst of refusals costs one check,
@@ -376,17 +378,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!current || accessTokenExpired(current.expires_at, Date.now())) {
           return;
         }
+        const checkedToken = current.access_token;
         const serverAtStart = getServerVersion();
         const signInsAtStart = signInsRef.current;
-        const { error } = await getSupabase().auth.getUser(
-          current.access_token
-        );
+        const { error } = await checkAccessToken(checkedToken);
         if (!userCheckShowsSessionEnded(error)) return;
-        // A sign-in or a server switch during the check is a different
-        // session, which this answer says nothing about.
+        // The answer is about the checked token only. A sign-in, a server
+        // switch or a token refresh during the check means the live session
+        // is no longer that one, and the answer says nothing about it.
+        const live = sessionRef.current;
         if (
           getServerVersion() !== serverAtStart ||
-          signInsRef.current !== signInsAtStart
+          signInsRef.current !== signInsAtStart ||
+          live?.access_token !== checkedToken ||
+          accessTokenExpired(live.expires_at, Date.now())
         ) {
           return;
         }

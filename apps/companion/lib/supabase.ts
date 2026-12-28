@@ -91,6 +91,9 @@ let clientUrl: string | null = null;
  */
 let clientStorageKey: string | null = null;
 
+/** The public anon key the live client was built with, beside its URL. */
+let clientAnonKey: string | null = null;
+
 /**
  * Creates a client for one server, with the shared secure-storage adapter.
  *
@@ -120,7 +123,47 @@ function createForServer(
   // then agree with itself and wave the previous server's token through.
   clientUrl = supabaseUrl;
   clientStorageKey = storageKey;
+  clientAnonKey = supabaseAnonKey;
   return created;
+}
+
+/** The parts of Supabase's answer about a token that callers read. */
+export type AccessTokenCheck = {
+  error: { status?: number; name?: string } | null;
+};
+
+/**
+ * Asks Supabase whether it still accepts an access token, without touching
+ * the live client's session.
+ *
+ * The question goes through a throwaway client for the same project that
+ * keeps nothing: no stored session, no token refresh. The live client's
+ * `getUser(token)` deletes the stored session when Supabase answers that the
+ * session is gone, and by the time it answers that may be a newer session
+ * than the one checked. Deciding what the answer means, and signing out, is
+ * left to the caller.
+ *
+ * @param accessToken - The token to check
+ * @returns Supabase's answer; `error` is null when it accepts the token, and
+ *   also when no client exists yet (nothing to check against)
+ */
+export async function checkAccessToken(
+  accessToken: string
+): Promise<AccessTokenCheck> {
+  if (!clientUrl || !clientAnonKey || !clientStorageKey) {
+    return { error: null };
+  }
+  const checker = createClient(clientUrl, clientAnonKey, {
+    auth: {
+      // A key of its own, so it never reads or writes the live session.
+      storageKey: `${clientStorageKey}-token-check`,
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+  const { error } = await checker.auth.getUser(accessToken);
+  return { error };
 }
 
 /**

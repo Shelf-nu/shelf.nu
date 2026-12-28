@@ -6,13 +6,14 @@
  * the web ends every session of that person. The access token itself stays
  * valid until it expires, so the app keeps sending it and nothing takes the
  * person back to the login screen. The auth context asks Supabase about the
- * same token (`auth.getUser(token)`, the check the server makes), and signs
- * out only when Supabase refuses it.
+ * same token (`getUser(token)`, the check the server makes), and signs out
+ * only when Supabase refuses it.
  *
- * The check is `getUser` with an explicit token, never `refreshSession`: a
- * refresh that fails with a 429 or a 500 makes supabase-js delete the stored
- * session, which would sign the person out over a passing server problem.
- * `getUser(token)` changes nothing unless Supabase says the session is gone.
+ * The check never uses the live client: a `refreshSession` that fails with a
+ * 429 or a 500 makes supabase-js delete the stored session, and its
+ * `getUser(token)` deletes it when Supabase says the session is gone, by which
+ * time the stored session may be a newer one. `checkAccessToken` in
+ * `./supabase.ts` asks through a throwaway client that stores nothing.
  *
  * A failure that says nothing about the session (no network, a server error,
  * a rate limit) never signs anyone out: the next refused request asks again.
@@ -42,7 +43,7 @@ type AuthErrorLike = { status?: number; name?: string };
 const ENDED_STATUSES = new Set([401, 403, 404]);
 
 /**
- * Reads the answer to `auth.getUser(token)`.
+ * Reads Supabase's answer about a token (`checkAccessToken`).
  *
  * @param error - Its `error`, or null when Supabase accepted the token
  * @returns `true` only when Supabase refused the session itself
