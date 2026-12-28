@@ -29,6 +29,8 @@ import { notifyAuthError } from "./api/auth-error";
 /** A session as the fake Supabase client stores it. */
 type FakeSession = {
   access_token: string;
+  /** When the access token expires, in seconds. */
+  expires_at: number;
   /** The level the access token carries. */
   aal: "aal1" | "aal2";
   user: {
@@ -42,10 +44,12 @@ type FakeSession = {
 /** Builds a session for `test-user`. */
 function session(
   aal: "aal1" | "aal2",
-  options: { factors?: number; sso?: boolean } = {}
+  options: { factors?: number; sso?: boolean; expired?: boolean } = {}
 ): FakeSession {
+  const nowSeconds = Math.floor(Date.now() / 1000);
   return {
     access_token: `token-${aal}`,
+    expires_at: options.expired ? nowSeconds - 60 : nowSeconds + 3600,
     aal,
     user: {
       id: "test-user",
@@ -77,10 +81,16 @@ const fake = {
   holdAssurance: false,
   /** Releases each held lookup, in the order they started. */
   heldAssurance: [] as (() => void)[],
-  /** What the next token refresh answers: null when it works. */
-  refreshError: null as null | { status?: number; name: string },
-  /** How many token refreshes ran. */
-  refreshes: 0,
+  /** What Supabase answers about a token: null when it accepts it. */
+  userError: null as null | { status?: number; name: string },
+  /** The token of each `getUser` check. */
+  userChecks: [] as string[],
+  /** How many times the server module ended a session on this device. */
+  sessionEnds: 0,
+  /** Holds `runBeforeSessionEnd` until the test releases it. */
+  holdBeforeSessionEnd: false,
+  /** Releases the held `runBeforeSessionEnd`. */
+  releaseBeforeSessionEnd: null as null | (() => void),
 };
 
 /** Emits an auth event as supabase-js does, storing its session first. */
@@ -107,11 +117,17 @@ mock.module(pathToFileURL(join(__dirname, "supabase.ts")).href, {
           return { data: { subscription: { unsubscribe: () => {} } } };
         },
         startAutoRefresh: async () => {},
-        refreshSession: async () => {
-          fake.refreshes += 1;
+        getUser: async (jwt: string) => {
+          fake.userChecks.push(jwt);
+          const error = fake.userError;
+          // supabase-js drops the stored session itself when Supabase says
+          // the session is gone.
+          if (error?.name === "AuthSessionMissingError") {
+            emit("SIGNED_OUT", null);
+          }
           return {
-            data: { session: fake.refreshError ? null : fake.stored },
-            error: fake.refreshError,
+            data: { user: error ? null : fake.stored?.user ?? null },
+            error,
           };
         },
         signInWithPassword: async () => {
@@ -178,8 +194,15 @@ mock.module(pathToFileURL(join(__dirname, "server", "index.ts")).href, {
   namedExports: {
     getServerVersion: () => 1,
     subscribeToServerChange: () => () => {},
-    runBeforeSessionEnd: async () => {},
+    runBeforeSessionEnd: async () => {
+      if (fake.holdBeforeSessionEnd) {
+        await new Promise<void>((release) => {
+          fake.releaseBeforeSessionEnd = release;
+        });
+      }
+    },
     endSessionOnDevice: async () => {
+      fake.sessionEnds += 1;
       emit("SIGNED_OUT", null);
       return "complete";
     },
@@ -206,8 +229,11 @@ beforeEach(() => {
   fake.assuranceFails = false;
   fake.holdAssurance = false;
   fake.heldAssurance = [];
-  fake.refreshError = null;
-  fake.refreshes = 0;
+  fake.userError = null;
+  fake.userChecks = [];
+  fake.sessionEnds = 0;
+  fake.holdBeforeSessionEnd = false;
+  fake.releaseBeforeSessionEnd = null;
 });
 
 /** Renders the provider and returns a handle to what it provides. */
@@ -455,23 +481,47 @@ describe("AuthProvider re-checks for the same person", () => {
 });
 
 describe("AuthProvider and a request it could not authenticate", () => {
-  it("signs out when Supabase refuses to refresh the session", async () => {
+  it("checks the session's own token once for a burst of refusals", async () => {
     fake.stored = session("aal2", { factors: 1 });
     mounted = await renderProvider();
-    assert.ok(mounted.auth().session);
-    fake.refreshError = { status: 400, name: "AuthApiError" };
 
     await act(async () => {
       notifyAuthError();
       notifyAuthError();
     });
 
-    assert.equal(fake.refreshes, 1);
+    assert.deepEqual(fake.userChecks, ["token-aal2"]);
+  });
+
+  it("signs out when Supabase no longer has the session", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+    mounted = await renderProvider();
+    assert.ok(mounted.auth().session);
+    fake.userError = { status: 400, name: "AuthSessionMissingError" };
+
+    await act(async () => {
+      notifyAuthError();
+    });
+
+    assert.equal(fake.sessionEnds, 1);
     assert.equal(mounted.auth().session, null);
     assert.equal(mounted.auth().mfaPending, false);
   });
 
-  it("stays signed in when the refresh works", async () => {
+  it("signs out when Supabase refuses the token", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+    mounted = await renderProvider();
+    fake.userError = { status: 401, name: "AuthApiError" };
+
+    await act(async () => {
+      notifyAuthError();
+    });
+
+    assert.equal(fake.sessionEnds, 1);
+    assert.equal(mounted.auth().session, null);
+  });
+
+  it("stays signed in when Supabase accepts the token", async () => {
     fake.stored = session("aal2", { factors: 1 });
     mounted = await renderProvider();
 
@@ -479,21 +529,46 @@ describe("AuthProvider and a request it could not authenticate", () => {
       notifyAuthError();
     });
 
-    assert.equal(fake.refreshes, 1);
+    assert.equal(fake.sessionEnds, 0);
     assert.equal(mounted.auth().session?.access_token, "token-aal2");
   });
 
-  it("stays signed in when the refresh cannot reach Supabase", async () => {
-    fake.stored = session("aal2", { factors: 1 });
+  it("stays signed in through a rate limit, a server error or no network", async () => {
+    for (const error of [
+      { status: 429, name: "AuthApiError" },
+      { status: 500, name: "AuthApiError" },
+      { status: 0, name: "AuthRetryableFetchError" },
+    ]) {
+      fake.stored = session("aal2", { factors: 1 });
+      fake.userError = error;
+      fake.userChecks = [];
+      const view = await renderProvider();
+
+      await act(async () => {
+        notifyAuthError();
+      });
+
+      assert.equal(fake.userChecks.length, 1, `status ${error.status}`);
+      assert.equal(fake.sessionEnds, 0, `status ${error.status}`);
+      assert.equal(
+        view.auth().session?.access_token,
+        "token-aal2",
+        `status ${error.status}`
+      );
+      view.unmount();
+    }
+  });
+
+  it("leaves a token at its expiry to the normal refresh", async () => {
+    fake.stored = session("aal2", { factors: 1, expired: true });
     mounted = await renderProvider();
-    fake.refreshError = { status: 0, name: "AuthRetryableFetchError" };
 
     await act(async () => {
       notifyAuthError();
     });
 
-    assert.equal(fake.refreshes, 1);
-    assert.equal(mounted.auth().session?.access_token, "token-aal2");
+    assert.deepEqual(fake.userChecks, []);
+    assert.equal(fake.sessionEnds, 0);
   });
 
   it("does nothing while signed out", async () => {
@@ -503,6 +578,27 @@ describe("AuthProvider and a request it could not authenticate", () => {
       notifyAuthError();
     });
 
-    assert.equal(fake.refreshes, 0);
+    assert.deepEqual(fake.userChecks, []);
+  });
+
+  it("keeps a session signed in while the sign-out was finishing", async () => {
+    fake.stored = session("aal1");
+    mounted = await renderProvider();
+    fake.userError = { status: 400, name: "AuthSessionMissingError" };
+    fake.holdBeforeSessionEnd = true;
+
+    await act(async () => {
+      notifyAuthError();
+    });
+    // The ended session is gone and the login screen is reachable; someone
+    // signs in before the sign-out reaches its end.
+    fake.nextSignIn = session("aal1");
+    await act(async () => {
+      await mounted!.auth().signIn("test@example.com", "test-password");
+    });
+    await act(async () => fake.releaseBeforeSessionEnd?.());
+
+    assert.equal(fake.sessionEnds, 0);
+    assert.equal(mounted.auth().session?.access_token, "token-aal1");
   });
 });

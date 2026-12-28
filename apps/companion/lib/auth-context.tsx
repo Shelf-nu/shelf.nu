@@ -47,8 +47,9 @@ import {
   secondStepOwed,
 } from "./mfa";
 import {
-  refreshShowsSessionEnded,
+  accessTokenExpired,
   SESSION_END_CHECK_GAP_MS,
+  userCheckShowsSessionEnded,
 } from "./session-ended";
 
 /**
@@ -328,6 +329,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const signInsAtStart = signInsRef.current;
 
     await runBeforeSessionEnd();
+    // Someone signed in while the before-session-end tasks ran (the login
+    // screen is reachable once Supabase has dropped an ended session). Ending
+    // "this" session now would revoke theirs on the same client.
+    if (signInsRef.current !== signInsAtStart) return;
     const outcome = await endSessionOnDevice(client, removeStoredSession, {
       stillCurrent: () => getServerVersion() === serverAtStart,
       // A stored session that survives every delete is refused from then on,
@@ -357,20 +362,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A request the server could not authenticate (401) usually means the
   // session was ended elsewhere, such as a backup code used on the web. The
   // access token stays valid until it expires, so only a sign-out takes the
-  // person to the login screen. Supabase is asked for a new token first: a
-  // refusal confirms the session is gone, while a network failure, or a
-  // refresh that works, leaves the person signed in. A burst of refusals
-  // costs one check, folded the same way as the second-step re-check.
+  // person to the login screen. Supabase is asked about the same token first
+  // (see lib/session-ended.ts for why never with a refresh): a refusal
+  // confirms the session is gone, while a network failure, a server error,
+  // or an accepted token leaves the person signed in. A token at its expiry
+  // is left to the normal refresh. A burst of refusals costs one check,
+  // folded the same way as the second-step re-check.
   useEffect(() => {
     const check = createSecondStepRecheck({
       gapMs: SESSION_END_CHECK_GAP_MS,
       run: async () => {
-        if (!sessionRef.current) return;
+        const current = sessionRef.current;
+        if (!current || accessTokenExpired(current.expires_at, Date.now())) {
+          return;
+        }
         const serverAtStart = getServerVersion();
         const signInsAtStart = signInsRef.current;
-        const { error } = await getSupabase().auth.refreshSession();
-        if (!refreshShowsSessionEnded(error)) return;
-        // A sign-in or a server switch during the refresh is a different
+        const { error } = await getSupabase().auth.getUser(
+          current.access_token
+        );
+        if (!userCheckShowsSessionEnded(error)) return;
+        // A sign-in or a server switch during the check is a different
         // session, which this answer says nothing about.
         if (
           getServerVersion() !== serverAtStart ||

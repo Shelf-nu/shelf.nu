@@ -1,12 +1,18 @@
 /**
  * Whether a session the server refused has really ended.
  *
- * The server answers 401 when it no longer accepts the access token, most
- * often because the session was ended elsewhere: using a backup code on the
- * web ends every session of that person. The access token itself stays valid
- * until it expires, so the app keeps sending it and nothing takes the person
- * back to the login screen. The auth context asks Supabase for a new token
- * instead, and signs out only when Supabase refuses it.
+ * The server answers 401 when Supabase no longer accepts the access token,
+ * most often because the session was ended elsewhere: using a backup code on
+ * the web ends every session of that person. The access token itself stays
+ * valid until it expires, so the app keeps sending it and nothing takes the
+ * person back to the login screen. The auth context asks Supabase about the
+ * same token (`auth.getUser(token)`, the check the server makes), and signs
+ * out only when Supabase refuses it.
+ *
+ * The check is `getUser` with an explicit token, never `refreshSession`: a
+ * refresh that fails with a 429 or a 500 makes supabase-js delete the stored
+ * session, which would sign the person out over a passing server problem.
+ * `getUser(token)` changes nothing unless Supabase says the session is gone.
  *
  * A failure that says nothing about the session (no network, a server error,
  * a rate limit) never signs anyone out: the next refused request asks again.
@@ -18,26 +24,51 @@
 /** Shortest time between two checks set off by refused requests. */
 export const SESSION_END_CHECK_GAP_MS = 15_000;
 
+/**
+ * How close to its expiry an access token counts as expired. An expired token
+ * is refused for its age, which the normal token refresh handles; it says
+ * nothing about the session.
+ */
+const EXPIRY_MARGIN_MS = 10_000;
+
 /** The parts of a supabase-js auth error this module reads. */
-type RefreshErrorLike = { status?: number; name?: string };
+type AuthErrorLike = { status?: number; name?: string };
 
 /**
- * Reads the answer to a token refresh.
+ * Supabase's answers to a token that mean the session is gone: the session
+ * was ended (`AuthSessionMissingError`), the token is refused (401), or the
+ * session or user no longer exists (403, 404).
+ */
+const ENDED_STATUSES = new Set([401, 403, 404]);
+
+/**
+ * Reads the answer to `auth.getUser(token)`.
  *
- * Supabase refuses to refresh a session that was ended (a revoked or
- * already-used refresh token, a session it no longer has) with a 4xx. A
- * network failure (`AuthRetryableFetchError`, status 0 or none), a 5xx and a
- * 429 do not tell.
- *
- * @param error - The `error` of `auth.refreshSession()`, or null when it worked
+ * @param error - Its `error`, or null when Supabase accepted the token
  * @returns `true` only when Supabase refused the session itself
  */
-export function refreshShowsSessionEnded(
-  error: RefreshErrorLike | null
+export function userCheckShowsSessionEnded(
+  error: AuthErrorLike | null
 ): boolean {
   if (!error) return false;
+  if (error.name === "AuthSessionMissingError") return true;
   if (error.name === "AuthRetryableFetchError") return false;
-  const { status } = error;
-  if (typeof status !== "number") return false;
-  return status >= 400 && status < 500 && status !== 429;
+  return typeof error.status === "number" && ENDED_STATUSES.has(error.status);
+}
+
+/**
+ * Whether an access token is expired, or about to be. A refusal of such a
+ * token is not checked: Supabase would refuse it for its age alone.
+ *
+ * @param expiresAt - The session's `expires_at`, in seconds; undefined when
+ *   unknown
+ * @param now - The current time in milliseconds
+ * @returns `true` when the token expires within the margin, or has no expiry
+ */
+export function accessTokenExpired(
+  expiresAt: number | undefined,
+  now: number
+): boolean {
+  if (typeof expiresAt !== "number") return true;
+  return expiresAt * 1000 - EXPIRY_MARGIN_MS <= now;
 }
