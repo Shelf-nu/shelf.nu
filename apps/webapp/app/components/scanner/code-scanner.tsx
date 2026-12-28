@@ -561,7 +561,7 @@ function ScannerMode({
   );
 }
 
-/** Internal state for the camera stream, constraints, active device, and
+/** Internal state for the camera stream — constraints, active device, and
  * whether we've already tried a fallback after a failed getUserMedia call. */
 type CameraStateValue = {
   videoConstraints: MediaTrackConstraints;
@@ -649,8 +649,11 @@ function CameraMode({
   const animationFrame = useRef<number>(0);
   const [error, setError] = useState<string | null>(null);
 
-  // Keep video constraints, active device ID, and the retry flag in one reducer
-  // so camera switches and constraint fallbacks update them atomically.
+  // Consolidated camera state managed via reducer. These three pieces of state
+  // (video constraints, active device id, retry flag) are always updated
+  // together when the camera switches or we fall back, so grouping them into
+  // a single reducer keeps transitions atomic and avoids
+  // react-doctor/no-cascading-set-state warnings.
   const [cameraState, dispatchCamera] = useReducer(cameraStateReducer, {
     videoConstraints: savedCameraId
       ? { deviceId: { exact: savedCameraId } }
@@ -721,7 +724,8 @@ function CameraMode({
         video.srcObject = null;
       }
 
-      // Update constraints and the active device ID atomically.
+      // Update constraints + active device id atomically via the reducer so
+      // we no longer trip no-cascading-set-state.
       dispatchCamera({ type: "switchDevice", deviceId: currentDeviceId });
       setIsLoading(true);
     }
@@ -797,7 +801,9 @@ function CameraMode({
   // Synchronizes the animation loop with the `paused` state and the
   // <video> element lifecycle. When paused, we cancel any in-flight frame
   // processing; when unpaused, we kick off processFrame once the video's
-  // metadata is available.
+  // metadata is available. Consolidated into a single effect to satisfy
+  // react-doctor/no-effect-event-handler — previously split into two
+  // effects that both reacted to the same dependency set.
   useEffect(() => {
     const videoElement = videoRef.current?.video;
     const canvasElement = canvasRef.current;

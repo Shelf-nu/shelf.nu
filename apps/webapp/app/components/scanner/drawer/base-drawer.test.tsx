@@ -1,6 +1,18 @@
 /**
- * Mount and mode-switch behaviour of the scanner drawer. Camera mode keeps
- * the viewfinder visible; scanner mode opens the list of scanned items.
+ * Behaviour tests for {@link BaseDrawer}'s expanded state.
+ *
+ * The drawer takes its open/closed state from the scanner's global mode:
+ * the hardware-scanner mode has no viewfinder to look at, so the list is
+ * what the operator needs on screen, while camera mode keeps the drawer
+ * low so the viewfinder stays visible.
+ *
+ * On desktop the scanner mode is already active on the first render —
+ * `useGlobalModeViaObserver` seeds itself from the viewport width — so the
+ * initial mode has to open the drawer on its own. A reconciler that only
+ * reacts to a CHANGE of mode leaves the desktop default collapsed, which
+ * no unit test would notice unless it asserts the mount case specifically.
+ *
+ * @see {@link file://./base-drawer.tsx}
  */
 import { render, screen } from "@testing-library/react";
 import { useRouteLoaderData } from "react-router";
