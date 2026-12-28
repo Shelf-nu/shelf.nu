@@ -54,6 +54,7 @@ import {
   createNotesPerAsset,
 } from "~/modules/note/service.server";
 import { getQr } from "~/modules/qr/service.server";
+import { getUserByID } from "~/modules/user/service.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -10098,6 +10099,98 @@ describe("bulk custody paths — kit-derived custody guard", () => {
       where: { assetId: { in: ["asset-1", "asset-2"] }, kitCustodyId: null },
     });
   });
+
+  it.each([
+    {
+      label: "an actor and a custodian with display names",
+      actor: { displayName: "Sam", firstName: "Samuel", lastName: "Stone" },
+      custodian: {
+        name: "Robin Reed",
+        user: {
+          id: "user-2",
+          displayName: "Rob",
+          firstName: "Robin",
+          lastName: "Reed",
+        },
+      },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released {% link to="/settings/team/users/user-2" text="Rob" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "an actor and a custodian without any name",
+      actor: { displayName: null, firstName: null, lastName: null },
+      custodian: {
+        name: "",
+        user: {
+          id: "user-2",
+          displayName: null,
+          firstName: null,
+          lastName: null,
+        },
+      },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Unknown User" /%} has released {% link to="/settings/team/users/user-2" text="Unknown User" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "a nameless account whose team member has a name",
+      actor: { displayName: "Sam", firstName: null, lastName: null },
+      custodian: {
+        name: "Robin Reed",
+        user: {
+          id: "user-2",
+          displayName: null,
+          firstName: null,
+          lastName: null,
+        },
+      },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released {% link to="/settings/team/users/user-2" text="Robin Reed" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "a custodian without an account",
+      actor: { displayName: "Sam", firstName: null, lastName: null },
+      custodian: { name: "Alice", user: null },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released {% name text="Alice" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "a custodian without an account or a name",
+      actor: { displayName: "Sam", firstName: null, lastName: null },
+      custodian: { name: " ", user: null },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released **Unknown Custodian**\'s custody over {% name text="Drill" /%}',
+    },
+  ])(
+    "names the people in the release note: $label",
+    async ({ actor, custodian, expected }) => {
+      (getUserByID as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+        id: "user-1",
+        ...actor,
+      });
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        {
+          ...IN_CUSTODY_ASSETS[0],
+          custody: [{ id: "cust-1", custodian }],
+        },
+      ]);
+
+      await bulkCheckInAssets({
+        custodySearchScope: "all",
+        lastAuditDateAccess: "hidden",
+        bookableScope: null,
+        userId: "user-1",
+        custodyAssign: "anyone",
+        assetIds: ["asset-1"],
+        organizationId: "org-1",
+        settings: ASSET_INDEX_SETTINGS,
+        allowedTeamMemberIds: "all" as const,
+      });
+
+      const [{ data }] = (db.note.createMany as ReturnType<typeof vitest.fn>)
+        .mock.calls[0];
+      expect(data[0].content).toBe(expected);
+    }
+  );
 
   it("refuses the whole release batch when any asset's custody came from a kit", async () => {
     (db.custody.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({

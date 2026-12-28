@@ -724,6 +724,41 @@ describe("typed text inside a tag attribute", () => {
         `{% category_badge name="${text}" color="#123456" /%}`,
     },
     {
+      name: "wrapCategoryForNote color",
+      wrap: (text) => wrapCategoryForNote({ id: "1", name: "A", color: text }),
+      expected: (text) => `{% category_badge name="A" color="${text}" /%}`,
+    },
+    {
+      name: "wrapAssetsWithDataForNote action",
+      wrap: (text) =>
+        wrapAssetsWithDataForNote(
+          [
+            { id: "1", title: "A" },
+            { id: "2", title: "B" },
+          ],
+          text
+        ),
+      expected: (text) =>
+        `{% assets_list count=2 ids="1,2" action="${text}" /%}`,
+    },
+    {
+      name: "wrapKitsForNote action",
+      wrap: (text) => wrapKitsForNote(["1", "2"], text),
+      expected: (text) => `{% kits_list count=2 ids="1,2" action="${text}" /%}`,
+    },
+    {
+      name: "wrapKitsWithDataForNote action",
+      wrap: (text) =>
+        wrapKitsWithDataForNote(
+          [
+            { id: "1", name: "A" },
+            { id: "2", name: "B" },
+          ],
+          text
+        ),
+      expected: (text) => `{% kits_list count=2 ids="1,2" action="${text}" /%}`,
+    },
+    {
       name: "wrapDescriptionForNote",
       wrap: (text) => wrapDescriptionForNote(text, text),
       expected: (text) =>

@@ -75,6 +75,7 @@ import {
 } from "~/modules/kit/service.server";
 import * as noteService from "~/modules/note/service.server";
 import { sendPush } from "~/modules/push/service.server";
+import { getUserByID } from "~/modules/user/service.server";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -25684,6 +25685,49 @@ describe("bulkDeleteBookings", () => {
     custodianTeamMember: null,
     _count: { bookingAssets: 0 },
   });
+
+  it.each([
+    { displayName: "Sam", expected: "Sam" },
+    { displayName: null, expected: "Unknown User" },
+  ])(
+    "links the person who deleted the booking as $expected in the asset notes",
+    async ({ displayName, expected }) => {
+      (getUserByID as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+        id: "user-1",
+        firstName: null,
+        lastName: null,
+        displayName,
+      });
+      //@ts-expect-error missing vitest type
+      db.booking.findMany.mockResolvedValue([
+        {
+          ...row("bk-del-actor", BookingStatus.RESERVED),
+          bookingAssets: [{ asset: { id: "asset-1", assetKits: [] } }],
+        },
+      ]);
+      (
+        db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue([]);
+      (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue(
+        []
+      );
+
+      await bulkDeleteBookings({
+        bookingIds: ["bk-del-actor"],
+        confirmation: "1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.OWNER]),
+        hints: mockClientHints,
+      });
+
+      const [{ data }] = (db.note.createMany as ReturnType<typeof vitest.fn>)
+        .mock.calls[0];
+      expect(data[0].content).toBe(
+        `{% link to="/settings/team/users/user-1" text="${expected}" /%} deleted booking {% name text="bk-del-actor" /%}.`
+      );
+    }
+  );
 
   it("deletes every selected booking whatever its status", async () => {
     //@ts-expect-error missing vitest type
