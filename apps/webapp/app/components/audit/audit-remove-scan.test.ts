@@ -115,4 +115,41 @@ describe("reloadWouldLoseWork", () => {
       })
     ).toBe(false);
   });
+
+  const pool = {
+    data: { id: "pool-1", title: "Sandbags", type: "QUANTITY_TRACKED" },
+    type: "asset",
+    codeType: "qr",
+  } as unknown as ScanListItem;
+  const noCount = {
+    "pool-1": {
+      expectedQuantity: 14,
+      foundQuantity: null,
+      unitOfMeasure: null,
+    },
+  };
+
+  it("holds it while a pool scanned here waits for its count", () => {
+    expect(
+      reloadWouldLoseWork({
+        pendingScanCount: 0,
+        items: { "qr-1": pool },
+        auditCounts: noCount,
+        listedAssetIds: new Set(["pool-1"]),
+        isScanSaved: () => false,
+      })
+    ).toBe(true);
+  });
+
+  it("lets a reload through for a pool the audit holds without a count", () => {
+    expect(
+      reloadWouldLoseWork({
+        pendingScanCount: 0,
+        items: { "qr-1": pool },
+        auditCounts: noCount,
+        listedAssetIds: new Set(["pool-1"]),
+        isScanSaved: (assetId) => assetId === "pool-1",
+      })
+    ).toBe(false);
+  });
 });

@@ -20,6 +20,8 @@ import type { PdfCodeImage } from "~/modules/barcode/pdf-code-image";
 import { buildPdfCodeImageMap } from "~/modules/barcode/pdf-code-image.server";
 import { rethrowIfClientError, ShelfError } from "~/utils/error";
 import type { UserNameFields } from "~/utils/user";
+import { auditResultLines } from "./quantity";
+import type { AuditLineCounts } from "./quantity";
 import { getPrimaryLocation } from "../asset/utils";
 
 /**
@@ -76,6 +78,13 @@ export interface AuditPdfDbResult {
   }>;
   // Assets with audit status and metadata
   assets: AssetWithAuditStatus[];
+  /**
+   * The audit's line counts (`auditResultLines`): an open audit's from
+   * `assets` itself, the rows it splits and prints; a completed audit's from
+   * its counters, the lines it was completed with, which an asset deleted
+   * since still counts though its row is gone.
+   */
+  lineCounts: AuditLineCounts;
   // Organization details for header
   organization: Pick<
     Organization,
@@ -160,27 +169,19 @@ export async function fetchAllAuditPdfRelatedData(
   _request: Request
 ): Promise<AuditPdfDbResult> {
   try {
-    // Fetch audit session with creator and assignee information
-    const session = await db.auditSession.findUnique({
-      where: {
-        id: auditSessionId,
-        organizationId,
-      },
-      include: {
-        createdBy: {
-          select: {
-            firstName: true,
-            lastName: true,
-            displayName: true,
-            email: true,
-            profilePicture: true,
+    // The session (its completion state) and the audit's rows come from one
+    // RepeatableRead snapshot, so a completion committing between two reads
+    // cannot pair MISSING rows with an open audit's labels.
+    const [session, auditAssets] = await db.$transaction(
+      [
+        db.auditSession.findUnique({
+          where: {
+            id: auditSessionId,
+            organizationId,
           },
-        },
-        assignments: {
           include: {
-            user: {
+            createdBy: {
               select: {
-                id: true,
                 firstName: true,
                 lastName: true,
                 displayName: true,
@@ -188,10 +189,37 @@ export async function fetchAllAuditPdfRelatedData(
                 profilePicture: true,
               },
             },
+            assignments: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    displayName: true,
+                    email: true,
+                    profilePicture: true,
+                  },
+                },
+              },
+            },
           },
-        },
-      },
-    });
+        }),
+        db.auditAsset.findMany({
+          // Scoped to the workspace too: this read runs in the same batch as
+          // the session's, before the 404 and assignee checks below.
+          where: { auditSessionId, auditSession: { organizationId } },
+          select: {
+            assetId: true,
+            expected: true,
+            status: true,
+            expectedQuantity: true,
+            foundQuantity: true,
+          },
+        }),
+      ],
+      { isolationLevel: "RepeatableRead" }
+    );
 
     if (!session) {
       throw new ShelfError({
@@ -220,18 +248,6 @@ export async function fetchAllAuditPdfRelatedData(
         });
       }
     }
-
-    // Fetch all audit assets (both expected and unexpected)
-    const auditAssets = await db.auditAsset.findMany({
-      where: { auditSessionId },
-      select: {
-        assetId: true,
-        expected: true,
-        status: true,
-        expectedQuantity: true,
-        foundQuantity: true,
-      },
-    });
 
     const assetIds = auditAssets.map((aa) => aa.assetId);
 
@@ -443,6 +459,17 @@ export async function fetchAllAuditPdfRelatedData(
     return {
       session,
       assets: assetsWithAuditStatus,
+      // An open audit counts the printed rows, the same list the receipt
+      // splits, so an asset deleted after the rows were read leaves both. A
+      // completed audit keeps the lines it was completed with, its counters
+      // (`auditResultLines`).
+      lineCounts: auditResultLines({
+        session,
+        rows: assetsWithAuditStatus.map(({ auditData }) => ({
+          expected: auditData.expected,
+          status: auditData.auditStatus,
+        })),
+      }),
       organization,
       assetIdToCodeImageMap,
       assetIdToDisplayCodeMap,
