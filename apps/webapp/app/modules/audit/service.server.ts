@@ -9,7 +9,7 @@ import type {
 } from "@prisma/client";
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
-import { deleteConfirmationMatches } from "@shelf/labels";
+import { deleteConfirmationMatches, isAuditCompleted } from "@shelf/labels";
 import chunk from "lodash/chunk";
 import { z } from "zod";
 
@@ -59,6 +59,7 @@ import { removePublicFile } from "~/utils/storage.server";
 import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
+import { AUDIT_FILTER_TYPES } from "./audit-filter-utils";
 import type { AuditFilterType } from "./audit-filter-utils";
 import { AUDIT_SORTING_OPTIONS } from "./constants";
 import {
@@ -80,13 +81,20 @@ import {
   createAssetScanRemovedNote,
   createAuditCountUpdatedNote,
 } from "./helpers.server";
-import type { AuditUnitScope, AuditUnitTotals } from "./quantity";
+import type {
+  AuditLocatedLineKind,
+  AuditResult,
+  AuditUnitScope,
+} from "./quantity";
 import {
+  auditLineCountsFromRows,
+  auditResultLines,
   auditUnitScope,
   expectedQuantityFor,
+  locatedLineKind,
   MAX_AUDIT_FOUND_QUANTITY,
   scopedExpectedUnits,
-  totalAuditUnitGroups,
+  summarizeAudit,
 } from "./quantity";
 import type { AuditSchedulerData } from "./types";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
@@ -95,6 +103,43 @@ import { unitsPlacedOnce } from "../asset/placed-units";
 import { getPrimaryLocation, isQuantityTracked } from "../asset/utils";
 import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 const label: ErrorLabel = "Audit";
+
+/**
+ * Options for every transaction that locks or writes an audit's session row:
+ * the writers that take {@link lockAuditSession} (scans, recounts, scan
+ * removals, completion, add-assets chunks, removing assets), the audit edit
+ * in `updateAuditSession`, comments and photo notes (the
+ * `assertAuditAcceptsCommentsOnLockedRow` transactions, including
+ * `createWhileAuditAcceptsComments`), and archiving or deleting audits.
+ *
+ * Waiting for the row counts toward the transaction's `timeout`, and the one
+ * ahead uses these same options, so no writer of the row is held to Prisma's
+ * 5 s default behind a longer one. Together `maxWait` (the wait for a pooled
+ * connection) and `timeout` stay under the companion's 20 s request timeout
+ * (`REQUEST_TIMEOUT_MS` in `apps/companion/lib/api/client.ts`): the phone
+ * retries a timed-out scan, removal or completion once, and that retry must
+ * not queue behind its own first attempt, which has already given up.
+ * The add-assets chunks and bulk asset removal, which the companion never
+ * calls, use {@link AUDIT_LOCK_BULK_TRANSACTION_OPTIONS}: the same timeout
+ * with a longer connection wait.
+ */
+export const AUDIT_LOCK_TRANSACTION_OPTIONS = {
+  maxWait: 2_000,
+  timeout: 17_000,
+} as const;
+
+/**
+ * {@link AUDIT_LOCK_TRANSACTION_OPTIONS} for the two writers of the session
+ * row that the companion never calls: each add-assets chunk and bulk asset
+ * removal (`removeAssetsFromAudit`), both web only. With no phone retry to
+ * outrun, they keep the longer wait for a pooled connection that large
+ * writes get (`LONG_TRANSACTION_OPTIONS.maxWait`), so a busy pool does not
+ * stop an add partway; the timeout is the shared one.
+ */
+export const AUDIT_LOCK_BULK_TRANSACTION_OPTIONS = {
+  ...AUDIT_LOCK_TRANSACTION_OPTIONS,
+  maxWait: LONG_TRANSACTION_OPTIONS.maxWait,
+} as const;
 
 /**
  * Rejects writes against archived audits.
@@ -149,8 +194,9 @@ export function assertAuditAcceptsComments(
  * refused. If the comment takes the lock first, the transition's own guarded
  * write waits, and the comment becomes part of the audit before it closes.
  *
- * A comment write takes no audit-asset row locks, so locking the session first
- * here cannot invert the order the scan path uses.
+ * Every audit writer takes this row first too (`lockAuditSession`, FOR NO
+ * KEY UPDATE, which this FOR UPDATE waits for and blocks), so comments and
+ * writers queue on the one row and never lock in two orders.
  *
  * @param auditSessionId - The audit the comment belongs to
  * @param organizationId - Its organization
@@ -173,7 +219,7 @@ export async function createWhileAuditAcceptsComments<T>(
     });
 
     return write(tx);
-  });
+  }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 }
 
 /**
@@ -811,11 +857,7 @@ export async function updateAuditSession({
       // NO KEY UPDATE, not UPDATE: it still serialises edits, but lets a member
       // removal write a note on this audit while this edit waits on that
       // member's membership lock, instead of the two deadlocking.
-      await tx.$queryRaw`
-        SELECT id FROM "AuditSession"
-        WHERE id = ${id} AND "organizationId" = ${organizationId}
-        FOR NO KEY UPDATE
-      `;
+      await lockAuditSession(tx, { auditSessionId: id, organizationId });
 
       // Fetch the current audit to track changes
       const currentAudit = await tx.auditSession.findUnique({
@@ -1029,9 +1071,9 @@ export async function updateAuditSession({
 
       return { audit: updatedAudit, addedAssigneeIds, removedAssigneeIds };
     },
-    // A ten-person change is two lookups and a few inserts; the Prisma default
-    // 5s is tight when the pool is busy, so match recordAuditScan's budget.
-    { timeout: 15_000 }
+    // It locks the audit's session row, so it waits like every writer of
+    // that row (see AUDIT_LOCK_TRANSACTION_OPTIONS).
+    AUDIT_LOCK_TRANSACTION_OPTIONS
   );
 }
 
@@ -1375,6 +1417,15 @@ async function cancelAuditReminders(auditId: string, organizationId: string) {
   }
 }
 
+/** The overview filters that list one split of the located lines. */
+const LOCATED_KIND_BY_FILTER: Partial<
+  Record<AuditFilterType, AuditLocatedLineKind>
+> = {
+  FULLY_FOUND: "found",
+  COUNTED_SHORT: "countedShort",
+  NOT_COUNTED: "notCounted",
+};
+
 /**
  * The assets of an audit session, filtered by the request's audit status
  * (`?auditStatus=`) and search (`?s=`). Returned as one page: the audit
@@ -1406,17 +1457,8 @@ export async function getAssetsForAuditSession({
   const search = searchParams.get("s") || null;
 
   // Validate audit status with Zod schema
-  // Extract all possible filter values from AuditFilterType
-  const filterValues: [AuditFilterType, ...AuditFilterType[]] = [
-    "ALL",
-    "EXPECTED",
-    "FOUND",
-    "MISSING",
-    "UNEXPECTED",
-  ];
-
   const auditStatusSchema = z.object({
-    auditStatus: z.enum(filterValues).optional(),
+    auditStatus: z.enum(AUDIT_FILTER_TYPES).optional(),
   });
 
   const { auditStatus } = auditStatusSchema.parse({
@@ -1440,6 +1482,14 @@ export async function getAssetsForAuditSession({
           // Assets that were found (scanned)
           auditAssetWhere.status = AuditAssetStatus.FOUND;
           break;
+        case "FULLY_FOUND":
+        case "COUNTED_SHORT":
+        case "NOT_COUNTED":
+          // Located expected lines; split by their counts below, since the
+          // split compares two columns of one row.
+          auditAssetWhere.expected = true;
+          auditAssetWhere.status = AuditAssetStatus.FOUND;
+          break;
         case "MISSING":
           // Assets that are expected but not found
           // During active audits, unscanned assets have PENDING status;
@@ -1459,8 +1509,11 @@ export async function getAssetsForAuditSession({
     // If auditStatus is "ALL" or not provided, no filter is applied
     // This shows all assets (expected + unexpected)
 
+    // The split of the located lines each of those filters keeps.
+    const locatedKind = LOCATED_KIND_BY_FILTER[auditStatus ?? "ALL"];
+
     // Get the filtered audit assets
-    const auditAssets = await db.auditAsset.findMany({
+    const matchingAuditAssets = await db.auditAsset.findMany({
       where: auditAssetWhere,
       select: {
         id: true,
@@ -1486,6 +1539,12 @@ export async function getAssetsForAuditSession({
         },
       },
     });
+
+    const auditAssets = locatedKind
+      ? matchingAuditAssets.filter(
+          (row) => locatedLineKind(row) === locatedKind
+        )
+      : matchingAuditAssets;
 
     const assetIds = auditAssets.map((aa) => aa.assetId);
 
@@ -1875,16 +1934,82 @@ export async function recordAuditScan(
       };
     }
 
-    // Record the scan in a transaction
-    const result = await db.$transaction(
+    // Record the scan in a transaction. `recordedMeanwhile` marks a scan
+    // another request recorded while this one waited for the lock: nothing
+    // was written, so the asset's own scan record is not added again.
+    const { recordedMeanwhile, ...result } = await db.$transaction(
       async (tx) => {
+        // Session row first, as every audit write takes it (see
+        // lockAuditSession).
+        const lockedStatus = await lockAuditSession(tx, {
+          auditSessionId,
+          organizationId,
+        });
+        // The status checked before this transaction can predate a change
+        // that committed since, so it is checked again on the locked row. An
+        // audit gone by now was archived and then deleted: refused like one
+        // that was never there. Archived audits are refused; completed audits
+        // still take scans.
+        if (!lockedStatus) {
+          throw new ShelfError({
+            cause: null,
+            message: "Audit session not found",
+            additionalData: { auditSessionId, organizationId },
+            status: 404,
+            shouldBeCaptured: false,
+            label,
+          });
+        }
+        assertAuditNotArchived(lockedStatus, {
+          auditSessionId,
+          organizationId,
+        });
+
+        // The duplicate check above ran before the lock, so a scan of this
+        // asset that another request recorded while this one waited is read
+        // again here. It is answered as already recorded, with what the audit
+        // holds, and nothing is written: no scan, note, event or count change.
+        // A racing first count does not become a recount: the count the first
+        // scan saved stays, and the client is told what the audit kept.
+        const scannedMeanwhile = await tx.auditScan.findFirst({
+          where: { auditSessionId, assetId },
+          select: {
+            id: true,
+            auditAssetId: true,
+            auditAsset: {
+              select: { expectedQuantity: true, foundQuantity: true },
+            },
+          },
+        });
+        if (scannedMeanwhile) {
+          // The session's counts as they stand under the lock, not the
+          // snapshot read before it.
+          const counts = await tx.auditSession.findFirstOrThrow({
+            where: { id: auditSessionId, organizationId },
+            select: { foundAssetCount: true, unexpectedAssetCount: true },
+          });
+          return {
+            recordedMeanwhile: true,
+            status: "recorded" as const,
+            scanId: scannedMeanwhile.id,
+            auditAssetId: scannedMeanwhile.auditAssetId,
+            foundAssetCount: counts.foundAssetCount,
+            unexpectedAssetCount: counts.unexpectedAssetCount,
+            expectedQuantity: isQuantityAsset
+              ? scannedMeanwhile.auditAsset?.expectedQuantity ?? null
+              : null,
+            foundQuantity: isQuantityAsset
+              ? scannedMeanwhile.auditAsset?.foundQuantity ?? null
+              : null,
+          };
+        }
+
         // Activate a PENDING audit on its first scan.
         //
-        // Gated on the pre-transaction snapshot so an already-ACTIVE audit —
-        // i.e. every scan after the first — issues no session-status writes at
+        // Gated on the pre-transaction snapshot so an already-ACTIVE audit
+        // (every scan after the first) issues no session-status writes at
         // all. Ungated, both updates below match zero rows on every one of
-        // them, so auditing several hundred assets paid two wasted round-trips
-        // per scan inside this 15s transaction.
+        // them: two wasted round-trips per scan inside this transaction.
         //
         // The concurrency case the claim exists for is *both* scanners seeing
         // PENDING in their own snapshot, so gating on the snapshot does not
@@ -1900,13 +2025,11 @@ export async function recordAuditScan(
           //
           // Scoping the update to `status: PENDING` also stops a scan in
           // flight from resurrecting an audit someone cancelled or completed a
-          // moment earlier — an unconditional update would have overwritten
-          // that.
+          // moment earlier, which an unconditional update would overwrite.
           //
           // `startedAt` is stamped only by this claim, so an audit that returns
-          // to PENDING and is scanned again keeps the moment it truly began.
-          // Production data showed one audit carrying three "started the audit"
-          // entries, with both surfaces reporting only the latest as "Started".
+          // to PENDING and is scanned again keeps the moment it truly began,
+          // and records one "started the audit" entry, not one per return.
           const firstStartClaim = await tx.auditSession.updateMany({
             where: {
               id: auditSessionId,
@@ -1931,7 +2054,7 @@ export async function recordAuditScan(
               prefetchedUser: scannerUser,
             });
 
-            // Activity event — AUDIT_STARTED.
+            // Activity event: AUDIT_STARTED.
             await recordEvent(
               {
                 organizationId,
@@ -1963,8 +2086,8 @@ export async function recordAuditScan(
             // AUDIT_STARTED, which stays reserved for the genuine first start
             // so reports can still count how many audits ever began.
             //
-            // Guarded on the claim so the scanner that lost this race — the
-            // audit was flipped to ACTIVE a moment ago by someone else — does
+            // Guarded on the claim so the scanner that lost this race (the
+            // audit was flipped to ACTIVE a moment ago by someone else) does
             // not add a duplicate entry.
             if (resumeClaim.count === 1) {
               await createAuditResumedNote({
@@ -2003,7 +2126,7 @@ export async function recordAuditScan(
             // Snapshot what was scanned, so this row still means something
             // once the asset is gone. `scannedAsset` is the org-verified
             // fetch above, so this is the title as it stood at scan time.
-            // `wasExpected` is not known yet — it is derived from the audit's
+            // `wasExpected` is not known yet: it is derived from the audit's
             // own rows below and written with `auditAssetId` in the same
             // transaction.
             assetTitle: scannedAsset.title,
@@ -2016,11 +2139,9 @@ export async function recordAuditScan(
         // A scanning device sends the flag from the expected list it cached at
         // audit start, and that copy goes stale: an admin can remove an asset
         // from a still-PENDING audit (`removeAssetFromAudit`) after the device
-        // loaded it. Trusting the flag then matched zero rows on the
-        // expected-asset update, so the scan got no AuditAsset row at all —
-        // notes and photos could never attach to it — while the session counts
-        // still moved, driving `missingAssetCount` negative and reporting a
-        // found asset that is no longer part of the audit.
+        // loaded it. A stale flag would match no row on the expected-asset
+        // update, leaving the scan without an AuditAsset row (so notes and
+        // photos could not attach) while the session counts still moved.
         //
         // AuditAsset is unique on (auditSessionId, assetId), so that one row is
         // the authority on whether this asset belongs to the audit.
@@ -2045,18 +2166,17 @@ export async function recordAuditScan(
         let insertedUnexpectedRow = false;
 
         if (!auditAssetRow) {
-          // The asset is not part of the audit yet — add it as unexpected,
+          // The asset is not part of the audit yet: add it as unexpected,
           // idempotently.
           //
-          // The read above and this write are not atomic, and the
-          // duplicate-scan short-circuit runs OUTSIDE the transaction, so the
-          // row can appear in between: another scanner recording the same
-          // unexpected asset, or an admin adding it to the still-PENDING audit
-          // as expected (`addAssetsToAudit`). A plain `create` then raises
-          // Prisma P2002 on the (auditSessionId, assetId) unique — which
-          // neither `isLikeShelfError` nor `isAuditAssetFkViolation` (P2003
-          // only) recognises, so it surfaced as a captured 500 and rolled the
-          // whole scan back.
+          // A scan of the same asset recorded by another request is read
+          // again above under the lock, and `addAssetsToAudit` takes the same
+          // lock, so the row is not expected to appear between that read and
+          // this write. The insert stays idempotent as a guard: a plain
+          // `create` that met an existing row would raise
+          // Prisma P2002 on the (auditSessionId, assetId) unique, which neither
+          // `isLikeShelfError` nor `isAuditAssetFkViolation` (P2003 only)
+          // recognises, and roll the whole scan back as a 500.
           //
           // `skipDuplicates` compiles to ON CONFLICT DO NOTHING, which does not
           // abort the transaction, and its `count` is exactly the "did WE
@@ -2113,16 +2233,14 @@ export async function recordAuditScan(
         } else if (auditAssetRow.expected) {
           // Expected asset - update its status to FOUND.
           //
-          // Reached either normally, or when the insert above lost to an admin
-          // adding this asset to the audit as expected mid-transaction. Both
-          // want the same outcome: a scanned asset must not be left PENDING, or
-          // completion would report it missing.
+          // Reached normally, or when the guarded insert above met an
+          // expected row. Either way a scanned asset must not be left
+          // PENDING, or completion would report it missing.
           //
           // Scoped to a row that is not already FOUND so the counts move
-          // exactly once: the duplicate-scan short-circuit above runs outside
-          // the transaction, so two scanners can both reach this point for the
-          // same asset. Without the status guard the second one decrements
-          // `missingAssetCount` again and it goes negative.
+          // exactly once: a row already FOUND without a scan of this request
+          // (a scan of the same asset is answered by the re-read above) must
+          // not decrement `missingAssetCount` again.
           const foundClaim = await tx.auditAsset.updateMany({
             where: {
               auditSessionId,
@@ -2142,9 +2260,9 @@ export async function recordAuditScan(
             foundDelta = 1;
             missingDelta = -1;
           } else if (isQuantityAsset) {
-            // Another scanner's first scan claimed the row first, with its own
-            // count. That count stays (a recount replaces it, not a racing
-            // first scan), so this scan reports and records what is stored.
+            // The row was already FOUND, with its own count. That count stays
+            // (a recount replaces it, not a first scan), so this scan reports
+            // and records what is stored.
             const stored = await tx.auditAsset.findUnique({
               where: { auditSessionId_assetId: { auditSessionId, assetId } },
               select: { expectedQuantity: true, foundQuantity: true },
@@ -2153,14 +2271,13 @@ export async function recordAuditScan(
             storedExpected = stored?.expectedQuantity ?? expectedQuantity;
           }
         } else {
-          // An unexpected row already exists for this asset — its scan was
-          // removed but the row survived, or a concurrent scanner just inserted
-          // it. The unique constraint rules out a second row, so reuse this one
-          // and refresh its scan metadata.
+          // An unexpected row already exists for this asset: its scan was
+          // removed but the row survived. The unique constraint rules out a
+          // second row, so reuse this one and refresh its scan metadata.
           //
-          // A row a concurrent first scan just inserted already carries that
-          // scanner's count, which stays (a recount replaces it, not a racing
-          // first scan): this scan reports and records what is stored.
+          // A row still UNEXPECTED keeps the count it carries (a recount
+          // replaces it, not a first scan): this scan reports and records
+          // what is stored.
           const keepsStoredCount =
             isQuantityAsset &&
             auditAssetRow.status === AuditAssetStatus.UNEXPECTED;
@@ -2182,9 +2299,8 @@ export async function recordAuditScan(
             storedExpected = stored?.expectedQuantity ?? expectedQuantity;
           }
 
-          // Only count it if it was not already counted as unexpected. A row a
-          // concurrent scanner just inserted is already UNEXPECTED and already
-          // counted by them, so this correctly contributes nothing.
+          // Only count it if it was not already counted as unexpected: a row
+          // still UNEXPECTED is already in the count.
           if (auditAssetRow.status !== AuditAssetStatus.UNEXPECTED) {
             unexpectedDelta = 1;
           }
@@ -2208,11 +2324,9 @@ export async function recordAuditScan(
         // Update the audit session counts.
         //
         // Every field is written as a RELATIVE increment, 0 for the ones this
-        // scan does not move. `session` is a pre-transaction snapshot, so
-        // writing its absolute values back for the untouched fields let two
-        // concurrent scanners clobber each other: an unexpected scan committing
-        // `unexpectedAssetCount` 0 -> 1 was immediately undone by an expected
-        // scan writing its own stale `unexpectedAssetCount: 0` back.
+        // scan does not move: `session` is a pre-transaction snapshot, so
+        // writing its absolute values back would undo a concurrent scanner's
+        // change to a field this scan does not touch.
         const updatedSession = await tx.auditSession.update({
           // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: auditSessionId proven org-owned by the db.auditSession.findFirst({ where: { id: auditSessionId, organizationId } }) guard earlier in this fn (throws 404 otherwise); update() requires a unique-only where.
           where: { id: auditSessionId },
@@ -2264,6 +2378,7 @@ export async function recordAuditScan(
         );
 
         return {
+          recordedMeanwhile: false,
           status: "recorded" as const,
           scanId: scan.id,
           auditAssetId,
@@ -2273,20 +2388,22 @@ export async function recordAuditScan(
           foundQuantity: storedCount,
         };
       },
-      { timeout: 15000 }
+      AUDIT_LOCK_TRANSACTION_OPTIONS
     );
 
     // The audit scan is also a scan of the asset, so it counts towards the
-    // asset's scan record and "Last scan". Recorded once per audit scan (the
-    // duplicate short-circuit above returns before this), after the audit
+    // asset's scan record and "Last scan". Recorded once per audit scan (a scan
+    // already recorded, found before or under the lock, adds none), after the audit
     // commits, and non-fatally: it must never fail or roll back the audit.
-    await recordAuditScanNonFatal({
-      code: qrId,
-      asset: scannedAsset,
-      organizationId,
-      userId,
-      userAgent,
-    });
+    if (!recordedMeanwhile) {
+      await recordAuditScanNonFatal({
+        code: qrId,
+        asset: scannedAsset,
+        organizationId,
+        userId,
+        userAgent,
+      });
+    }
 
     return result;
   } catch (cause) {
@@ -2396,6 +2513,9 @@ async function updateAuditScanCount({
   prefetchedAsset: { id: string; title: string };
 }): Promise<RecordAuditScanResult> {
   return db.$transaction(async (tx) => {
+    // A completion in flight holds the lock; once it commits, the status
+    // read below sees the audit completed and the recount writes nothing.
+    await lockAuditSession(tx, { auditSessionId: session.id, organizationId });
     const [liveSession, row] = await Promise.all([
       tx.auditSession.findFirst({
         where: {
@@ -2511,37 +2631,99 @@ async function updateAuditScanCount({
       expectedQuantity,
       foundQuantity: count,
     };
-  });
+  }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 }
 
+/** The columns of an audit row that {@link getAuditResult} reads. */
+const AUDIT_RESULT_ROW_SELECT = {
+  expected: true,
+  status: true,
+  expectedQuantity: true,
+  foundQuantity: true,
+} satisfies Prisma.AuditAssetSelect;
+
 /**
- * Unit totals of an audit's quantity-tracked rows, for the overview's
- * statistics and the Complete Audit dialog. Callers must already have proven
- * the audit belongs to the caller's organization (for example through
+ * The result of an audit: its line counts split into fully found, counted
+ * short and not counted, with the unit totals of its quantity-tracked rows.
+ * For the overview's statistics, the Complete Audit dialog, the completion
+ * note and the completion email. Callers must already have proven the audit
+ * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
+ * Without `isAuditCompleted`, the audit's completion state, its counters and
+ * its rows are read in one snapshot. An open audit's line counts come from
+ * its rows; a completed audit keeps the lines it was completed with, its
+ * counters, and its rows only split them (`auditResultLines`). Whether the
+ * audit is completed also decides how a MISSING row without a count reads, so
+ * an audit completed in between cannot pair its MISSING rows with an open
+ * state.
+ *
+ * With `isAuditCompleted` (completion, from inside its transaction, before it
+ * writes the counters) the line counts come from the rows; completion then
+ * writes them to the counters.
+ *
  * @param auditSessionId - the audit, already org-checked by the caller
- * @returns the totals, or null when the audit has no quantity rows
+ * @param options.isAuditCompleted - the completion state, when the caller
+ *   decides it (completion passes true from inside its transaction)
+ * @param options.client - the active `tx`; requires `isAuditCompleted`
+ * @param options.organizationId - the caller's organization, which scopes the
+ *   read of the completion state
+ * @returns the result every audit surface reports
  */
-export async function getAuditUnitTotals(
-  auditSessionId: string
-): Promise<AuditUnitTotals | null> {
-  const groups = await db.auditAsset.groupBy({
-    by: ["expected", "status"],
-    where: { auditSessionId, expectedQuantity: { not: null } },
-    _count: { _all: true, foundQuantity: true },
-    _sum: { expectedQuantity: true, foundQuantity: true },
-  });
-  return totalAuditUnitGroups(
-    groups.map((group) => ({
-      expected: group.expected,
-      status: group.status,
-      rows: group._count._all,
-      countedRows: group._count.foundQuantity,
-      expectedUnits: group._sum.expectedQuantity,
-      foundUnits: group._sum.foundQuantity,
-    }))
+export async function getAuditResult(
+  auditSessionId: string,
+  options:
+    | {
+        isAuditCompleted?: undefined;
+        client?: undefined;
+        /** Scopes the read of the audit's completion state. */
+        organizationId: string;
+      }
+    | {
+        isAuditCompleted: boolean;
+        client?: Pick<ExtendedPrismaClient, "auditAsset">;
+      }
+): Promise<AuditResult> {
+  if (options.isAuditCompleted !== undefined) {
+    const rows = await (options.client ?? db).auditAsset.findMany({
+      where: { auditSessionId },
+      select: AUDIT_RESULT_ROW_SELECT,
+    });
+    return summarizeAudit({
+      lines: auditLineCountsFromRows(rows),
+      rows,
+      isAuditCompleted: options.isAuditCompleted,
+    });
+  }
+
+  const [session, rows] = await db.$transaction(
+    [
+      db.auditSession.findFirst({
+        where: { id: auditSessionId, organizationId: options.organizationId },
+        select: {
+          completedAt: true,
+          expectedAssetCount: true,
+          foundAssetCount: true,
+          missingAssetCount: true,
+          unexpectedAssetCount: true,
+        },
+      }),
+      db.auditAsset.findMany({
+        where: {
+          auditSessionId,
+          auditSession: { organizationId: options.organizationId },
+        },
+        select: AUDIT_RESULT_ROW_SELECT,
+      }),
+    ],
+    // One snapshot for both reads; READ COMMITTED would read each apart.
+    { isolationLevel: "RepeatableRead" }
   );
+  return summarizeAudit({
+    lines: auditResultLines({ session, rows }),
+    rows,
+    isAuditCompleted: isAuditCompleted(session),
+  });
 }
 
 /** Arguments for {@link removeAuditScan}. */
@@ -2550,11 +2732,20 @@ export interface RemoveAuditScanInput {
   assetId: string;
   userId: string;
   organizationId: string;
+  /**
+   * Set when the caller never saw a save of this scan confirmed (a scan whose
+   * save failed and is being retried): only a scan the caller recorded is
+   * removed, so another auditor's scan of the same asset stays.
+   */
+  onlyOwnScan?: boolean;
 }
 
 /** Result of {@link removeAuditScan}, with the recalculated aggregate counts. */
 export interface RemoveAuditScanResult {
-  /** False when no scan for this asset existed — nothing changed. */
+  /**
+   * False when nothing changed: no scan for this asset existed, or, with
+   * `onlyOwnScan`, the scan was another auditor's.
+   */
   removed: boolean;
   foundAssetCount: number;
   missingAssetCount: number;
@@ -2582,14 +2773,17 @@ export interface RemoveAuditScanResult {
 export async function removeAuditScan(
   input: RemoveAuditScanInput
 ): Promise<RemoveAuditScanResult> {
-  const { auditSessionId, assetId, userId, organizationId } = input;
+  const { auditSessionId, assetId, userId, organizationId, onlyOwnScan } =
+    input;
 
   try {
     return await db.$transaction(async (tx) => {
-      // Read the session INSIDE the transaction. Reading it outside left a
-      // window where an audit completed between the status check and the
-      // write, so a removal could rewrite the numbers of an audit that had
-      // already been reported.
+      // Session row first, as every audit write takes it (see
+      // lockAuditSession).
+      await lockAuditSession(tx, { auditSessionId, organizationId });
+      // Read the session inside the transaction, after the lock: a status
+      // read outside it can predate a completion that committed before the
+      // write, and a removal must not rewrite a reported audit's numbers.
       const session = await tx.auditSession.findFirst({
         where: { id: auditSessionId, organizationId },
         select: {
@@ -2633,7 +2827,12 @@ export async function removeAuditScan(
         },
       });
 
-      if (!existingScan) {
+      // Nothing to remove, or, for a scan the caller never saw saved, one
+      // another auditor recorded: that scan stays, and nothing is written.
+      if (
+        !existingScan ||
+        (onlyOwnScan && existingScan.scannedById !== userId)
+      ) {
         return {
           removed: false,
           foundAssetCount: session.foundAssetCount,
@@ -2669,13 +2868,17 @@ export async function removeAuditScan(
 
       // Recompute aggregates from the rows rather than incrementing, so the
       // session's numbers cannot drift from what its rows actually say.
+      // `missingAssetCount` counts every expected row not located, PENDING
+      // included: creation starts it at every expected asset, a scan takes
+      // one off, and adding or removing assets moves it with the expected
+      // count.
       const [foundAssetCount, missingAssetCount, unexpectedAssetCount] =
         await Promise.all([
           tx.auditAsset.count({
             where: { auditSessionId, expected: true, status: "FOUND" },
           }),
           tx.auditAsset.count({
-            where: { auditSessionId, expected: true, status: "MISSING" },
+            where: { auditSessionId, expected: true, status: { not: "FOUND" } },
           }),
           tx.auditAsset.count({
             where: { auditSessionId, expected: false, status: "UNEXPECTED" },
@@ -2727,7 +2930,7 @@ export async function removeAuditScan(
         missingAssetCount,
         unexpectedAssetCount,
       };
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
   } catch (cause) {
     // ShelfErrors carry their own status and message; rethrow untouched so a
     // 400/404 reaches the caller as itself rather than as a generic 500.
@@ -2926,6 +3129,43 @@ export async function getAuditScans({
 }
 
 /**
+ * Takes the audit's session row for the rest of the transaction, before any
+ * audit row is read or written. Every write that changes an audit's rows or
+ * counters takes it first (scans, recounts, scan removals, adding and removing
+ * assets, completion, edits and comments), so they run one at a time per
+ * audit, always in the same order: no two of them can deadlock, and each reads
+ * what the one before it committed. Completion therefore records every scan,
+ * recount and added asset that committed before it. A later recount, scan
+ * removal, asset change or edit re-checks the status under this lock and
+ * writes nothing. A later scan does not: `recordAuditScan` refuses only archived
+ * audits, so a scan that waited on a completion still writes to the
+ * completed audit's rows and counters.
+ *
+ * NO KEY UPDATE, like the audit edit, so a row inserted for this audit by
+ * another transaction (its foreign-key check) does not wait on it.
+ *
+ * @param tx - the caller's transaction, which holds the lock until it ends
+ * @param auditSessionId - the audit to lock
+ * @param organizationId - its organization; another one's audit locks nothing
+ * @returns the audit's status as committed when the lock was granted, or null
+ *   when no audit matched
+ */
+async function lockAuditSession(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    auditSessionId,
+    organizationId,
+  }: { auditSessionId: string; organizationId: string }
+): Promise<AuditStatus | null> {
+  const rows = await tx.$queryRaw<{ status: AuditStatus }[]>`
+    SELECT id, status FROM "AuditSession"
+    WHERE id = ${auditSessionId} AND "organizationId" = ${organizationId}
+    FOR NO KEY UPDATE
+  `;
+  return rows?.[0]?.status ?? null;
+}
+
+/**
  * Writes to an audit session only while it is still in one of `allowedStatuses`.
  *
  * A status read earlier in the same transaction does not hold: under READ
@@ -2936,9 +3176,9 @@ export async function getAuditScans({
  * transaction rolls back everything it did before the write — asset rows,
  * notes and events included.
  *
- * Kept as the last session write rather than a lock taken up front: the scan
- * path locks audit-asset rows before the session row, and locking the session
- * first here would take the two in the opposite order.
+ * Callers that change an audit's rows take {@link lockAuditSession} first,
+ * so this write never waits on a session lock held by a transaction that is
+ * itself waiting on one of their rows.
  *
  * @param tx - The caller's transaction
  * @param auditSessionId - The audit being written
@@ -3058,7 +3298,11 @@ export async function completeAuditSession({
   hints: ClientHint;
 }): Promise<void> {
   try {
-    await db.$transaction(async (tx) => {
+    const result = await db.$transaction(async (tx) => {
+      // Before any read: every scan, recount and added asset that committed
+      // first is in the rows read below. A later one waits for this
+      // transaction (see lockAuditSession for which of them are then refused).
+      await lockAuditSession(tx, { auditSessionId: sessionId, organizationId });
       // Verify session exists and belongs to organization
       const session = await tx.auditSession.findUnique({
         where: { id: sessionId, organizationId },
@@ -3114,34 +3358,13 @@ export async function completeAuditSession({
         },
       });
 
-      // Get all counts for completion note
-      const [expectedCount, foundCount, missingCount, unexpectedCount] =
-        await Promise.all([
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              expected: true,
-            },
-          }),
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              status: "FOUND",
-            },
-          }),
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              status: "MISSING",
-            },
-          }),
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              expected: false,
-            },
-          }),
-        ]);
+      // Read after the unscanned rows turned MISSING above, so every expected
+      // line is either located or missing. The note, the email, the event
+      // and the session's missing count all report this one result.
+      const result = await getAuditResult(sessionId, {
+        isAuditCompleted: true,
+        client: tx,
+      });
 
       // Update session to completed — only if it is still open, so a cancel or
       // archive that landed since the check above is not overwritten.
@@ -3149,10 +3372,15 @@ export async function completeAuditSession({
         auditSessionId: sessionId,
         organizationId,
         allowedStatuses: [AuditStatus.PENDING, AuditStatus.ACTIVE],
+        // The counters keep the lines this result reports, so the audit
+        // reads the same after an asset is deleted (`auditResultLines`).
         data: {
           status: AuditStatus.COMPLETED,
           completedAt: new Date(),
-          missingAssetCount: missingCount,
+          expectedAssetCount: result.expected,
+          foundAssetCount: result.located,
+          missingAssetCount: result.missing,
+          unexpectedAssetCount: result.unexpected,
         },
       });
 
@@ -3160,10 +3388,7 @@ export async function completeAuditSession({
       await createAuditCompletedNote({
         auditSessionId: sessionId,
         userId,
-        expectedCount,
-        foundCount,
-        missingCount,
-        unexpectedCount,
+        result,
         completionNote,
         tx,
       });
@@ -3178,16 +3403,25 @@ export async function completeAuditSession({
           entityType: "AUDIT",
           entityId: sessionId,
           auditSessionId: sessionId,
+          // `foundCount` is every expected line located, at any count, as
+          // the session's `foundAssetCount` counts it.
+          // The split of the located lines and the units short are kept
+          // too: the rows that give them go when an asset is deleted.
           meta: {
-            expectedCount,
-            foundCount,
-            missingCount,
-            unexpectedCount,
+            expectedCount: result.expected,
+            foundCount: result.located,
+            missingCount: result.missing,
+            unexpectedCount: result.unexpected,
+            countedShortCount: result.countedShort,
+            notCountedCount: result.notCounted,
+            shortUnits: result.units?.shortUnits ?? 0,
           },
         },
         tx
       );
-    });
+
+      return result;
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 
     // Fetch full audit details for email notification
     const completedAudit = await db.auditSession.findFirst({
@@ -3292,6 +3526,7 @@ export async function completeAuditSession({
         hints,
         completedAt: completedAudit.completedAt,
         wasOverdue: Boolean(wasOverdue),
+        result,
       });
     }
 
@@ -3985,6 +4220,10 @@ async function writeExpectedAuditAssets(
     audit: { id: string; name: string; scopeMeta: unknown };
   }
 ): Promise<string[]> {
+  // Session row first, as every audit write takes it: a completion running
+  // now either finishes first, and the status guard below refuses this
+  // chunk, or waits for it (see lockAuditSession).
+  await lockAuditSession(tx, { auditSessionId, organizationId });
   const existing = await tx.auditAsset.findMany({
     where: { auditSessionId, assetId: { in: assetIds } },
     select: { assetId: true },
@@ -4091,9 +4330,9 @@ async function addExpectedAuditAssetsInChunks({
   for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
     const chunkAdded = await db.$transaction(
       (tx) => writeExpectedAuditAssets(tx, { ...args, assetIds: chunkIds }),
-      // A chunk writes up to its size in rows, events and notes; the 5s
-      // default is too short when the pool is busy.
-      LONG_TRANSACTION_OPTIONS
+      // A chunk writes up to its size in rows, events and notes; web only, so
+      // it may wait longer for a connection (see the options' JSDoc).
+      AUDIT_LOCK_BULK_TRANSACTION_OPTIONS
     );
 
     added.push(...chunkAdded);
@@ -4287,6 +4526,9 @@ export async function removeAssetFromAudit({
   userId: string;
 }): Promise<void> {
   return db.$transaction(async (tx) => {
+    // Session row first, as every audit write takes it (see
+    // lockAuditSession).
+    await lockAuditSession(tx, { auditSessionId: auditId, organizationId });
     // Verify audit exists and is PENDING
     const audit = await tx.auditSession.findUnique({
       where: { id: auditId, organizationId },
@@ -4411,7 +4653,7 @@ export async function removeAssetFromAudit({
       { assetIds: [auditAsset.assetId], userId, organizationId, audit },
       tx
     );
-  });
+  }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 }
 
 /**
@@ -4433,6 +4675,9 @@ export async function removeAssetsFromAudit({
 }): Promise<{ removedCount: number }> {
   return db.$transaction(
     async (tx) => {
+      // Session row first, as every audit write takes it (see
+      // lockAuditSession).
+      await lockAuditSession(tx, { auditSessionId: auditId, organizationId });
       // Verify audit exists and is PENDING
       const audit = await tx.auditSession.findUnique({
         where: { id: auditId, organizationId },
@@ -4553,8 +4798,8 @@ export async function removeAssetsFromAudit({
       return { removedCount: auditAssets.length };
     },
     // The body grows with the asset list: audit rows, one event and one note
-    // per asset. Large selections outgrow the 5s default.
-    LONG_TRANSACTION_OPTIONS
+    // per asset. Web only, so it may wait longer for a connection.
+    AUDIT_LOCK_BULK_TRANSACTION_OPTIONS
   );
 }
 
@@ -4634,7 +4879,7 @@ export async function archiveAuditSession({
         },
         tx
       );
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
   } catch (cause) {
     if (isLikeShelfError(cause)) throw cause;
     throw new ShelfError({
@@ -4858,7 +5103,7 @@ export async function bulkArchiveAudits({
         })),
         tx
       );
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
   } catch (cause) {
     if (isLikeShelfError(cause)) throw cause;
     throw new ShelfError({
@@ -5255,7 +5500,7 @@ export async function bulkDeleteAudits({
       }
 
       return deleted;
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 
     // Permanent deletion leaves no AuditNote trail for any of these rows
     // (cascade wipes them). Structured info log retains a trace.

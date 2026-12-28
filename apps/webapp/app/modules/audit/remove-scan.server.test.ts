@@ -18,7 +18,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
 import { recordEvent } from "~/modules/activity-event/service.server";
-import { removeAuditScan } from "~/modules/audit/service.server";
+import {
+  AUDIT_LOCK_TRANSACTION_OPTIONS,
+  removeAuditScan,
+} from "~/modules/audit/service.server";
 
 // why: the subject is the branch logic and the recompute; the database is the
 // boundary being asserted against, so it is the one thing mocked. $transaction
@@ -28,6 +31,9 @@ vi.mock("~/database/db.server", () => ({
     $transaction: vi
       .fn()
       .mockImplementation((cb: (tx: unknown) => unknown) => cb(db)),
+    // why: the removal locks the audit's session row first; the lock only
+    // needs to resolve.
+    $queryRaw: vi.fn().mockResolvedValue([]),
     auditSession: {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
@@ -127,6 +133,30 @@ describe("removeAuditScan", () => {
     });
   });
 
+  it("locks the audit before it reads the audit or the scan", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-1",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    await removeAuditScan(ARGS);
+
+    // Session row first, as every audit write takes it, so a removal and a
+    // recount or completion never wait on each other in opposite orders.
+    const queryRaw = vi.mocked(db.$queryRaw);
+    expect(
+      String((queryRaw.mock.calls[0][0] as unknown as string[]).join(""))
+    ).toMatch(/FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s);
+    expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(db.auditSession.findFirst).mock.invocationCallOrder[0]
+    );
+    // Waiting for that lock counts toward the removal's timeout.
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
+  });
+
   it("deletes an unexpected asset's row along with the scan", async () => {
     vi.mocked(db.auditScan.findFirst).mockResolvedValue({
       id: "scan-2",
@@ -159,6 +189,16 @@ describe("removeAuditScan", () => {
         foundAssetCount: 2,
         missingAssetCount: 2,
         unexpectedAssetCount: 1,
+      },
+    });
+    // Missing counts every expected row not located, a PENDING one included,
+    // as creation and scanning count it (the real-database case is in
+    // test/db/audit-scan-concurrency.db.test.ts).
+    expect(db.auditAsset.count).toHaveBeenCalledWith({
+      where: {
+        auditSessionId: "audit-1",
+        expected: true,
+        status: { not: "FOUND" },
       },
     });
   });
@@ -272,5 +312,71 @@ describe("removeAuditScan", () => {
     await expect(removeAuditScan(ARGS)).rejects.toThrow(/not found/i);
     expect(db.auditScan.findFirst).not.toHaveBeenCalled();
     expect(db.auditSession.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("removeAuditScan for a scan the caller never saw saved", () => {
+  const unconfirmed = { ...ARGS, onlyOwnScan: true };
+
+  it("removes the caller's own scan, a save that committed behind an error", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-1",
+      scannedById: "user-1",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    const result = await removeAuditScan(unconfirmed);
+
+    expect(result.removed).toBe(true);
+    expect(db.auditScan.delete).toHaveBeenCalledWith({
+      where: { id: "scan-1" },
+    });
+  });
+
+  it("keeps another auditor's scan and writes nothing", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-other",
+      scannedById: "user-2",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    const result = await removeAuditScan(unconfirmed);
+
+    // The session's counts as they stand under the lock.
+    expect(result).toEqual({
+      removed: false,
+      foundAssetCount: 3,
+      missingAssetCount: 1,
+      unexpectedAssetCount: 1,
+    });
+    expect(db.auditScan.delete).not.toHaveBeenCalled();
+    expect(db.auditAsset.update).not.toHaveBeenCalled();
+    expect(db.auditAsset.delete).not.toHaveBeenCalled();
+    expect(db.auditSession.updateMany).not.toHaveBeenCalled();
+    expect(recordEvent).not.toHaveBeenCalled();
+  });
+
+  it("reports removed: false when there is no scan at all", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue(null as never);
+
+    const result = await removeAuditScan(unconfirmed);
+
+    expect(result.removed).toBe(false);
+    expect(db.auditScan.delete).not.toHaveBeenCalled();
+  });
+
+  it("removes another auditor's scan when the removal is not marked onlyOwnScan", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-other",
+      scannedById: "user-2",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    const result = await removeAuditScan(ARGS);
+
+    expect(result.removed).toBe(true);
+    expect(db.auditScan.delete).toHaveBeenCalledWith({
+      where: { id: "scan-other" },
+    });
   });
 });

@@ -1,7 +1,41 @@
-import { AssetType } from "@prisma/client";
-import type { Kit, KitStatus, Prisma } from "@prisma/client";
+import { AssetType, KitStatus } from "@prisma/client";
+import type { Kit, Prisma } from "@prisma/client";
 import type { AllowedCustodianFilterIds } from "~/modules/asset/utils.server";
 import { applyCustodianAllowList } from "~/modules/asset/utils.server";
+import { OUT_OF_SERVICE_KIT_MEMBER } from "./out-of-service-members";
+import {
+  KIT_OUT_OF_SERVICE_STATUS_FILTER,
+  parseKitStatusFilterValue,
+} from "./status-filter";
+import type { KitStatusFilterValue } from "./status-filter";
+
+/**
+ * Status fragment shared by the web kit lists and by the "select all"
+ * expansion over them.
+ *
+ * Filters follow the display rule (`status-filter.ts`): AVAILABLE leaves out
+ * kits with an out-of-service member, and `OUT_OF_SERVICE` matches every kit
+ * with one, whatever its status. Archived members never mark a kit, as on its
+ * badge.
+ *
+ * The AVAILABLE and `OUT_OF_SERVICE` forms carry an `assetKits` filter, so a
+ * caller with an `assetKits` condition of its own merges the two instead of
+ * assigning over this one.
+ *
+ * @param status - A validated status filter value
+ * @returns A `Prisma.KitWhereInput` fragment to spread into the list's `where`
+ */
+export function buildKitStatusWhere(
+  status: KitStatusFilterValue
+): Prisma.KitWhereInput {
+  if (status === KIT_OUT_OF_SERVICE_STATUS_FILTER) {
+    return { assetKits: { some: OUT_OF_SERVICE_KIT_MEMBER } };
+  }
+  if (status === KitStatus.AVAILABLE) {
+    return { status, assetKits: { none: OUT_OF_SERVICE_KIT_MEMBER } };
+  }
+  return { status };
+}
 
 export function getKitsWhereInput({
   organizationId,
@@ -28,10 +62,7 @@ export function getKitsWhereInput({
   const searchParams = new URLSearchParams(currentSearchParams);
 
   const search = searchParams.get("s");
-  const status =
-    searchParams.get("status") === "ALL"
-      ? null
-      : (searchParams.get("status") as KitStatus);
+  const status = parseKitStatusFilterValue(searchParams.get("status"));
 
   /**
    * `getAll`, because the custodian control is a multi-select: `DynamicDropdown`
@@ -49,9 +80,9 @@ export function getKitsWhereInput({
     allowedTeamMemberIds
   );
 
-  // Same predicate as the kits index (`getPaginatedAndFilterableKits`): a
-  // "select all" must act on exactly the kits the list shows, including those
-  // found by a barcode value.
+  // Same search and status predicates as the kits index
+  // (`getPaginatedAndFilterableKits`): a "select all" must act on exactly the
+  // kits the list shows, including those found by a barcode value.
   if (search) {
     const searchTerm = search.toLowerCase().trim();
     where.OR = [
@@ -65,7 +96,7 @@ export function getKitsWhereInput({
   }
 
   if (status) {
-    where.status = status;
+    Object.assign(where, buildKitStatusWhere(status));
   }
 
   if (teamMemberIds.length) {

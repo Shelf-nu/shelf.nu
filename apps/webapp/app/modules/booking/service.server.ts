@@ -9275,6 +9275,14 @@ async function checkinBookingAndCountUnits({
          * a second time and a kit would keep holding units that are gone.
          */
         const accountedBySliceId = new Map<string, number>();
+        /**
+         * Units this check-in itself accounts for on each quantity slice
+         * (returned, used up, lost and damaged together). It is the number a
+         * slice's BOOKING_CHECKED_IN event carries: units that came back in
+         * earlier batches are on those batches' BOOKING_PARTIAL_CHECKIN
+         * events, so the booked quantity would count them a second time.
+         */
+        const checkedInNowBySliceId = new Map<string, number>();
         if (qtyTrackedAssetIds.length > 0) {
           const loggedRows = await tx.consumptionLog.findMany({
             where: {
@@ -9461,6 +9469,10 @@ async function checkinBookingAndCountUnits({
           // specific slice): honour that; otherwise tag with this slice's
           // id so the auto-default path never writes NULL.
           const dispBookingAssetId = disposition.bookingAssetId ?? slice.id;
+          checkedInNowBySliceId.set(
+            dispBookingAssetId,
+            (checkedInNowBySliceId.get(dispBookingAssetId) ?? 0) + claimed
+          );
 
           // Settled on the source rows before any log is written; LEGACY
           // groups come back `legacy` and keep the slice's recorded source.
@@ -9727,8 +9739,10 @@ async function checkinBookingAndCountUnits({
         }
 
         // Activity events: one BOOKING_CHECKED_IN per slice this check-in
-        // reconciles (see `checkedInBookingAssets`). Per-row `meta.quantity` is
-        // sourced from the pivot row (qty-tracked only via assetQtyMeta).
+        // reconciles (see `checkedInBookingAssets`). Per-row `meta.quantity`
+        // (qty-tracked only via assetQtyMeta) is the units this check-in
+        // accounted for on the slice, not its booked quantity; a slice with
+        // nothing left to account for carries no quantity.
         // Atomic with the booking status update for audit trail consistency.
         if (checkedInBookingAssets.length > 0) {
           await recordEvents(
@@ -9741,7 +9755,7 @@ async function checkinBookingAndCountUnits({
               bookingId: bookingFound.id,
               assetId: ba.asset.id,
               meta: {
-                ...assetQtyMeta(ba.asset, ba.quantity),
+                ...assetQtyMeta(ba.asset, checkedInNowBySliceId.get(ba.id)),
                 ...bookingMethodMeta(provenance, [ba.id]),
               },
             })),
@@ -12320,21 +12334,49 @@ export async function partialCheckinBooking({
         slices.push(d.bookingAssetId);
         sliceIdsByAssetId.set(d.assetId, slices);
       }
+      /**
+       * Units this batch accounts for on each quantity-tracked asset
+       * (returned, used up, lost and damaged together, over every slice the
+       * batch named). The asset's event carries it as `meta.quantity`, the
+       * same meaning the BOOKING_CHECKED_IN event of a full check-in gives
+       * it, so a booking's check-in events add up to the units accounted for.
+       */
+      const checkedInNowByAssetId = new Map<
+        string,
+        { asset: QtyDispositionSummary; quantity: number }
+      >();
+      for (const summary of qtySummaries) {
+        const units =
+          summary.returned + summary.consumed + summary.lost + summary.damaged;
+        const entry = checkedInNowByAssetId.get(summary.assetId);
+        checkedInNowByAssetId.set(summary.assetId, {
+          asset: summary,
+          quantity: (entry?.quantity ?? 0) + units,
+        });
+      }
       if (assetIdsTouchedInTx.length > 0) {
         await recordEvents(
-          assetIdsTouchedInTx.map((assetId) => ({
-            organizationId,
-            actorUserId: userId,
-            action: "BOOKING_PARTIAL_CHECKIN",
-            entityType: "BOOKING",
-            entityId: id,
-            bookingId: id,
-            assetId,
-            meta: bookingMethodMeta(
-              provenance,
-              sliceIdsByAssetId.get(assetId) ?? []
-            ),
-          })),
+          assetIdsTouchedInTx.map((assetId) => {
+            const checkedInNow = checkedInNowByAssetId.get(assetId);
+            return {
+              organizationId,
+              actorUserId: userId,
+              action: "BOOKING_PARTIAL_CHECKIN" as const,
+              entityType: "BOOKING" as const,
+              entityId: id,
+              bookingId: id,
+              assetId,
+              meta: {
+                ...(checkedInNow
+                  ? assetQtyMeta(checkedInNow.asset, checkedInNow.quantity)
+                  : {}),
+                ...bookingMethodMeta(
+                  provenance,
+                  sliceIdsByAssetId.get(assetId) ?? []
+                ),
+              },
+            };
+          }),
           tx
         );
       }

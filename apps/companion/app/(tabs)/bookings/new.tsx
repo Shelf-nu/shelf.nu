@@ -40,13 +40,20 @@ import {
   wallClockOnDayInZone,
   wallClockWireInZone,
 } from "@shelf/datetime";
+import { countCharacters } from "@/lib/asset-description";
 import { keepEndAfterStart } from "@/lib/booking-dates";
+import {
+  BOOKING_DESCRIPTION_MAX_LENGTH,
+  BOOKING_DESCRIPTION_TOO_LONG_MESSAGE,
+  isBookingDescriptionTooLong,
+} from "@/lib/booking-description";
 import { useDateFormatter } from "@/lib/use-date-formatter";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
-import { labelForRequired } from "@/lib/a11y";
+import { announce, labelForRequired } from "@/lib/a11y";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { DateTimeField } from "@/components/date-time-field";
+import { CharacterCount } from "@/components/shared/character-count";
 import { ErrorBoundary } from "@/components/error-boundary";
 
 /**
@@ -233,11 +240,20 @@ function CreateBookingContent() {
     });
   }, []);
 
+  const descriptionTooLong = isBookingDescriptionTooLong(description);
+  useEffect(() => {
+    if (descriptionTooLong) announce(BOOKING_DESCRIPTION_TOO_LONG_MESSAGE);
+  }, [descriptionTooLong]);
+
   // ── Submit ──────────────────────────────────────
   const handleSubmit = async () => {
     if (!currentOrg) return;
     if (name.trim().length < 2) {
       Alert.alert("Validation", "Name must be at least 2 characters.");
+      return;
+    }
+    if (descriptionTooLong) {
+      Alert.alert("Validation", BOOKING_DESCRIPTION_TOO_LONG_MESSAGE);
       return;
     }
     if (!custodian) {
@@ -280,7 +296,12 @@ function CreateBookingContent() {
   };
 
   const canSubmit =
-    name.trim().length >= 2 && !!custodian && !!from && !!to && !isSubmitting;
+    name.trim().length >= 2 &&
+    !descriptionTooLong &&
+    !!custodian &&
+    !!from &&
+    !!to &&
+    !isSubmitting;
 
   return (
     <KeyboardAvoidingView
@@ -331,9 +352,17 @@ function CreateBookingContent() {
             placeholderTextColor={colors.placeholderText}
             multiline
             textAlignVertical="top"
-            maxLength={1000}
             accessibilityLabel="Description"
           />
+          <CharacterCount
+            count={countCharacters(description)}
+            max={BOOKING_DESCRIPTION_MAX_LENGTH}
+          />
+          {descriptionTooLong && (
+            <Text style={styles.errorHint} accessibilityRole="alert">
+              {BOOKING_DESCRIPTION_TOO_LONG_MESSAGE}
+            </Text>
+          )}
         </View>
 
         {/* ── Custodian (required) ─────────────────── */}
