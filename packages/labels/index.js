@@ -156,6 +156,15 @@ export const AUDIT_ASSET_STATUS_LABELS = Object.freeze({
   UNEXPECTED: "Unexpected",
 });
 
+// How an audit's result splits the expected lines it located. A quantity-
+// tracked pool located with fewer units than expected is "Counted short" (a
+// count of 0 included); one located without a count is "Not counted", which is
+// not the same answer as a count of 0.
+export const AUDIT_RESULT_LABELS = Object.freeze({
+  countedShort: "Counted short",
+  notCounted: "Not counted",
+});
+
 /**
  * Wording for an audit scan whose asset no longer exists.
  *

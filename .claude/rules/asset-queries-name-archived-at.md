@@ -6,7 +6,7 @@ paths:
 
 # Asset Queries Name `archivedAt`
 
-Archived assets (`Asset.archivedAt`, issue #382) are out of service. A read that
+Archived assets (`Asset.archivedAt`, issue #382) are retired and read-only. A read that
 forgets them quietly offers or counts them again, and typecheck cannot tell.
 `local-rules/require-archived-at-check-on-asset-queries` (error) makes every
 `<client>.asset.find*/count/aggregate/groupBy` with a literal `where` name
