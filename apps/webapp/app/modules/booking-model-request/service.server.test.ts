@@ -1155,6 +1155,30 @@ describe("getAssetModelAvailability", () => {
       });
     });
 
+    it("still reports a late unit that a booking starting after the window also names", async () => {
+      expect.assertions(2);
+      stageTotal(3);
+      // The later booking (days 8 to 9) names the late unit and one more, and
+      // sent only the other one out early, on day 4. That early unit is what
+      // brings the booking into this read; its planned claim, the one naming
+      // the late unit, is not active in the window and hides nothing.
+      stageOtherBookings([
+        {
+          ...otherBooking("late", day(1), day(2), "Late shoot"),
+          bookingAssets: [unitOut("unit-1", day(1))],
+        },
+        {
+          ...otherBooking("later", day(8), day(9)),
+          bookingAssets: [unit("unit-1"), unitOut("unit-2", day(4))],
+        },
+      ]);
+
+      const result = await measure({ from: day(4), to: day(5) });
+
+      expect(result.available).toBe(2);
+      expect(result.notReturned.count).toBe(1);
+    });
+
     it("counts an ended booking in full when the window has no end", async () => {
       expect.assertions(2);
       stageTotal(3);

@@ -135,7 +135,12 @@ export function ModelUnitsNotReturnedBadge({
           <UnitsNotReturnedSentence notReturned={notReturned} needed={needed} />
         </span>
       }
-      className={className}
+      // Amber is the badge's own palette and means the reservation depends on
+      // the late units. When it does not, the chip is information only.
+      className={tw(
+        needed ? null : "border-gray-200 bg-gray-50 text-gray-700",
+        className
+      )}
     />
   );
 }

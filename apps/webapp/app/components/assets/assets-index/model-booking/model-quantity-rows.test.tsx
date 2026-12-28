@@ -279,6 +279,23 @@ describe("ModelQuantityRows", () => {
       ).toBeInTheDocument();
     });
 
+    it("counts what the booking already takes of the pool, not only its reservation", () => {
+      // Three free, one of them late. The booking holds one unit by name with
+      // no reservation, so adding two needs all three.
+      render(
+        <ModelQuantityRows
+          rows={[{ ...lateRow, alreadyReserved: 0, poolFootprint: 1 }]}
+          quantities={{ m1: 2 }}
+          onChange={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      );
+
+      expect(
+        screen.getByText(/This reservation needs it back before it starts\./)
+      ).toBeInTheDocument();
+    });
+
     it("describes the input with the note", () => {
       render(
         <ModelQuantityRows

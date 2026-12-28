@@ -539,6 +539,7 @@ export default function AddModelsToExistingBookingDialog() {
           alreadyReserved: context?.alreadyReserved,
           available: context?.available,
           notReturned: context?.notReturned,
+          poolFootprint: context?.poolFootprint,
         };
       }),
     [modelsToReserve, availabilityByModel]

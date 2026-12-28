@@ -52,6 +52,12 @@ export type ModelQuantityRow = {
    * when the window is known.
    */
   notReturned?: ModelUnitsNotReturned;
+  /**
+   * What the chosen booking already takes of this model's pool: the units it
+   * holds by name plus what its reservation is still owed. Decides whether the
+   * late units are needed. Falls back to `alreadyReserved` when absent.
+   */
+  poolFootprint?: number;
 };
 
 /** Props for {@link ModelQuantityRows}. */
@@ -194,7 +200,8 @@ function ModelQuantityRowItem({
   const needsLateUnits =
     lateUnits > 0 &&
     row.available !== undefined &&
-    (row.alreadyReserved ?? 0) + quantity > row.available - lateUnits;
+    (row.poolFootprint ?? row.alreadyReserved ?? 0) + quantity >
+      row.available - lateUnits;
   const describedBy = [nameId, hint ? hintId : null, lateUnits ? lateId : null]
     .filter(Boolean)
     .join(" ");

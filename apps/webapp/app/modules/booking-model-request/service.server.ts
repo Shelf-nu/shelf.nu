@@ -278,6 +278,32 @@ function bookingsEndedBeforeWindowWithUnitOut(
 }
 
 /**
+ * Whether a claim holds anything at some instant of the window, by the same
+ * half-open reading as {@link measureModelPoolPeak}: the claim's span, clipped
+ * to the window, is not empty. The pool read also returns bookings that start
+ * after the window with a unit already out; their planned claim is not active
+ * in it, only the early stretch of the departed unit is.
+ *
+ * Without a full window, or for a window that is a single instant, every claim
+ * counts: the conservative reading.
+ *
+ * @param claim - The claim's own span (`null` ends are open)
+ * @param window - The window being measured
+ */
+function claimIsActiveInWindow(
+  claim: Pick<ModelPoolClaim, "from" | "to">,
+  window: { from?: Date | null; to?: Date | null }
+): boolean {
+  if (!window.from || !window.to) return true;
+  const windowFrom = window.from.getTime();
+  const windowTo = window.to.getTime();
+  if (windowTo <= windowFrom) return true;
+  const start = Math.max(claim.from?.getTime() ?? windowFrom, windowFrom);
+  const end = Math.min(claim.to?.getTime() ?? windowTo, windowTo);
+  return start < end;
+}
+
+/**
  * Whether a booking ended before the window starts, so by its dates it claims
  * nothing in it.
  *
@@ -1128,10 +1154,13 @@ async function readModelPools({
       const reserved = reservedConcrete + reservedViaRequest;
       const available = Math.max(0, total - inCustody - reserved);
 
-      // A late unit that a booking reaching the window also names is deducted
-      // there as a named unit, so it is not one of the free ones.
+      // A late unit that a claim inside the window also names is deducted
+      // there as a named unit, so it is not one of the free ones. A claim
+      // wholly outside the window deducts nothing, so it hides nothing either.
       const namedInWindow = new Set(
-        claims.flatMap((claim) => [...claim.named])
+        claims
+          .filter((claim) => claimIsActiveInWindow(claim, { from, to }))
+          .flatMap((claim) => [...claim.named])
       );
       const lateUnitIds = new Set<string>();
       const lateBookings: AssetModelUnitsNotReturned["bookings"] = [];

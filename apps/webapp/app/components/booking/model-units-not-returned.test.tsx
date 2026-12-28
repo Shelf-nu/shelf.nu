@@ -96,6 +96,22 @@ describe("ModelUnitsNotReturnedBadge", () => {
     expect(screen.getByText("1 not returned yet")).toBeInTheDocument();
   });
 
+  it("is amber only when the reservation needs the late units", () => {
+    const { unmount } = renderInRouter(
+      <ModelUnitsNotReturnedBadge notReturned={oneLateUnit} needed />
+    );
+    expect(screen.getByText("1 not returned yet")).toHaveClass(
+      "text-warning-700"
+    );
+    unmount();
+
+    renderInRouter(<ModelUnitsNotReturnedBadge notReturned={oneLateUnit} />);
+    expect(screen.getByText("1 not returned yet")).toHaveClass("text-gray-700");
+    expect(screen.getByText("1 not returned yet")).not.toHaveClass(
+      "text-warning-700"
+    );
+  });
+
   it("renders nothing without late units", () => {
     const { container } = renderInRouter(
       <ModelUnitsNotReturnedBadge notReturned={undefined} />

@@ -27,6 +27,7 @@ import { z } from "zod";
 import { db } from "~/database/db.server";
 import {
   getAssetModelAvailability,
+  readOwnNamedUnits,
   unitsNotReturnedForViewer,
   type AssetModelUnitsNotReturned,
 } from "~/modules/booking-model-request/service.server";
@@ -68,7 +69,26 @@ export type BookingModelAvailabilityRow = {
    * bookings are named only for a caller who sees every booking.
    */
   notReturned: AssetModelUnitsNotReturned;
+  /**
+   * What this booking already takes of the pool: the units it holds by name
+   * outside custody plus what its reservation is still owed. Unlike
+   * `alreadyReserved` it counts units added by name with no reservation, and
+   * counts an assigned unit once. Absent for a booking that does not exist yet.
+   */
+  poolFootprint?: number;
 };
+
+/**
+ * The units of a model the booking holds by name that the pool has not already
+ * deducted as custody.
+ *
+ * @param held - The booking's named units of the model, when it has any
+ */
+function namedNotInCustodyOf(
+  held: { unitIds: Set<string>; inCustody: number } | undefined
+): number {
+  return held ? held.unitIds.size - held.inCustody : 0;
+}
 
 /** Query shape: one `assetModelId` parameter per selected model. */
 const ModelAvailabilityQuerySchema = z.object({
@@ -178,11 +198,24 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     const reservations = await db.bookingModelRequest.findMany({
       where: { bookingId, assetModelId: { in: knownModelIds } },
-      select: { assetModelId: true, quantity: true },
+      select: { assetModelId: true, quantity: true, fulfilledQuantity: true },
     });
     const reservedByModel = new Map(
       reservations.map((row) => [row.assetModelId, row.quantity])
     );
+    const outstandingByModel = new Map(
+      reservations.map((row) => [
+        row.assetModelId,
+        Math.max(0, row.quantity - row.fulfilledQuantity),
+      ])
+    );
+    // The units the booking holds by name, the other half of its footprint.
+    const heldByModel = await readOwnNamedUnits({
+      bookingId,
+      assetModelIds: knownModelIds,
+      organizationId,
+      tx: db,
+    });
 
     // Sequential, not `Promise.all`: each call fans out into several
     // aggregates of its own, so a parallel sweep over a full page of models
@@ -206,6 +239,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         notReturned: unitsNotReturnedForViewer(availability.notReturned, {
           seesAllBookings: access.bookings.seeAll,
         }),
+        poolFootprint:
+          namedNotInCustodyOf(heldByModel.get(assetModelId)) +
+          (outstandingByModel.get(assetModelId) ?? 0),
       });
     }
 

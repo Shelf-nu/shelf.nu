@@ -14,7 +14,10 @@ import { permissionContext } from "@helpers/role-access";
 import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
-import { getAssetModelAvailability } from "~/modules/booking-model-request/service.server";
+import {
+  getAssetModelAvailability,
+  readOwnNamedUnits,
+} from "~/modules/booking-model-request/service.server";
 import { loader } from "~/routes/api+/bookings.$bookingId.model-availability";
 import { requirePermission } from "~/utils/roles.server";
 
@@ -61,6 +64,7 @@ vi.mock(
       >()
     ).unitsNotReturnedForViewer,
     getAssetModelAvailability: vi.fn(),
+    readOwnNamedUnits: vi.fn(),
   })
 );
 
@@ -101,8 +105,24 @@ beforeEach(() => {
     { id: "model-1" },
   ] as never);
   vi.mocked(db.bookingModelRequest.findMany).mockResolvedValue([
-    { assetModelId: "model-1", quantity: 2 },
+    // Two reserved, one of them already assigned to a unit.
+    { assetModelId: "model-1", quantity: 2, fulfilledQuantity: 1 },
   ] as never);
+  // Three units held by name (the assigned one and two added directly), one
+  // of them in custody and so already deducted from the pool.
+  vi.mocked(readOwnNamedUnits).mockResolvedValue(
+    new Map([
+      [
+        "model-1",
+        {
+          unitIds: new Set(["unit-1", "unit-2", "unit-3"]),
+          inCustody: 1,
+          inCustodyUnitIds: new Set(["unit-3"]),
+          outOfServiceUnitIds: new Set<string>(),
+        },
+      ],
+    ])
+  );
   vi.mocked(getAssetModelAvailability).mockResolvedValue({
     available: 7,
     notReturned: LATE,
@@ -121,6 +141,8 @@ describe("api/bookings/:bookingId/model-availability", () => {
           alreadyReserved: 2,
           available: 7,
           notReturned: LATE,
+          // 2 named outside custody + 1 the reservation is still owed.
+          poolFootprint: 3,
         },
       ],
     });
