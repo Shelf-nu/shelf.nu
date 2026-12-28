@@ -13,12 +13,8 @@
  * @see {@link file://./../components/kits/bulk-actions-dropdown.tsx} — consumer
  */
 
-import type { AssetStatus } from "@prisma/client";
-import {
-  outOfServiceKitMembers,
-  type KitMemberOutOfServiceRow,
-} from "~/modules/kit/out-of-service-members";
-import { ALL_SELECTED_KEY } from "./list";
+import type { AssetStatus, AssetType } from "@prisma/client";
+import { isQuantityTracked } from "~/modules/asset/utils";
 
 /** Statuses that make a kit member ineligible for a custody assignment. */
 const CUSTODY_BLOCKING_ASSET_STATUSES: AssetStatus[] = [
@@ -34,16 +30,24 @@ const CUSTODY_BLOCKING_ASSET_STATUSES: AssetStatus[] = [
  */
 export type KitRowWithMemberStatuses = {
   id: string;
-  assetKits?: { asset: { status: AssetStatus } }[];
+  assetKits?: { asset: { status: AssetStatus; type: AssetType } }[];
 };
 
 /**
- * Whether any member asset of the given kits is checked out or in custody.
+ * Whether any individually tracked member of the given kits is checked out or
+ * in custody.
  *
  * Assigning custody of a kit assigns custody of its members, so a member that
  * is already checked out or held by someone else has to be resolved first. The
  * UI uses this to disable "Assign custody" with an explanation instead of
  * letting the request fail server-side.
+ *
+ * A quantity-tracked member never blocks by its status, which can read in
+ * custody or checked out because some of its units are while the kit takes the
+ * units still free. The kit page's menu and the server
+ * (`bulkAssignKitCustody`) leave its status out the same way. The server still
+ * refuses a kit whose own units are out on a booking, which these rows do not
+ * carry.
  *
  * A row with no `assetKits` contributes `false`. That is correct only because
  * the server re-validates: under "select all", the client holds rows it never
@@ -57,40 +61,10 @@ export function someKitMemberBlocksCustodyAssignment(
 ): boolean {
   return kits.some(
     (kit) =>
-      kit.assetKits?.some((assetKit) =>
-        CUSTODY_BLOCKING_ASSET_STATUSES.includes(assetKit.asset.status)
+      kit.assetKits?.some(
+        ({ asset }) =>
+          !isQuantityTracked(asset) &&
+          CUSTODY_BLOCKING_ASSET_STATUSES.includes(asset.status)
       )
-  );
-}
-
-/**
- * A kit list row, narrowed to the members the custody dialog's wording reads.
- * `assetKits` is optional for the same reason as on
- * {@link KitRowWithMemberStatuses}.
- */
-export type KitRowWithMemberServiceState = {
-  id: string;
-  assetKits?: { asset: KitMemberOutOfServiceRow }[];
-};
-
-/**
- * Whether the custody dialog may call the selected kits available: every
- * selected kit carries its members and none of them is out of service. A kit
- * row that carries no `assetKits` is unknown, never available. The select-all
- * marker is not a kit and is skipped; the server names any kit of the full
- * selection that holds an out-of-service member.
- *
- * @param kits - The selected kit rows, the select-all marker included
- * @returns True when every selected kit is known to be in service
- */
-export function selectedKitsKnownInService(
-  kits: KitRowWithMemberServiceState[]
-): boolean {
-  return kits.every(
-    (kit) =>
-      kit.id === ALL_SELECTED_KEY ||
-      (kit.assetKits !== undefined &&
-        outOfServiceKitMembers(kit.assetKits.map((assetKit) => assetKit.asset))
-          .length === 0)
   );
 }

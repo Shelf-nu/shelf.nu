@@ -9,25 +9,23 @@
  * @see {@link file://./kits.ts}
  */
 
-import type { AssetStatus } from "@prisma/client";
-import {
-  selectedKitsKnownInService,
-  someKitMemberBlocksCustodyAssignment,
-} from "./kits";
-import { ALL_SELECTED_KEY } from "./list";
+import type { AssetStatus, AssetType } from "@prisma/client";
+import { someKitMemberBlocksCustodyAssignment } from "./kits";
 
 let nextKitId = 0;
 
 /**
- * Builds a kit list row carrying the given member statuses, shaped exactly as
- * the kits index loader supplies it — membership as `AssetKit` pivot rows
- * (`assetKits[].asset`), never a flat asset array.
+ * Builds a kit list row carrying individually tracked members of the given
+ * statuses, shaped exactly as the kits index loader supplies it: membership as
+ * `AssetKit` pivot rows (`assetKits[].asset`), never a flat asset array.
  *
  * @see {@link file://./../routes/_layout+/kits._index.tsx}
  */
 const kitRow = (...statuses: AssetStatus[]) => ({
   id: `kit-${(nextKitId += 1)}`,
-  assetKits: statuses.map((status) => ({ asset: { status } })),
+  assetKits: statuses.map((status) => ({
+    asset: { status, type: "INDIVIDUAL" as AssetType },
+  })),
 });
 
 describe("someKitMemberBlocksCustodyAssignment", () => {
@@ -61,6 +59,21 @@ describe("someKitMemberBlocksCustodyAssignment", () => {
     ).toBe(false);
   });
 
+  it("allows a quantity-tracked member some of whose units are held", () => {
+    const pool = (status: AssetStatus) => ({
+      asset: { status, type: "QUANTITY_TRACKED" as AssetType },
+    });
+
+    expect(
+      someKitMemberBlocksCustodyAssignment([
+        {
+          id: "kit-pool",
+          assetKits: [pool("IN_CUSTODY"), pool("CHECKED_OUT")],
+        },
+      ])
+    ).toBe(false);
+  });
+
   it("allows an empty selection", () => {
     expect(someKitMemberBlocksCustodyAssignment([])).toBe(false);
   });
@@ -75,57 +88,5 @@ describe("someKitMemberBlocksCustodyAssignment", () => {
     expect(someKitMemberBlocksCustodyAssignment([{ id: "kit-unloaded" }])).toBe(
       false
     );
-  });
-});
-
-describe("selectedKitsKnownInService", () => {
-  const BROKEN_SINCE = "2026-11-30T09:00:00.000Z";
-
-  /** A kit row whose members are given as `[title, outOfServiceAt, archivedAt]`. */
-  const kitWithMembers = (
-    ...members: [string, string | null, string | null][]
-  ) => ({
-    id: `kit-${(nextKitId += 1)}`,
-    assetKits: members.map(([title, outOfServiceAt, archivedAt]) => ({
-      asset: { id: `asset-${title}`, title, outOfServiceAt, archivedAt },
-    })),
-  });
-
-  it("knows kits whose members are all in service are in service", () => {
-    expect(
-      selectedKitsKnownInService([
-        kitWithMembers(["Lens", null, null], ["Body", null, null]),
-      ])
-    ).toBe(true);
-  });
-
-  it("does not, once a kit holds an out-of-service member", () => {
-    expect(
-      selectedKitsKnownInService([
-        kitWithMembers(["Lens", null, null]),
-        kitWithMembers(["Body", BROKEN_SINCE, null]),
-      ])
-    ).toBe(false);
-  });
-
-  it("leaves out an archived member, as the kit's custody does", () => {
-    expect(
-      selectedKitsKnownInService([
-        kitWithMembers(["Lens", BROKEN_SINCE, "2026-11-01T09:00:00.000Z"]),
-      ])
-    ).toBe(true);
-  });
-
-  it("does not for a kit row that carries no members", () => {
-    expect(selectedKitsKnownInService([{ id: "kit-unloaded" }])).toBe(false);
-  });
-
-  it("skips the select-all marker, which is not a kit", () => {
-    expect(
-      selectedKitsKnownInService([
-        { id: ALL_SELECTED_KEY },
-        kitWithMembers(["Lens", null, null]),
-      ])
-    ).toBe(true);
   });
 });
