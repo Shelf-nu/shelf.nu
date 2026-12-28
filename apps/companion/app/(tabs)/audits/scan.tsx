@@ -848,6 +848,10 @@ function AuditScannerContent() {
                   (scanned) => scanned.assetId !== newItem.assetId
                 ),
               ];
+              // The ref takes the row now, so the next scan counts it even if
+              // React has not run this update yet; the update then rewrites
+              // the ref from the list it holds (with any sync answers).
+              scannedItemsRef.current = rowsWithScan;
               setScannedItems((prev) => {
                 const next = [newItem, ...prev];
                 scannedItemsRef.current = next;

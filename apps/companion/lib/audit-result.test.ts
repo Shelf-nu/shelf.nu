@@ -715,6 +715,12 @@ describe("screens read the split", () => {
       /setUnexpectedCount\(\s*scannerLineCounts\(expectedAssetIdsRef\.current, rowsWithScan\)\s*\.unexpected\s*\);/
     );
     assert.equal((scan.match(/setUnexpectedCount\(/g) ?? []).length, 2);
+    // The rows a new scan counts from hold every earlier scan at once, not
+    // only once React has run its list update.
+    assert.match(
+      scan,
+      /scannedItemsRef\.current = rowsWithScan;\s*setScannedItems\(/
+    );
     assert.doesNotMatch(scan, /data\.unexpectedAssetCount/);
     assert.doesNotMatch(scan, /\(prev\) => prev \+ 1/);
   });
