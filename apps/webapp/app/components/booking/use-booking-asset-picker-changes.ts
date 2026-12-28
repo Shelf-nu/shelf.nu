@@ -34,6 +34,15 @@ export type BookedPickerRow = {
   isQuantityTracked: boolean;
 };
 
+/** The quantity of each quantity-tracked row, by asset id. */
+function quantitiesByAssetId(rows: BookedPickerRow[]): Record<string, number> {
+  return Object.fromEntries(
+    rows
+      .filter((row) => row.isQuantityTracked)
+      .map((row) => [row.asset.id, row.quantity])
+  );
+}
+
 /**
  * Tracks what the user changed in the Manage assets picker.
  *
@@ -42,7 +51,8 @@ export type BookedPickerRow = {
  * @returns What the picker shows and what its form submits:
  *   - `removedAssets`: booked rows the user unticked (`removedAssetIds`)
  *   - `quantities`: quantities the user set (`quantities`)
- *   - `bookedQuantities`: booked quantities of the other ticked rows
+ *   - `bookedQuantities`: booked quantities of the other ticked rows, a row
+ *     that left the booking included at its last quantity
  *     (`bookedQuantities`, the action's fallback for a row it has to add)
  *   - `shownQuantities`: what each quantity input displays
  *   - `hasUnsavedChanges`: whether a save would change the booking
@@ -91,6 +101,46 @@ export function useBookingAssetPickerChanges(bookedRows: BookedPickerRow[]) {
     );
     setSelected((prev) => withItemsTicked(prev, added));
   }, [bookedAssets, knownBookedIds, setSelected]);
+
+  /**
+   * The quantity each quantity-tracked row last had on the booking. Kept
+   * after a row leaves: a row someone else took off the booking is still
+   * ticked, and it keeps showing, and goes back with, the quantity the user
+   * was looking at.
+   */
+  const [lastBookedQuantities, setLastBookedQuantities] = useState<
+    Record<string, number>
+  >(() => quantitiesByAssetId(bookedRows));
+  useEffect(() => {
+    setLastBookedQuantities((prev) => {
+      const changed = bookedQuantityRows.some(
+        (row) => prev[row.assetId] !== row.quantity
+      );
+      if (!changed) return prev;
+      return {
+        ...prev,
+        ...Object.fromEntries(
+          bookedQuantityRows.map((row) => [row.assetId, row.quantity])
+        ),
+      };
+    });
+  }, [bookedQuantityRows]);
+
+  /**
+   * The rows the quantity rules read: the booking's, plus each ticked row
+   * that left it, at its last quantity.
+   */
+  const quantityRows = useMemo(
+    () => [
+      ...bookedQuantityRows,
+      ...Object.entries(lastBookedQuantities)
+        .filter(
+          ([assetId]) => selectedIds.has(assetId) && !bookedIds.has(assetId)
+        )
+        .map(([assetId, quantity]) => ({ assetId, quantity })),
+    ],
+    [bookedQuantityRows, lastBookedQuantities, selectedIds, bookedIds]
+  );
 
   /**
    * Quantities the user set, by asset id. A booked row the user did not edit
@@ -143,18 +193,18 @@ export function useBookingAssetPickerChanges(bookedRows: BookedPickerRow[]) {
   );
 
   const shownQuantities = useMemo(
-    () => withBookedQuantitiesShown(quantities, bookedQuantityRows),
-    [quantities, bookedQuantityRows]
+    () => withBookedQuantitiesShown(quantities, quantityRows),
+    [quantities, quantityRows]
   );
 
   const bookedQuantities = useMemo(
     () =>
       bookedQuantitiesOfTickedRows({
         quantities,
-        booked: bookedQuantityRows,
+        booked: quantityRows,
         selectedIds,
       }),
-    [quantities, bookedQuantityRows, selectedIds]
+    [quantities, quantityRows, selectedIds]
   );
 
   const hasUnsavedChanges = hasPickerChanges({

@@ -69,7 +69,8 @@ export function itemsRemovedByUser<T extends { id: string }>({
  * {@link bookedQuantitiesOfTickedRows} for the action to fall back on.
  *
  * @param quantities - The picker's quantities, keyed by asset id
- * @param booked - The booking's quantity-tracked rows, as last loaded
+ * @param booked - The booking's quantity-tracked rows, as last loaded, plus
+ *   any ticked row that left the booking, at its last quantity
  * @returns `quantities` itself when nothing is missing, else a filled-in copy
  */
 export function withBookedQuantitiesShown(
@@ -94,7 +95,8 @@ export function withBookedQuantitiesShown(
  * write an old quantity over a newer one.
  *
  * @param args.quantities - The picker's own quantities
- * @param args.booked - The booking's quantity-tracked rows, as last loaded
+ * @param args.booked - The booking's quantity-tracked rows, as last loaded,
+ *   plus any ticked row that left the booking, at its last quantity
  * @param args.selectedIds - Ids ticked now
  * @returns Booked quantity by asset id, for ticked rows with no own entry
  */

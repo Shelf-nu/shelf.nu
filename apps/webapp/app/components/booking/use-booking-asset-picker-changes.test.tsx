@@ -155,6 +155,31 @@ describe("useBookingAssetPickerChanges: quantities", () => {
     expect(picker.view.result.current.quantities).toEqual({});
   });
 
+  it("keeps the last shown quantity of a ticked row after a reload without it", () => {
+    const picker = openPicker([individual(camera), pool(gloves, 5)]);
+    // Someone else books 8, then takes the row off; each change is followed
+    // by a search that reloads the rows.
+    picker.reload([individual(camera), pool(gloves, 8)]);
+    picker.reload([individual(camera)]);
+
+    const { quantities, shownQuantities, bookedQuantities, hasUnsavedChanges } =
+      picker.view.result.current;
+    expect(picker.tickedIds()).toContain("asset-gloves");
+    expect(quantities).toEqual({});
+    expect(shownQuantities).toEqual({ "asset-gloves": 8 });
+    expect(bookedQuantities).toEqual({ "asset-gloves": 8 });
+    expect(hasUnsavedChanges).toBe(true);
+  });
+
+  it("carries nothing for that row once the user unticks it", () => {
+    const picker = openPicker([individual(camera), pool(gloves, 5)]);
+    picker.reload([individual(camera)]);
+
+    picker.click(gloves, true);
+
+    expect(picker.view.result.current.bookedQuantities).toEqual({});
+  });
+
   it("drops the quantity of an unticked row and shows the booking's when it is ticked again", () => {
     const picker = openPicker([pool(gloves, 5)]);
     act(() => picker.view.result.current.setQuantity("asset-gloves", 2));
