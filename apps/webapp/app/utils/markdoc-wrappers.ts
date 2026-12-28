@@ -232,8 +232,9 @@ export function wrapNameForNote(
   text: string | null | undefined,
   options: { chips?: boolean } = {}
 ): string {
-  // A value that was typed but is cleaned away still needs something to read.
-  const safe = toAttributeText(text) || (text ? "(empty)" : "");
+  // A given value with nothing left still needs something to read. An empty
+  // string counts as given: the caller may have cleaned the value already.
+  const safe = toAttributeText(text) || (text == null ? "" : "(empty)");
   return options.chips
     ? `{% name text="${safe}" chips=true /%}`
     : `{% name text="${safe}" /%}`;
