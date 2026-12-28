@@ -16,7 +16,7 @@ import {
 } from "react-router";
 import { z } from "zod";
 import { ActionsDropdown } from "~/components/audit/actions-dropdown";
-import CompleteAuditDialog from "~/components/audit/complete-audit-dialog";
+import { CompleteAuditDialogWithRefresh } from "~/components/audit/complete-audit-dialog";
 import { EditAuditSchema } from "~/components/audit/edit-audit-dialog";
 import { ErrorContent } from "~/components/errors";
 import Header from "~/components/layout/header";
@@ -465,7 +465,7 @@ export default function AuditDetailsPage() {
             !isCancelled &&
             !isArchived &&
             canScanAndComplete && (
-              <CompleteAuditDialog
+              <CompleteAuditDialogWithRefresh
                 auditName={session.name}
                 result={auditResult}
               />

@@ -34,6 +34,7 @@ import { scannedItemsAtom } from "~/atoms/qr-scanner";
 import { AuditCountDialog } from "~/components/audit/audit-count-dialog";
 import {
   cancelDiscardsScan,
+  countSavePlan,
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
@@ -41,7 +42,6 @@ import {
   failingScanNames,
   markScansRefused,
   nextFirstCountPrompt,
-  refusedRecountMessage,
 } from "~/components/audit/audit-count-flow";
 import AuditDrawer from "~/components/audit/audit-drawer";
 import { ErrorContent } from "~/components/errors";
@@ -534,33 +534,28 @@ export default function AuditSessionRoute() {
     (foundQuantity: number) => {
       const prompt = store.get(auditCountPromptAtom);
       if (!prompt) return;
-      // A refused scan is not sent again, so its count could never be saved.
-      const refusal = refusedRecountMessage(prompt.assetId, refusedScans);
-      if (refusal) {
+      const plan = countSavePlan({
+        prompt,
+        foundQuantity,
+        auditCounts: store.get(auditCountsAtom),
+        refusedScans,
+        isSaved: persistedItemsRef.current.has(prompt.assetId),
+      });
+      if (plan.kind === "refused") {
         showNotification({
           title: "Count not saved",
-          message: refusal,
+          message: plan.message,
           icon: { name: "x", variant: "error" },
           senderId: null,
         });
         setCountPrompt(null);
         return;
       }
-      // A saved scan sent again with a count replaces its count. The count
-      // the audit holds is read before the recount is written over it, so a
-      // refused recount can put it back (the hook keeps it current).
-      const isSaved = persistedItemsRef.current.has(prompt.assetId);
-      const heldCount =
-        store.get(auditCountsAtom)[prompt.assetId]?.foundQuantity ?? null;
-      mergeAuditCounts({
-        [prompt.assetId]: {
-          expectedQuantity: prompt.expectedQuantity,
-          foundQuantity,
-          unitOfMeasure: prompt.unitOfMeasure,
-          unsaved: true,
-        },
-      });
-      if (isSaved) resendSaved(prompt.assetId, heldCount);
+      mergeAuditCounts({ [prompt.assetId]: plan.count });
+      // A recount: the hook sends the saved scan again with the new count.
+      if (plan.heldCount !== undefined) {
+        resendSaved(prompt.assetId, plan.heldCount);
+      }
       setCountPrompt(null);
     },
     [

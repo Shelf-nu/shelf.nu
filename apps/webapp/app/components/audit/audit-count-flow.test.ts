@@ -20,6 +20,7 @@ import {
   cancelDiscardsScan,
   completeAuditDisabledReason,
   countExpectation,
+  countSavePlan,
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
@@ -32,6 +33,8 @@ import {
   nextFirstCountPrompt,
   recountPromptFor,
   refusedRecountMessage,
+  RESULT_UPDATING_REASON,
+  scanRemovalPlan,
   scansOnList,
 } from "./audit-count-flow";
 
@@ -232,6 +235,18 @@ describe("countExpectation", () => {
 });
 
 describe("completeAuditDisabledReason", () => {
+  it("holds completion while the result is read again", () => {
+    expect(
+      completeAuditDisabledReason({
+        removeRefusal: null,
+        pendingScanCount: 0,
+        isRemovingScan: false,
+        hasUnsavedCount: false,
+        isRefreshingResult: true,
+      })
+    ).toBe(RESULT_UPDATING_REASON);
+  });
+
   const idle = {
     removeRefusal: null,
     pendingScanCount: 0,
@@ -505,17 +520,6 @@ describe("the reason a failing scan holds Complete Audit", () => {
     );
   });
 
-  it("offers a reload, never removing the row, for a failing recount of a saved scan", () => {
-    expect(
-      completeAuditDisabledReason({
-        ...idle,
-        failingRecountNames: failingScanNames(items, ["asset-a"]),
-      })
-    ).toBe(
-      'The new count for "Camera A" could not be saved and is being retried. Reload the page to keep the count the audit holds.'
-    );
-  });
-
   it("counts several failing scans", () => {
     expect(
       completeAuditDisabledReason({
@@ -525,6 +529,211 @@ describe("the reason a failing scan holds Complete Audit", () => {
       })
     ).toBe(
       "2 scans could not be saved and are being retried. Remove their rows to complete the audit without them."
+    );
+  });
+});
+
+describe("scanRemovalPlan", () => {
+  const saving = (id: string) => id === "busy";
+  const confirmed = (id: string) => id === "saved";
+
+  it("sends nothing while the row's own save is on its way", () => {
+    expect(
+      scanRemovalPlan({
+        item: scan("busy"),
+        qrId: "qr-busy",
+        inAuditSession: true,
+        isSavingScan: saving,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "wait" });
+  });
+
+  it("marks the removal of a scan this page never saw saved as unconfirmed", () => {
+    const plan = scanRemovalPlan({
+      item: scan("failing"),
+      qrId: "qr-failing",
+      inAuditSession: true,
+      isSavingScan: saving,
+      isScanConfirmed: confirmed,
+    });
+    expect(plan.kind).toBe("send");
+    if (plan.kind !== "send") return;
+    expect(plan.assetId).toBe("failing");
+    expect(Object.fromEntries(plan.form.entries())).toEqual({
+      intent: "remove-scan",
+      assetId: "failing",
+      qrId: "qr-failing",
+      unconfirmed: "true",
+    });
+  });
+
+  it("sends a confirmed scan's removal without the unconfirmed mark", () => {
+    const plan = scanRemovalPlan({
+      item: scan("saved"),
+      qrId: "qr-saved",
+      inAuditSession: true,
+      isSavingScan: saving,
+      isScanConfirmed: confirmed,
+    });
+    expect(plan.kind).toBe("send");
+    if (plan.kind !== "send") return;
+    expect(plan.form.has("unconfirmed")).toBe(false);
+    expect(plan.form.get("intent")).toBe("remove-scan");
+  });
+
+  it("only clears the list for a row with an error, which was never saved", () => {
+    expect(
+      scanRemovalPlan({
+        item: { ...scan("refused"), error: "Not saved: gone" },
+        qrId: "qr-refused",
+        inAuditSession: true,
+        isSavingScan: saving,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "listOnly" });
+  });
+
+  it("only clears the list outside an audit, or for a row that is not an asset", () => {
+    expect(
+      scanRemovalPlan({
+        item: scan("saved"),
+        qrId: "qr-saved",
+        inAuditSession: false,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "listOnly" });
+    expect(
+      scanRemovalPlan({
+        item: { ...scan("kit-1"), type: "kit" } as never,
+        qrId: "qr-kit",
+        inAuditSession: true,
+        isScanConfirmed: confirmed,
+      })
+    ).toEqual({ kind: "listOnly" });
+  });
+});
+
+describe("countSavePlan", () => {
+  const prompt = {
+    assetId: "pool-1",
+    expectedQuantity: 14,
+    unitOfMeasure: "pcs",
+  };
+  const held = { "pool-1": { ...POOL_COUNT, foundQuantity: 9 } };
+
+  it("keeps no count for a scan the server refused, and says how to retry", () => {
+    const plan = countSavePlan({
+      prompt,
+      foundQuantity: 12,
+      auditCounts: held,
+      refusedScans: new Map([["pool-1", "The asset was deleted."]]),
+      isSaved: true,
+    });
+    expect(plan.kind).toBe("refused");
+    if (plan.kind !== "refused") return;
+    expect(plan.message).toContain("Remove the row and scan the code again");
+  });
+
+  it("hands a recount the count the audit held before it", () => {
+    expect(
+      countSavePlan({
+        prompt,
+        foundQuantity: 12,
+        auditCounts: held,
+        refusedScans: new Map(),
+        isSaved: true,
+      })
+    ).toEqual({
+      kind: "save",
+      count: {
+        expectedQuantity: 14,
+        foundQuantity: 12,
+        unitOfMeasure: "pcs",
+        unsaved: true,
+      },
+      heldCount: 9,
+    });
+  });
+
+  it("holds null for a recount of a scan saved without a count", () => {
+    const plan = countSavePlan({
+      prompt,
+      foundQuantity: 12,
+      auditCounts: {},
+      refusedScans: new Map(),
+      isSaved: true,
+    });
+    expect(plan).toMatchObject({ kind: "save", heldCount: null });
+  });
+
+  it("sends a first count with nothing held", () => {
+    const plan = countSavePlan({
+      prompt,
+      foundQuantity: 12,
+      auditCounts: held,
+      refusedScans: new Map(),
+      isSaved: false,
+    });
+    expect(plan.kind).toBe("save");
+    expect(plan).not.toHaveProperty("heldCount");
+  });
+});
+
+describe("the reason a failing recount holds Complete Audit", () => {
+  const recounted = "pool-a";
+  const recountedRow = scan(recounted, { title: "Camera A" });
+  // A saved scan whose recount keeps failing: the hook takes it out of the
+  // saved set to send it again (`resendSaved`), and its new count stays
+  // unsaved until it lands.
+  const counts: Record<string, AuditCount> = {
+    [recounted]: { ...POOL_COUNT, foundQuantity: 9, unsaved: true },
+  };
+  const ONE =
+    'The new count for "Camera A" could not be saved and is being retried. Once your other changes are saved, reload the page to keep the count the audit holds.';
+
+  /** The reason as the scanner computes it, through the same helpers. */
+  function reasonFor(
+    items: ScanListItems,
+    failingRecounts: string[],
+    isRemovingScan = false
+  ) {
+    const listed = new Set(
+      Object.values(items)
+        .map((item) => item?.data?.id)
+        .filter((id): id is string => Boolean(id))
+    );
+    return completeAuditDisabledReason({
+      removeRefusal: null,
+      pendingScanCount: countScansToSave(items, counts, new Set()),
+      isRemovingScan,
+      hasUnsavedCount: hasUnsavedCounts(counts, listed),
+      failingRecountNames: failingScanNames(items, failingRecounts),
+    });
+  }
+
+  it("names the asset and says to reload once the other changes are saved", () => {
+    expect(reasonFor({ "qr-a": recountedRow }, [recounted])).toBe(ONE);
+  });
+
+  it("holds Complete Audit with the same words beside another scan saving", () => {
+    const items = { "qr-a": recountedRow, "qr-l": scan("laptop") };
+    // The scanner still counts both as scans to save.
+    expect(countScansToSave(items, counts, new Set())).toBe(2);
+    expect(reasonFor(items, [recounted])).toBe(ONE);
+  });
+
+  it("holds Complete Audit with the same words while a removal is on its way", () => {
+    expect(reasonFor({ "qr-a": recountedRow }, [recounted], true)).toBe(ONE);
+  });
+
+  it("counts several failing recounts", () => {
+    const items = {
+      "qr-a": recountedRow,
+      "qr-c": scan("pool-c", { title: "Camera C" }),
+    };
+    expect(reasonFor(items, [recounted, "pool-c"])).toBe(
+      "2 new counts could not be saved and are being retried. Once your other changes are saved, reload the page to keep the counts the audit holds."
     );
   });
 });

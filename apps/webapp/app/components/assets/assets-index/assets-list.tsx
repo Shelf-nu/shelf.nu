@@ -790,6 +790,7 @@ export const ListAssetContent = ({
               unitOfMeasure: item.unitOfMeasure,
               custody: custodyArray,
               holderUserId: extraProps?.holderUserId,
+              unitsOutOnHolderBookings: item.unitsOutOnHolderBookings,
             })}
           </span>
         ) : (

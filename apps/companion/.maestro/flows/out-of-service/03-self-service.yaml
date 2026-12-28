@@ -1,0 +1,48 @@
+appId: com.shelf.companion.carlos
+name: "Out of service - self service member"
+tags:
+  - out-of-service
+  - roles
+
+---
+# Test: a Self service member sees why an asset is out of service, cannot take
+# custody of it, and is offered neither out-of-service action.
+#
+# Self-contained, so the suite can run it after 01 and 02 (which leave the
+# asset in service): the owner takes the asset out of service first, the
+# Self service member checks it, and the owner puts it back at the end. Each
+# login clears the app's state, so no logout is needed between them.
+#
+#   maestro test --env-file env/test.env flows/out-of-service/03-self-service.yaml
+
+- runFlow: ../../shared/login.yaml
+- tapOn:
+    text: "Quick Actions"
+- runFlow: ../../shared/switch-to-team-ws.yaml
+- runFlow: steps/take-out.yaml
+
+- runFlow: ../../shared/login-self-service.yaml
+- tapOn:
+    text: "Quick Actions"
+- runFlow: ../../shared/switch-to-team-ws.yaml
+
+- openLink: "shelf://assets/${SHELF_TEST_OOS_ASSET_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "out-of-service-card"
+    timeout: 20000
+- assertVisible: "Out of service"
+- assertVisible:
+    text: "Take custody of asset"
+    enabled: false
+- assertVisible:
+    id: "assign-out-of-service-reason"
+- assertNotVisible: "Put asset back in service"
+- assertNotVisible: "More actions"
+- takeScreenshot: out-of-service-self-service-asset
+
+- runFlow: ../../shared/login.yaml
+- tapOn:
+    text: "Quick Actions"
+- runFlow: ../../shared/switch-to-team-ws.yaml
+- runFlow: steps/put-back.yaml

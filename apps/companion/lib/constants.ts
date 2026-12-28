@@ -8,6 +8,7 @@
  */
 
 import {
+  ASSET_DISPLAY_STATE_LABELS,
   ASSET_STATUS_LABELS,
   ASSET_QTY_STATUS_LABELS,
   ASSET_BOOKING_PSEUDO_STATUS_LABELS,
@@ -93,6 +94,10 @@ export function formatStatus(status: string) {
       return ASSET_STATUS_LABELS.CHECKED_OUT;
     case "AVAILABLE":
       return ASSET_STATUS_LABELS.AVAILABLE;
+    // The display state that replaces Available for an out-of-service asset
+    // nobody holds, and a key of the dashboard's "Assets by Status" counts.
+    case "OUT_OF_SERVICE":
+      return ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE;
     // ── Booking-context pseudo-statuses (web userFriendlyAssetStatus) ──
     // Previously missing -> the default branch mangled them (stray "qty").
     case "PARTIALLY_CHECKED_IN":

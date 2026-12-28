@@ -88,6 +88,7 @@ import type {
 } from "./quantity";
 import {
   auditLineCountsFromRows,
+  auditResultLines,
   auditUnitScope,
   expectedQuantityFor,
   locatedLineKind,
@@ -193,8 +194,9 @@ export function assertAuditAcceptsComments(
  * refused. If the comment takes the lock first, the transition's own guarded
  * write waits, and the comment becomes part of the audit before it closes.
  *
- * A comment write takes no audit-asset row locks, so locking the session first
- * here cannot invert the order the scan path uses.
+ * Every audit writer takes this row first too (`lockAuditSession`, FOR NO
+ * KEY UPDATE, which this FOR UPDATE waits for and blocks), so comments and
+ * writers queue on the one row and never lock in two orders.
  *
  * @param auditSessionId - The audit the comment belongs to
  * @param organizationId - Its organization
@@ -2648,12 +2650,17 @@ const AUDIT_RESULT_ROW_SELECT = {
  * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
- * The line counts and the split come from one read of the audit's rows, the
- * audit's record (see `auditLineCountsFromRows`). Whether the audit is
- * completed decides how a MISSING row without a count reads, so without
- * `isAuditCompleted` the rows and the audit's `completedAt` are read in one
- * snapshot: an audit completed in between cannot pair its MISSING rows with
- * an open state.
+ * Without `isAuditCompleted`, the audit's completion state, its counters and
+ * its rows are read in one snapshot. An open audit's line counts come from
+ * its rows; a completed audit keeps the lines it was completed with, its
+ * counters, and its rows only split them (`auditResultLines`). Whether the
+ * audit is completed also decides how a MISSING row without a count reads, so
+ * an audit completed in between cannot pair its MISSING rows with an open
+ * state.
+ *
+ * With `isAuditCompleted` (completion, from inside its transaction, before it
+ * writes the counters) the line counts come from the rows; completion then
+ * writes them to the counters.
  *
  * @param auditSessionId - the audit, already org-checked by the caller
  * @param options.isAuditCompleted - the completion state, when the caller
@@ -2693,10 +2700,19 @@ export async function getAuditResult(
     [
       db.auditSession.findFirst({
         where: { id: auditSessionId, organizationId: options.organizationId },
-        select: { completedAt: true },
+        select: {
+          completedAt: true,
+          expectedAssetCount: true,
+          foundAssetCount: true,
+          missingAssetCount: true,
+          unexpectedAssetCount: true,
+        },
       }),
       db.auditAsset.findMany({
-        where: { auditSessionId },
+        where: {
+          auditSessionId,
+          auditSession: { organizationId: options.organizationId },
+        },
         select: AUDIT_RESULT_ROW_SELECT,
       }),
     ],
@@ -2704,7 +2720,7 @@ export async function getAuditResult(
     { isolationLevel: "RepeatableRead" }
   );
   return summarizeAudit({
-    lines: auditLineCountsFromRows(rows),
+    lines: auditResultLines({ session, rows }),
     rows,
     isAuditCompleted: isAuditCompleted(session),
   });
@@ -2852,13 +2868,17 @@ export async function removeAuditScan(
 
       // Recompute aggregates from the rows rather than incrementing, so the
       // session's numbers cannot drift from what its rows actually say.
+      // `missingAssetCount` counts every expected row not located, PENDING
+      // included: creation starts it at every expected asset, a scan takes
+      // one off, and adding or removing assets moves it with the expected
+      // count.
       const [foundAssetCount, missingAssetCount, unexpectedAssetCount] =
         await Promise.all([
           tx.auditAsset.count({
             where: { auditSessionId, expected: true, status: "FOUND" },
           }),
           tx.auditAsset.count({
-            where: { auditSessionId, expected: true, status: "MISSING" },
+            where: { auditSessionId, expected: true, status: { not: "FOUND" } },
           }),
           tx.auditAsset.count({
             where: { auditSessionId, expected: false, status: "UNEXPECTED" },
@@ -3352,10 +3372,15 @@ export async function completeAuditSession({
         auditSessionId: sessionId,
         organizationId,
         allowedStatuses: [AuditStatus.PENDING, AuditStatus.ACTIVE],
+        // The counters keep the lines this result reports, so the audit
+        // reads the same after an asset is deleted (`auditResultLines`).
         data: {
           status: AuditStatus.COMPLETED,
           completedAt: new Date(),
+          expectedAssetCount: result.expected,
+          foundAssetCount: result.located,
           missingAssetCount: result.missing,
+          unexpectedAssetCount: result.unexpected,
         },
       });
 
@@ -3380,11 +3405,16 @@ export async function completeAuditSession({
           auditSessionId: sessionId,
           // `foundCount` is every expected line located, at any count, as
           // the session's `foundAssetCount` counts it.
+          // The split of the located lines and the units short are kept
+          // too: the rows that give them go when an asset is deleted.
           meta: {
             expectedCount: result.expected,
             foundCount: result.located,
             missingCount: result.missing,
             unexpectedCount: result.unexpected,
+            countedShortCount: result.countedShort,
+            notCountedCount: result.notCounted,
+            shortUnits: result.units?.shortUnits ?? 0,
           },
         },
         tx

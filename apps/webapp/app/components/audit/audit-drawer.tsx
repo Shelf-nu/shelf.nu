@@ -30,6 +30,7 @@ import {
   completeAuditDisabledReason,
   hasUnsavedCounts,
   recountPromptFor,
+  scanRemovalPlan,
   scansOnList,
 } from "~/components/audit/audit-count-flow";
 import {
@@ -149,6 +150,7 @@ function AuditDrawerFooter({
   auditName,
   portalContainer,
   result,
+  isResultUpdating,
   expanded,
   onDialogOpenChange,
 }: {
@@ -159,6 +161,8 @@ function AuditDrawerFooter({
   portalContainer?: HTMLElement;
   /** What the audit holds right now, for the dialog's summary. */
   result: AuditResult;
+  /** The saved result is being read again, so `result` may be older. */
+  isResultUpdating: boolean;
   expanded: boolean;
   /** Called when the Complete Audit dialog opens or closes. */
   onDialogOpenChange?: (open: boolean) => void;
@@ -183,6 +187,7 @@ function AuditDrawerFooter({
         // The scan route's client action reads the intent from the URL.
         intentInActionUrl
         result={result}
+        isResultUpdating={isResultUpdating}
         onOpenChange={onDialogOpenChange}
       />
     </div>
@@ -577,39 +582,29 @@ export default function AuditDrawer({
   const handleRemove = useCallback(
     (qrId: string) => {
       const scannedItem = items[qrId];
-      // Its save is on its way: the button is disabled for that, and a click
-      // that beat the re-render does nothing.
-      if (scannedItem?.data?.id && isSavingScan?.(scannedItem.data.id)) {
-        return;
-      }
-      // A row with an error was never saved: it leaves the list only.
-      if (
-        auditSession &&
-        scannedItem?.type === "asset" &&
-        scannedItem.data?.id &&
-        !scannedItem.error
-      ) {
-        const formData = new FormData();
-        formData.append("intent", "remove-scan");
-        formData.append("assetId", scannedItem.data.id);
-        formData.append("qrId", qrId);
-        if (!isScanConfirmed?.(scannedItem.data.id)) {
-          formData.append("unconfirmed", "true");
-        }
-
+      const plan = scanRemovalPlan({
+        item: scannedItem,
+        qrId,
+        inAuditSession: Boolean(auditSession),
+        isSavingScan,
+        isScanConfirmed,
+      });
+      if (plan.kind === "wait") return;
+      if (plan.kind === "send" && auditSession) {
+        const formData = plan.form;
         removalAuditIdRef.current = auditSession.id;
         void removeScanFetcher.submit(formData, {
           method: "post",
           action: `/audits/${auditSession.id}/scan`,
         });
 
-        onScanRemoved?.(scannedItem.data.id);
+        onScanRemoved?.(plan.assetId);
 
         // The server clears the row's count with the scan.
-        const count = auditCounts[scannedItem.data.id];
+        const count = auditCounts[plan.assetId];
         if (count) {
           mergeAuditCounts({
-            [scannedItem.data.id]: {
+            [plan.assetId]: {
               ...count,
               foundQuantity: null,
               unsaved: false,
@@ -744,6 +739,7 @@ export default function AuditDrawer({
                   items,
                   auditCounts,
                   listedAssetIds: scannedAssetIds,
+                  isScanSaved: isScanConfirmed,
                 })
               }
             />
@@ -754,6 +750,7 @@ export default function AuditDrawer({
             auditName={auditSession?.name || ""}
             portalContainer={portalContainer}
             result={completionResult}
+            isResultUpdating={isRefreshingResult}
             expanded={expanded}
             // The saved result is not re-read after each scan (see the audit
             // layout's shouldRevalidate): read it fresh when the dialog opens.

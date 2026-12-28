@@ -343,9 +343,13 @@ export default function AuditOverview() {
     isAuditCompleted: auditIsCompleted,
   });
 
+  // An audit without quantity-tracked assets has no units: its Found is
+  // every located line, worded and filtered as plain "Found".
+  const hasQuantities = result.units !== null;
   const filterMetadata = getAuditFilterMetadata(
     currentFilter,
-    auditIsCompleted
+    auditIsCompleted,
+    hasQuantities
   );
 
   return (
@@ -514,7 +518,10 @@ export default function AuditOverview() {
           slots={{
             "left-of-search": (
               <AuditStatusFilter
-                statusOptions={auditStatusFilterOptions(auditIsCompleted)}
+                statusOptions={auditStatusFilterOptions(auditIsCompleted, {
+                  hasQuantities,
+                  currentFilter,
+                })}
               />
             ),
           }}

@@ -20,7 +20,7 @@ import type { PdfCodeImage } from "~/modules/barcode/pdf-code-image";
 import { buildPdfCodeImageMap } from "~/modules/barcode/pdf-code-image.server";
 import { rethrowIfClientError, ShelfError } from "~/utils/error";
 import type { UserNameFields } from "~/utils/user";
-import { auditLineCountsFromRows } from "./quantity";
+import { auditResultLines } from "./quantity";
 import type { AuditLineCounts } from "./quantity";
 import { getPrimaryLocation } from "../asset/utils";
 
@@ -79,9 +79,10 @@ export interface AuditPdfDbResult {
   // Assets with audit status and metadata
   assets: AssetWithAuditStatus[];
   /**
-   * The audit's line counts, from `assets` itself, so the receipt's
-   * statistics never mix the session's counters, or an earlier read, with the
-   * rows it splits and prints.
+   * The audit's line counts (`auditResultLines`): an open audit's from
+   * `assets` itself, the rows it splits and prints; a completed audit's from
+   * its counters, the lines it was completed with, which an asset deleted
+   * since still counts though its row is gone.
    */
   lineCounts: AuditLineCounts;
   // Organization details for header
@@ -205,7 +206,9 @@ export async function fetchAllAuditPdfRelatedData(
           },
         }),
         db.auditAsset.findMany({
-          where: { auditSessionId },
+          // Scoped to the workspace too: this read runs in the same batch as
+          // the session's, before the 404 and assignee checks below.
+          where: { auditSessionId, auditSession: { organizationId } },
           select: {
             assetId: true,
             expected: true,
@@ -456,14 +459,17 @@ export async function fetchAllAuditPdfRelatedData(
     return {
       session,
       assets: assetsWithAuditStatus,
-      // From the printed rows, the same list the receipt splits, so an asset
-      // deleted after the audit rows were read leaves both.
-      lineCounts: auditLineCountsFromRows(
-        assetsWithAuditStatus.map(({ auditData }) => ({
+      // An open audit counts the printed rows, the same list the receipt
+      // splits, so an asset deleted after the rows were read leaves both. A
+      // completed audit keeps the lines it was completed with, its counters
+      // (`auditResultLines`).
+      lineCounts: auditResultLines({
+        session,
+        rows: assetsWithAuditStatus.map(({ auditData }) => ({
           expected: auditData.expected,
           status: auditData.auditStatus,
-        }))
-      ),
+        })),
+      }),
       organization,
       assetIdToCodeImageMap,
       assetIdToDisplayCodeMap,

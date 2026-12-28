@@ -9,7 +9,9 @@
  * start, so both pass the early check and wait on the lock, then releases it.
  *
  * Also covers removing a scan the caller never saw saved: only the caller's
- * own scan goes, another auditor's stays with nothing written.
+ * own scan goes, another auditor's stays with nothing written. And the
+ * missing count a removal writes: every expected asset not located, one not
+ * scanned yet included, as creation and scanning count it.
  *
  * Runs only under `vitest.db.config.ts` (CI "Database tests" job).
  *
@@ -277,5 +279,84 @@ describe("removing a scan the caller never saw saved", () => {
     } finally {
       await db.user.delete({ where: { id: other.id } });
     }
+  });
+});
+
+describe("removing a scan keeps the missing count", () => {
+  it("counts every expected asset not located, an unscanned one included", async () => {
+    const db = getTestDb();
+    const pool = await commitTx((tx) =>
+      seedOrgWithPool(tx, { total: 4, placements: [] })
+    );
+    seeded.push(pool);
+    const other = await db.asset.create({
+      data: {
+        title: "Unscanned asset",
+        userId: pool.userId,
+        organizationId: pool.organizationId,
+      },
+      select: { id: true },
+    });
+    // Created as `createAuditSession` does: every expected asset missing.
+    const session = await db.auditSession.create({
+      data: {
+        name: "Missing count audit",
+        status: "ACTIVE",
+        startedAt: new Date(),
+        expectedAssetCount: 2,
+        missingAssetCount: 2,
+        createdById: pool.userId,
+        organizationId: pool.organizationId,
+      },
+      select: { id: true },
+    });
+    await db.auditAsset.createMany({
+      data: [
+        {
+          auditSessionId: session.id,
+          assetId: pool.assetId,
+          expected: true,
+          status: "PENDING",
+          expectedQuantity: 4,
+        },
+        {
+          auditSessionId: session.id,
+          assetId: other.id,
+          expected: true,
+          status: "PENDING",
+        },
+      ],
+    });
+    const owner = {
+      auditSessionId: session.id,
+      assetId: pool.assetId,
+      userId: pool.userId,
+      organizationId: pool.organizationId,
+    };
+    const countsNow = () =>
+      db.auditSession.findUniqueOrThrow({
+        where: { id: session.id },
+        select: { foundAssetCount: true, missingAssetCount: true },
+      });
+
+    await recordAuditScan({ ...owner, qrId: "qr-pool", foundQuantity: 4 });
+    expect(await countsNow()).toEqual({
+      foundAssetCount: 1,
+      missingAssetCount: 1,
+    });
+
+    await removeAuditScan(owner);
+    expect(await countsNow()).toEqual({
+      foundAssetCount: 0,
+      missingAssetCount: 2,
+    });
+
+    // Scanned and removed again: the count stays where creation put it.
+    await recordAuditScan({ ...owner, qrId: "qr-pool", foundQuantity: 4 });
+    await removeAuditScan(owner);
+    expect(await countsNow()).toEqual({
+      foundAssetCount: 0,
+      missingAssetCount: 2,
+    });
   });
 });

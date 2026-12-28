@@ -190,10 +190,11 @@ export type AuditResult = {
  * located otherwise (PENDING, or MISSING after a removed scan or once
  * complete), and a row the audit did not expect is unexpected.
  *
- * The rows are the audit's record. Deleting an asset deletes its row, so a
- * deleted asset leaves every count, its scan included: the overview, the
- * drawer, the receipt, the completion note and the lists the statistics open
- * all count the same rows.
+ * While the audit is open the rows are its record. Deleting an asset deletes
+ * its row, so a deleted asset leaves every count, its scan included: the
+ * overview, the drawer, the receipt and the lists the statistics open all
+ * count the same rows. A completed audit's lines come from its counters
+ * instead (see {@link auditResultLines}).
  *
  * @param rows - every row of the audit
  * @returns the line counts

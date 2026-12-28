@@ -9,6 +9,7 @@ import {
   auditDrawerResult,
   describeDrawerUnits,
   auditLineCountsFromRows,
+  auditResultLines,
   auditResultFigures,
   describeAuditCompletion,
   describeAuditUnits,
@@ -151,7 +152,7 @@ describe("totalAuditUnits", () => {
 });
 
 describe("describeAuditUnits", () => {
-  it("words the totals, naming rows not counted", () => {
+  it("words the totals, naming rows without a count", () => {
     expect(
       describeAuditUnits({
         quantityRows: 2,
@@ -163,7 +164,7 @@ describe("describeAuditUnits", () => {
         unexpectedUnits: 0,
         unexpectedUncountedRows: 0,
       })
-    ).toBe("Units: 8 of 20 found, 6 short, 1 asset not counted.");
+    ).toBe("Units: 8 of 20 found, 6 short, 1 asset without a count.");
   });
 
   it("names the units short of what was expected", () => {
@@ -226,7 +227,7 @@ describe("unlisted pools without a count", () => {
       unexpectedUncountedRows: 1,
     });
     expect(describeAuditUnits(totals!)).toBe(
-      "Units: 0 counted on 1 quantity-tracked asset not on the list, 1 asset not counted."
+      "Units: 0 counted on 1 quantity-tracked asset not on the list, 1 asset without a count."
     );
   });
 });
@@ -667,7 +668,7 @@ describe("describeAuditCompletion", () => {
     );
   });
 
-  it("words an audit of individual assets as before", () => {
+  it("words an audit of individual assets without a units line", () => {
     expect(
       describeAuditCompletion(
         summarizeAudit({
@@ -691,6 +692,18 @@ describe("describeAuditCompletion", () => {
         })
       )
     ).toContain("(**99%**)");
+  });
+
+  it("rounds to the nearest percent, as the audit's other percentages do", () => {
+    expect(
+      describeAuditCompletion(
+        summarizeAudit({
+          isAuditCompleted: true,
+          lines: { expected: 3, found: 2, missing: 1, unexpected: 0 },
+          rows: [],
+        })
+      )
+    ).toContain("(**67%**)");
   });
 
   it("keeps an exact share exact", () => {
@@ -752,7 +765,7 @@ describe("describeDrawerUnits", () => {
     expect(describeDrawerUnits(totals)).toBe("Units counted: 4/4 • 2 short");
   });
 
-  it("names rows not counted and units not on the list", () => {
+  it("names rows without a count and units not on the list", () => {
     const totals = totalAuditUnits(
       [
         {
@@ -772,7 +785,7 @@ describe("describeDrawerUnits", () => {
     )!;
 
     expect(describeDrawerUnits(totals)).toBe(
-      "Units counted: 0/6 • 1 not counted • 5 not on the list"
+      "Units counted: 0/6 • 1 without a count • 5 not on the list"
     );
   });
 
@@ -785,5 +798,54 @@ describe("describeDrawerUnits", () => {
     expect(describeDrawerUnits(totals)).toBe(
       "Units counted: 3 not on the list"
     );
+  });
+});
+
+describe("auditResultLines", () => {
+  const counters = {
+    expectedAssetCount: 3,
+    foundAssetCount: 2,
+    missingAssetCount: 1,
+    unexpectedAssetCount: 0,
+  };
+  const found = { expected: true, status: "FOUND" };
+
+  it("counts an open audit's rows", () => {
+    expect(
+      auditResultLines({
+        session: { ...counters, completedAt: null },
+        rows: [found],
+      })
+    ).toEqual({ expected: 1, found: 1, missing: 0, unexpected: 0 });
+  });
+
+  it("keeps a completed audit's counters when rows are gone", () => {
+    expect(
+      auditResultLines({
+        session: { ...counters, completedAt: new Date("2026-12-01") },
+        rows: [found],
+      })
+    ).toEqual({ expected: 3, found: 2, missing: 1, unexpected: 0 });
+  });
+
+  it("reads a located pool deleted after completion as found, having no row to say it was short", () => {
+    // Completed with two located pools, one counted short; the short pool's
+    // asset was deleted since, so only the full one's row is left.
+    const rows = [{ ...found, expectedQuantity: 2, foundQuantity: 2 }];
+    const result = summarizeAudit({
+      lines: auditResultLines({
+        session: {
+          expectedAssetCount: 2,
+          foundAssetCount: 2,
+          missingAssetCount: 0,
+          unexpectedAssetCount: 0,
+          completedAt: new Date("2026-12-01"),
+        },
+        rows,
+      }),
+      rows,
+      isAuditCompleted: true,
+    });
+    expect(result).toMatchObject({ expected: 2, found: 2, countedShort: 0 });
   });
 });

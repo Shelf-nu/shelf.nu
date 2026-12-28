@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  refusedRowTitle,
+  removeDisabledReasonFor,
   SAVING_SCAN_REMOVE_REASON,
   scannedAssetServiceBadges,
 } from "./audit-item-row";
@@ -44,5 +46,39 @@ describe("SAVING_SCAN_REMOVE_REASON", () => {
     expect(SAVING_SCAN_REMOVE_REASON).toBe(
       "Saving this scan. You can remove it once it is saved."
     );
+  });
+});
+
+describe("removeDisabledReasonFor", () => {
+  const row = (id: string) =>
+    ({ type: "asset", codeType: "qr", data: { id } }) as never;
+  const saving = (id: string) => id === "busy";
+
+  it("gives the saving reason while the row's own save is on its way", () => {
+    expect(removeDisabledReasonFor(row("busy"), saving)).toBe(
+      SAVING_SCAN_REMOVE_REASON
+    );
+  });
+
+  it("gives no reason once the row's save has answered", () => {
+    expect(removeDisabledReasonFor(row("done"), saving)).toBeUndefined();
+    expect(removeDisabledReasonFor(undefined, saving)).toBeUndefined();
+  });
+});
+
+describe("refusedRowTitle", () => {
+  const row = {
+    type: "asset",
+    codeType: "qr",
+    data: { id: "a1", title: "ZZ Laptop" },
+  } as never;
+
+  it("names the asset of a row with an error", () => {
+    expect(refusedRowTitle(row, "Not saved: gone")).toBe("ZZ Laptop");
+  });
+
+  it("names nothing while the row is fetched", () => {
+    expect(refusedRowTitle(row, undefined)).toBeUndefined();
+    expect(refusedRowTitle(undefined, "Not found")).toBeUndefined();
   });
 });

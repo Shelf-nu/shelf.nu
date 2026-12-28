@@ -19,7 +19,7 @@ import { createBarcode } from "./service.server";
 vitest.mock("~/database/db.server", () => ({
   db: {
     organization: { findUnique: vitest.fn() },
-    qr: { findUnique: vitest.fn() },
+    qr: { findMany: vitest.fn() },
   },
 }));
 
@@ -34,7 +34,7 @@ vitest.mock("~/utils/org-validation.server", () => ({
 }));
 
 const mockOrgFind = db.organization.findUnique as ReturnType<typeof vitest.fn>;
-const mockQrFind = db.qr.findUnique as ReturnType<typeof vitest.fn>;
+const mockQrFind = db.qr.findMany as ReturnType<typeof vitest.fn>;
 const mockCreate = createBarcode as ReturnType<typeof vitest.fn>;
 const mockArchived = assertAssetsAreNotArchived as ReturnType<typeof vitest.fn>;
 
@@ -48,7 +48,7 @@ beforeEach(() => {
   vitest.clearAllMocks();
   // The add-on is on unless a test says otherwise.
   mockOrgFind.mockResolvedValue({ barcodesEnabled: true });
-  mockQrFind.mockResolvedValue(null);
+  mockQrFind.mockResolvedValue([]);
   mockArchived.mockResolvedValue(undefined);
   mockCreate.mockResolvedValue({ id: "barcode-1" });
 });
@@ -189,7 +189,7 @@ describe("addBarcodeToItem", () => {
   });
 
   it("refuses an external QR that is a Shelf QR code", async () => {
-    mockQrFind.mockResolvedValue({ id: QR_SHAPED });
+    mockQrFind.mockResolvedValue([{ id: QR_SHAPED }]);
 
     const result = addBarcodeToItem({
       ...base,
@@ -206,7 +206,7 @@ describe("addBarcodeToItem", () => {
   });
 
   it("refuses a Shelf QR id pasted with surrounding whitespace", async () => {
-    mockQrFind.mockResolvedValue({ id: QR_SHAPED });
+    mockQrFind.mockResolvedValue([{ id: QR_SHAPED }]);
 
     const result = addBarcodeToItem({
       ...base,
@@ -220,7 +220,7 @@ describe("addBarcodeToItem", () => {
       message: "This is a Shelf QR code. It cannot be added as an extra code.",
     });
     expect(mockQrFind).toHaveBeenCalledWith({
-      where: { id: QR_SHAPED },
+      where: { id: { in: [QR_SHAPED] } },
       select: { id: true },
     });
     expect(mockCreate).not.toHaveBeenCalled();
@@ -231,7 +231,7 @@ describe("addBarcodeToItem", () => {
     ["a fragment", `http://localhost:3000/qr/${QR_SHAPED}#top`],
     ["a trailing slash", `http://localhost:3000/qr/${QR_SHAPED}/`],
   ])("refuses a Shelf QR link with %s", async (_label, value) => {
-    mockQrFind.mockResolvedValue({ id: QR_SHAPED });
+    mockQrFind.mockResolvedValue([{ id: QR_SHAPED }]);
 
     const result = addBarcodeToItem({
       ...base,
@@ -245,7 +245,7 @@ describe("addBarcodeToItem", () => {
       message: "This is a Shelf QR code. It cannot be added as an extra code.",
     });
     expect(mockQrFind).toHaveBeenCalledWith({
-      where: { id: QR_SHAPED },
+      where: { id: { in: [QR_SHAPED] } },
       select: { id: true },
     });
     expect(mockCreate).not.toHaveBeenCalled();
@@ -264,7 +264,7 @@ describe("addBarcodeToItem", () => {
   });
 
   it("accepts an external QR shaped like a Shelf QR id that no QR row has", async () => {
-    mockQrFind.mockResolvedValue(null);
+    mockQrFind.mockResolvedValue([]);
 
     await addBarcodeToItem({
       ...base,
@@ -274,7 +274,7 @@ describe("addBarcodeToItem", () => {
     });
 
     expect(mockQrFind).toHaveBeenCalledWith({
-      where: { id: QR_SHAPED },
+      where: { id: { in: [QR_SHAPED] } },
       select: { id: true },
     });
     expect(mockCreate).toHaveBeenCalledTimes(1);

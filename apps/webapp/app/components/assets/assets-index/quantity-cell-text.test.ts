@@ -46,6 +46,41 @@ describe("resolveQuantityCellText", () => {
     ).toBe("6 of 14");
   });
 
+  it("adds the units still out on the person's bookings to the units they hold", () => {
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: "pcs",
+        custody: CUSTODY,
+        holderUserId: "user-sam",
+        unitsOutOnHolderBookings: 4,
+      })
+    ).toBe("7 of 14 pcs");
+  });
+
+  it("shows the units out on the person's bookings when they hold none in custody", () => {
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: "pcs",
+        custody: [],
+        holderUserId: "user-sam",
+        unitsOutOnHolderBookings: 5,
+      })
+    ).toBe("5 of 14 pcs");
+  });
+
+  it("ignores booking units on the asset index, where no person is named", () => {
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: "pcs",
+        custody: CUSTODY,
+        unitsOutOnHolderBookings: 5,
+      })
+    ).toBe("14 pcs");
+  });
+
   it("falls back to the total when the person's row carries no count", () => {
     expect(
       resolveQuantityCellText({

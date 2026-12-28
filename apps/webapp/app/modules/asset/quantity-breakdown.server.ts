@@ -21,6 +21,7 @@
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { computeCheckedOutByBookingForAsset } from "~/modules/booking/checked-out.server";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 import {
   computeCheckedOutByBookingBatch,
   getAssetAvailabilityBatch,
@@ -302,4 +303,141 @@ export async function getStillOutBookingRowsByAsset(
   }
 
   return byAsset;
+}
+
+/**
+ * Units of one asset still out on a set of bookings: the sum of
+ * {@link computeCheckedOutByBookingBatch}'s per-booking totals over the
+ * bookings named.
+ *
+ * @param stillOutByBooking - The asset's still-out units per active booking
+ * @param bookingIds - The bookings to count
+ * @returns The units still out on those bookings, 0 when none
+ */
+export function unitsOutOnBookings(
+  stillOutByBooking: ReadonlyMap<string, { total: number }> | undefined,
+  bookingIds: ReadonlySet<string>
+): number {
+  let units = 0;
+  for (const [bookingId, { total }] of stillOutByBooking ?? []) {
+    if (bookingIds.has(bookingId)) units += total;
+  }
+  return units;
+}
+
+/**
+ * Units of each quantity-tracked asset on a page that a person holds through
+ * their own ONGOING / OVERDUE bookings: what went out on a booking whose
+ * custodian is that person, minus what came back or was used up.
+ *
+ * A person's Assets tab lists assets held this way beside the ones in their
+ * custody. Custody rows carry their own units; a booking hold has none on the
+ * row, so the Quantity cell reads it from here.
+ *
+ * @param db - Prisma client to read through.
+ * @param args.assets - The page's asset rows (only QUANTITY_TRACKED are read)
+ * @param args.organizationId - Caller's organization. Scopes every read.
+ * @param args.holderUserId - The person whose bookings count
+ * @returns assetId → units out on that person's bookings. Assets with none
+ *   are absent.
+ */
+export async function getUnitsOutOnHolderBookingsByAsset(
+  db: ExtendedPrismaClient,
+  {
+    assets,
+    organizationId,
+    holderUserId,
+  }: {
+    assets: Array<{ id: string; type: string }>;
+    organizationId: string;
+    holderUserId: string;
+  }
+): Promise<Map<string, number>> {
+  const byAsset = new Map<string, number>();
+  const assetIds = assets
+    .filter((asset) => isQuantityTracked(asset))
+    .map((asset) => asset.id);
+  if (assetIds.length === 0) return byAsset;
+
+  const stillOutByAsset = await computeCheckedOutByBookingBatch(
+    db as unknown as AvailabilityBatchClient,
+    assetIds,
+    organizationId
+  );
+  const bookingIdsWithUnitsOut = new Set<string>();
+  for (const byBooking of stillOutByAsset.values()) {
+    for (const [bookingId, { total }] of byBooking) {
+      if (total > 0) bookingIdsWithUnitsOut.add(bookingId);
+    }
+  }
+  if (bookingIdsWithUnitsOut.size === 0) return byAsset;
+
+  const holderBookingIds = new Set(
+    (
+      await db.booking.findMany({
+        where: {
+          id: { in: [...bookingIdsWithUnitsOut] },
+          organizationId,
+          custodianUserId: holderUserId,
+        },
+        select: { id: true },
+      })
+    ).map((booking) => booking.id)
+  );
+
+  for (const assetId of assetIds) {
+    const units = unitsOutOnBookings(
+      stillOutByAsset.get(assetId),
+      holderBookingIds
+    );
+    if (units > 0) byAsset.set(assetId, units);
+  }
+  return byAsset;
+}
+
+/**
+ * Gives each quantity-tracked asset on a person's Assets tab the units of it
+ * still out on that person's own active bookings, as
+ * `unitsOutOnHolderBookings`, for the Quantity cell. Display data only, so a
+ * failed read is logged and the rows are left as they were: the tab still
+ * renders, with custody units alone.
+ *
+ * @param db - Prisma client to read through.
+ * @param args.assets - The page's asset rows, mutated in place
+ * @param args.organizationId - Caller's organization. Scopes every read
+ * @param args.holderUserId - The person whose tab this is
+ */
+export async function attachUnitsOutOnHolderBookings(
+  db: ExtendedPrismaClient,
+  {
+    assets,
+    organizationId,
+    holderUserId,
+  }: {
+    assets: Array<{ id: string; type: string }>;
+    organizationId: string;
+    holderUserId: string;
+  }
+): Promise<void> {
+  try {
+    const unitsByAsset = await getUnitsOutOnHolderBookingsByAsset(db, {
+      assets,
+      organizationId,
+      holderUserId,
+    });
+    for (const asset of assets) {
+      const units = unitsByAsset.get(asset.id);
+      if (units) Object.assign(asset, { unitsOutOnHolderBookings: units });
+    }
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to compute booking units for a person's Assets tab",
+        label: "Assets",
+        additionalData: { organizationId, holderUserId },
+        shouldBeCaptured: true,
+      })
+    );
+  }
 }

@@ -4,7 +4,7 @@
  * The single server path for the web actions and the mobile API, so both apply
  * the same refusals: the workspace needs the Alternative Barcodes add-on, the
  * value must pass the type's rules, an archived asset is frozen, and a Shelf QR
- * code cannot be attached as an extra code. Every refusal is a `ShelfError`
+ * code cannot be attached as an extra code (see `./shelf-qr-guard.server`). Every refusal is a `ShelfError`
  * whose `message` is the text the user reads.
  *
  * @see {@link file://./service.server.ts} - `createBarcode`, which writes the row
@@ -18,10 +18,13 @@ import { db } from "~/database/db.server";
 import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
 import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
-import { getShelfQrId } from "~/utils/qr-code";
 import { canUseBarcodes } from "~/utils/subscription.server";
 
 import { createBarcode } from "./service.server";
+import {
+  findShelfQrValues,
+  SHELF_QR_AS_BARCODE_MESSAGE,
+} from "./shelf-qr-guard.server";
 import { normalizeBarcodeValue, validateBarcodeValue } from "./validation";
 
 const label: ErrorLabel = "Barcode";
@@ -102,7 +105,16 @@ export async function addBarcodeToItem({
   }
 
   if (type === BarcodeTypeEnum.ExternalQR) {
-    await assertNotShelfQr(normalizedValue);
+    const shelfQrValues = await findShelfQrValues([normalizedValue]);
+    if (shelfQrValues.has(normalizedValue)) {
+      throw new ShelfError({
+        cause: null,
+        message: SHELF_QR_AS_BARCODE_MESSAGE,
+        status: 400,
+        shouldBeCaptured: false,
+        label,
+      });
+    }
   }
 
   try {
@@ -134,43 +146,6 @@ export async function addBarcodeToItem({
 }
 
 /**
- * Refuses a value that is a Shelf QR code. Only a QR that exists counts: a
- * value shaped like a QR id with no row behind it is someone else's code.
- * The lookup spans workspaces because a QR code is unique across them.
- *
- * The value is trimmed for the check only, so a Shelf QR id or link pasted
- * with a stray space or newline is still recognised. The stored value is
- * left as it is.
- *
- * A Shelf QR link still opens its QR with a query string, a fragment or a
- * trailing slash added, so the value is also checked without them.
- *
- * @param value - The normalized ExternalQR value
- * @throws {ShelfError} 400 when the value is an existing Shelf QR code
- */
-async function assertNotShelfQr(value: string): Promise<void> {
-  const trimmed = value.trim();
-  const qrId =
-    getShelfQrId(trimmed) ?? getShelfQrId(withoutLinkExtras(trimmed));
-  if (!qrId) return;
-
-  const qr = await db.qr.findUnique({
-    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: only whether the id exists is used, never its data; a Shelf QR is refused whichever workspace owns it
-    where: { id: qrId },
-    select: { id: true },
-  });
-  if (qr) {
-    throw new ShelfError({
-      cause: null,
-      message: "This is a Shelf QR code. It cannot be added as an extra code.",
-      status: 400,
-      shouldBeCaptured: false,
-      label,
-    });
-  }
-}
-
-/**
  * Reads the named duplicate sentence out of a barcode-uniqueness error.
  *
  * @param cause - Whatever `createBarcode` threw
@@ -190,22 +165,4 @@ function namedDuplicate(
   return typeof entry.message === "string"
     ? { error: cause, message: entry.message }
     : null;
-}
-
-/**
- * A link without its query string, fragment and trailing slash. `getShelfQrId`
- * matches the exact link only, which the scanner relies on, so the looser
- * reading lives here.
- *
- * @param value - The trimmed value
- * @returns The bare link, or the value unchanged when it is not a link
- */
-function withoutLinkExtras(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return value;
-  }
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }

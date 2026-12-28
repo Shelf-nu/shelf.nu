@@ -41,13 +41,7 @@ import {
   nextAddedFlash,
 } from "@/lib/batch-drawer-layout";
 import { createStyles } from "@/lib/create-styles";
-import {
-  fontSize,
-  spacing,
-  borderRadius,
-  hitSlop,
-  formatStatus,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { formatQuantity } from "@/lib/quantity-format";
 import { useTheme } from "@/lib/theme-context";
 import { BatchBlockers } from "./batch-blockers";
@@ -59,7 +53,11 @@ type ScannedItem = {
   /** Asset id for type=asset, kit id for type=kit. */
   targetId: string;
   title: string;
-  status: string;
+  /**
+   * The row's state in words, as its badge would say it ("Available",
+   * "Archived", "In custody • Out of service"), shown on the meta line.
+   */
+  statusLabel: string;
   mainImage: string | null;
   category: string | null;
   /** Assets only: set when the asset belongs to a kit (part-of-kit blocker). */
@@ -228,7 +226,7 @@ export function BatchDrawer({
                           }`
                         : item.category || "Asset";
                     return showStatus
-                      ? `${label} \u2022 ${formatStatus(item.status)}`
+                      ? `${label} \u2022 ${item.statusLabel}`
                       : label;
                   })()}
                 </Text>

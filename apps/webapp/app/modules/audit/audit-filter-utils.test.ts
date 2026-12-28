@@ -21,6 +21,25 @@ import {
 
 describe("audit filter utils", () => {
   describe("getAuditFilterMetadata", () => {
+    it("empties FULLY_FOUND as plain Found for an audit without quantities", () => {
+      expect(getAuditFilterMetadata("FULLY_FOUND", false, false)).toEqual({
+        label: "Found Assets",
+        emptyState: getAuditFilterMetadata("FOUND", false, false).emptyState,
+      });
+      expect(
+        getAuditFilterMetadata("FULLY_FOUND", false, true).emptyState.title
+      ).toBe("No assets found in full");
+    });
+
+    it("reads FOUND as plain Found Assets for an audit without quantities", () => {
+      expect(getAuditFilterMetadata("FOUND", false, false).label).toBe(
+        "Found Assets"
+      );
+      expect(getAuditFilterMetadata("FOUND", false, true).label).toBe(
+        "Found Assets (any count)"
+      );
+    });
+
     it("returns correct metadata for ALL filter", () => {
       const metadata = getAuditFilterMetadata("ALL");
 
@@ -417,6 +436,60 @@ describe("getAuditFilterMetadata, the split of the located lines", () => {
 });
 
 describe("auditStatusFilterOptions", () => {
+  it("offers plain Found and no split for an audit without quantity-tracked assets", () => {
+    expect(auditStatusFilterOptions(false, { hasQuantities: false })).toEqual({
+      EXPECTED: "Expected",
+      FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+  });
+
+  it("shows Found once for a link to the fully found list of an audit without quantities", () => {
+    const options = auditStatusFilterOptions(false, {
+      hasQuantities: false,
+      currentFilter: "FULLY_FOUND",
+    });
+    expect(options).toEqual({
+      EXPECTED: "Expected",
+      FULLY_FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+    expect(
+      Object.values(options).filter((label) => label === "Found")
+    ).toHaveLength(1);
+  });
+
+  it("offers plain Found for a link to it on an audit without quantities", () => {
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "FOUND",
+      })
+    ).toEqual({
+      EXPECTED: "Expected",
+      FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+  });
+
+  it("keeps a split filter a link already applies, so the control names the list", () => {
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "COUNTED_SHORT",
+      })
+    ).toMatchObject({ COUNTED_SHORT: "Counted short", FOUND: "Found" });
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "COUNTED_SHORT",
+      })
+    ).not.toHaveProperty("NOT_COUNTED");
+  });
+
   it("offers every statistics card's filter, so the control names the list on screen", () => {
     expect(auditStatusFilterOptions(false)).toEqual({
       EXPECTED: "Expected",

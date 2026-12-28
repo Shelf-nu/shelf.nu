@@ -80,6 +80,7 @@ import {
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
+import { attachUnitsOutOnHolderBookings } from "~/modules/asset/quantity-breakdown.server";
 import {
   canDuplicateAsset,
   getPrimaryLocation,
@@ -102,6 +103,7 @@ import {
   releaseUnattachedBarcodes,
   importDataHasBarcodes,
 } from "~/modules/barcode/service.server";
+import { assertNoShelfQrBarcodes } from "~/modules/barcode/shelf-qr-guard.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
 import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
 import {
@@ -1134,6 +1136,8 @@ export async function createAsset({
   writeLocationNote?: boolean;
 }) {
   assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+  // A Shelf QR code offered as an ExternalQR is refused on its own field.
+  await assertNoShelfQrBarcodes(barcodes ?? []);
 
   // Server-side validation for quantity-tracked assets
   if (isQuantityTracked(type)) {
@@ -10257,6 +10261,12 @@ export async function getUserAssetsTabLoaderData({
         userId: viewerId,
       }),
       filters: filtersSearchParams.toString(),
+    });
+
+    await attachUnitsOutOnHolderBookings(db, {
+      assets,
+      organizationId,
+      holderUserId: userId,
     });
 
     const modelName = {

@@ -162,7 +162,12 @@ export function AuditItemRow({
       rejectItemType="kit"
       rejectItemMessage={AUDIT_KIT_REJECTED_MESSAGE}
       renderLoading={(pendingQrId: string, error?: string) => (
-        <DefaultLoadingState qrId={pendingQrId} error={error} />
+        <DefaultLoadingState
+          qrId={pendingQrId}
+          error={error}
+          // A refused scan keeps its asset's data, so its row names it.
+          title={refusedRowTitle(item, error)}
+        />
       )}
       renderItem={(data: any) => {
         const isAsset = itemType === "asset";
@@ -447,6 +452,40 @@ export const SAVING_SCAN_REMOVE_REASON =
   "Saving this scan. You can remove it once it is saved.";
 
 /**
+ * The asset's name for a row whose scan was refused: the row keeps the asset's
+ * data to show what was scanned, so its error state names it. Undefined while
+ * a row is still being fetched, which has no name yet.
+ *
+ * @param item - the scanned row
+ * @param error - the row's error, when it has one
+ */
+export function refusedRowTitle(
+  item: ScanListItem | undefined,
+  error: string | undefined
+): string | undefined {
+  return error && item?.data && "title" in item.data
+    ? item.data.title
+    : undefined;
+}
+
+/**
+ * Why a scanned row can't be removed right now: its own save request is on
+ * its way (see `scanRemovalPlan`, which refuses the click for the same reason).
+ *
+ * @param item - the scanned row
+ * @param isSavingScan - whether an asset's save request is on its way
+ * @returns the reason, or undefined when the row can be removed
+ */
+export function removeDisabledReasonFor(
+  item: ScanListItem | undefined,
+  isSavingScan?: (assetId: string) => boolean
+): string | undefined {
+  return item?.data?.id && isSavingScan?.(item.data.id)
+    ? SAVING_SCAN_REMOVE_REASON
+    : undefined;
+}
+
+/**
  * Renders the scanned audit rows, in scan order.
  *
  * Returns a fragment rather than a wrapper component so the keyed rows stay the
@@ -482,11 +521,7 @@ export function renderAuditScannedRows({
           showLocation={showLocation}
           auditCounts={auditCounts}
           onEditCount={onEditCount}
-          removeDisabledReason={
-            item?.data?.id && isSavingScan?.(item.data.id)
-              ? SAVING_SCAN_REMOVE_REASON
-              : undefined
-          }
+          removeDisabledReason={removeDisabledReasonFor(item, isSavingScan)}
         />
       ))}
     </>
