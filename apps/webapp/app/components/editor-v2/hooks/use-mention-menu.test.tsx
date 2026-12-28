@@ -174,7 +174,7 @@ describe("useMentionMenu", () => {
     document.body.append(page, list);
     page.append(editor.dom);
     let caretTop = 300;
-    const measure = vi.spyOn(editor, "coordsAtPos").mockImplementation(() => ({
+    vi.spyOn(editor, "coordsAtPos").mockImplementation(() => ({
       left: 0,
       right: 0,
       top: caretTop,
@@ -193,11 +193,11 @@ describe("useMentionMenu", () => {
     expect(hook.result.current.mentionState?.caretTop).toBe(300);
 
     // A closed menu no longer listens.
+    const removed = vi.spyOn(document, "removeEventListener");
     press("Escape");
-    measure.mockClear();
-    act(() => void page.dispatchEvent(new Event("scroll")));
-    expect(measure).not.toHaveBeenCalled();
+    expect(removed).toHaveBeenCalledWith("scroll", expect.any(Function), true);
     expect(hook.result.current.mentionState).toBeNull();
+    removed.mockRestore();
     page.remove();
     list.remove();
   });
