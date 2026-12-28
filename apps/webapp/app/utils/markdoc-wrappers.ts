@@ -220,7 +220,8 @@ export function wrapLinkForNote(to: string, text: string): string {
  * the value names something with a page in Shelf, and this when it does not
  * (or the note is on that page already).
  *
- * @param text - The value as typed; Markdoc delimiters are removed
+ * @param text - The value as typed; Markdoc delimiters are removed,
+ *   and a value with nothing left reads "(empty)"
  * @param options.chips - Show the web links in the value as link chips. Only
  *   for custom field values, whose links the asset page shows as chips too.
  * @returns The `name` tag
@@ -231,7 +232,8 @@ export function wrapNameForNote(
   text: string | null | undefined,
   options: { chips?: boolean } = {}
 ): string {
-  const safe = toAttributeText(text);
+  // A value that was typed but is cleaned away still needs something to read.
+  const safe = toAttributeText(text) || (text ? "(empty)" : "");
   return options.chips
     ? `{% name text="${safe}" chips=true /%}`
     : `{% name text="${safe}" /%}`;

@@ -529,6 +529,13 @@ describe("wrapNameForNote", () => {
     expect(wrapNameForNote(null)).toBe('{% name text="" /%}');
   });
 
+  it("shows (empty) when cleaning leaves nothing of the value", () => {
+    expect(wrapNameForNote("{%%}")).toBe('{% name text="(empty)" /%}');
+    expect(wrapNameForNote("{%%}", { chips: true })).toBe(
+      '{% name text="(empty)" chips=true /%}'
+    );
+  });
+
   it("adds chips=true only when asked", () => {
     expect(wrapNameForNote("https://x.example/a.pdf", { chips: true })).toBe(
       '{% name text="https://x.example/a.pdf" chips=true /%}'
