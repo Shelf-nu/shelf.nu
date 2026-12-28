@@ -505,7 +505,12 @@ function stageOtherBookings(
     name: string;
     from: Date;
     to: Date;
-    bookingAssets?: Array<{ assetId: string; asset: { assetModelId: string } }>;
+    bookingAssets?: Array<{
+      assetId: string;
+      checkedOutAt?: Date | null;
+      checkedInAt?: Date | null;
+      asset: { assetModelId: string };
+    }>;
     modelRequests?: Array<{
       assetModelId: string;
       quantity: number;
@@ -692,6 +697,141 @@ describe("getAssetModelAvailability", () => {
     expect(result.reservedConcrete).toBe(1);
     expect(result.available).toBe(2);
     expect(result.peak.at).toEqual(from);
+  });
+
+  describe("a booking whose units left ahead of its planned start", () => {
+    /** A unit that left at `leftAt`, and came back at `backAt` if given. */
+    const unitOut = (assetId: string, leftAt: Date, backAt?: Date) => ({
+      ...unit(assetId),
+      checkedOutAt: leftAt,
+      checkedInAt: backAt ?? null,
+    });
+
+    it("counts the unit from when it left, on a booking that starts after the window", async () => {
+      expect.assertions(3);
+      stageTotal(2);
+      // The booking runs days 6 to 7, after the window (days 1 to 5), but
+      // its unit went out on day 2: it is off the shelf from then on.
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [unitOut("unit-1", day(2))],
+        },
+      ]);
+
+      const result = await measure({ from: day(1), to: day(5) });
+
+      expect(result.reservedConcrete).toBe(1);
+      expect(result.available).toBe(1);
+      expect(result.peak.at).toEqual(day(2));
+    });
+
+    it("leaves the pool whole before the unit left", async () => {
+      expect.assertions(1);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [unitOut("unit-1", day(4))],
+        },
+      ]);
+
+      // The window ends before the departure.
+      const result = await measure({ from: day(1), to: day(3) });
+
+      expect(result.available).toBe(2);
+    });
+
+    it("does not count a unit that left early and is back", async () => {
+      expect.assertions(1);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(6), day(7)),
+          bookingAssets: [unitOut("unit-1", day(2), day(3))],
+        },
+      ]);
+
+      const result = await measure({ from: day(1), to: day(5) });
+
+      expect(result.available).toBe(2);
+    });
+
+    it("does not count a unit that has not left before the booking's start", async () => {
+      expect.assertions(1);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("planned", day(4), day(5)),
+          bookingAssets: [unit("unit-1")],
+        },
+      ]);
+
+      // Days 1 to 3: the booking starts on day 4 and nothing has left.
+      const result = await measure({ from: day(1), to: day(3) });
+
+      expect(result.available).toBe(2);
+    });
+
+    it("counts the unit before the start of a booking the window overlaps", async () => {
+      expect.assertions(2);
+      stageTotal(1);
+      // The booking starts on day 4, inside the window; its unit left on
+      // day 1, so the pool is empty from the window's first instant.
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(4), day(5)),
+          bookingAssets: [unitOut("unit-1", day(1, 8))],
+        },
+      ]);
+
+      const result = await measure({ from: day(1), to: day(5) });
+
+      expect(result.available).toBe(0);
+      expect(result.peak.at).toEqual(day(1));
+    });
+
+    it("counts one unit once across its early stretch and the booking's own dates", async () => {
+      expect.assertions(1);
+      stageTotal(2);
+      stageOtherBookings([
+        {
+          ...otherBooking("early", day(3), day(5)),
+          bookingAssets: [unitOut("unit-1", day(2))],
+        },
+      ]);
+
+      const result = await measure({ from: day(1), to: day(5) });
+
+      expect(result.reservedConcrete).toBe(1);
+    });
+
+    it("asks for bookings that start after the window with a unit already out", async () => {
+      expect.assertions(1);
+      stageTotal(1);
+
+      await measure({ from: day(1), to: day(5) });
+
+      expect(db.booking.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: expect.arrayContaining([
+              {
+                from: { gt: day(5) },
+                bookingAssets: {
+                  some: {
+                    asset: expect.objectContaining({
+                      assetModelId: { in: [MODEL_ID] },
+                    }),
+                    checkedOutAt: { lte: day(5) },
+                  },
+                },
+              },
+            ]),
+          }),
+        })
+      );
+    });
   });
 
   it("counts a unit that moves from one booking to the next once", async () => {

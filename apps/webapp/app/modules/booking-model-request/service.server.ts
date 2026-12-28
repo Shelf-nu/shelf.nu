@@ -49,6 +49,7 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import type { ModelReservationShortfall } from "~/modules/asset/archive-shortfall";
 import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
+import { isSliceOutByMarker } from "~/modules/booking/slice-return";
 import {
   assertCanWriteBookingUnderLock,
   touchBookingVersion,
@@ -195,6 +196,56 @@ function bookingWindowOverlap(
   };
 }
 
+/**
+ * The bookings whose claim on a model pool reaches a window: the ones whose
+ * dates overlap it, and the ones that start after it but already have a unit
+ * of the measured models out. A check-out before the planned start keeps the
+ * booking's dates, so its units are off the shelf over a stretch its dates do
+ * not cover; {@link earlyDepartureOf} says which of its units that is.
+ *
+ * @param from - Start of the window
+ * @param to - End of the window
+ * @param unitOfTheseModels - The asset filter of the pool being measured
+ * @returns A where clause; empty without a window, when every booking competes
+ */
+function bookingsReachingWindow(
+  from: Date | null | undefined,
+  to: Date | null | undefined,
+  unitOfTheseModels: Prisma.AssetWhereInput
+): Prisma.BookingWhereInput {
+  if (!from || !to) return {};
+  return {
+    OR: [
+      ...(bookingWindowOverlap(from, to).OR ?? []),
+      {
+        from: { gt: to },
+        bookingAssets: {
+          some: { asset: unitOfTheseModels, checkedOutAt: { lte: to } },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * When a booking's unit left ahead of the booking's planned start, if it did
+ * and is still out.
+ *
+ * @param slice - The unit's row on the booking, with its markers
+ * @param plannedFrom - The booking's stored start
+ * @returns The departure, or `null` when the unit has not left, is back, or
+ *   left at or after the start
+ */
+function earlyDepartureOf(
+  slice: { checkedOutAt?: Date | null; checkedInAt?: Date | null },
+  plannedFrom: Date | null
+): Date | null {
+  const { checkedOutAt = null, checkedInAt = null } = slice;
+  if (!plannedFrom || !checkedOutAt) return null;
+  if (!isSliceOutByMarker({ checkedOutAt, checkedInAt })) return null;
+  return checkedOutAt.getTime() < plannedFrom.getTime() ? checkedOutAt : null;
+}
+
 /* -------------------------------------------------------------------------- */
 /*                          getAssetModelAvailability                         */
 /* -------------------------------------------------------------------------- */
@@ -273,6 +324,9 @@ type PoolBookingRow = {
   to: Date | null;
   bookingAssets: Array<{
     assetId: string;
+    /** The slice's markers: together they say whether the unit is out. */
+    checkedOutAt?: Date | null;
+    checkedInAt?: Date | null;
     asset: { assetModelId: string | null };
   }>;
   modelRequests: Array<{
@@ -290,7 +344,12 @@ type PoolBookingSelect = {
   to: true;
   bookingAssets: {
     where: Prisma.BookingAssetWhereInput;
-    select: { assetId: true; asset: { select: { assetModelId: true } } };
+    select: {
+      assetId: true;
+      checkedOutAt: true;
+      checkedInAt: true;
+      asset: { select: { assetModelId: true } };
+    };
   };
   modelRequests: {
     where: Prisma.BookingModelRequestWhereInput;
@@ -365,7 +424,11 @@ export type AssetModelAvailability = {
 export type ModelPoolClaim = {
   bookingId: string;
   bookingName: string;
-  /** The booking's own dates; `null` means "the whole window". */
+  /**
+   * When the claim holds: the booking's own dates, or, for units that left
+   * ahead of its start, from that departure to the start. `null` means "the
+   * whole window".
+   */
   from: Date | null;
   to: Date | null;
   /** Distinct units of the model the booking holds by name. */
@@ -750,13 +813,12 @@ async function readModelPools({
   const client = dbClient ?? db;
 
   try {
-    const dateOverlap = bookingWindowOverlap(from, to);
-
     const unitOfTheseModels: Prisma.AssetWhereInput = {
       organizationId,
       assetModelId: { in: ids },
       ...MODEL_POOL_UNIT,
     };
+    const windowReach = bookingsReachingWindow(from, to, unitOfTheseModels);
 
     const [totalRows, custodyRows, otherBookings] = await Promise.all([
       // The pool: see `MODEL_POOL_UNIT`. The custody and booking reads below
@@ -782,8 +844,9 @@ async function readModelPools({
           asset: { select: { assetModelId: true } },
         },
       }),
-      // The OTHER active bookings whose window overlaps and that hold units of
-      // these models, by name or by reservation, each with those rows. One
+      // The OTHER active bookings that reach the window (their dates overlap
+      // it, or a unit of theirs left before their start) and that hold units
+      // of these models, by name or by reservation, each with those rows. One
       // read whatever the number of models or bookings. Only units STILL
       // OUTSTANDING on a reservation count (`quantity - fulfilledQuantity`):
       // fulfilled units have been materialised into `BookingAsset` rows and
@@ -793,7 +856,7 @@ async function readModelPools({
           organizationId,
           id: { not: bookingId },
           status: { in: [...ACTIVE_BOOKING_STATUSES] },
-          ...dateOverlap,
+          ...windowReach,
           AND: [
             {
               OR: [
@@ -816,6 +879,8 @@ async function readModelPools({
             where: { asset: unitOfTheseModels },
             select: {
               assetId: true,
+              checkedOutAt: true,
+              checkedInAt: true,
               asset: { select: { assetModelId: true } },
             },
           },
@@ -842,29 +907,40 @@ async function readModelPools({
 
     // One claim per (model, booking): the units the booking names of the
     // model (a unit holding both a standalone and a kit row counts once) plus
-    // what it is still owed of it.
+    // what it is still owed of it. A booking with units out ahead of its
+    // start has one more claim per departure, over the stretch before it.
     type MutableClaim = Omit<ModelPoolClaim, "named"> & { named: Set<string> };
     const claimsByModelAndBooking = new Map<
       string,
       Map<string, MutableClaim>
     >();
-    const claimFor = (assetModelId: string, booking: PoolBookingRow) => {
+    /**
+     * The claim of `booking` on a model over its own dates, or, with
+     * `leftAt`, its claim over the stretch from that departure to its
+     * planned start.
+     */
+    const claimFor = (
+      assetModelId: string,
+      booking: PoolBookingRow,
+      leftAt?: Date
+    ) => {
       let byBooking = claimsByModelAndBooking.get(assetModelId);
       if (!byBooking) {
         byBooking = new Map();
         claimsByModelAndBooking.set(assetModelId, byBooking);
       }
-      let claim = byBooking.get(booking.id);
+      const key = leftAt ? `${booking.id}@${leftAt.getTime()}` : booking.id;
+      let claim = byBooking.get(key);
       if (!claim) {
         claim = {
           bookingId: booking.id,
           bookingName: booking.name,
-          from: booking.from,
-          to: booking.to,
+          from: leftAt ?? booking.from,
+          to: leftAt ? booking.from : booking.to,
           named: new Set<string>(),
           outstanding: 0,
         };
-        byBooking.set(booking.id, claim);
+        byBooking.set(key, claim);
       }
       return claim;
     };
@@ -874,6 +950,15 @@ async function readModelPools({
           continue;
         }
         claimFor(row.asset.assetModelId, booking).named.add(row.assetId);
+        // A unit that left before the booking's planned start is off the
+        // shelf from that departure, a stretch the booking's own dates do
+        // not cover. It is claimed there too, for as long as it is out.
+        const leftAt = earlyDepartureOf(row, booking.from);
+        if (leftAt) {
+          claimFor(row.asset.assetModelId, booking, leftAt).named.add(
+            row.assetId
+          );
+        }
       }
       for (const request of booking.modelRequests) {
         const outstanding = Math.max(
