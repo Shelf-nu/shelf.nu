@@ -13,7 +13,7 @@
  * 429 or a 500 makes supabase-js delete the stored session, and its
  * `getUser(token)` deletes it when Supabase says the session is gone, by which
  * time the stored session may be a newer one. `checkAccessToken` in
- * `./supabase.ts` asks through a throwaway client that stores nothing.
+ * `./supabase.ts` asks through a separate client that stores nothing.
  *
  * A failure that says nothing about the session (no network, a server error,
  * a rate limit) never signs anyone out: the next refused request asks again.
