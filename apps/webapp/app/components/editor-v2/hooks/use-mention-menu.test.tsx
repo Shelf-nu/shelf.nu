@@ -174,23 +174,29 @@ describe("useMentionMenu", () => {
     document.body.append(page, list);
     page.append(editor.dom);
     let caretTop = 300;
-    vi.spyOn(editor, "coordsAtPos").mockImplementation(() => ({
+    const measure = vi.spyOn(editor, "coordsAtPos").mockImplementation(() => ({
       left: 0,
       right: 0,
       top: caretTop,
       bottom: caretTop + 20,
     }));
+    const listed = hook.result.current.mentionOptions;
 
     act(() => void page.dispatchEvent(new Event("scroll")));
     expect(hook.result.current.mentionState?.caretTop).toBe(300);
+    // The same list, so one the reader scrolled does not jump back.
+    expect(hook.result.current.mentionOptions).toBe(listed);
 
     // The menu's own list, or any other part of the page, moves no caret.
     caretTop = 200;
     act(() => void list.dispatchEvent(new Event("scroll")));
     expect(hook.result.current.mentionState?.caretTop).toBe(300);
 
+    // A closed menu no longer listens.
     press("Escape");
+    measure.mockClear();
     act(() => void page.dispatchEvent(new Event("scroll")));
+    expect(measure).not.toHaveBeenCalled();
     expect(hook.result.current.mentionState).toBeNull();
     page.remove();
     list.remove();

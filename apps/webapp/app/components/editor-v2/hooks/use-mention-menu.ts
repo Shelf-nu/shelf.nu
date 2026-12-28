@@ -139,6 +139,29 @@ export function clearMentionCandidateCache() {
 /** A character after a chip that needs no space of its own before it. */
 const SPACE_OR_PUNCTUATION = /^[\s\p{P}]/u;
 
+/**
+ * Where the menu goes for an "@" at a document position.
+ *
+ * @param view - The editor
+ * @param from - The position of the "@"
+ * @returns The place, or null when the position cannot be measured
+ */
+function measureMenuPosition(
+  view: EditorView,
+  from: number
+): Pick<MentionState, "left" | "top" | "caretTop"> | null {
+  try {
+    const coords = view.coordsAtPos(from);
+    return {
+      left: coords.left,
+      top: coords.bottom + 6,
+      caretTop: coords.top,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The DOM id of one option, for `aria-activedescendant`. */
 export function mentionOptionId(menuId: string, userId: string): string {
   return `${menuId}-option-${userId}`;
@@ -272,18 +295,12 @@ export function useMentionMenu(
         query,
         from,
         to: selection.from,
-        left: 0,
-        top: 0,
-        caretTop: 0,
+        ...(measureMenuPosition(view, from) ?? {
+          left: 0,
+          top: 0,
+          caretTop: 0,
+        }),
       };
-      try {
-        const coords = view.coordsAtPos(from);
-        next.left = coords.left;
-        next.top = coords.bottom + 6;
-        next.caretTop = coords.top;
-      } catch {
-        // Keep the top-left fallback when the position cannot be measured.
-      }
 
       // The highlight restarts whenever the query changes the list.
       if (mentionStateRef.current?.query !== query) {
@@ -306,16 +323,19 @@ export function useMentionMenu(
     if (view?.hasFocus()) updateMention(view.state, view);
   }, [candidates, updateMention, viewRef]);
 
+  // Rebuilt for a new query, not for a new position: a rebuilt list scrolls
+  // back to its highlighted row.
+  const openQuery = mentionState?.query;
   const options = useMemo(
     () =>
-      mentionState
-        ? filterMentionCandidates({
+      openQuery === undefined
+        ? []
+        : filterMentionCandidates({
             candidates,
-            query: mentionState.query,
+            query: openQuery,
             mentionedUserIds,
-          })
-        : [],
-    [candidates, mentionState, mentionedUserIds]
+          }),
+    [candidates, openQuery, mentionedUserIds]
   );
 
   useEffect(() => {
@@ -421,7 +441,12 @@ export function useMentionMenu(
     const viewport = window.visualViewport;
     const follow = () => {
       const view = viewRef.current;
-      if (view) updateMention(view.state, view);
+      const current = mentionStateRef.current;
+      const position =
+        view && current && measureMenuPosition(view, current.from);
+      if (!position) return;
+      mentionStateRef.current = { ...current, ...position };
+      setMentionState(mentionStateRef.current);
     };
     // A scroll event does not bubble, so it is caught on its way down. Only a
     // scroll that moves the editor counts, not one of the menu's own list.
@@ -445,7 +470,7 @@ export function useMentionMenu(
       viewport?.removeEventListener("resize", resized);
       viewport?.removeEventListener("scroll", follow);
     };
-  }, [open, updateMention, viewRef]);
+  }, [open, viewRef]);
 
   // A list that failed to load is asked for again each time the menu opens,
   // once per opening, so closing the list and typing "@" again retries.
