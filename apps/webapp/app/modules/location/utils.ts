@@ -155,6 +155,45 @@ export function getPlacementBreakdownAtLocation({
   };
 }
 
+/** One `AssetLocation` row at the location a picker manages. */
+type PlacementAtLocation = {
+  assetId: string;
+  quantity: number;
+  /** Set on a kit-driven row, null on a row placed by hand. */
+  assetKitId: string | null;
+};
+
+/**
+ * The quantity the location's asset picker edits, per asset.
+ *
+ * An asset can hold a row placed by hand and kit-driven rows at one location.
+ * The picker's quantity input and its save both act on the row placed by
+ * hand, so that row's quantity is the one to show and to compare a submitted
+ * quantity against. An asset with kit-driven rows only falls back to the
+ * last of them.
+ *
+ * The picker and `updateLocationAssets` must both read through this, so a
+ * submitted quantity is compared against the number the input showed.
+ *
+ * @param placements - Every `AssetLocation` row at the location
+ * @returns Quantity by asset id
+ */
+export function editableQuantityByAsset(
+  placements: PlacementAtLocation[]
+): Map<string, number> {
+  const quantities = new Map<string, number>();
+  const placedByHand = new Set<string>();
+  for (const placement of placements) {
+    if (placement.assetKitId == null) {
+      placedByHand.add(placement.assetId);
+      quantities.set(placement.assetId, placement.quantity);
+    } else if (!placedByHand.has(placement.assetId)) {
+      quantities.set(placement.assetId, placement.quantity);
+    }
+  }
+  return quantities;
+}
+
 /** Helper to safely display a value, showing a dash if empty */
 export function safeDisplay(value?: string | null) {
   return value?.trim() || "—";

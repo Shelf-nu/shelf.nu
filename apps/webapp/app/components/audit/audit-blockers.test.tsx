@@ -42,6 +42,17 @@ describe("buildAuditBlockers", () => {
     expect(active(built)).toEqual([]);
   });
 
+  it("raises nothing for a scan the server refused, which keeps its asset", () => {
+    const built = build({
+      qrRefused: {
+        type: "asset",
+        data: { id: "a1" },
+        error: "Not saved: Archived audits are read-only.",
+      } as never,
+    });
+    expect(active(built)).toEqual([]);
+  });
+
   it("kits-not-audited: a scanned kit, removed by its code", () => {
     const built = build({ qrKit: { error: AUDIT_KIT_REJECTED_MESSAGE } });
     expect(active(built)).toEqual(["kits-not-audited"]);

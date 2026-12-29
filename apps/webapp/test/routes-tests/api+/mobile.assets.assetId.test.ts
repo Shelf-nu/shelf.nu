@@ -990,6 +990,21 @@ describe("GET /api/mobile/assets/:assetId — custody through a booking", () => 
     expect(body.asset.quantityBreakdown).not.toHaveProperty("freeNow");
   });
 
+  it("sends the kit's status, which decides whether the app offers to archive", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      assetKits: [{ kit: { id: "kit-1", name: "Kit", status: "IN_CUSTODY" } }],
+    } as never);
+
+    const body = await loadDetail();
+
+    expect(body.asset.kit).toEqual({
+      id: "kit-1",
+      name: "Kit",
+      status: "IN_CUSTODY",
+    });
+  });
+
   it("sends a Free now of zero when every unit sits in a kit and the breakdown is null", async () => {
     // 10 owned, all 10 in a kit, nothing in custody, reserved or out: the
     // breakdown is null (nothing to slice), yet nothing is free to hand over.
@@ -1554,6 +1569,40 @@ describe("GET /api/mobile/assets/:assetId: out-of-service fields", () => {
       outOfServiceAt: "2026-11-30T09:00:00.000Z",
       outOfServiceReason: "Cracked housing",
       outOfServiceUntil: "2026-12-20",
+    });
+  });
+
+  it("sends what the app's card needs to say whether the asset comes back bookable", async () => {
+    // Read by `outOfServiceCard` in `apps/companion/lib/out-of-service.ts`.
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      type: "INDIVIDUAL",
+      availableToBook: false,
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      assetKits: [
+        {
+          id: "ak-1",
+          quantity: 1,
+          kit: { id: "kit-1", name: "Camera kit", status: "AVAILABLE" },
+        },
+      ],
+    } as never);
+
+    const result = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (result as unknown as Response).json();
+
+    expect(
+      (assetFindUniqueMock.mock.calls[0]![0] as { select: object }).select
+    ).toMatchObject({ availableToBook: true, type: true });
+    expect(body.asset).toMatchObject({
+      type: "INDIVIDUAL",
+      availableToBook: false,
+      kit: { id: "kit-1" },
     });
   });
 

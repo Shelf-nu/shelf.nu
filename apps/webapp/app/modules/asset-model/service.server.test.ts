@@ -41,6 +41,9 @@ vitest.mock("~/database/db.server", () => ({
     user: {
       findFirst: vitest.fn(),
     },
+    // why: the delete paths lock the models first with a raw row lock, which
+    // no stub can run; the delete tests assert when it is taken.
+    $queryRaw: vitest.fn().mockResolvedValue([]),
     // why: the delete paths write their activity trail in the same transaction
     // as the delete. Running the callback with `db` keeps the assertions on the
     // mocked models above.
@@ -671,6 +674,34 @@ describe("updateAssetModel", () => {
   });
 });
 
+/**
+ * Asserts the delete took one `FOR NO KEY UPDATE` on `modelIds` (in that
+ * order, in the caller's workspace) before its first unlink event or note.
+ * Not `FOR UPDATE`: that would block the key share a link of an asset to the
+ * model takes after locking the asset, and deadlock with it.
+ */
+function expectModelsLockedBeforeTheTrail(modelIds: string[]) {
+  const raw = db.$queryRaw as unknown as ReturnType<typeof vitest.fn>;
+  expect(raw).toHaveBeenCalledTimes(1);
+  const [strings, ...values] = raw.mock.calls[0] as [
+    TemplateStringsArray,
+    ...unknown[],
+  ];
+  const sql = strings.join("?");
+  expect(sql).toContain('FROM "AssetModel"');
+  expect(sql).toMatch(/ORDER BY id COLLATE "C"\s+FOR NO KEY UPDATE/);
+  const joined = values[0] as { values: unknown[] };
+  expect(joined.values).toEqual(modelIds);
+  expect(values[1]).toBe("org-123");
+  const lockAt = raw.mock.invocationCallOrder[0];
+  const trail = [
+    ...(recordEvents as ReturnType<typeof vitest.fn>).mock.invocationCallOrder,
+    ...(createNotes as ReturnType<typeof vitest.fn>).mock.invocationCallOrder,
+  ];
+  expect(trail.length).toBeGreaterThan(0);
+  expect(lockAt).toBeLessThan(Math.min(...trail));
+}
+
 describe("deleteAssetModel", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -697,6 +728,91 @@ describe("deleteAssetModel", () => {
     expect(db.assetModel.deleteMany).toHaveBeenCalledWith({
       where: { id: "asset-model-123", organizationId: "org-123" },
     });
+  });
+
+  it("locks the model before it writes anything about the model's assets", async () => {
+    // why: each unlink event and note takes a key-share lock on its asset. An
+    // archive locks the model and then the asset, so the delete must take the
+    // model first too, or the two deadlock.
+    // @ts-expect-error mock setup
+    db.asset.findMany.mockResolvedValue([
+      { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+    ]);
+    // @ts-expect-error mock setup
+    db.assetModel.deleteMany.mockResolvedValue({ count: 1 });
+
+    await deleteAssetModel({
+      id: "model-1",
+      organizationId: "org-123",
+      userId: "user-1",
+    });
+
+    expectModelsLockedBeforeTheTrail(["model-1"]);
+  });
+
+  it("reads the assets under the model lock and writes their trail before the delete", async () => {
+    // why: the trail's inserts wait on an asset a concurrent link holds while
+    // the delete holds only its light model lock, so the link finishes first.
+    // The DELETE takes the full model lock; run first, it would wait on such
+    // an asset while the link waits on it.
+    // @ts-expect-error mock setup
+    db.asset.findMany.mockResolvedValue([
+      { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+    ]);
+    // @ts-expect-error mock setup
+    db.assetModel.deleteMany.mockResolvedValue({ count: 1 });
+
+    await deleteAssetModel({
+      id: "model-1",
+      organizationId: "org-123",
+      userId: "user-1",
+    });
+
+    const order = (fn: unknown) =>
+      (fn as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[0];
+    expect(order(db.$transaction)).toBeLessThan(order(db.asset.findMany));
+    expect(order(db.$queryRaw)).toBeLessThan(order(db.asset.findMany));
+    expect(order(db.asset.findMany)).toBeLessThan(order(recordEvents));
+    expect(order(recordEvents)).toBeLessThan(order(db.assetModel.deleteMany));
+  });
+
+  it("records the unlink of an asset linked to the model while the trail was written", async () => {
+    // The model lock does not stop a link: asset-2 joined after the first
+    // read, so the second read finds it and it gets its trail before the
+    // DELETE unlinks it.
+    vitest
+      .mocked(db.asset.findMany)
+      .mockResolvedValueOnce([
+        { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+      ] as never)
+      .mockResolvedValueOnce([
+        { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+        { id: "asset-2", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+      ] as never);
+    // @ts-expect-error mock setup
+    db.assetModel.deleteMany.mockResolvedValue({ count: 1 });
+
+    await deleteAssetModel({
+      id: "model-1",
+      organizationId: "org-123",
+      userId: "user-1",
+    });
+
+    const eventAssetIds = (
+      recordEvents as ReturnType<typeof vitest.fn>
+    ).mock.calls.flatMap(([events]) =>
+      (events as { assetId: string }[]).map((event) => event.assetId)
+    );
+    expect(eventAssetIds).toEqual(["asset-1", "asset-2"]);
+    expect(
+      Math.max(
+        ...(recordEvents as ReturnType<typeof vitest.fn>).mock
+          .invocationCallOrder
+      )
+    ).toBeLessThan(
+      (db.assetModel.deleteMany as ReturnType<typeof vitest.fn>).mock
+        .invocationCallOrder[0]
+    );
   });
 
   it("records the unlink on every asset the deleted model held", async () => {
@@ -920,6 +1036,29 @@ describe("bulkDeleteAssetModels", () => {
         organizationId: "org-123",
       },
     });
+  });
+
+  it("locks the models, sorted, before it writes anything about their assets", async () => {
+    // @ts-expect-error mock setup
+    db.assetModel.findMany.mockResolvedValue([
+      { id: "model-2" },
+      { id: "model-1" },
+    ]);
+    // @ts-expect-error mock setup
+    db.asset.findMany.mockResolvedValue([
+      { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+    ]);
+    // @ts-expect-error mock setup
+    db.assetModel.deleteMany.mockResolvedValue({ count: 2 });
+
+    await bulkDeleteAssetModels({
+      assetModelIds: ["model-2", "model-1"],
+      confirmation: "2",
+      organizationId: "org-123",
+      userId: "user-1",
+    });
+
+    expectModelsLockedBeforeTheTrail(["model-1", "model-2"]);
   });
 
   it("deletes all asset models when ALL_SELECTED key is present", async () => {

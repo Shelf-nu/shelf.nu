@@ -113,7 +113,7 @@ import {
   calculateUnitCheckinProgress,
   stillOutOnOverdueKitSlice,
 } from "~/modules/booking/utils.server";
-import { findModelRequestShortfallsForBooking } from "~/modules/booking-model-request/service.server";
+import { measureModelRequestsForBooking } from "~/modules/booking-model-request/service.server";
 import {
   assertQuickCheckinAllowed,
   assertQuickCheckoutAllowed,
@@ -518,7 +518,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       rawAssets,
       bookingFlags,
       rawKits,
-      modelShortfalls,
+      modelRequestMeasure,
       nextReservations,
       sliceSourceSummaries,
       legacySourceLocationsById,
@@ -711,11 +711,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
       /**
        * Model reservations this booking's dates can no longer fill, e.g. after
-       * an admin archived a unit with "Archive anyway". Measured only while
-       * units can still be assigned; a finished booking's leftovers are history.
+       * an admin archived a unit with "Archive anyway", and the ones whose
+       * free units are partly still out on a booking that should have ended.
+       * Measured only while units can still be assigned; a finished booking's
+       * leftovers are history.
        */
       canAssignModelUnits(booking.status)
-        ? findModelRequestShortfallsForBooking({
+        ? measureModelRequestsForBooking({
             booking: {
               id: booking.id,
               from: booking.from,
@@ -723,8 +725,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
               modelRequests: booking.modelRequests ?? [],
             },
             organizationId,
+            viewer: { seesAllBookings: access.bookings.seeAll },
           })
-        : [],
+        : { shortfalls: [], notReturned: [] },
 
       /**
        * What the items still out are promised to next: the extend horizon
@@ -1364,6 +1367,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       }),
       checkedInAssetIds,
       checkedOutAssetIds: sliceCheckedOutAssetIds,
+      // With no departed slice left, the sessions are what tells a booking
+      // checked out by scan from one that went out all at once.
+      hasCheckoutSessions,
       bookingStatus: booking.status,
       archivedWithoutCheckin: booking.archivedWithoutCheckin,
       countKitsAsSingleUnit,
@@ -1427,7 +1433,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           booking,
           userId: authSession.userId,
         }),
-        modelShortfalls,
+        modelShortfalls: modelRequestMeasure.shortfalls,
+        modelUnitsNotReturned: modelRequestMeasure.notReturned,
         modelName,
         /**
          * Whether any QUANTITY_TRACKED unit on this booking has been accounted
