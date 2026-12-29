@@ -4121,6 +4121,50 @@ describe("updateBookingAssets", () => {
     expect(result).toEqual(mockBooking);
   });
 
+  it("runs again when an asset moved to a model it did not lock before the asset rows", async () => {
+    // why: the model guard locks the models of the assets as read under the
+    // asset lock. A model the asset moved to after the models were locked
+    // would be locked after the asset, the reverse of the order an archive,
+    // an out-of-service change or a model delete takes, so the write runs
+    // again and locks the new model first.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      name: "Test Booking",
+      status: BookingStatus.DRAFT,
+    });
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: "asset-1",
+        title: "Asset 1",
+        type: "INDIVIDUAL",
+        assetModelId: "model-1",
+      },
+    ]);
+    // The first run reads the asset on model-old; by the asset lock it is on
+    // model-1.
+    vitest
+      .mocked(findAssetModelIdsOfAssets)
+      .mockResolvedValueOnce(["model-old"])
+      .mockResolvedValueOnce(["model-1"]);
+
+    await updateBookingAssets({
+      ...mockUpdateBookingAssetsParams,
+      assetIds: ["asset-1"],
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(
+      vitest
+        .mocked(lockAssetModelsForReservation)
+        .mock.calls.map(([, ids]) => ids)
+    ).toEqual([["model-old"], ["model-1"]]);
+  });
+
   it("does NOT flip asset status to CHECKED_OUT for ONGOING booking (progressive checkout)", async () => {
     // Progressive checkout: assets added to an ONGOING booking join it as line
     // items but stay AVAILABLE until purposefully checked out. Adding must not
@@ -30631,6 +30675,13 @@ describe("model reservation guard — write paths", () => {
       db.bookingAsset.findMany.mockResolvedValue([
         { assetId: "asset-held", assetKitId: null },
       ]);
+      // why: the models read before the asset lock, which the write checks
+      // against the rows read under it: every unit here is on model-1.
+      vitest.mocked(findAssetModelIdsOfAssets).mockResolvedValue(["model-1"]);
+    });
+
+    afterEach(() => {
+      vitest.mocked(findAssetModelIdsOfAssets).mockResolvedValue([]);
     });
 
     it("hands the guard every new INDIVIDUAL arrival, kit-driven included, with the booking window", async () => {
