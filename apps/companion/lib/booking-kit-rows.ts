@@ -397,13 +397,15 @@ function isMemberBackIn(
  * alone, as on the web: it says how this booking ended, not what the kit can
  * do now.
  *
- * Whether a kit went out is read from THIS kit's own members. Check-out
- * markers are recorded per slice and the all-at-once Check out button records
- * none, so their absence is not evidence a kit stayed behind: a kit no member
- * of which carries a marker is read as having gone out, and only a kit that
- * carries some is judged on whether every member has one. Do not reduce this
- * to a booking-wide "are there any markers at all?" — one asset scanned out
- * anywhere would then strip the badge off every kit that left with the button.
+ * Whether a kit went out is read from THIS kit's own members. A kit every
+ * member of which carries a check-out marker went out. A kit with no marked
+ * member went out only when the booking has no check-out session
+ * (`hasCheckoutSessions` false): it then left all at once, on data that
+ * records no per-slice marker. With sessions on the booking, a kit that left
+ * was scanned and carries markers, so one without any stayed behind. A kit
+ * with some members marked did not fully leave. Do not reduce this to a
+ * booking-wide "are there any markers at all?": one asset scanned out
+ * anywhere would then decide for every kit on the booking.
  *
  * Returns null without a kit record: an older server sends no `booking.kits`,
  * and a status invented from the rows alone would be a guess.
@@ -413,6 +415,8 @@ function isMemberBackIn(
  * @param args.bookingStatus - the booking's status
  * @param args.checkedInAssetIds - assets already checked back in
  * @param args.checkedOutAssetIds - assets this booking sent out, if known
+ * @param args.hasCheckoutSessions - whether the booking has any check-out
+ *   session; pass false when the server does not say
  * @returns the badge to render, or null for no badge
  * @see ../../../apps/webapp/app/components/booking/kit-row.tsx — the web rule
  */
@@ -422,12 +426,16 @@ export function resolveBookingKitBadge({
   bookingStatus,
   checkedInAssetIds,
   checkedOutAssetIds,
+  hasCheckoutSessions,
 }: {
   kit: BookingKit | null;
   members: BookingAsset[];
   bookingStatus: string;
   checkedInAssetIds: readonly string[];
   checkedOutAssetIds?: readonly string[];
+  // Required, so a caller that forgets it fails to compile: left out, every
+  // kit with no marked member would read as having gone out all at once.
+  hasCheckoutSessions: boolean;
 }): BookingKitBadge | null {
   if (!kit) return null;
 
@@ -437,8 +445,9 @@ export function resolveBookingKitBadge({
     members.every((member) => isMemberBackIn(member, checkedInAssetIds));
 
   if (FINISHED_BOOKING_STATUSES.includes(bookingStatus)) {
-    // An absent field (older server) and an empty one are the same statement:
-    // this kit has no markers, so it is read the legacy way.
+    // An absent marker field (older server) and an empty one are the same
+    // statement: this kit has no markers. `hasCheckoutSessions` decides what
+    // that means.
     // Set, not `Array.includes`: this runs once per kit row on every render,
     // and the marker list is booking-wide, so a linear scan per member costs
     // members x markers on a booking large enough for grouping to matter.
@@ -446,8 +455,13 @@ export function resolveBookingKitBadge({
     const markedMemberCount = members.filter((member) =>
       markers.has(member.id)
     ).length;
+    // No marked member means "went out all at once" only on a booking with
+    // no check-out session. With sessions, a kit that left was scanned and
+    // its members carry markers, so one without any stayed behind.
+    const wentOutAllAtOnce = markedMemberCount === 0 && !hasCheckoutSessions;
     const everyMemberWentOut =
-      markedMemberCount === 0 || markedMemberCount === members.length;
+      wentOutAllAtOnce ||
+      (members.length > 0 && markedMemberCount === members.length);
     if (everyMemberWentOut) {
       return { tone: "returned", label: "Returned", outOfServiceChip: false };
     }

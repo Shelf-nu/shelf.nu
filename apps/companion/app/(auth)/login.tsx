@@ -127,6 +127,9 @@ export default function LoginScreen() {
     }
 
     setIsSubmitting(true);
+    // A sign-in that still owes the code from an authenticator app resolves
+    // with `mfaRequired`; the root layout's guard follows the auth state to
+    // the code screen, so nothing here navigates.
     const { error: signInError } = await signIn(trimmedEmail, password);
     setIsSubmitting(false);
 

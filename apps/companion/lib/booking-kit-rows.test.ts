@@ -52,6 +52,20 @@ function asset(
   };
 }
 
+type KitBadgeArgs = Parameters<typeof resolveBookingKitBadge>[0];
+
+/**
+ * The kit badge on a booking with no check-out sessions, unless the case
+ * says otherwise.
+ */
+function kitBadge(
+  args: Omit<KitBadgeArgs, "hasCheckoutSessions"> & {
+    hasCheckoutSessions?: boolean;
+  }
+) {
+  return resolveBookingKitBadge({ hasCheckoutSessions: false, ...args });
+}
+
 function inKit(id: string, kitId: string, name: string): BookingAsset {
   return asset({ id, kitId, kit: { id: kitId, name } });
 }
@@ -222,7 +236,7 @@ test("a booking with no kits at all still says how many assets", () => {
 
 test("without a kit record there is nothing to badge", () => {
   assert.equal(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: null,
       members: [inKit("m1", "kit-1", "Camera Kit")],
       bookingStatus: "RESERVED",
@@ -234,7 +248,7 @@ test("without a kit record there is nothing to badge", () => {
 
 test("a reserved booking shows the kit's own status", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: { ...cameraKit, status: "CHECKED_OUT" },
       members: [inKit("m1", "kit-1", "Camera Kit")],
       bookingStatus: "RESERVED",
@@ -246,7 +260,7 @@ test("a reserved booking shows the kit's own status", () => {
 
 test("every member back on a running booking reads as already checked in", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [
         inKit("m1", "kit-1", "Camera Kit"),
@@ -265,7 +279,7 @@ test("every member back on a running booking reads as already checked in", () =>
 
 test("one member still out keeps the kit on its own status", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: { ...cameraKit, status: "CHECKED_OUT" },
       members: [
         inKit("m1", "kit-1", "Camera Kit"),
@@ -288,7 +302,7 @@ test("a quantity-tracked member is back when no units are left to reconcile", ()
   member.remainingToCheckOut = 5;
 
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [member],
       bookingStatus: "OVERDUE",
@@ -309,7 +323,7 @@ test("a quantity-tracked member with units outstanding is not back", () => {
   member.remainingToCheckIn = 2;
 
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [member],
       bookingStatus: "ONGOING",
@@ -323,7 +337,7 @@ test("a finished booking with no check-out markers reads as returned", () => {
   // A single check-out action writes no per-slice records; the whole booking
   // went out.
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [inKit("m1", "kit-1", "Camera Kit")],
       bookingStatus: "COMPLETE",
@@ -336,7 +350,7 @@ test("a finished booking with no check-out markers reads as returned", () => {
 
 test("a finished booking reads as returned when every member went out", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [
         inKit("m1", "kit-1", "Camera Kit"),
@@ -355,7 +369,7 @@ test("a marker elsewhere on the booking leaves this kit's reading alone", () => 
   // no member of which carries one still reads as having gone out — however
   // many the rest of the booking has picked up since.
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [
         inKit("m1", "kit-1", "Camera Kit"),
@@ -377,7 +391,7 @@ const brokenMember = (id: string): BookingAsset => ({
 
 test("an available kit with an out-of-service member reads Out of service, not Available", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
       bookingStatus: "RESERVED",
@@ -397,7 +411,7 @@ test("a held kit with an out-of-service member keeps its status and gets the chi
     ["IN_CUSTODY", "In custody"],
   ] as const) {
     assert.deepEqual(
-      resolveBookingKitBadge({
+      kitBadge({
         kit: { ...cameraKit, status },
         members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
         bookingStatus: "ONGOING",
@@ -410,7 +424,7 @@ test("a held kit with an out-of-service member keeps its status and gets the chi
 
 test("a kit already checked in keeps saying so, with the chip", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [brokenMember("m1")],
       bookingStatus: "ONGOING",
@@ -426,7 +440,7 @@ test("a kit already checked in keeps saying so, with the chip", () => {
 
 test("an archived out-of-service member does not mark its kit", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [
         inKit("m1", "kit-1", "Camera Kit"),
@@ -441,7 +455,7 @@ test("an archived out-of-service member does not mark its kit", () => {
 
 test("a returned kit says Returned alone, whatever its members are now", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [brokenMember("m1")],
       bookingStatus: "COMPLETE",
@@ -452,9 +466,31 @@ test("a returned kit says Returned alone, whatever its members are now", () => {
   );
 });
 
+test("with an out-of-service member and no markers, the check-out sessions decide", () => {
+  const args = {
+    kit: cameraKit,
+    members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
+    bookingStatus: "COMPLETE",
+    checkedInAssetIds: [],
+    checkedOutAssetIds: [],
+  };
+  // No session: the kit left all at once and came back.
+  assert.deepEqual(kitBadge({ ...args, hasCheckoutSessions: false }), {
+    tone: "returned",
+    label: "Returned",
+    outOfServiceChip: false,
+  });
+  // Checked out by scan: the kit never left, so it shows its state now.
+  assert.deepEqual(kitBadge({ ...args, hasCheckoutSessions: true }), {
+    tone: "OUT_OF_SERVICE",
+    label: "Out of service",
+    outOfServiceChip: false,
+  });
+});
+
 test("a kit that stayed behind on a finished booking shows its state now", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [inKit("m1", "kit-1", "Camera Kit"), brokenMember("m2")],
       bookingStatus: "COMPLETE",
@@ -471,7 +507,7 @@ test("a kit that stayed behind on a finished booking shows its state now", () =>
 
 test("a kit that never fully left a finished booking is not returned", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [
         inKit("m1", "kit-1", "Camera Kit"),
@@ -482,6 +518,58 @@ test("a kit that never fully left a finished booking is not returned", () => {
       checkedOutAssetIds: ["m1"],
     }),
     { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
+  );
+});
+
+test("on a booking checked out by scan, a kit with no marked member never left", () => {
+  // With check-out sessions on the booking, a kit that went out was scanned
+  // and carries markers. One without any stayed behind.
+  for (const checkedOutAssetIds of [[], ["added-later"]]) {
+    assert.deepEqual(
+      kitBadge({
+        kit: cameraKit,
+        members: [
+          inKit("m1", "kit-1", "Camera Kit"),
+          inKit("m2", "kit-1", "Camera Kit"),
+        ],
+        bookingStatus: "COMPLETE",
+        checkedInAssetIds: [],
+        checkedOutAssetIds,
+        hasCheckoutSessions: true,
+      }),
+      { tone: "AVAILABLE", label: "Available", outOfServiceChip: false }
+    );
+  }
+});
+
+test("on a booking checked out by scan, a kit whose members all went out is returned", () => {
+  assert.deepEqual(
+    kitBadge({
+      kit: cameraKit,
+      members: [
+        inKit("m1", "kit-1", "Camera Kit"),
+        inKit("m2", "kit-1", "Camera Kit"),
+      ],
+      bookingStatus: "COMPLETE",
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["m1", "m2"],
+      hasCheckoutSessions: true,
+    }),
+    { tone: "returned", label: "Returned", outOfServiceChip: false }
+  );
+});
+
+test("with no check-out sessions, a kit with no marked member went out all at once", () => {
+  assert.deepEqual(
+    kitBadge({
+      kit: cameraKit,
+      members: [inKit("m1", "kit-1", "Camera Kit")],
+      bookingStatus: "COMPLETE",
+      checkedInAssetIds: [],
+      checkedOutAssetIds: [],
+      hasCheckoutSessions: false,
+    }),
+    { tone: "returned", label: "Returned", outOfServiceChip: false }
   );
 });
 
@@ -893,7 +981,7 @@ test("a kit whose member never went out still reads as Available", () => {
   // Never dispatched is not the same as back: the badge must not claim a
   // return that never happened.
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [qtyMember("m1", 4, 0, 0)],
       bookingStatus: "ONGOING",
@@ -905,7 +993,7 @@ test("a kit whose member never went out still reads as Available", () => {
 
 test("a kit whose units are all back reads as already checked in", () => {
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [qtyMember("m1", 2, 2, 2)],
       bookingStatus: "ONGOING",
@@ -935,7 +1023,7 @@ test("a member on a second trip is not called back in", () => {
   // the booked quantity alone would call it done while the second trip is out.
   const member = qtyMember("m1", 4, 8, 4);
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [member],
       bookingStatus: "ONGOING",
@@ -964,7 +1052,7 @@ function rowAndHeaderAgree(member: BookingAsset): {
     dispositioned: member.dispositionedUnitsTotal,
     bookingStatus: "ONGOING",
   });
-  const badge = resolveBookingKitBadge({
+  const badge = kitBadge({
     kit: cameraKit,
     members: [member],
     bookingStatus: "ONGOING",
@@ -1067,7 +1155,7 @@ test("an older server judges a member back in by what is left to reconcile", () 
   member.remainingToCheckIn = 0;
 
   assert.deepEqual(
-    resolveBookingKitBadge({
+    kitBadge({
       kit: cameraKit,
       members: [member],
       bookingStatus: "ONGOING",

@@ -240,4 +240,88 @@ describe("ModelQuantityRows", () => {
 
     expect(input).toHaveValue(1);
   });
+
+  describe("available units that are not back yet", () => {
+    const lateRow = row({
+      available: 3,
+      notReturned: { count: 1, bookings: [] },
+    });
+
+    it("says they are expected back while the units on the shelf cover the total", () => {
+      render(
+        <ModelQuantityRows
+          rows={[lateRow]}
+          quantities={{ m1: 2 }}
+          onChange={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      );
+
+      expect(
+        screen.getByText(
+          "1 of the available units is still out on a booking that should have ended. It is expected back before this booking starts."
+        )
+      ).toBeInTheDocument();
+    });
+
+    it("says the reservation needs them once the total passes the units on the shelf", () => {
+      render(
+        <ModelQuantityRows
+          rows={[lateRow]}
+          quantities={{ m1: 3 }}
+          onChange={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      );
+
+      expect(
+        screen.getByText(/This reservation needs it back before it starts\./)
+      ).toBeInTheDocument();
+    });
+
+    it("counts what the booking already takes of the pool, not only its reservation", () => {
+      // Three free, one of them late. The booking holds one unit by name with
+      // no reservation, so adding two needs all three.
+      render(
+        <ModelQuantityRows
+          rows={[{ ...lateRow, alreadyReserved: 0, poolFootprint: 1 }]}
+          quantities={{ m1: 2 }}
+          onChange={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      );
+
+      expect(
+        screen.getByText(/This reservation needs it back before it starts\./)
+      ).toBeInTheDocument();
+    });
+
+    it("describes the input with the note", () => {
+      render(
+        <ModelQuantityRows
+          rows={[lateRow]}
+          quantities={{ m1: 2 }}
+          onChange={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      );
+
+      expect(screen.getByLabelText(/^add$/i)).toHaveAccessibleDescription(
+        /still out on a booking that should have ended/
+      );
+    });
+
+    it("says nothing when every available unit is back", () => {
+      render(
+        <ModelQuantityRows
+          rows={[row({ available: 3 })]}
+          quantities={{ m1: 2 }}
+          onChange={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      );
+
+      expect(screen.queryByText(/still out on/)).not.toBeInTheDocument();
+    });
+  });
 });

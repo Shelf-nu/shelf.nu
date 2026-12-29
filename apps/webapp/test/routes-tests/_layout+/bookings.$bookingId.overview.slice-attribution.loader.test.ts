@@ -8,9 +8,14 @@
  * `sliceAttribution`, which feeds the "Checked out on/by" and "Checked in
  * on/by" cells.
  *
+ * Also pins that the lifecycle progress it ships knows whether the booking
+ * has check-out sessions: with one and no departed slice, a never-scanned
+ * item stays Booked on a finished booking.
+ *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.tsx}
  */
 
+import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { permissionContext } from "@helpers/role-access";
 import { createLoaderArgs } from "@mocks/remix";
@@ -65,9 +70,12 @@ vi.mock("~/modules/team-member/service.server", async (importOriginal) => ({
   })),
 }));
 
-// why: model reservation shortfalls are a database read with their own tests
+// why: measuring the model reservations is a database read with its own tests
 vi.mock("~/modules/booking-model-request/service.server", async () => ({
-  findModelRequestShortfallsForBooking: vi.fn(async () => []),
+  measureModelRequestsForBooking: vi.fn(async () => ({
+    shortfalls: [],
+    notReturned: [],
+  })),
 }));
 
 // why: the source location lookups are database reads with their own tests
@@ -95,10 +103,14 @@ vi.mock("~/database/db.server", () => ({
       findFirst: vi.fn(async () => null),
     },
     partialBookingCheckout: { findMany: vi.fn(async () => []) },
+    partialBookingCheckin: { findMany: vi.fn(async () => []) },
+    bookingAsset: { findMany: vi.fn(async () => []) },
     bookingSettings: { findUnique: vi.fn(async () => null) },
   },
 }));
 
+import { db } from "~/database/db.server";
+import { measureModelRequestsForBooking } from "~/modules/booking-model-request/service.server";
 import { loader } from "~/routes/_layout+/bookings.$bookingId.overview";
 
 const ORG_ID = "org-1";
@@ -186,5 +198,118 @@ describe("booking overview loader: slice attribution", () => {
     const payload = await loadOverview();
 
     expect(payload.sliceAttribution).toEqual(ATTRIBUTION);
+  });
+});
+
+describe("booking overview loader: progress on a booking checked out by scan", () => {
+  /**
+   * A finished booking holding one camera that never left: its slice carries
+   * no check-out marker.
+   */
+  function finishedBookingWithUnscannedCamera() {
+    return {
+      ...draftBooking(),
+      status: "COMPLETE",
+      bookingAssets: [
+        {
+          id: "ba-zz-1",
+          assetId: "asset-zz-1",
+          quantity: 1,
+          assetKitId: null,
+          assetKit: null,
+          checkedOutAt: null,
+          checkedOutById: null,
+          checkedInAt: null,
+          checkedInById: null,
+          asset: {
+            id: "asset-zz-1",
+            title: "ZZ Test Camera",
+            status: "AVAILABLE",
+            type: "INDIVIDUAL",
+            availableToBook: true,
+            valuation: null,
+            quantity: null,
+            category: null,
+            assetKits: [],
+          },
+        },
+      ],
+    };
+  }
+
+  beforeEach(() => {
+    getBookingMock.mockResolvedValue(finishedBookingWithUnscannedCamera());
+    // No slice attribution entry: the camera's slice has no recorded move.
+    getBookingSliceAttributionMock.mockResolvedValue({ slices: {}, users: {} });
+  });
+
+  it("keeps a never-scanned item Booked when the scanned item has left the booking", async () => {
+    // The session of an item removed since: it names no asset on the booking.
+    vi.mocked(db.partialBookingCheckout.findMany).mockResolvedValue([
+      {
+        assetIds: ["asset-zz-removed"],
+        checkoutTimestamp: new Date("2026-12-20T10:00:00Z"),
+        checkedOutBy: null,
+      },
+    ] as never);
+
+    const payload = await loadOverview();
+
+    expect(payload.lifecycleProgress).toMatchObject({
+      bookedCount: 1,
+      returnedCount: 0,
+    });
+  });
+
+  it("reads the same booking as returned when it has no check-out session", async () => {
+    vi.mocked(db.partialBookingCheckout.findMany).mockResolvedValue([]);
+
+    const payload = await loadOverview();
+
+    expect(payload.lifecycleProgress).toMatchObject({
+      bookedCount: 0,
+      returnedCount: 1,
+    });
+  });
+});
+
+describe("booking overview loader: model reservations", () => {
+  /** One reserved model with a late unit, as the service reports it. */
+  const MEASURE = {
+    shortfalls: [],
+    notReturned: [
+      { assetModelId: "model-zz-1", count: 1, bookings: [], needed: true },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.mocked(measureModelRequestsForBooking).mockResolvedValue(MEASURE);
+  });
+
+  it("ships the late units to the page and lets an admin have their bookings named", async () => {
+    const payload = await loadOverview();
+
+    expect(payload.modelUnitsNotReturned).toEqual(MEASURE.notReturned);
+    expect(payload.modelShortfalls).toEqual([]);
+    expect(measureModelRequestsForBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: true } })
+    );
+  });
+
+  it("does not let a member who sees only their own bookings have them named", async () => {
+    const context = permissionContext({
+      organizationId: ORG_ID,
+      roles: [OrganizationRoles.SELF_SERVICE],
+    });
+    requirePermissionMock.mockResolvedValue({
+      ...context,
+      currentOrganization: { ...context.currentOrganization, currency: "USD" },
+    });
+
+    await loadOverview();
+
+    expect(measureModelRequestsForBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 });

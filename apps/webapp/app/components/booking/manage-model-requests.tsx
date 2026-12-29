@@ -31,6 +31,7 @@
 
 import type { ChangeEvent } from "react";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { reservationNeedsLateUnits as footprintNeedsLateUnits } from "@shelf/labels";
 import { useFetcher } from "react-router";
 import { useZorm } from "react-zorm";
 import { CategoryBadge } from "~/components/assets/category-badge";
@@ -64,6 +65,10 @@ import { getValidationErrors } from "~/utils/http";
 import { numberInputWheelGuard } from "~/utils/number-input-wheel-guard";
 import { tw } from "~/utils/tw";
 import { AvailabilityBadge } from "./availability-label";
+import {
+  ModelUnitsNotReturnedBadge,
+  type ModelUnitsNotReturned,
+} from "./model-units-not-returned";
 
 /** One AssetModel row of the tab, with pre-computed availability. */
 export type ManageModelRequestsModel = {
@@ -96,6 +101,11 @@ export type ManageModelRequestsModel = {
   reservedViaRequest: number;
   /** Units currently in custody (deducted from the pool) */
   inCustody: number;
+  /**
+   * The part of `available` still out on a booking that should have ended.
+   * Its bookings are named only for a member who sees every booking.
+   */
+  notReturned: ModelUnitsNotReturned;
 };
 
 /** One existing `BookingModelRequest` row projected for the UI. */
@@ -569,6 +579,12 @@ function ModelRow({
               }) ? (
                 <OverReservedBadge model={model} request={request} />
               ) : null}
+              {isFulfilled ? null : (
+                <ModelUnitsNotReturnedBadge
+                  notReturned={model.notReturned}
+                  needed={reservationNeedsLateUnits(model, request)}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -595,6 +611,34 @@ function ModelRow({
       </Td>
     </Tr>
   );
+}
+
+/**
+ * Whether this booking's reservation of a model is larger than the free units
+ * that are back on the shelf, so it depends on the late ones coming back.
+ *
+ * What the booking takes of the pool is its named units plus what the
+ * reservation still owes it, the same footprint the server measures. A model
+ * the booking does not reserve depends on nothing yet.
+ *
+ * @param model - The model's pool, with its late units
+ * @param request - This booking's reservation of the model, when it has one
+ */
+export function reservationNeedsLateUnits(
+  model: Pick<
+    ManageModelRequestsModel,
+    "available" | "namedNotInCustody" | "notReturned"
+  >,
+  request?: Pick<ManageModelRequestsRequest, "quantity" | "fulfilledQuantity">
+): boolean {
+  if (!request) return false;
+  const outstanding = Math.max(0, request.quantity - request.fulfilledQuantity);
+  // The comparison itself is shared with the phone app's picker.
+  return footprintNeedsLateUnits({
+    available: model.available,
+    lateUnits: model.notReturned.count,
+    footprint: model.namedNotInCustody + outstanding,
+  });
 }
 
 /**

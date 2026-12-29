@@ -55,6 +55,7 @@ import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server"
 import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import type { PickerAssetMeta } from "~/modules/location/picker-meta.server";
 import { getLocationPickerMeta } from "~/modules/location/picker-meta.server";
 import { updateLocationAssets } from "~/modules/location/service.server";
@@ -296,7 +297,6 @@ export default function AddAssetsToLocation() {
     [location.assetLocations]
   );
   const locationAssetsCount = locationAssets.length;
-  const hasUnsavedChanges = selectedBulkItemsCount !== locationAssetsCount;
 
   const manageKitsUrl = `/locations/${location.id}/kits/manage-kits`;
 
@@ -324,6 +324,12 @@ export default function AddAssetsToLocation() {
       ),
     [locationAssets, selectedBulkItems]
   );
+
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedAssets.length,
+    selectedCount: selectedBulkItemsCount,
+    attachedCount: locationAssetsCount,
+  });
 
   /**
    * Per-asset quantity for QUANTITY_TRACKED rows. Submitted as a hidden

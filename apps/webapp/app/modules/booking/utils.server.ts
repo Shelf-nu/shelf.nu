@@ -458,9 +458,11 @@ export function describeCheckedInCount({
  *   holding some reads Partial (some back) or Checked out (none back).
  *
  * Either way a row the records show never left stays Booked: the status
- * settles returns, not departures. With no slice markers and no session
- * records at all, nothing says which rows left, so every row counts as
- * dispatched and reads Returned (legacy data from before the markers).
+ * settles returns, not departures. With no slice markers and no check-out
+ * session at all (`hasCheckoutSessions` false), nothing says which rows left,
+ * so every row counts as dispatched and reads Returned (legacy data from
+ * before the markers). A booking with sessions and no departed slice checked
+ * out by scan, so its rows stay Booked.
  *
  * For pre-checkout bookings (DRAFT/RESERVED/CANCELLED, and an ARCHIVED booking
  * flagged `archivedWithoutCheckin`) no checkout has happened
@@ -477,6 +479,7 @@ export function calculateBookingLifecycleProgress({
   bookingAssets,
   checkedInAssetIds,
   checkedOutAssetIds = [],
+  hasCheckoutSessions = false,
   bookingStatus,
   archivedWithoutCheckin = false,
   countKitsAsSingleUnit = false,
@@ -484,13 +487,21 @@ export function calculateBookingLifecycleProgress({
   bookingAssets: LifecycleAsset[];
   checkedInAssetIds: string[];
   /**
-   * Asset ids that were ACTUALLY checked out in this booking (have a
-   * PartialBookingCheckout record). Used in the COMPLETE/ARCHIVED branch to
-   * avoid marking never-checked-out assets as "Returned". An EMPTY array means
-   * "no progressive-checkout records" → every asset was checked out (a pure
-   * quick/all-at-once checkout leaves no records).
+   * Asset ids that were ACTUALLY checked out in this booking: those with a
+   * slice that left. Used in the COMPLETE/ARCHIVED branch to avoid marking
+   * never-checked-out assets as "Returned". An EMPTY array on a booking with
+   * no check-out sessions means the booking went out all at once and every
+   * asset was checked out; see `hasCheckoutSessions`.
    */
   checkedOutAssetIds?: string[];
+  /**
+   * Whether the booking has any progressive check-out session
+   * (`PartialBookingCheckout` row), counted before any filtering. Sessions
+   * outlive the slices they sent out, so `checkedOutAssetIds` can be empty on
+   * a booking that did check out by scan (the scanned item was removed
+   * since). An empty list reads as "all at once" only when this is false.
+   */
+  hasCheckoutSessions?: boolean;
   bookingStatus?: BookingStatus;
   /**
    * `Booking.archivedWithoutCheckin`: the booking was archived straight from
@@ -525,11 +536,17 @@ export function calculateBookingLifecycleProgress({
     bookingStatus === BookingStatus.CANCELLED ||
     (bookingStatus === BookingStatus.ARCHIVED && archivedWithoutCheckin);
 
-  // An asset "was actually checked out" iff it has a checkout record. When no
-  // records exist at all (empty array), every asset was checked out.
+  // The booking went out all at once when nothing records a departure: no
+  // asset with a departed slice and no check-out session. An empty asset list
+  // alone does not say so, because a booking checked out by scan can have
+  // lost every slice that left.
+  const wasAllAtOnceCheckout =
+    checkedOutAssetIds.length === 0 && !hasCheckoutSessions;
+  // An asset "was actually checked out" iff it is listed, or the booking went
+  // out all at once.
   const checkedOutSet = new Set(checkedOutAssetIds);
   const wasCheckedOut = (id: string) =>
-    checkedOutAssetIds.length === 0 || checkedOutSet.has(id);
+    wasAllAtOnceCheckout || checkedOutSet.has(id);
 
   /** Mutually-exclusive bucket label for a single asset (or kit-unit). */
   type Bucket = "booked" | "partial" | "checkedOut" | "returned";
@@ -580,8 +597,8 @@ export function calculateBookingLifecycleProgress({
    * `PartialBookingCheckout` rows (progressive checkout). A quick / all-at-once
    * checkout writes NO such rows, so C stays 0 even though every booked unit is
    * physically out. Relying on C alone would mis-bucket such a row as Booked.
-   * The reliable "all-at-once happened" signal is `checkedOutAssetIds` being
-   * EMPTY (its only source is those same records) — a PER-BOOKING signal. We do
+   * The reliable "all-at-once happened" signal is `wasAllAtOnceCheckout` (no
+   * departed asset and no check-out session), a PER-BOOKING signal. We do
    * NOT use the asset's global `status`: a QUANTITY_TRACKED asset shared across
    * overlapping bookings can read CHECKED_OUT because of a DIFFERENT booking
    * (conflict detection only bars INDIVIDUAL assets from overlapping). We also
@@ -589,7 +606,6 @@ export function calculateBookingLifecycleProgress({
    * over-mark a never-scanned slice of a multi-slice QT asset once ANY sibling
    * slice was checked out.
    */
-  const wasAllAtOnceCheckout = checkedOutAssetIds.length === 0;
   const qtyBucketOf = (a: LifecycleAsset): Bucket => {
     const B = Math.max(0, a.bookedQuantity ?? 0);
     let C = Math.max(0, a.checkedOutQuantity ?? 0);
