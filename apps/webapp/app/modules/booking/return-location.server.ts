@@ -12,7 +12,10 @@
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.checkin-assets.tsx} the loader and action
  */
 
-import type { BookingSourceAllocation } from "@prisma/client";
+import type {
+  BookingSourceAllocation,
+  OrganizationRoles,
+} from "@prisma/client";
 import { db } from "~/database/db.server";
 import { isManualSourceSlice } from "~/modules/booking/checkout-source-location";
 import { loadSliceSourceLocations } from "~/modules/booking/checkout-source-location.server";
@@ -25,36 +28,34 @@ import {
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import type { RoleAccess } from "~/utils/permissions/role-access";
-import type { requirePermission } from "~/utils/roles.server";
 
 /**
  * Whether the caller may choose where returned units go: the right to update
- * assets, read from the membership `requirePermission` already loaded.
+ * assets, read from the roles of the membership the route already loaded
+ * (`requirePermission(...).userOrganizations` on web, `getMobileUserContext`
+ * on the phone API), so no second lookup runs.
  *
  * @param args.userId - The caller
  * @param args.organizationId - The current workspace
- * @param args.access - `requirePermission(...).access` (workspace grants)
- * @param args.userOrganizations - `requirePermission(...).userOrganizations`
+ * @param args.access - The caller's `access` (workspace grants)
+ * @param args.roles - Every role on the caller's membership in this workspace
  * @returns True when the caller holds `asset: update` in this workspace
  */
 export async function canChooseReturnLocation({
   userId,
   organizationId,
   access,
-  userOrganizations,
+  roles,
 }: {
   userId: string;
   organizationId: string;
   access: RoleAccess;
-  userOrganizations: Awaited<
-    ReturnType<typeof requirePermission>
-  >["userOrganizations"];
+  roles: OrganizationRoles[] | undefined;
 }): Promise<boolean> {
   return hasPermission({
     userId,
     organizationId,
-    roles: userOrganizations.find((o) => o.organization.id === organizationId)
-      ?.roles,
+    roles,
     workspace: access.workspaceGrants,
     entity: PermissionEntity.asset,
     action: PermissionAction.update,

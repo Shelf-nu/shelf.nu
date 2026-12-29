@@ -64,6 +64,7 @@ import {
   NO_NEXT_RESERVATIONS,
 } from "~/modules/booking/next-reservations.server";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
+import { canChooseReturnLocation } from "~/modules/booking/return-location.server";
 import {
   REVERTED_NOTICE_MAX_AGE_SECONDS,
   revertedOutOfSightNotice,
@@ -2259,16 +2260,14 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         // The "Check in selected items" dialog over the booking's list.
         // Its `returnLocation[<slice>]` picks move placements, which takes
         // the right to update assets on top of the right to check in.
-        const canMovePlacements = await hasPermission({
+        const canMovePlacements = await canChooseReturnLocation({
           userId,
           organizationId,
+          access,
           // The membership requirePermission already read: no second lookup.
           roles: userOrganizations.find(
             (o) => o.organization.id === organizationId
           )?.roles,
-          workspace: access.workspaceGrants,
-          entity: PermissionEntity.asset,
-          action: PermissionAction.update,
         });
 
         return await checkinAssets({

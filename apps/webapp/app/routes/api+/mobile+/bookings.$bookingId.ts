@@ -57,6 +57,11 @@ import {
 } from "~/modules/booking/extend-eligibility";
 import { isBookingArchivable } from "~/modules/booking/helpers";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
+import type { ReturnOrigin } from "~/modules/booking/return-location";
+import {
+  canChooseReturnLocation,
+  loadReturnOrigins,
+} from "~/modules/booking/return-location.server";
 import {
   bookingDraftVisibilityClause,
   computeBookingAssetsRemainingToCheckOut,
@@ -426,6 +431,27 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       (ba) =>
         ba.asset.type === AssetType.QUANTITY_TRACKED && isManualSourceSlice(ba)
     );
+    /**
+     * Whether the caller may choose where returned units go (`asset: update`,
+     * the right `partial-checkin` re-checks). Origins feed only that picker,
+     * so they are read only for such a caller, and only while a check-in can
+     * still happen.
+     */
+    const canChooseReturn = await canChooseReturnLocation({
+      userId: user.id,
+      organizationId,
+      access,
+      roles,
+    });
+    const returnOrigins =
+      canChooseReturn &&
+      (booking.status === "ONGOING" || booking.status === "OVERDUE")
+        ? await loadReturnOrigins({
+            organizationId,
+            bookingId: booking.id,
+            slices: booking.bookingAssets,
+          })
+        : new Map<string, ReturnOrigin>();
     const [
       sourceLocationsById,
       multiPlacedPoolIds,
@@ -509,6 +535,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             hasPlacements: placedPoolIds.has(ba.asset.id),
           })?.parts ?? [],
         sourceAllocation: ba.sourceAllocation,
+        ...(returnOrigins.has(ba.id)
+          ? {
+              returnOrigin: {
+                locationId: returnOrigins.get(ba.id)!.locationId,
+                label: returnOrigins.get(ba.id)!.label,
+              },
+            }
+          : {}),
       };
       const existing = byAssetId.get(ba.asset.id);
       if (existing) {
@@ -1296,6 +1330,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       checkedOutAssetIds,
       canCheckout,
       canCheckin,
+      // Whether the check-in may send `returnLocations`; gates the picker.
+      canChooseReturnLocation: canChooseReturn,
       canQuickCheckin,
       canCheckinAll,
       canQuickCheckout,

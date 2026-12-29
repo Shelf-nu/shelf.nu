@@ -168,6 +168,9 @@ describe("POST /api/mobile/bookings/partial-checkin", () => {
       id: "booking-1",
       organizationId: "org-1",
       assetIds: ["asset-1", "asset-2"],
+      // An older body sends no choices; the OWNER may still move placements.
+      returnLocations: new Map(),
+      canMovePlacements: true,
       userId: "user-1",
       hints: { timeZone: "UTC", locale: "en-US" },
       // A bundle that declared no method is recorded as null, never guessed.
@@ -268,6 +271,90 @@ describe("POST /api/mobile/bookings/partial-checkin", () => {
 
     expect(partialCheckinBooking).not.toHaveBeenCalled();
   });
+  /**
+   * The optional `returnLocations` body field: `{ [bookingAssetId or assetId]:
+   * locationId }`. Moving placements takes `asset: update` on top of the
+   * check-in right, so the route decides `canMovePlacements` from the
+   * caller's roles and the service fails closed without it.
+   */
+  describe("return locations", () => {
+    const RESULT = {
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 4,
+      remainingAssetCount: 0,
+      isComplete: true,
+      booking: { id: "booking-1", name: "Test Booking", status: "COMPLETE" },
+    };
+
+    /** Posts a check-in with `returnLocations` as a caller holding `roles`. */
+    async function postChoices(
+      roles: OrganizationRoles[],
+      returnLocations?: Record<string, string>
+    ) {
+      vi.mocked(getMobileUserContext).mockResolvedValue(
+        mobileUserContext({ roles })
+      );
+      vi.mocked(partialCheckinBooking).mockResolvedValue(RESULT as never);
+      const response = (await action(
+        createActionArgs({
+          request: createPartialCheckinRequest({
+            bookingId: "booking-1",
+            checkins: [
+              { assetId: "asset-1", bookingAssetId: "ba-1", returned: 4 },
+            ],
+            ...(returnLocations ? { returnLocations } : {}),
+          }),
+        })
+      )) as unknown as Response;
+      return response;
+    }
+
+    it("forwards the choices as a map, trimmed and blank-free, to a caller who may update assets", async () => {
+      const response = await postChoices([OrganizationRoles.ADMIN], {
+        "ba-1": " loc-shelf ",
+        "asset-2": "  ",
+      });
+
+      expect(response.status).toBe(200);
+      expect(partialCheckinBooking).toHaveBeenCalledWith(
+        expect.objectContaining({
+          returnLocations: new Map([["ba-1", "loc-shelf"]]),
+          canMovePlacements: true,
+        })
+      );
+    });
+
+    it("tells the service a caller without asset update may not move placements", async () => {
+      vi.mocked(db.booking.findFirst).mockResolvedValue({
+        id: "booking-1",
+        status: "ONGOING",
+        from: new Date(),
+        to: new Date(),
+        custodianUserId: "user-1",
+      } as never);
+
+      await postChoices([OrganizationRoles.SELF_SERVICE], {
+        "ba-1": "loc-shelf",
+      });
+
+      expect(partialCheckinBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ canMovePlacements: false })
+      );
+    });
+
+    it("still accepts an older body without the field and passes no choices", async () => {
+      const response = await postChoices([OrganizationRoles.ADMIN]);
+
+      expect(response.status).toBe(200);
+      expect(partialCheckinBooking).toHaveBeenCalledWith(
+        expect.objectContaining({
+          returnLocations: new Map(),
+          canMovePlacements: true,
+        })
+      );
+    });
+  });
+
   /**
    * Who may check in. The caller's `access` decides: a SELF_SERVICE custodian
    * may check in their own live booking, and a membership holding ADMIN beside

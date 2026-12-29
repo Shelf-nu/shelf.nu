@@ -385,7 +385,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       userId,
       organizationId,
       access,
-      userOrganizations,
+      // The membership requirePermission already read.
+      roles: userOrganizations.find((o) => o.organization.id === organizationId)
+        ?.roles,
     });
     const [returnOrigins, returnLocationOptions] = await Promise.all([
       canChooseReturn
@@ -569,7 +571,9 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       userId,
       organizationId,
       access,
-      userOrganizations,
+      // The membership requirePermission already read.
+      roles: userOrganizations.find((o) => o.organization.id === organizationId)
+        ?.roles,
     });
 
     // Everything on this page went through the scanner, except the slices the
