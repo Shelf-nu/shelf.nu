@@ -56,7 +56,8 @@ const NAME_MARK_REGEX = /\uE000(\d+)\uE000/g;
  *
  * @param text - Raw note content
  * @param prefs - Fully-resolved format prefs for `{% date %}` tags
- * @param names - Collects the names of records. The returned text holds a mark
+ * @param names - Collects what people typed: the names of records, and the
+ *   values and remarks stored in `name` tags. The returned text holds a mark
  *   for each instead of the name, so cleaning it cannot change them.
  */
 const sanitizeMarkdocTags = (
@@ -159,7 +160,8 @@ const sanitizeMarkdocTags = (
 /**
  * Strips Markdoc tags from a note and formats any `{% date %}` tags with the
  * caller's resolved date/time preferences. Markdown is stripped from the words
- * around the tags; the names in them stay as typed.
+ * around the tags. Names, and the values and remarks in `name` tags, stay as
+ * typed, as on the Activity tab.
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)

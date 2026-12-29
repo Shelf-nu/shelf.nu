@@ -158,6 +158,16 @@ Bold text with link and code const x = 1.`);
     ["kit ids", wrapKitsForNote(["1", "2"]), "2 kits"],
     ["typed name", wrapNameForNote("SN-1", { chips: true }), "SN-1"],
     [
+      "custom field value with Markdown and two lines",
+      wrapNameForNote(
+        "**Important** see [manual](https://example.com/m)\nSN_01",
+        {
+          chips: true,
+        }
+      ),
+      "**Important** see [manual](https://example.com/m)\nSN_01",
+    ],
+    [
       "custodian without an account",
       wrapCustodianForNote({ teamMember: { name: "Front desk" } }),
       "Front desk",
