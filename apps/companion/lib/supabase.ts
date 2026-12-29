@@ -99,15 +99,15 @@ let clientStorageKey: string | null = null;
 /** The public anon key the live client was built with, beside its URL. */
 let clientAnonKey: string | null = null;
 
-/** Tells token refreshes that the stored session is being ended. */
-const sessionEnding: SessionEnding = {
-  signingOut: false,
-  signingIn: new AbortController(),
-};
+/**
+ * Tells the live client's token refreshes that its session is being ended.
+ * Each client has its own, set together with {@link clientUrl}.
+ */
+let sessionEnding: SessionEnding | null = null;
 
 // From the start of a sign-out, so an outage does not hold it up.
 onBeforeSessionEnd(async () => {
-  sessionEnding.signingOut = true;
+  if (sessionEnding) sessionEnding.signingOut = true;
 });
 
 /**
@@ -124,6 +124,7 @@ function createForServer(
   supabaseAnonKey: string
 ): SupabaseClient {
   const storageKey = sessionStorageKey(supabaseUrl);
+  const ending = { signingOut: false, signingIn: new AbortController() };
   const created = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       storage: secureStoreAdapter,
@@ -132,7 +133,7 @@ function createForServer(
       persistSession: true,
       detectSessionInUrl: false,
     },
-    global: { fetch: createTokenRefreshFetch(sessionEnding) },
+    global: { fetch: createTokenRefreshFetch(ending) },
   });
 
   // Recorded only once construction has succeeded. `createClient` validates the
@@ -143,6 +144,7 @@ function createForServer(
   clientUrl = supabaseUrl;
   clientStorageKey = storageKey;
   clientAnonKey = supabaseAnonKey;
+  sessionEnding = ending;
   return created;
 }
 
@@ -286,11 +288,12 @@ export async function blockStoredSession(storageKey: string): Promise<boolean> {
  */
 export async function prepareStoredSessionForSignIn(): Promise<boolean> {
   const storageKey = clientStorageKey;
-  if (!client || !storageKey) return true;
-  sessionEnding.signingIn.abort();
+  const ending = sessionEnding;
+  if (!client || !storageKey || !ending) return true;
+  ending.signingIn.abort();
   await client.auth.signOut({ scope: "local" }).catch(() => {});
-  sessionEnding.signingIn = new AbortController();
-  sessionEnding.signingOut = false;
+  ending.signingIn = new AbortController();
+  ending.signingOut = false;
   return sessionStorage.prepareSignIn(storageKey);
 }
 

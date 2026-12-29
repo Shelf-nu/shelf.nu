@@ -657,6 +657,20 @@ describe("a server switch", () => {
     assert.equal(refreshesSentTo(CLOUD), sentToCloud);
   });
 
+  it("keeps the new server's session through a 500 after a sign-out", async () => {
+    storeSession(CLOUD_KEY, issuedSession("cloud"));
+    await signOut(startApp());
+
+    storeSession(DEDICATED_KEY, issuedSession("dedicated", -60));
+    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+    startApp(DEDICATED);
+    await pass(60);
+
+    assert.ok(refreshesSentTo(DEDICATED) > 0);
+    assert.equal(storedRefreshToken(DEDICATED_KEY), "refresh-dedicated");
+    assert.equal(events.includes("SIGNED_OUT"), false);
+  });
+
   it("stores nothing for the server that was left", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored", -60));
     const answer = holdRefreshAnswers();
