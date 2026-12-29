@@ -1,5 +1,6 @@
 import type { AssetModel, Organization, User } from "@prisma/client";
 import { Prisma } from "@prisma/client";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import type { RecordEventTxClient } from "~/modules/activity-event/service.server";
@@ -491,8 +492,9 @@ type AssetLosingItsModel = {
 };
 
 /**
- * Emit the activity trail for assets whose model link a delete clears, written
- * right after the `DELETE` in the same transaction.
+ * Emit the activity trail for assets whose model link a delete is about to
+ * clear, in the delete's transaction before its `DELETE` (see
+ * {@link recordUnlinksUnderModelLock}).
  *
  * `Asset.assetModelId` is `ON DELETE SET NULL`, so the unlink happens in the
  * database with no application write to hang a history entry off. Without this
@@ -509,8 +511,8 @@ type AssetLosingItsModel = {
  * Notes are grouped by the model being left, since that is the only part of the
  * sentence that varies — one statement per model rather than one per asset.
  *
- * @param params.assets - Rows read just before the delete
- *   ({@link readAssetsLosingModels}); after it the link is gone
+ * @param params.assets - Rows read under the model lock, before the delete;
+ *   after it the link is gone
  * @param params.userLink - Rendered link to the acting user, resolved once
  * @param tx - The transaction the delete itself runs in
  */
@@ -656,37 +658,69 @@ async function lockAssetModelsForDelete(
 }
 
 /**
- * The assets that hold any of `assetModelIds`, with the model each holds: the
- * rows a model delete's `ON DELETE SET NULL` is about to unlink, which nothing
- * records once the model row is gone.
+ * Writes the unlink trail for every asset a model delete's `ON DELETE SET
+ * NULL` is about to unlink, which nothing records once the model row is gone.
  *
- * Read inside the delete's transaction, under its model lock and immediately
- * before the `DELETE`, so the list is the set the delete unlinks: the lock
- * does not stop a link of another asset to the model (it lets the link's
- * key-share lock through), so a list read any earlier could miss an asset
- * that joined meanwhile and lose its unlink from the history.
+ * Runs inside the delete's transaction, after {@link lockAssetModelsForDelete}
+ * and before the `DELETE`:
+ *
+ * - **Trail before the `DELETE`.** The trail's inserts take a key-share lock
+ *   on each asset, and wait for a link of assets to the model that holds one
+ *   of them, while the delete holds only `FOR NO KEY UPDATE` on the model,
+ *   which lets the link's own key share on the model through. So the link
+ *   finishes first. The `DELETE` takes the full model lock; run before the
+ *   trail, it would then wait on such an asset while the link waits on it.
+ * - **Read twice.** The model lock does not stop another asset being linked
+ *   to the model. The assets are read under the lock, their trail written,
+ *   then read again: an asset linked while the trail was written gets its
+ *   trail too. What remains is a link committing between the second read and
+ *   the `DELETE`, two statements apart.
  *
  * No image cleanup is needed on those assets: they never stored a copy of the
  * model's image, so `resolveAssetImage` falls through to the placeholder.
  *
- * @param tx - The delete transaction, after {@link lockAssetModelsForDelete}
+ * @param tx - The delete transaction, holding the model locks
  * @param args.assetModelIds - The models being deleted
  * @param args.organizationId - The caller's workspace
- * @returns Each asset with the model it is losing
+ * @param args.userId - The actor the events and notes name
+ * @param args.userLink - Rendered link to the actor, resolved once
  */
-async function readAssetsLosingModels(
-  tx: Pick<Prisma.TransactionClient, "asset">,
+async function recordUnlinksUnderModelLock(
+  tx: Pick<ExtendedPrismaClient, "asset"> & NotesTxClient & RecordEventTxClient,
   {
     assetModelIds,
     organizationId,
-  }: { assetModelIds: string[]; organizationId: string }
-): Promise<AssetLosingItsModel[]> {
-  if (assetModelIds.length === 0) return [];
-  return tx.asset.findMany({
-    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: ON DELETE SET NULL unlinks archived assets too, so their unlink history must be recorded
-    where: { assetModelId: { in: assetModelIds }, organizationId },
-    select: { id: true, assetModel: { select: { id: true, name: true } } },
-  });
+    userId,
+    userLink,
+  }: {
+    assetModelIds: string[];
+    organizationId: string;
+    userId: User["id"];
+    userLink: string;
+  }
+): Promise<void> {
+  if (assetModelIds.length === 0) return;
+  const readAssets = (): Promise<AssetLosingItsModel[]> =>
+    tx.asset.findMany({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: ON DELETE SET NULL unlinks archived assets too, so their unlink history must be recorded
+      where: { assetModelId: { in: assetModelIds }, organizationId },
+      select: { id: true, assetModel: { select: { id: true, name: true } } },
+    });
+
+  const first = await readAssets();
+  await recordAssetModelDeletionUnlinks(
+    { assets: first, userId, userLink, organizationId },
+    tx
+  );
+
+  const recorded = new Set(first.map((asset) => asset.id));
+  const joinedSince = (await readAssets()).filter(
+    (asset) => !recorded.has(asset.id)
+  );
+  await recordAssetModelDeletionUnlinks(
+    { assets: joinedSince, userId, userLink, organizationId },
+    tx
+  );
 }
 
 /**
@@ -712,9 +746,11 @@ export async function deleteAssetModel({
     const result = await db.$transaction(
       async (tx) => {
         await lockAssetModelsForDelete(tx, [id], organizationId);
-        const assetsLosingTheModel = await readAssetsLosingModels(tx, {
+        await recordUnlinksUnderModelLock(tx, {
           assetModelIds: [id],
           organizationId,
+          userId,
+          userLink,
         });
 
         const deleted = await tx.assetModel.deleteMany({
@@ -732,16 +768,6 @@ export async function deleteAssetModel({
             status: 404,
           });
         }
-
-        await recordAssetModelDeletionUnlinks(
-          {
-            assets: assetsLosingTheModel,
-            userId,
-            userLink,
-            organizationId,
-          },
-          tx
-        );
 
         return deleted;
       },
@@ -925,7 +951,7 @@ export async function bulkDeleteAssetModels({
 
     // The models, resolved once so the count confirmed is the count removed;
     // `where` may be a workspace-wide select-all. The assets that hold them
-    // are read inside the transaction (see readAssetsLosingModels).
+    // are read inside the transaction (see recordUnlinksUnderModelLock).
     const modelsToDelete = await db.assetModel.findMany({
       where,
       select: { id: true },
@@ -951,28 +977,18 @@ export async function bulkDeleteAssetModels({
     return await db.$transaction(
       async (tx) => {
         await lockAssetModelsForDelete(tx, modelIds, organizationId);
-        const assetsLosingTheirModel = await readAssetsLosingModels(tx, {
+        await recordUnlinksUnderModelLock(tx, {
           assetModelIds: modelIds,
           organizationId,
+          userId,
+          userLink,
         });
 
         // Scoped to the ids read above, so the count confirmed is the count
         // removed even if a model matching the search is added meanwhile.
-        const deleted = await tx.assetModel.deleteMany({
+        return tx.assetModel.deleteMany({
           where: { id: { in: modelIds }, organizationId },
         });
-
-        await recordAssetModelDeletionUnlinks(
-          {
-            assets: assetsLosingTheirModel,
-            userId,
-            userLink,
-            organizationId,
-          },
-          tx
-        );
-
-        return deleted;
       },
       // A select-all spans the whole workspace, so this writes one event and
       // one note per asset in it. 15s matches the ceiling the comparable bulk
