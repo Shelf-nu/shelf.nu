@@ -54,6 +54,7 @@ import {
   firstPlacementMove,
 } from "~/modules/location-note/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
+import { captureWorkspaceMilestone } from "~/modules/workspace-milestone/service.server";
 import { decodeCsvListCell } from "~/utils/csv-cells";
 import {
   buildCustomFieldValue,
@@ -1109,6 +1110,14 @@ export async function writeImportChunk({
           actor: context.actor,
         });
       }
+    }
+
+    if (result.applied && rows.length > 0) {
+      void captureWorkspaceMilestone({
+        userId,
+        event: "first_asset_created",
+        properties: { organizationId, via: "import" },
+      });
     }
 
     return result;

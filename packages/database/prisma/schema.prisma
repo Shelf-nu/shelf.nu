@@ -1266,6 +1266,7 @@ model Organization {
   teamMemberNotes TeamMemberNote[]
   activityEvents  ActivityEvent[]
   problemReports  ProblemReport[]
+  milestones      WorkspaceMilestone[]
 
   // Migration flag to track if sequential IDs have been generated for this organization's existing assets
   hasSequentialIdsMigrated Boolean @default(false)
@@ -1286,6 +1287,24 @@ model Organization {
   // Indexes for foreign keys
   @@index([userId])
   @@index([ssoDetailsId])
+}
+
+/// The "firsts" product analytics counts once per workspace.
+enum WorkspaceMilestoneType {
+  FIRST_ASSET
+  FIRST_INVITE
+  FIRST_BOOKING
+}
+
+/// A milestone a workspace has reached. The primary key makes each one
+/// happen once, whatever is deleted later.
+model WorkspaceMilestone {
+  organization   Organization           @relation(fields: [organizationId], references: [id], onUpdate: Cascade, onDelete: Cascade)
+  organizationId String
+  milestone      WorkspaceMilestoneType
+  reachedAt      DateTime               @default(now())
+
+  @@id([organizationId, milestone])
 }
 
 model UserOrganization {

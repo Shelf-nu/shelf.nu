@@ -57,11 +57,13 @@ vi.mock("~/database/db.server", () => ({
 // SDK's error classes are kept so the handlers can tell a missing product
 // from a transient failure.
 const {
+  mockInvoicesList,
   mockProductsRetrieve,
   mockSubscriptionsList,
   mockSubscriptionsRetrieve,
   mockSubscriptionsUpdate,
 } = vi.hoisted(() => ({
+  mockInvoicesList: vi.fn(),
   mockProductsRetrieve: vi.fn(),
   mockSubscriptionsList: vi.fn(),
   mockSubscriptionsRetrieve: vi.fn(),
@@ -70,6 +72,7 @@ const {
 vi.mock("stripe", async (importOriginal) => {
   const actual = await importOriginal<{ default: typeof Stripe }>();
   const client = {
+    invoices: { list: mockInvoicesList },
     products: { retrieve: mockProductsRetrieve },
     subscriptions: {
       list: mockSubscriptionsList,
@@ -181,6 +184,7 @@ import {
 } from "~/utils/stripe.server";
 import {
   handleInvoiceOverdue,
+  handleInvoicePaid,
   handleSubscriptionCreated,
   handleSubscriptionDeleted,
   handleSubscriptionPaused,
@@ -336,6 +340,8 @@ beforeEach(() => {
   // unless a test says otherwise.
   mockSubscriptionsList.mockResolvedValue({ data: [], has_more: false });
   mockOrgFindMany.mockResolvedValue([]);
+  // Nobody has paid anything unless a test says otherwise.
+  mockInvoicesList.mockResolvedValue({ data: [] });
   mockAssertCanCreateWorkspace.mockResolvedValue(undefined);
   mockProductsRetrieve.mockImplementation((productId: string) => {
     const product = PRODUCTS[productId];
@@ -2452,5 +2458,258 @@ describe("handleInvoiceOverdue", () => {
     await handleInvoiceOverdue(overdueInvoiceEvent(), user, "cus_1");
 
     expect(mockBarcodeAddonWebhook).not.toHaveBeenCalled();
+  });
+});
+
+describe("trial and payment analytics", () => {
+  const TRIAL_END = 1_800_000_000;
+  const HOUR = 60 * 60;
+  const DAY = 24 * HOUR;
+
+  /** A Team subscription with a trial that ends at {@link TRIAL_END}. */
+  function buildTrial(overrides: Partial<Stripe.Subscription> = {}) {
+    return {
+      ...buildSubscription(),
+      trial_start: TRIAL_END - 7 * DAY,
+      trial_end: TRIAL_END,
+      ...overrides,
+    } as Stripe.Subscription;
+  }
+
+  /** The properties of each analytics event with this name, in call order. */
+  function sent(event: string) {
+    return mockCaptureServerEvent.mock.calls
+      .map(([args]) => args)
+      .filter((args) => args.event === event)
+      .map((args) => args.properties);
+  }
+
+  /** An `invoice.paid` event; the customer's paid invoices include it. */
+  function buildInvoicePaid({
+    amountPaid = 34_000,
+    subscriptionId = "sub_1",
+    earlierPayments = [] as { id: string; amount_paid: number }[],
+  }: {
+    amountPaid?: number;
+    subscriptionId?: string | null;
+    earlierPayments?: { id: string; amount_paid: number }[];
+  } = {}) {
+    const invoice = {
+      id: "in_1",
+      amount_paid: amountPaid,
+      currency: "usd",
+      billing_reason: "subscription_cycle",
+      parent: subscriptionId
+        ? { subscription_details: { subscription: subscriptionId } }
+        : null,
+    };
+    mockInvoicesList.mockResolvedValue({ data: [invoice, ...earlierPayments] });
+    return {
+      id: "evt_1",
+      type: "invoice.paid",
+      data: { object: invoice },
+    } as unknown as Stripe.Event;
+  }
+
+  /** What `fetchStripeSubscription` returns: products expanded on the plan. */
+  function paidSubscriptionHolds(...productIds: string[]) {
+    vi.mocked(fetchStripeSubscription).mockResolvedValue({
+      id: "sub_1",
+      status: "active",
+      metadata: {},
+      items: {
+        data: productIds.map((id) => ({ plan: { product: PRODUCTS[id] } })),
+      },
+    } as unknown as Awaited<ReturnType<typeof fetchStripeSubscription>>);
+  }
+
+  it.each([
+    ["the app", { createdByAction: "true" }, true],
+    ["Stripe", {}, false],
+  ])(
+    "sends trial_started for a trial set up in %s",
+    async (_where, metadata: Record<string, string>, selfServe) => {
+      await handleSubscriptionCreated(
+        buildEvent(
+          "customer.subscription.created",
+          buildTrial({ status: "trialing", metadata })
+        ),
+        user
+      );
+
+      expect(sent("trial_started")).toEqual([
+        { tierId: "tier_2", subscriptionId: "sub_1", self_serve: selfServe },
+      ]);
+      expect(sent("upgrade_completed")).toEqual([]);
+    }
+  );
+
+  it("does not count a transferred trial as a new one", async () => {
+    await handleSubscriptionCreated(
+      buildEvent(
+        "customer.subscription.created",
+        buildTrial({
+          status: "trialing",
+          metadata: { transferred_from_subscription: "sub_0" },
+        })
+      ),
+      user
+    );
+
+    expect(sent("trial_started")).toEqual([]);
+  });
+
+  it("sends trial_ended_unpaid when a trial pauses without a payment method", async () => {
+    await handleSubscriptionPaused(
+      buildEvent(
+        "customer.subscription.paused",
+        buildTrial({ status: "paused" })
+      ),
+      user
+    );
+
+    expect(sent("trial_ended_unpaid")).toEqual([
+      { tierId: "tier_2", subscriptionId: "sub_1", reason: "expired" },
+    ]);
+  });
+
+  it("does not call a trial unpaid when another subscription grants a plan", async () => {
+    stripeHolds(storedSubscription([TEAM_PRODUCT], { id: "sub_2" }));
+
+    await handleSubscriptionPaused(
+      buildEvent(
+        "customer.subscription.paused",
+        buildTrial({ status: "paused" })
+      ),
+      user
+    );
+    await handleSubscriptionDeleted(
+      buildEvent(
+        "customer.subscription.deleted",
+        buildTrial({ status: "canceled", ended_at: TRIAL_END - DAY })
+      ),
+      user
+    );
+
+    expect(sent("trial_ended_unpaid")).toEqual([]);
+  });
+
+  it.each([
+    ["during the trial", TRIAL_END - DAY],
+    ["as the trial ends", TRIAL_END + 60],
+  ])("reports a trial cancelled %s", async (_when, endedAt) => {
+    await handleSubscriptionDeleted(
+      buildEvent(
+        "customer.subscription.deleted",
+        buildTrial({ status: "canceled", ended_at: endedAt })
+      ),
+      user
+    );
+
+    expect(sent("trial_ended_unpaid")).toEqual([
+      { tierId: "tier_2", subscriptionId: "sub_1", reason: "cancelled" },
+    ]);
+  });
+
+  it("does not report a paused trial again when it is deleted later", async () => {
+    await handleSubscriptionDeleted(
+      buildEvent(
+        "customer.subscription.deleted",
+        buildTrial({ status: "canceled", ended_at: TRIAL_END + 30 * DAY })
+      ),
+      { ...user, tierId: TierId.free }
+    );
+
+    expect(sent("trial_ended_unpaid")).toEqual([]);
+  });
+
+  it.each([
+    ["never paid", [{ id: "in_0", amount_paid: 0 }], false],
+    ["paid before", [{ id: "in_0", amount_paid: 34_000 }], true],
+  ])(
+    "says on a cancellation that the customer %s",
+    async (_what, invoices, everPaid) => {
+      mockInvoicesList.mockResolvedValue({ data: invoices });
+
+      await handleSubscriptionDeleted(
+        buildEvent(
+          "customer.subscription.deleted",
+          buildSubscription({ status: "canceled" })
+        ),
+        user
+      );
+
+      expect(sent("subscription_cancelled")).toEqual([
+        { tierId: "tier_2", ever_paid: everPaid },
+      ]);
+    }
+  );
+
+  it("still handles a cancellation when Stripe's invoices cannot be read", async () => {
+    mockInvoicesList.mockRejectedValue(new Error("Stripe is down"));
+
+    const response = await handleSubscriptionDeleted(
+      buildEvent(
+        "customer.subscription.deleted",
+        buildSubscription({ status: "canceled" })
+      ),
+      user
+    );
+
+    expect(response.status).toBe(200);
+    expect(sent("subscription_cancelled")).toEqual([
+      { tierId: "tier_2", ever_paid: null },
+    ]);
+  });
+
+  it("sends a first payment with its plan and amount", async () => {
+    paidSubscriptionHolds(BARCODES_PRODUCT, TEAM_PRODUCT);
+
+    await handleInvoicePaid(
+      buildInvoicePaid({ earlierPayments: [{ id: "in_0", amount_paid: 0 }] }),
+      user,
+      "cus_1"
+    );
+
+    expect(sent("payment_received")).toEqual([
+      {
+        invoiceId: "in_1",
+        tierId: "tier_2",
+        amount: 340,
+        currency: "usd",
+        billing_reason: "subscription_cycle",
+        first_payment: true,
+      },
+    ]);
+  });
+
+  it("marks a renewal as not the first payment", async () => {
+    paidSubscriptionHolds(TEAM_PRODUCT);
+
+    await handleInvoicePaid(
+      buildInvoicePaid({
+        earlierPayments: [{ id: "in_0", amount_paid: 34_000 }],
+      }),
+      user,
+      "cus_1"
+    );
+
+    expect(sent("payment_received")[0]).toMatchObject({ first_payment: false });
+  });
+
+  it("names no plan when only an add-on is paid for", async () => {
+    paidSubscriptionHolds(AUDITS_PRODUCT);
+
+    await handleInvoicePaid(buildInvoicePaid(), user, "cus_1");
+
+    expect(sent("payment_received")[0]).toMatchObject({ tierId: null });
+  });
+
+  it("sends no payment for a trial's zero invoice", async () => {
+    paidSubscriptionHolds(TEAM_PRODUCT);
+
+    await handleInvoicePaid(buildInvoicePaid({ amountPaid: 0 }), user, "cus_1");
+
+    expect(sent("payment_received")).toEqual([]);
   });
 });

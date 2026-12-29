@@ -147,6 +147,7 @@ import {
   getTeamMemberForCustodianFilter,
   scopeCustodianFilterIds,
 } from "~/modules/team-member/service.server";
+import { captureWorkspaceMilestone } from "~/modules/workspace-milestone/service.server";
 import type { AllowedModelNames } from "~/routes/api+/model-filters";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import { withBackgroundWriteSlot } from "~/utils/background-write-limiter.server";
@@ -1664,6 +1665,12 @@ export async function createAsset({
         ? firstPlacementNotes([asset])
         : null;
       if (locationNotes) await createAssetLocationMoveNotes(locationNotes);
+
+      void captureWorkspaceMilestone({
+        userId,
+        event: "first_asset_created",
+        properties: { organizationId, via: "single" },
+      });
 
       // Successfully created asset, exit the retry loop
       return asset;

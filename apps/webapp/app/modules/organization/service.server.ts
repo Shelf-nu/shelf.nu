@@ -9,6 +9,7 @@ import type Stripe from "stripe";
 
 import { db } from "~/database/db.server";
 import { sendEmail } from "~/emails/mail.server";
+import { captureServerEvent } from "~/integrations/posthog/client.server";
 import { DEFAULT_MAX_IMAGE_UPLOAD_SIZE } from "~/utils/constants";
 import { ADMIN_EMAIL } from "~/utils/env";
 import type { ErrorLabel } from "~/utils/error";
@@ -296,6 +297,12 @@ export async function createOrganization({
         },
       });
     }
+
+    captureServerEvent({
+      distinctId: userId,
+      event: "workspace_created",
+      properties: { organizationId: org.id },
+    });
 
     return org;
   } catch (cause) {

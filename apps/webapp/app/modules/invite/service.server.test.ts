@@ -65,6 +65,14 @@ const dbMock = vi.hoisted(() => ({
 // why: isolating the invite logic from the database
 vi.mock("~/database/db.server", () => ({ db: dbMock }));
 
+const { captureWorkspaceMilestone } = vi.hoisted(() => ({
+  captureWorkspaceMilestone: vi.fn(),
+}));
+// why: the milestone claim has its own tests; these check who reports what
+vi.mock("~/modules/workspace-milestone/service.server", () => ({
+  captureWorkspaceMilestone,
+}));
+
 // why: acceptance creates the user and the org association — the write this
 // test is asserting must NOT happen
 vi.mock("../user/service.server", () => ({
@@ -1248,9 +1256,29 @@ describe("createInvite / bulkInviteUsers: an Administrator inviting an Administr
         data: expect.objectContaining({ roles: [OrganizationRoles.ADMIN] }),
       })
     );
+    // Analytics gets the workspace and a count, never the invitee's address.
+    expect(captureWorkspaceMilestone).toHaveBeenCalledExactlyOnceWith({
+      userId: "admin-1",
+      event: "first_invite_created",
+      properties: { organizationId: "org-1", invites: 1 },
+    });
   });
 
   it("bulkInviteUsers lets an ADMIN import ADMIN rows, including the role's label", async () => {
+    dbMock.invite.createManyAndReturn.mockImplementation(({ data }) =>
+      Promise.resolve(
+        data.map((invite: { inviteeEmail: string }, index: number) => ({
+          id: `invite-${index}`,
+          inviteeEmail: invite.inviteeEmail,
+          organization: { name: "Workspace", customEmailFooter: null },
+          inviter: {
+            firstName: "Admin",
+            lastName: "Person",
+            displayName: null,
+          },
+        }))
+      )
+    );
     await bulkInviteUsers({
       users: [
         { email: "a@school.org", role: "BASE" },
@@ -1266,6 +1294,11 @@ describe("createInvite / bulkInviteUsers: an Administrator inviting an Administr
       "a@school.org": [OrganizationRoles.BASE],
       "b@school.org": [OrganizationRoles.ADMIN],
       "c@school.org": [OrganizationRoles.ADMIN],
+    });
+    expect(captureWorkspaceMilestone).toHaveBeenCalledExactlyOnceWith({
+      userId: "admin-1",
+      event: "first_invite_created",
+      properties: { organizationId: "org-1", invites: 3 },
     });
   });
 });
