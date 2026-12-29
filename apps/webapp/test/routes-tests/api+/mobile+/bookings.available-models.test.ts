@@ -223,7 +223,6 @@ describe("GET /api/mobile/bookings/available-models", () => {
           inCustody: 1,
           reservedConcrete: 2,
           reservedViaRequest: 1,
-          // Not part of the mobile shape: the app does not show late units.
           notReturned: {
             count: 1,
             bookings: [{ id: "late", name: "Late shoot", units: 1 }],
@@ -259,18 +258,40 @@ describe("GET /api/mobile/bookings/available-models", () => {
     expect(body.totalAssetModels).toBe(1);
     expect(body.modelRequests[0]).toMatchObject({ assetModelId: "m-1" });
     // The app's contract is the availability fields, including the named
-    // units its reservation cap needs; the web table's image and category
-    // stay out of the mobile payload.
+    // units its reservation cap needs and the late units its row notes; the
+    // web table's image and category stay out of the mobile payload.
     expect(Object.keys(body.assetModels[0]).sort()).toEqual([
       "available",
       "id",
       "inCustody",
       "name",
       "namedNotInCustody",
+      "notReturned",
       "reservedConcrete",
       "reservedViaRequest",
       "total",
     ]);
     expect(body.assetModels[0]?.namedNotInCustody).toBe(1);
+    // The late units travel as the service reduced them for this caller.
+    expect(body.assetModels[0]?.notReturned).toEqual({
+      count: 1,
+      bookings: [{ id: "late", name: "Late shoot", units: 1 }],
+    });
+  });
+
+  it("asks for late bookings by name only for a member who sees every booking", async () => {
+    // The service names other members' late bookings for whoever it is told
+    // sees every booking, so the route must pass the caller's own reach.
+    withRole(OrganizationRoles.ADMIN);
+    await loader(makeArgs());
+    expect(getTabDataMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: true } })
+    );
+
+    withRole(OrganizationRoles.SELF_SERVICE);
+    await loader(makeArgs());
+    expect(getTabDataMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 });

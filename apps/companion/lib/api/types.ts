@@ -1684,6 +1684,16 @@ export type AvailableModel = {
   inCustody: number;
   reservedConcrete: number;
   reservedViaRequest: number;
+  /**
+   * How many of the `available` units are still out on a booking whose end
+   * has passed, and which bookings hold them. `bookings` is empty for a
+   * member who does not see every booking. Optional because a server older
+   * than this field does not send it; treat missing as none.
+   */
+  notReturned?: {
+    count: number;
+    bookings: { id: string; name: string; units: number }[];
+  };
 };
 
 /**

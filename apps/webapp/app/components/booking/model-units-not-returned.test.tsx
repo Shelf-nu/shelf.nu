@@ -1,9 +1,9 @@
 /**
  * Tests for the "units not returned yet" note and badge.
  *
- * Pinned here: the sentence (singular and plural, needed or not), that a late
- * booking is linked only when the server sent it, and that nothing renders
- * when no available unit is late.
+ * Pinned here: that a late booking is linked only when the server sent it,
+ * the tone each shape takes, and that nothing renders when no available unit
+ * is late. The wording itself is pinned in `@shelf/labels`.
  *
  * Rendered inside a router stub because the booking names are links.
  *
@@ -14,7 +14,6 @@ import { render, screen } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
 import { describe, expect, it } from "vitest";
 import {
-  describeUnitsNotReturned,
   ModelUnitsNotReturnedBadge,
   ModelUnitsNotReturnedNote,
   type ModelUnitsNotReturned,
@@ -30,32 +29,6 @@ const oneLateUnit: ModelUnitsNotReturned = {
   count: 1,
   bookings: [{ id: "booking-a", name: "Booking A", units: 1 }],
 };
-
-describe("describeUnitsNotReturned", () => {
-  it("speaks of one unit in the singular", () => {
-    expect(
-      describeUnitsNotReturned({ count: 1, bookingCount: 1, needed: false })
-    ).toEqual({
-      lead: "1 of the available units is still out on a booking that should have ended",
-      tail: "It is expected back before this booking starts.",
-    });
-  });
-
-  it("speaks of several units and several bookings in the plural", () => {
-    expect(
-      describeUnitsNotReturned({ count: 2, bookingCount: 2, needed: false })
-    ).toEqual({
-      lead: "2 of the available units are still out on bookings that should have ended",
-      tail: "They are expected back before this booking starts.",
-    });
-  });
-
-  it("says the reservation needs the units when it cannot be filled without them", () => {
-    expect(
-      describeUnitsNotReturned({ count: 2, bookingCount: 0, needed: true }).tail
-    ).toBe("This reservation needs them back before it starts.");
-  });
-});
 
 describe("ModelUnitsNotReturnedNote", () => {
   it("links the late booking when the server named it", () => {
