@@ -49,6 +49,7 @@ import {
 import { Td, Th } from "~/components/table";
 import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
 import { db } from "~/database/db.server";
+import { usePickerRemovals } from "~/hooks/use-picker-removals";
 import type { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
@@ -314,16 +315,9 @@ export default function AddAssetsToLocation() {
     return map;
   }, [location.assetLocations]);
 
-  const removedAssets = useMemo(
-    () =>
-      locationAssets.filter(
-        (asset) =>
-          !selectedBulkItems.some(
-            (selectedItem) => selectedItem.id === asset.id
-          )
-      ),
-    [locationAssets, selectedBulkItems]
-  );
+  // Only assets the user unticked: an asset someone else placed here while
+  // the picker is open gets ticked, never submitted as removed.
+  const removedAssets = usePickerRemovals(locationAssets);
 
   const hasUnsavedChanges = hasSelectionChanges({
     removedCount: removedAssets.length,
@@ -634,8 +628,11 @@ const RowComponent = ({
    * on the page).
    */
   const showQtyInput = isQty && isSelected && !!meta;
+  // A row the user set no quantity on shows what the location holds: a row
+  // someone else placed here while the picker is open has no entry.
   const currentValue =
     quantities[item.id] ??
+    initialLocationQuantities[item.id] ??
     meta?.maxAllowedForThisLocation ??
     item.quantity ??
     1;
