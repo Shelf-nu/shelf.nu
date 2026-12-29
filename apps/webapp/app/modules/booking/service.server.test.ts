@@ -25323,15 +25323,19 @@ function mixedSelectionBooking(
 }
 
 /**
- * Asserts the one asset pass locked every asset the bulk action notes, before
- * the notes were written.
+ * Asserts the one asset pass locked every asset the bulk action notes, in the
+ * given mode, before the notes were written.
  */
-function expectEveryNotedAssetLockedFirst(assetIds: string[]) {
+function expectEveryNotedAssetLockedFirst(
+  assetIds: string[],
+  mode: "FOR UPDATE" | "FOR KEY SHARE"
+) {
   const lock = vitest.mocked(lockAssetsForArchiveGuard);
   expect(lock).toHaveBeenCalledTimes(1);
   expect([...(lock.mock.calls[0][1] as string[])].sort()).toEqual(
     [...assetIds].sort()
   );
+  expect(lock.mock.calls[0][3]).toBe(mode);
   const notedAssetIds = vitest
     .mocked(db.note.createMany)
     .mock.calls.flatMap(([args]) =>
@@ -25582,6 +25586,7 @@ describe("bulkCancelBookings", () => {
       mixedSelectionBooking("bk-ongoing", BookingStatus.ONGOING, "asset-a"),
       mixedSelectionBooking("bk-reserved", BookingStatus.RESERVED, "asset-b"),
     ]);
+    // why: releasing asset-a asks who else holds it; nobody has it in custody.
     (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
 
     await bulkCancelBookings({
@@ -25592,7 +25597,28 @@ describe("bulkCancelBookings", () => {
       hints: mockClientHints,
     });
 
-    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"]);
+    // Releasing asset-a rewrites it, so the one pass takes FOR UPDATE.
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR UPDATE");
+  });
+
+  it("locks the noted assets with only a key-share lock when nothing is released", async () => {
+    // A selection of RESERVED bookings releases nothing: the asset notes are
+    // the only writes, and their foreign key needs no more than FOR KEY SHARE.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-res-a", BookingStatus.RESERVED, "asset-a"),
+      mixedSelectionBooking("bk-res-b", BookingStatus.RESERVED, "asset-b"),
+    ]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-res-a", "bk-res-b"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR KEY SHARE");
   });
 
   /**
@@ -25923,6 +25949,7 @@ describe("bulkDeleteBookings", () => {
       mixedSelectionBooking("bk-ongoing", BookingStatus.ONGOING, "asset-a"),
       mixedSelectionBooking("bk-reserved", BookingStatus.RESERVED, "asset-b"),
     ]);
+    // why: releasing asset-a asks who else holds it; nobody has it in custody.
     (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
 
     await bulkDeleteBookings({
@@ -25934,7 +25961,30 @@ describe("bulkDeleteBookings", () => {
       hints: mockClientHints,
     });
 
-    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"]);
+    // Releasing asset-a rewrites it, so the one pass takes FOR UPDATE.
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR UPDATE");
+  });
+
+  it("locks the noted assets with only a key-share lock when nothing is released", async () => {
+    // A selection of DRAFT and COMPLETE bookings releases nothing: the asset
+    // notes are the only writes, and their foreign key needs no more than
+    // FOR KEY SHARE.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-draft", BookingStatus.DRAFT, "asset-a"),
+      mixedSelectionBooking("bk-done", BookingStatus.COMPLETE, "asset-b"),
+    ]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-draft", "bk-done"],
+      confirmation: "2",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR KEY SHARE");
   });
 
   it("keeps a URL-shaped booking name inside a name tag in the asset notes", async () => {
