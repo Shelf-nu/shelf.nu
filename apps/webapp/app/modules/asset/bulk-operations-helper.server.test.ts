@@ -9,9 +9,10 @@
  *    calendar day in the user's tz (a UTC-only resolution near a day boundary
  *    mutates adjacent-day assets). These tests assert the resolved id SET
  *    actually depends on the forwarded timezone.
- *  - pool join gate: the per-asset `pool` LATERAL joins a select-all only
- *    when its WHERE reads pool.* (a pool column filter or the low stock
- *    toggle), the same gate the index's cheap phase uses.
+ *  - filter join gate: the per-asset `pool` and `custody_agg` aggregates join
+ *    a select-all only when its WHERE reads them (a pool column filter, the
+ *    low stock toggle, a custody filter). That Postgres accepts the result is
+ *    proven in `test/db/select-all-filters.db.test.ts`.
  *  - list scope: a Base or Self Service caller's select-all, in either mode,
  *    is limited to the assets their list shows (`bookableScope`).
  *  - select-all limit: a selection past `MAX_SELECT_ALL_ITEMS` is refused in
@@ -242,9 +243,10 @@ describe("buildAdvancedFilteredAssetIdsQuery", () => {
   // assertion per `.claude/rules/raw-sql-respects-prisma-map.md`. Regression for
   // SHELF-WEBAPP-21X: the query referenced the dropped `Asset.locationId`
   // column and 500'd (`42703: column a.locationId does not exist`).
-  const sql = buildAdvancedFilteredAssetIdsQuery(Prisma.empty, {
-    withPool: false,
-  }).strings.join("?");
+  const sql = buildAdvancedFilteredAssetIdsQuery(
+    Prisma.empty,
+    Prisma.empty
+  ).strings.join("?");
 
   it("joins location through the AssetLocation pivot (LATERAL primary-pick)", () => {
     expect(sql).toContain('public."AssetLocation"');
@@ -258,7 +260,7 @@ describe("buildAdvancedFilteredAssetIdsQuery", () => {
   it("still selects distinct asset ids and interpolates the where clause", () => {
     const withWhere = buildAdvancedFilteredAssetIdsQuery(
       Prisma.sql`WHERE a."organizationId" = ${"org-1"}`,
-      { withPool: false }
+      Prisma.empty
     );
     expect(withWhere.strings.join("?")).toContain("SELECT DISTINCT a.id");
     // The org id is carried as a bound parameter, never interpolated inline.
@@ -266,28 +268,11 @@ describe("buildAdvancedFilteredAssetIdsQuery", () => {
   });
 });
 
-/** The `pool` LATERAL's alias line, present only when the join is emitted. */
+/** Each aggregate's alias line, present only when its join is emitted. */
 const POOL_JOIN_MARKER = ") pool ON TRUE";
+const CUSTODY_JOIN_MARKER = ") custody_agg ON TRUE";
 
-describe("buildAdvancedFilteredAssetIdsQuery - pool join", () => {
-  it("omits the pool LATERAL when withPool is false", () => {
-    const sql = buildAdvancedFilteredAssetIdsQuery(Prisma.empty, {
-      withPool: false,
-    }).strings.join("?");
-
-    expect(sql).not.toContain(POOL_JOIN_MARKER);
-  });
-
-  it("adds the pool LATERAL when withPool is true", () => {
-    const sql = buildAdvancedFilteredAssetIdsQuery(Prisma.empty, {
-      withPool: true,
-    }).strings.join("?");
-
-    expect(sql).toContain(POOL_JOIN_MARKER);
-  });
-});
-
-describe("resolveAssetIdsForBulkOperation - pool join gate", () => {
+describe("resolveAssetIdsForBulkOperation - filter join gate", () => {
   const capturedQueries: Prisma.Sql[] = [];
 
   const stockStatusFilter: Filter = {
@@ -321,12 +306,30 @@ describe("resolveAssetIdsForBulkOperation - pool join gate", () => {
     }) as unknown as typeof db.$queryRaw);
   });
 
-  it("does not join the pool aggregates when no filter reads them", async () => {
+  it("joins neither aggregate when no filter reads them", async () => {
     vi.mocked(parseFiltersWithHierarchy).mockResolvedValue([createdAtFilter]);
 
     await resolve("createdAt=is:2026-07-20");
 
     expect(capturedQueries).toHaveLength(1);
+    expect(sentSql()).not.toContain(POOL_JOIN_MARKER);
+    expect(sentSql()).not.toContain(CUSTODY_JOIN_MARKER);
+  });
+
+  it("joins the custody aggregate, and only that one, for a custody filter", async () => {
+    vi.mocked(parseFiltersWithHierarchy).mockResolvedValue([
+      {
+        name: "custody",
+        type: "enum",
+        operator: "is",
+        value: "in-custody",
+      },
+    ]);
+
+    await resolve("custody=is:in-custody");
+
+    expect(sentSql()).toContain("jsonb_array_length(custody_agg.custody) > 0");
+    expect(sentSql()).toContain(CUSTODY_JOIN_MARKER);
     expect(sentSql()).not.toContain(POOL_JOIN_MARKER);
   });
 

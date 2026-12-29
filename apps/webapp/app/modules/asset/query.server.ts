@@ -3386,18 +3386,17 @@ const CHEAP_LOCATION_JOIN = Prisma.sql`
 /**
  * The per-asset custody aggregation (`custody_agg`).
  *
- * Every custody WHERE predicate in {@link generateWhereClause} tests
+ * Custody predicates in {@link generateWhereClause} test
  * `jsonb_array_length(custody_agg.custody)`, so any query that splices in a
  * custody filter must also carry this join or Postgres raises "missing
- * FROM-clause entry for table custody_agg". Exported so surfaces that build
- * their own FROM — the asset-model rollup — share this fragment rather than
- * keeping a copy that can drift from the predicates it has to satisfy.
+ * FROM-clause entry for table custody_agg". A query that writes its own FROM
+ * gets it from {@link buildFilterJoins}.
  *
  * The `ORDER BY cu."createdAt" ASC, cu.id ASC` inside `jsonb_agg` is
  * load-bearing: it makes element 0 the primary custodian, which the custody
  * sort key (`custody->0->>'name'`) and the rendered badge both read.
  */
-export const CUSTODY_AGG_JOIN = Prisma.sql`
+const CUSTODY_AGG_JOIN = Prisma.sql`
     LEFT JOIN LATERAL (
       SELECT COALESCE(
         jsonb_agg(
@@ -3450,11 +3449,7 @@ const CHEAP_CUSTODY_JOINS = Prisma.sql`
 `;
 
 /** The three columns whose values come from the `pool` LATERAL. */
-export const POOL_COLUMN_NAMES = [
-  "available",
-  "reserved",
-  "stockStatus",
-] as const;
+const POOL_COLUMN_NAMES = ["available", "reserved", "stockStatus"] as const;
 
 /**
  * Whether the cheap phase needs the `pool` LATERAL and its derived selects.
@@ -3469,12 +3464,41 @@ export const POOL_COLUMN_NAMES = [
  * @param sortBy - Raw sort specs (`field:direction[:fieldType]`).
  * @returns `true` when a pool column is filtered or sorted on.
  */
-export function detectPoolKeys(filters: Filter[], sortBy: string[]): boolean {
+function detectPoolKeys(filters: Filter[], sortBy: string[]): boolean {
   const names: string[] = [...POOL_COLUMN_NAMES];
   return (
     filters.some((f) => names.includes(f.name)) ||
     sortBy.some((spec) => names.includes(spec.split(":")[0] ?? ""))
   );
+}
+
+/**
+ * The joins a WHERE from {@link generateWhereClause} reads, for a query that
+ * writes its own `FROM public."Asset" a`: `custody_agg` for a custody filter,
+ * `pool` for a Free now / Reserved / Stock status filter or the low stock
+ * toggle. Every other predicate reads `a` or carries its own subquery.
+ *
+ * Each join aggregates per asset, so it is added only when the WHERE reads it.
+ * A predicate that reads a new alias needs its join here, or the query fails
+ * with "missing FROM-clause entry"; `test/db/select-all-filters.db.test.ts`
+ * runs every filter the index offers.
+ *
+ * @param filters - The parsed filters the WHERE was built from.
+ * @param options.lowStockOnly - Whether the WHERE carries the low stock toggle.
+ * @returns The join fragments, empty when the WHERE reads neither alias.
+ */
+export function buildFilterJoins(
+  filters: Filter[],
+  { lowStockOnly }: { lowStockOnly: boolean }
+): Prisma.Sql {
+  const custodyJoin = filters.some((f) => f.name === "custody")
+    ? CUSTODY_AGG_JOIN
+    : Prisma.empty;
+  const poolJoin =
+    lowStockOnly || detectPoolKeys(filters, [])
+      ? POOL_AGGREGATE_JOIN
+      : Prisma.empty;
+  return Prisma.sql`${custodyJoin}${poolJoin}`;
 }
 
 /**
