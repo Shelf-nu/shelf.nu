@@ -1,9 +1,10 @@
 /**
  * `createAssetsFromStock` around its transaction: the input it refuses
- * before touching the database, the order of its two row locks, the retry
- * when another writer takes a sequential id between allocation and insert,
- * which stock it refuses, what it writes for each asset, and the image copy
- * and low-stock check after the commit.
+ * before touching the database, the order and strength of its two row locks,
+ * the retry when another writer takes a sequential id or the database ends a
+ * deadlock, which stock it refuses, what it writes for each asset and in the
+ * stock item's note, and the location notes, image copy and low-stock check
+ * after the commit.
  * `getAssetsFromStockChoices`: the units bookings plan at each source.
  *
  * The row locks, the free-unit checks and the rollback need a real database
@@ -141,8 +142,28 @@ function collision(target: string) {
   });
 }
 
+/** The same, for a pool with a photo that every new asset gets a copy of. */
+const committedWithPhoto = {
+  ...committed,
+  pool: {
+    id: "pool-1",
+    organizationId: "org-1",
+    mainImage: "https://files.example.com/reel.jpg",
+  },
+};
+
+/** A Prisma error as the client throws it. */
+const prismaError = (code: string, meta?: Record<string, unknown>) =>
+  new Prisma.PrismaClientKnownRequestError("The database refused", {
+    code,
+    clientVersion: "test",
+    meta,
+  });
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // Also drops results a failing test queued and never used.
+  mockTransaction.mockReset();
 });
 
 describe("createAssetsFromStock", () => {
@@ -174,6 +195,51 @@ describe("createAssetsFromStock", () => {
     expect(writeAdjustmentLocationNotes).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { from: "a model call", deadlock: prismaError("P2034") },
+    { from: "a raw query", deadlock: prismaError("P2010", { code: "40P01" }) },
+    {
+      from: "a service that wraps it",
+      deadlock: new ShelfError({
+        cause: prismaError("P2034"),
+        message: "Something went wrong while creating notes",
+        label: "Note",
+      }),
+    },
+  ])(
+    "tries again after a deadlock in $from, and copies images and notifies once",
+    async ({ deadlock }) => {
+      mockTransaction
+        .mockRejectedValueOnce(deadlock)
+        .mockRejectedValueOnce(deadlock)
+        .mockResolvedValueOnce(committedWithPhoto as never);
+      vi.mocked(uploadDuplicateAssetMainImage).mockImplementation(
+        (_image, assetId) => Promise.resolve(imageCopy(assetId))
+      );
+
+      const { assets } = await createAssetsFromStock(input);
+
+      expect(assets.map((asset) => asset.title)).toEqual(["Reel 1", "Reel 2"]);
+      expect(mockTransaction).toHaveBeenCalledTimes(3);
+      expect(
+        vi.mocked(uploadDuplicateAssetMainImage).mock.calls.map(([, id]) => id)
+      ).toEqual(["a1", "a2"]);
+      expect(writeAdjustmentLocationNotes).toHaveBeenCalledTimes(1);
+      expect(checkAndNotifyLowStock).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("gives up after three deadlocks, with nothing written after a commit", async () => {
+    mockTransaction.mockRejectedValue(prismaError("P2034"));
+
+    await expect(createAssetsFromStock(input)).rejects.toMatchObject({
+      status: 500,
+    });
+    expect(mockTransaction).toHaveBeenCalledTimes(3);
+    expect(writeAdjustmentLocationNotes).not.toHaveBeenCalled();
+    expect(checkAndNotifyLowStock).not.toHaveBeenCalled();
+  });
+
   it("does not retry any other unique violation", async () => {
     mockTransaction.mockRejectedValue(collision("value"));
 
@@ -199,8 +265,8 @@ describe("createAssetsFromStock", () => {
     expect(mockTransaction).not.toHaveBeenCalled();
   });
 
-  it("locks the chosen model's row before the pool's", async () => {
-    const lockedTables: (string | undefined)[] = [];
+  it("locks the chosen model's row before the pool's, leaving it open to rows that point at it", async () => {
+    const locks: (string | undefined)[][] = [];
     const stop = new ShelfError({
       cause: null,
       message: "Stop after the locks",
@@ -209,8 +275,12 @@ describe("createAssetsFromStock", () => {
     });
     const tx = {
       $queryRaw: (sql: TemplateStringsArray) => {
-        lockedTables.push(/FROM "(\w+)"/.exec(sql.join("?"))?.[1]);
-        return Promise.resolve([{ id: "row" }]);
+        const text = sql.join("?");
+        locks.push([
+          /FROM "(\w+)"/.exec(text)?.[1],
+          /FOR [A-Z ]+/.exec(text)?.[0].trim(),
+        ]);
+        return Promise.resolve([{ id: "model-1" }]);
       },
       asset: { findFirstOrThrow: () => Promise.reject(stop) },
     };
@@ -222,7 +292,25 @@ describe("createAssetsFromStock", () => {
       createAssetsFromStock({ ...input, assetModelId: "model-1" })
     ).rejects.toBe(stop);
 
-    expect(lockedTables).toEqual(["AssetModel", "Asset"]);
+    expect(locks).toEqual([
+      ["AssetModel", "FOR NO KEY UPDATE"],
+      ["Asset", "FOR UPDATE"],
+    ]);
+  });
+
+  it("refuses a model that is not in the workspace before locking the pool", async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    mockTransaction.mockImplementationOnce(((
+      run: (client: { $queryRaw: typeof queryRaw }) => Promise<unknown>
+    ) => run({ $queryRaw: queryRaw })) as never);
+
+    await expect(
+      createAssetsFromStock({ ...input, assetModelId: "model-elsewhere" })
+    ).rejects.toMatchObject({
+      status: 404,
+      message: "Asset model not found in current workspace.",
+    });
+    expect(queryRaw).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -290,7 +378,7 @@ async function convert(
       Promise.resolve(
         sql.join("?").includes("get_next_sequential_id")
           ? [1, 2, 3].map((n) => ({ n, id: `SAM-000${n}` }))
-          : [{ id: "row" }]
+          : [{ id: "model-1" }]
       ),
     asset: {
       findFirstOrThrow: ({

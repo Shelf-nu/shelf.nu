@@ -36,7 +36,10 @@ import {
   loadCompetingHolds,
   peakOverWindow,
 } from "~/modules/booking/sources/capacity.server";
-import { lockAssetModelsForReservation } from "~/modules/booking-model-request/service.server";
+import {
+  assetModelNotFound,
+  lockAssetModelPoolsForShrink,
+} from "~/modules/booking-model-request/service.server";
 import { checkAndNotifyLowStock } from "~/modules/consumption-log/low-stock.server";
 import { lockAssetForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import type { QuantityAdjustmentTxClient } from "~/modules/consumption-log/service.server";
@@ -50,7 +53,7 @@ import {
 } from "~/modules/location-note/service.server";
 import { createNotesPerAsset } from "~/modules/note/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
-import { ShelfError } from "~/utils/error";
+import { isDeadlockError, ShelfError } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
 import { id } from "~/utils/id/id.server";
 import { Logger } from "~/utils/logger";
@@ -80,7 +83,7 @@ import {
 
 const label: ErrorLabel = "Assets";
 
-/** Attempts at the whole transaction when a sequential id collides. */
+/** Attempts at the whole transaction when it loses to a concurrent writer. */
 const MAX_ATTEMPTS = 3;
 
 /**
@@ -183,7 +186,12 @@ export async function createAssetsFromStock(
         LONG_TRANSACTION_OPTIONS
       );
     } catch (cause) {
-      if (isSequentialIdCollision(cause) && attempt < MAX_ATTEMPTS) continue;
+      // Both leave nothing behind: the transaction is rolled back, and what
+      // reaches outside it (image copies, location lines, the low-stock mail)
+      // only runs after a commit.
+      const lostToAnotherWriter =
+        isSequentialIdCollision(cause) || isDeadlockError(cause);
+      if (lostToAnotherWriter && attempt < MAX_ATTEMPTS) continue;
       if (cause instanceof ShelfError) throw cause;
       throw new ShelfError({
         cause,
@@ -255,11 +263,19 @@ async function convertInTransaction(
   }: CreateAssetsFromStockInput
 ) {
   // Model row, then asset row: the order the check-out paths take the two in.
-  // Inserting an asset with a model takes a share lock on the model's row, so
-  // locking the pool first could deadlock with a check-out holding the model.
+  // Inserting an asset with a model takes a key-share lock on the model's row,
+  // so locking the pool first could deadlock with a check-out holding the
+  // model. The lock on the model leaves key-share locks free, because linking
+  // assets to a model takes the two the other way round: the selected assets,
+  // this pool possibly among them, then a key-share lock on the model.
   // Also proves the model is in this workspace.
   if (assetModelId) {
-    await lockAssetModelsForReservation(tx, [assetModelId], organizationId);
+    const lockedModels = await lockAssetModelPoolsForShrink(
+      tx,
+      [assetModelId],
+      organizationId
+    );
+    if (!lockedModels.has(assetModelId)) throw assetModelNotFound();
   }
   // Every read below, and the adjustment's checks, see the pool as it is
   // until the commit.

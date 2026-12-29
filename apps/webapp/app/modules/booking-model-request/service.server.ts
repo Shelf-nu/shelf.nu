@@ -695,7 +695,7 @@ export function measureModelPoolPeak(
 }
 
 /** The refusal for a model id the caller's workspace does not hold. */
-function assetModelNotFound(): ShelfError {
+export function assetModelNotFound(): ShelfError {
   return new ShelfError({
     cause: null,
     label,
@@ -763,7 +763,8 @@ export async function lockAssetModelsForReservation(
 
 /**
  * Locks the models whose pools a change is about to shrink: archiving an
- * asset, or taking it out of service.
+ * asset, or taking it out of service. "Create assets from stock" takes the
+ * same lock on the model its new assets join.
  *
  * `FOR NO KEY UPDATE` is the weakest lock that still waits for, and is waited
  * on by, a reservation's {@link lockAssetModelsForReservation} (`FOR UPDATE`),
@@ -775,7 +776,9 @@ export async function lockAssetModelsForReservation(
  * A model being deleted waits for this lock too.
  *
  * A model already deleted matches no row and is left out of the returned set:
- * its assets now have no model, which the caller reads under its asset lock.
+ * its assets now have no model, which the caller reads under its asset lock. A
+ * caller that needs the model to exist checks the set and throws
+ * {@link assetModelNotFound}.
  * Ids are locked in the same byte order as {@link lockAssetModelsForReservation},
  * scoped by `organizationId`.
  *

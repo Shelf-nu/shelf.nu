@@ -14,6 +14,7 @@
  * @see {@link file://./../../app/modules/asset/create-from-stock.server.ts}
  */
 
+import type { AssetIndexSettings } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import {
@@ -21,7 +22,11 @@ import {
   getAssetsFromStockChoices,
 } from "~/modules/asset/create-from-stock.server";
 import type * as SequentialIds from "~/modules/asset/sequential-id.server";
-import { createAsset } from "~/modules/asset/service.server";
+import {
+  bulkUpdateAssetModel,
+  createAsset,
+} from "~/modules/asset/service.server";
+import { deleteCategory } from "~/modules/category/service.server";
 import { adjustQuantity } from "~/modules/consumption-log/service.server";
 import { replayStockLedger } from "~/modules/consumption-log/stock-ledger";
 
@@ -169,18 +174,28 @@ describe("create assets from stock (real database)", () => {
     return pool.id;
   }
 
-  /** Resolves once a session waits for another's row lock. */
-  async function untilASessionWaitsForALock() {
+  /** Resolves once this many sessions wait for another's row lock. */
+  async function untilSessionsWaitForALock(sessions: number) {
     await vi.waitFor(
       async () => {
         const [{ waiting }] = await db.$queryRaw<{ waiting: number }[]>`
-          SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted
+          SELECT count(DISTINCT pid)::int AS waiting
+          FROM pg_locks WHERE NOT granted
         `;
-        expect(waiting).toBeGreaterThan(0);
+        expect(waiting).toBeGreaterThanOrEqual(sessions);
       },
       { timeout: 10_000, interval: 50 }
     );
   }
+
+  /**
+   * Waits past `deadlock_timeout` (1 s by default). A session looks for a
+   * deadlock once, that long after it started to wait, and aborts itself when
+   * it finds one. So of the sessions waiting now, none is the one aborted:
+   * that is the session that closes the circle later.
+   */
+  const pastTheDeadlockCheck = () =>
+    new Promise((resolve) => setTimeout(resolve, 1_500));
 
   async function poolState(poolId: string) {
     const [row, placements] = await Promise.all([
@@ -559,7 +574,7 @@ describe("create assets from stock (real database)", () => {
         });
         // Awaited after the commit; a failure before then is reported there.
         pending.catch(() => undefined);
-        await untilASessionWaitsForALock();
+        await untilSessionsWaitForALock(1);
         await tx.$queryRaw`
           SELECT id FROM "Asset" WHERE id = ${poolId} FOR UPDATE
         `;
@@ -571,6 +586,141 @@ describe("create assets from stock (real database)", () => {
     await expect(conversion).resolves.toMatchObject({
       assets: [{ title: "ZZ Locked" }],
     });
+  }, 60_000);
+
+  it("does not stop a bulk model change that already holds the pool", async () => {
+    // "Update asset model" locks every selected asset, then takes a key-share
+    // lock on the model for the assets it links. Its selection here is the
+    // pool and one individual asset, whose id sorts last, so it holds the
+    // pool while it waits for that asset.
+    const poolId = await createPool("ZZ Pool M", 2, 0);
+    const linkedId = `zzzzzz${stamp}`;
+    await db.asset.create({
+      data: { id: linkedId, title: "ZZ Linked", userId, organizationId },
+    });
+
+    const { linking, conversion } = await db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`
+          SELECT id FROM "Asset" WHERE id = ${linkedId} FOR UPDATE
+        `;
+        const pendingLink = bulkUpdateAssetModel({
+          userId,
+          assetIds: [poolId, linkedId],
+          organizationId,
+          assetModelId: modelId,
+          locale: "en-US",
+          currency: "USD",
+          settings: { mode: "SIMPLE" } as AssetIndexSettings,
+          lastAuditDateAccess: "available",
+          bookableScope: null,
+        });
+        // Both are awaited after the commit; a failure is reported there.
+        pendingLink.catch(() => undefined);
+        await untilSessionsWaitForALock(1);
+        const pendingConversion = createAssetsFromStock({
+          poolId,
+          organizationId,
+          userId,
+          count: 1,
+          source: loc.shelf,
+          title: "ZZ Beside a link",
+          assetModelId: modelId,
+        });
+        pendingConversion.catch(() => undefined);
+        await untilSessionsWaitForALock(2);
+        await pastTheDeadlockCheck();
+        return { linking: pendingLink, conversion: pendingConversion };
+      },
+      { timeout: 20_000 }
+    );
+
+    await expect(linking).resolves.toMatchObject({ updated: 1 });
+    await expect(conversion).resolves.toMatchObject({
+      assets: [{ title: "ZZ Beside a link" }],
+    });
+    expect((await poolState(poolId)).total).toBe(1);
+  }, 60_000);
+
+  it("tries again after a deadlock with deleting the pool's category, and writes everything once", async () => {
+    // Deleting a category empties it on its assets, the pool included, while
+    // the conversion holds the pool and then adds assets to that category.
+    const poolId = await createPool("ZZ Pool N", 3, 0);
+    const doomed = await db.category.create({
+      data: { name: "ZZ Doomed", color: "#654321", userId, organizationId },
+    });
+    await db.asset.update({
+      where: { id: poolId, organizationId },
+      data: { categoryId: doomed.id },
+    });
+
+    const { deletion, conversion } = await db.$transaction(
+      async (tx) => {
+        // Stops the conversion between locking the pool and adding assets.
+        await tx.$queryRaw`
+          SELECT id FROM "AssetLocation" WHERE "assetId" = ${poolId} FOR UPDATE
+        `;
+        const pendingConversion = createAssetsFromStock({
+          poolId,
+          organizationId,
+          userId,
+          count: 2,
+          source: loc.shelf,
+          title: "ZZ Uncategorised",
+        });
+        // Both are awaited after the commit; a failure is reported there.
+        pendingConversion.catch(() => undefined);
+        await untilSessionsWaitForALock(1);
+        const pendingDeletion = deleteCategory({
+          id: doomed.id,
+          organizationId,
+        });
+        pendingDeletion.catch(() => undefined);
+        await untilSessionsWaitForALock(2);
+        await pastTheDeadlockCheck();
+        return { deletion: pendingDeletion, conversion: pendingConversion };
+      },
+      { timeout: 20_000 }
+    );
+
+    await expect(deletion).resolves.toEqual({ count: 1 });
+    const { assets } = await conversion;
+
+    const created = await assetsTitled("ZZ Uncategorised");
+    expect(created.map((a) => [a.title, a.categoryId])).toEqual([
+      ["ZZ Uncategorised 1", null],
+      ["ZZ Uncategorised 2", null],
+    ]);
+    expect(created.map((a) => a.id)).toEqual(assets.map((a) => a.id));
+    expect(await poolState(poolId)).toEqual({
+      total: 1,
+      placed: { [loc.shelf]: 1 },
+    });
+    // The attempt that was rolled back left no ledger row, note or event.
+    const rows = await expectLedgerMatchesLive(poolId);
+    expect(
+      rows
+        .filter((row) => row.category === "INDIVIDUALIZED")
+        .map((row) => row.stockChange)
+    ).toEqual([-2]);
+    expect(
+      await db.note.count({
+        where: {
+          assetId: poolId,
+          content: { contains: "The stock went down" },
+        },
+      })
+    ).toBe(1);
+    expect(
+      await db.activityEvent.count({
+        where: {
+          organizationId,
+          entityId: poolId,
+          action: "ASSET_QUANTITY_CHANGED",
+          toValue: { equals: 1 },
+        },
+      })
+    ).toBe(1);
   }, 60_000);
 
   it("caps the count at what the chosen location has left", async () => {
