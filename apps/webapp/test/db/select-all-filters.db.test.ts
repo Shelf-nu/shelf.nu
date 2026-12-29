@@ -158,6 +158,7 @@ beforeAll(async () => {
     data: {
       status?: "CHECKED_OUT" | "IN_CUSTODY";
       units?: number;
+      minQuantity?: number;
       archivedAt?: Date;
       availableToBook?: boolean;
       heldBy?: { teamMemberId: string; quantity: number }[];
@@ -175,6 +176,7 @@ beforeAll(async () => {
             ? {
                 type: "QUANTITY_TRACKED",
                 quantity: data.units,
+                minQuantity: data.minQuantity,
                 consumptionType: "TWO_WAY",
               }
             : {}),
@@ -209,16 +211,20 @@ beforeAll(async () => {
   const overdueId = await newAsset("Overdue camera", { status: "CHECKED_OUT" });
   const returnedId = await newAsset("Returned camera");
   const reservedId = await newAsset("Reserved camera");
+  // 5 of 10 free, which is at the threshold: low on stock.
   await newAsset("Cables pool", {
     units: 10,
+    minQuantity: 5,
     heldBy: [
       { teamMemberId: noraId, quantity: 2 },
       { teamMemberId: omarId, quantity: 3 },
     ],
     tags: ["Audio", "Spare"],
   });
+  // 6 of 10 free, above the threshold.
   const tapeId = await newAsset("Tape pool", {
     units: 10,
+    minQuantity: 5,
     status: "CHECKED_OUT",
   });
   await newAsset("Archived camera", {
@@ -457,8 +463,9 @@ describe("select all with any filter the index offers", () => {
   );
 
   it("low stock toggle selects what the index lists", async () => {
-    expect(await selectAllTitles("lowStockOnly=true")).toEqual(
-      await indexTitles("lowStockOnly=true")
-    );
+    const lowOnStock = ["Cables pool"];
+
+    expect(await indexTitles("lowStockOnly=true")).toEqual(lowOnStock);
+    expect(await selectAllTitles("lowStockOnly=true")).toEqual(lowOnStock);
   });
 });

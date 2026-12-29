@@ -985,9 +985,9 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
     return addUpcomingBookingsFilter(whereClause, filter);
   }
 
-  // Kit handling — an asset's kit membership lives on the `AssetKit`
-  // pivot. `@@unique([assetId])` enforces "at most one kit per asset",
-  // so EXISTS checks against AssetKit give a yes/no answer per asset.
+  // Kit handling: an asset's kit membership lives on the `AssetKit` pivot,
+  // and a quantity-tracked asset can be in several kits. EXISTS gives one
+  // yes/no answer per asset, where a join would repeat the asset per kit.
   if (filter.name === "kit") {
     switch (filter.operator) {
       case "is":
