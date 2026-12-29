@@ -73,6 +73,9 @@ function NeededBadge({
     <AvailabilityBadge
       badgeText={alreadyStarted ? `Needed since ${from}` : `Needed ${from}`}
       tooltipTitle="Reserved next by another booking"
+      // Wrapped in a link below when the booking can be opened: the link is
+      // the tab stop then, and its label says what the chip says.
+      focusable={!next.bookingId}
       tooltipContent={
         alreadyStarted
           ? `${holder} has had this ${kind} reserved since ${from}. Check it in as soon as possible.`
