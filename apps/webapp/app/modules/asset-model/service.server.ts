@@ -658,8 +658,11 @@ async function lockAssetModelsForDelete(
 }
 
 /**
- * Writes the unlink trail for every asset a model delete's `ON DELETE SET
- * NULL` is about to unlink, which nothing records once the model row is gone.
+ * Writes the unlink trail for the assets a model delete's `ON DELETE SET NULL`
+ * is about to unlink, which nothing records once the model row is gone. It
+ * covers every asset that holds the model as of its second read; a link
+ * committing after that read and before the `DELETE` is not recorded (see
+ * "Read twice" below).
  *
  * Runs inside the delete's transaction, after {@link lockAssetModelsForDelete}
  * and before the `DELETE`:
@@ -951,7 +954,8 @@ export async function bulkDeleteAssetModels({
 
     // The models, resolved once so the count confirmed is the count removed;
     // `where` may be a workspace-wide select-all. The assets that hold them
-    // are read inside the transaction (see recordUnlinksUnderModelLock).
+    // are read inside the transaction, and the limits of that read are in
+    // recordUnlinksUnderModelLock.
     const modelsToDelete = await db.assetModel.findMany({
       where,
       select: { id: true },
