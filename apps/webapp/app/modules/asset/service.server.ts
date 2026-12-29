@@ -75,6 +75,7 @@ import {
   rehomeCustodyForPlacementChange,
 } from "~/modules/asset/custody-source.server";
 import type { BookableListScope } from "~/modules/asset/list-scope.server";
+import { moveLoosePlacementUnitsInTx } from "~/modules/asset/move-units-core.server";
 import {
   assertStockNotBelowManualPlacements,
   reconcileManualPlacementsForStockDecrease,
@@ -11858,6 +11859,7 @@ export async function releaseQuantity({
  * single-location-update note pattern.
  *
  * @see modules/asset/move-units.types.ts for the contract
+ * @see modules/asset/move-units-core.server.ts for the in-transaction move
  *
  * @param args - Move arguments (see `MoveAssetLocationUnitsArgs`)
  * @returns The post-tx pivot quantities + correlation id
@@ -11972,192 +11974,42 @@ export async function moveAssetLocationUnits(
         tx
       );
 
-      /**
-       * Step 6: Load the manual source row (`assetKitId IS NULL`). Kit-
-       * driven rows are moved by editing the kit's `locationId`, not
-       * this endpoint — they're deliberately invisible to this query.
-       */
-      const source = await tx.assetLocation.findFirst({
-        where: { assetId, locationId: fromLocationId, assetKitId: null },
-        select: { id: true, quantity: true },
-      });
-
-      if (!source) {
-        throw new ShelfError({
-          cause: null,
-          message: "Asset is not placed at the source location.",
-          label,
-          status: 400,
-          additionalData: { assetId, fromLocationId },
-        });
-      }
-
-      /**
-       * Step 7: Refuse over-move. Use `formatUnitCount` so the error
-       * surfaces the asset's `unitOfMeasure` ("Only 12 boxes available
-       * at Storage A") rather than a bare integer.
-       */
-      if (quantity > source.quantity) {
-        const sourceLocation = await tx.location.findFirst({
-          where: { id: fromLocationId, organizationId },
-          select: { name: true },
-        });
-        const available =
-          formatUnitCount(asset, source.quantity) ?? `${source.quantity} units`;
-        const sourceLocationName = sourceLocation?.name ?? "the source";
-        throw new ShelfError({
-          cause: null,
-          message: `Only ${available} available at ${sourceLocationName}.`,
-          label,
-          status: 400,
-          additionalData: {
-            assetId,
-            fromLocationId,
-            requested: quantity,
-            available: source.quantity,
-          },
-        });
-      }
-
-      /** Custody sources as they stand before the move, for the re-home. */
-      const custodyBefore = await loadCustodySources(tx, {
-        assetId,
-        total: asset.quantity ?? 0,
-      });
       /** The pool's stock before the move, for the ledger's MOVE rows. */
       const stockBefore = await readStockState(tx, { assetId, organizationId });
 
       /**
-       * Step 8: Decrement (or delete) the source manual row. Deleting
-       * at zero keeps the manual-placement reads clean: an empty
-       * `AssetLocation` row would otherwise show up in placement lists
-       * as "0 units here", which the existing UI doesn't expect.
+       * Step 6: Placement rows, the paired `ASSET_LOCATION_CHANGED` events
+       * and the custody re-home. Refuses a source with no manual placement
+       * or fewer units than asked. Only the location axis moves: kit,
+       * custody and booking pivots change only through the re-home.
        */
-      const sourceRowDeleted = quantity === source.quantity;
-      if (sourceRowDeleted) {
-        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: source.id came from the org+asset-scoped findFirst in step 6 above, inside this same tx
-        await tx.assetLocation.delete({ where: { id: source.id } });
-      } else {
-        await tx.assetLocation.update({
-          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: source.id came from the org+asset-scoped findFirst in step 6 above, inside this same tx
-          where: { id: source.id },
-          data: { quantity: source.quantity - quantity },
-        });
-      }
+      const moveResult = await moveLoosePlacementUnitsInTx(
+        tx,
+        {
+          assetId,
+          organizationId,
+          userId,
+          fromLocationId,
+          toLocationId,
+          quantity,
+          moveCorrelationId,
+        },
+        { capToAvailable: false }
+      );
 
-      /**
-       * Step 9: Upsert the manual destination row. Manual + kit-driven
-       * rows can coexist at the same `(assetId, locationId)` (different
-       * `assetKitId`s), so `findFirst` filtered to `assetKitId: null`
-       * is the only way to surface the right one. The
-       * `AssetLocation_manual_unique` partial unique guarantees at most
-       * one match.
-       */
-      const existingDest = await tx.assetLocation.findFirst({
-        where: { assetId, locationId: toLocationId, assetKitId: null },
-        select: { id: true, quantity: true },
-      });
-
-      let destNewQuantity: number;
-      if (existingDest) {
-        destNewQuantity = existingDest.quantity + quantity;
-        await tx.assetLocation.update({
-          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: existingDest.id came from the org+asset-scoped findFirst above, inside this same tx
-          where: { id: existingDest.id },
-          data: { quantity: destNewQuantity },
-        });
-      } else {
-        destNewQuantity = quantity;
-        await tx.assetLocation.create({
-          data: {
-            assetId,
-            locationId: toLocationId,
-            organizationId,
-            quantity,
-            // assetKitId left null → manual placement.
-          },
-        });
-      }
-
-      /** Step 9b: Ledger rows, one MOVE out of the source, one into the destination. */
+      /** Step 7: Ledger rows, one MOVE out of the source, one into the destination. */
       await recordStockChanges(tx, {
         organizationId,
         userId,
         changes: [{ assetId, before: stockBefore }],
       });
 
-      /**
-       * Step 10: Emit two paired `ASSET_LOCATION_CHANGED` events
-       * (one per side) sharing a `moveCorrelationId`. Reports re-pair
-       * them via `meta.moveCorrelationId`; the `side` discriminator
-       * makes the from/to direction explicit without a `fromValue`
-       * lookup. Using `recordEvents` (plural) keeps both writes on one
-       * DB round-trip inside the tx.
-       */
-      await recordEvents(
-        [
-          {
-            organizationId,
-            actorUserId: userId,
-            action: "ASSET_LOCATION_CHANGED",
-            entityType: "ASSET",
-            entityId: assetId,
-            assetId,
-            locationId: fromLocationId,
-            field: "locationId",
-            fromValue: fromLocationId,
-            toValue: null,
-            meta: {
-              quantity,
-              moveCorrelationId,
-              side: "from",
-              locationId: fromLocationId,
-            },
-          },
-          {
-            organizationId,
-            actorUserId: userId,
-            action: "ASSET_LOCATION_CHANGED",
-            entityType: "ASSET",
-            entityId: assetId,
-            assetId,
-            locationId: toLocationId,
-            field: "locationId",
-            fromValue: null,
-            toValue: toLocationId,
-            meta: {
-              quantity,
-              moveCorrelationId,
-              side: "to",
-              locationId: toLocationId,
-            },
-          },
-        ],
-        tx
-      );
-
-      /**
-       * Step 10b: Booking units out on converted slices follow the units
-       * first, then custody. Units neither out nor in custody leave the
-       * source first; only when the source ends up holding fewer units than
-       * are out from it does that excess move to the destination. Pending
-       * booking holds stay at their sources and may become short. Never
-       * refused.
-       */
-      const rehome = await rehomeCustodyForPlacementChange(tx, {
-        assetId,
-        organizationId,
-        total: asset.quantity ?? 0,
-        before: custodyBefore,
-        destinationLocationId: toLocationId,
-      });
-
       /** Returned to the caller so we can write notes outside the tx. */
       return {
-        fromQuantity: sourceRowDeleted ? 0 : source.quantity - quantity,
-        toQuantity: destNewQuantity,
-        sourceRowDeleted,
-        rehome,
+        fromQuantity: moveResult.fromQuantity ?? 0,
+        toQuantity: moveResult.toQuantity,
+        sourceRowDeleted: moveResult.sourceRowDeleted,
+        rehome: moveResult.rehome,
         assetSnapshot: {
           type: asset.type,
           unitOfMeasure: asset.unitOfMeasure,
@@ -12167,7 +12019,7 @@ export async function moveAssetLocationUnits(
     });
 
     /**
-     * Step 11: Notes. Written OUTSIDE the tx — `createNote` /
+     * Step 8: Notes. Written OUTSIDE the tx: `createNote` /
      * `createLocationChangeNote` / `createSystemLocationNote` all use
      * the global `db` client; nesting them inside an interactive tx
      * wouldn't make them rollback-atomic anyway, and the existing
@@ -12294,6 +12146,7 @@ export async function moveAssetLocationUnits(
  * `getLocationUpdateNoteContent`.
  *
  * @see modules/asset/move-units.types.ts for the contract
+ * @see modules/asset/move-units-core.server.ts for the in-transaction move
  *
  * @param args - Arguments (see `PlaceUnplacedUnitsArgs`)
  * @returns Post-tx destination quantity + correlation id
@@ -12358,83 +12211,27 @@ export async function placeUnplacedUnits(
         tx
       );
 
-      /**
-       * Compute the current unplaced pool from manual rows only. Kit-
-       * driven rows (`assetKitId IS NOT NULL`) live on the orthogonal
-       * AssetKit axis and don't count toward the location-axis sum (per
-       * the trigger realignment in migration
-       * `20260602100000_assetlocation_sum_exclude_kit_driven`).
-       */
-      const manualPlacements = await tx.assetLocation.aggregate({
-        where: { assetId, assetKitId: null },
-        _sum: { quantity: true },
-      });
-      const placed = manualPlacements._sum.quantity ?? 0;
-      /**
-       * `Asset.quantity` is nullable in the schema (legacy from before
-       * QUANTITY_TRACKED was an explicit type). For a QUANTITY_TRACKED
-       * asset it should always be set — but if it isn't, `null - placed`
-       * silently evaluates to `NaN`, which would let the `quantity > unplaced`
-       * check below pass and write the row. Coerce to 0 explicitly so a
-       * misconfigured asset rejects the request with a clear 400 instead.
-       */
-      const totalQuantity = asset.quantity ?? 0;
-      const unplaced = totalQuantity - placed;
-
-      if (quantity > unplaced) {
-        const available =
-          formatUnitCount(asset, unplaced) ?? `${unplaced} units`;
-        throw new ShelfError({
-          cause: null,
-          message: `Only ${available} unplaced.`,
-          label,
-          status: 400,
-          additionalData: {
-            assetId,
-            requested: quantity,
-            available: unplaced,
-          },
-        });
-      }
-
-      /** Custody sources as they stand before placing, for the re-home. */
-      const custodyBefore = await loadCustodySources(tx, {
-        assetId,
-        total: totalQuantity,
-      });
       /** The pool's stock before placing, for the ledger's MOVE rows. */
       const stockBefore = await readStockState(tx, { assetId, organizationId });
 
       /**
-       * Upsert the manual destination row, scoped by the
-       * `assetKitId IS NULL` partial-unique. A kit-driven row may coexist
-       * at the same `(assetId, locationId)`, so we must not collide with it.
+       * Placement row, the to-side `ASSET_LOCATION_CHANGED` event (marked
+       * `placeUnplaced`) and the custody re-home; refuses more than the
+       * unplaced units.
        */
-      const existingDest = await tx.assetLocation.findFirst({
-        where: { assetId, locationId: toLocationId, assetKitId: null },
-        select: { id: true, quantity: true },
-      });
-
-      let destNewQuantity: number;
-      if (existingDest) {
-        destNewQuantity = existingDest.quantity + quantity;
-        await tx.assetLocation.update({
-          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: existingDest.id came from the org+asset-scoped findFirst above, inside this same tx
-          where: { id: existingDest.id },
-          data: { quantity: destNewQuantity },
-        });
-      } else {
-        destNewQuantity = quantity;
-        await tx.assetLocation.create({
-          data: {
-            assetId,
-            locationId: toLocationId,
-            organizationId,
-            quantity,
-            // assetKitId left null → manual placement.
-          },
-        });
-      }
+      const moveResult = await moveLoosePlacementUnitsInTx(
+        tx,
+        {
+          assetId,
+          organizationId,
+          userId,
+          fromLocationId: null,
+          toLocationId,
+          quantity,
+          moveCorrelationId,
+        },
+        { capToAvailable: false }
+      );
 
       /** Ledger rows: a MOVE out of the unplaced units and into the location. */
       await recordStockChanges(tx, {
@@ -12443,56 +12240,9 @@ export async function placeUnplacedUnits(
         changes: [{ assetId, before: stockBefore }],
       });
 
-      /**
-       * One `ASSET_LOCATION_CHANGED` event for the to-side. We still
-       * stamp `meta.moveCorrelationId` so the activity feed can render
-       * this as a deliberate placement; `placeUnplaced: true` lets
-       * reports distinguish the one-sided variant from a paired move.
-       */
-      await recordEvents(
-        [
-          {
-            organizationId,
-            actorUserId: userId,
-            action: "ASSET_LOCATION_CHANGED",
-            entityType: "ASSET",
-            entityId: assetId,
-            assetId,
-            locationId: toLocationId,
-            field: "locationId",
-            fromValue: null,
-            toValue: toLocationId,
-            meta: {
-              quantity,
-              moveCorrelationId,
-              side: "to",
-              locationId: toLocationId,
-              placeUnplaced: true,
-            },
-          },
-        ],
-        tx
-      );
-
-      /**
-       * Unplaced units neither out nor in custody are placed first. Once the
-       * unplaced pile holds fewer units than are out from it, that excess
-       * (booking units out on converted slices first, then custody) belongs
-       * at the destination: it is the only place the unplaced units went.
-       * Pending booking holds stay at their sources and may become short.
-       * Never refused.
-       */
-      const rehome = await rehomeCustodyForPlacementChange(tx, {
-        assetId,
-        organizationId,
-        total: totalQuantity,
-        before: custodyBefore,
-        destinationLocationId: toLocationId,
-      });
-
       return {
-        toQuantity: destNewQuantity,
-        rehome,
+        toQuantity: moveResult.toQuantity,
+        rehome: moveResult.rehome,
         assetSnapshot: {
           type: asset.type,
           unitOfMeasure: asset.unitOfMeasure,

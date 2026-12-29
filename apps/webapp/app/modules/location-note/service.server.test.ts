@@ -604,8 +604,8 @@ describe("ASSET_LOCATION_CHANGED writers", () => {
    * `<file>#<declaration>`, with the reason.
    */
   const WRITES_ITS_LOCATION_LINE_ELSEWHERE: Record<string, string> = {
-    "app/modules/asset/service.server.ts#placeUnplacedUnits":
-      "logs its own 'placed N units at L' line",
+    "app/modules/asset/move-units-core.server.ts#moveLoosePlacementUnitsInTx":
+      "runs inside its caller's transaction; the caller writes the lines after the commit",
     "app/modules/location/service.server.ts#updateLocationAssets":
       "writes its lines through createBulkLocationChangeNotes",
   };

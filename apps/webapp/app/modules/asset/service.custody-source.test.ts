@@ -134,6 +134,10 @@ const { tables, fakeDb, counter } = vi.hoisted(() => {
         if (!row) throw new Error("asset not found");
         return { ...row };
       },
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => {
+        const row = tables.asset.find((a) => matches(a, where));
+        return row ? { ...row } : null;
+      },
       findMany: async ({ where }: { where: Record<string, unknown> }) =>
         tables.asset.filter((a) => matches(a, where)),
       count: async ({ where }: { where?: Record<string, unknown> } = {}) =>

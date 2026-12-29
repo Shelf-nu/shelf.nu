@@ -7801,6 +7801,11 @@ describe("moveAssetLocationUnits", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
     mockLock.mockResolvedValue(lockedAsset);
+    // why: the in-transaction move core re-reads the locked asset for its
+    // total and unit label through `asset.findFirst`.
+    (db.asset.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      lockedAsset
+    );
     // why: prior describe blocks may have left a rejection on
     // `asset.update` — restore the default resolve so the tx body
     // doesn't blow up on writes it doesn't even use.
@@ -7819,6 +7824,13 @@ describe("moveAssetLocationUnits", () => {
     mockLocationFindFirst.mockImplementation(
       ({ where }: { where: { id: string } }) =>
         Promise.resolve({ id: where.id, name: where.id })
+    );
+  });
+
+  afterEach(() => {
+    // why: later suites expect the default "no asset" read.
+    (db.asset.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      null
     );
   });
 
@@ -8107,6 +8119,11 @@ describe("placeUnplacedUnits", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
     mockLock.mockResolvedValue(lockedAsset);
+    // why: the in-transaction move core re-reads the locked asset for its
+    // total and unit label through `asset.findFirst`.
+    (db.asset.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      lockedAsset
+    );
     (db.asset.update as ReturnType<typeof vitest.fn>).mockResolvedValue({});
     mockAssetFindMany.mockImplementation(
       ({ where }: { where: { id: { in: string[] } } }) =>
@@ -8115,6 +8132,13 @@ describe("placeUnplacedUnits", () => {
     mockLocationFindFirst.mockImplementation(
       ({ where }: { where: { id: string } }) =>
         Promise.resolve({ id: where.id, name: where.id })
+    );
+  });
+
+  afterEach(() => {
+    // why: later suites expect the default "no asset" read.
+    (db.asset.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      null
     );
   });
 
