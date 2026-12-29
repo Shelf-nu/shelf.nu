@@ -36,7 +36,8 @@ type TrackedIds = {
   known: ReadonlySet<string>;
   /**
    * The subset of `known` the hook ticked itself, because the item became
-   * attached while the picker was open. The opening items are never in it.
+   * attached while the picker was open. The opening items are never in it,
+   * and neither is an item the user had already ticked when it arrived.
    */
   tickedByHook: ReadonlySet<string>;
 };
@@ -52,6 +53,8 @@ type TrackedIds = {
  *   the user unticked and ticked it in between
  * - an item the picker opened with stays ticked when someone else detaches
  *   it, so the user keeps the selection they were looking at
+ * - an item the user had ticked before someone else attached it is the
+ *   user's own choice: it stays ticked when it is detached again
  *
  * @param attached - The items attached now, as last loaded, in full (not one
  *   page of them). Pass a memoized array: a new one on every render re-runs
@@ -75,13 +78,16 @@ export function usePickerRemovals<T extends ListItemData>(attached: T[]): T[] {
       [...tracked.tickedByHook].filter((id) => !attachedIds.has(id))
     );
     if (arrived.length === 0 && departedIds.size === 0) return;
+    // An arrived item the user had already ticked, to attach it themselves,
+    // is the user's tick: it stays if the item is detached again.
+    const tickedByUser = new Set(selected.map((item) => item.id));
 
     setTracked((prev) => {
       const known = new Set(prev.known);
       const tickedByHook = new Set(prev.tickedByHook);
       for (const item of arrived) {
         known.add(item.id);
-        tickedByHook.add(item.id);
+        if (!tickedByUser.has(item.id)) tickedByHook.add(item.id);
       }
       // Forgotten entirely, so it is ticked again if it is attached again.
       for (const id of departedIds) {
@@ -98,7 +104,7 @@ export function usePickerRemovals<T extends ListItemData>(attached: T[]): T[] {
         arrived
       )
     );
-  }, [attached, tracked, setSelected]);
+  }, [attached, tracked, selected, setSelected]);
 
   const selectedIds = useMemo(
     () => new Set(selected.map((item) => item.id)),

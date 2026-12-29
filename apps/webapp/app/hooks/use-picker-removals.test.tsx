@@ -127,6 +127,18 @@ describe("usePickerRemovals", () => {
     expect(picker.removedIds()).toEqual([]);
   });
 
+  it("keeps an item the user ticked when someone else attaches and then detaches it", () => {
+    // The user chose to attach it, so the save still has to.
+    const picker = setup([{ id: "kit-a" }]);
+    picker.toggle("kit-chosen-by-user");
+    picker.reload([{ id: "kit-a" }, { id: "kit-chosen-by-user" }]);
+
+    picker.reload([{ id: "kit-a" }]);
+
+    expect(picker.selectedIds()).toEqual(["kit-a", "kit-chosen-by-user"]);
+    expect(picker.removedIds()).toEqual([]);
+  });
+
   it("ticks once an item the attached list names twice", () => {
     // An asset with a manual and a kit-driven placement at one location.
     const picker = setup([{ id: "asset-a" }]);
