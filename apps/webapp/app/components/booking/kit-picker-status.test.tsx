@@ -1,7 +1,8 @@
 /**
- * KitPickerStatus: a kit row in the booking's kit picker says that the kit
- * holds an out-of-service member once, in its availability label, and keeps
- * its status chip.
+ * KitPickerStatus: a kit row in the booking's kit picker never calls a kit
+ * with an out-of-service member available. Its badge reads "Out of service",
+ * as on the kit lists, and the label beside it says what that means for the
+ * booking.
  *
  * @see {@link file://./kit-picker-status.tsx}
  */
@@ -36,8 +37,13 @@ vi.mock("../shared/button", () => ({
   ),
 }));
 
-/** Camera Kit, available, holding one in-service and one out-of-service drill. */
-function kitWithBrokenMember(): KitForBooking {
+/**
+ * Camera Kit, available, holding a tripod in service and a drill.
+ *
+ * @param drillOutOfServiceAt - When the drill was taken out of service, null
+ *   while it is in service
+ */
+function cameraKit(drillOutOfServiceAt: Date | null): KitForBooking {
   const member = (id: string, title: string, outOfServiceAt: Date | null) => ({
     id: `ak-${id}`,
     asset: {
@@ -58,7 +64,7 @@ function kitWithBrokenMember(): KitForBooking {
     status: "AVAILABLE",
     assetKits: [
       member("a1", "Tripod", null),
-      member("a2", "Drill", new Date("2026-11-20T09:00:00.000Z")),
+      member("a2", "Drill", drillOutOfServiceAt),
     ],
   } as unknown as KitForBooking;
 }
@@ -75,20 +81,36 @@ describe("KitPickerStatus", () => {
     vi.clearAllMocks();
   });
 
-  it("says a kit holds an out-of-service member once, in the picker label, beside its status", () => {
+  it("reads Out of service, not Available, for a kit with an out-of-service member", () => {
     render(
       <KitPickerStatus
-        kit={kitWithBrokenMember()}
+        kit={cameraKit(new Date("2026-11-20T09:00:00.000Z"))}
         isCheckedOutInCurrentBooking={false}
       />
     );
 
-    expect(screen.getByText("Available")).toBeInTheDocument();
+    expect(screen.getByText("Out of service")).toBeInTheDocument();
+    expect(screen.queryByText("Available")).not.toBeInTheDocument();
     expect(
       screen.getByText("Contains out-of-service assets")
     ).toBeInTheDocument();
     expect(
       screen.queryByText("Has out-of-service asset")
+    ).not.toBeInTheDocument();
+  });
+
+  it("reads Available, with no label, for a kit whose members are all in service", () => {
+    render(
+      <KitPickerStatus
+        kit={cameraKit(null)}
+        isCheckedOutInCurrentBooking={false}
+      />
+    );
+
+    expect(screen.getByText("Available")).toBeInTheDocument();
+    expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Contains out-of-service assets")
     ).not.toBeInTheDocument();
   });
 });

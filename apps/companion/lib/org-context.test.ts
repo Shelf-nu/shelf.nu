@@ -73,7 +73,7 @@ mock.module(pathToFileURL(join(__dirname, "api.ts")).href, {
         return meSuccess();
       },
     },
-    onForbidden: forbidden.onForbidden,
+    onWorkspaceRefusal: forbidden.onWorkspaceRefusal,
   },
 });
 
@@ -95,6 +95,9 @@ mock.module("@react-native-async-storage/async-storage", {
     setItem: async () => {},
   },
 });
+
+/** A refused request other than `/me`. */
+const REFUSED_PATH = "/api/mobile/dashboard?orgId=active-team";
 
 /** One stable user object, so the provider reads `/me` once per mount. */
 const AUTH_USER = { id: "user-1" };
@@ -157,13 +160,26 @@ describe("OrgProvider", () => {
     assert.equal(meReads, 1, "the first load");
 
     await act(async () => {
-      forbidden.notifyForbidden();
-      forbidden.notifyForbidden();
+      forbidden.notifyForbidden(REFUSED_PATH);
+      forbidden.notifyForbidden(REFUSED_PATH);
     });
 
     // The first refusal re-reads at once; the second falls inside the 15 s
     // gap and waits as the one trailing re-read, which unmounting cancels.
     assert.equal(meReads, 2);
+  });
+
+  it("does not re-read /me when /me itself is refused, so the re-check cannot loop", async () => {
+    meAnswer = {
+      organizations: [org("active-team", false)],
+      lastSelectedOrganizationId: null,
+    };
+    mounted = await renderProvider();
+    assert.equal(meReads, 1, "the first load");
+
+    await act(async () => forbidden.notifyForbidden("/api/mobile/me"));
+
+    assert.equal(meReads, 1);
   });
 
   it("shows the failure when a quiet re-read overtakes the first load and fails", async () => {
@@ -177,7 +193,7 @@ describe("OrgProvider", () => {
     assert.equal(mounted.org().isLoading, true, "the first load is waiting");
 
     // A refusal while the first load waits starts the quiet re-read.
-    await act(async () => forbidden.notifyForbidden());
+    await act(async () => forbidden.notifyForbidden(REFUSED_PATH));
     assert.equal(reads.length, 2);
 
     // The quiet re-read fails, then the overtaken first load answers.

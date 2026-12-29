@@ -70,6 +70,36 @@ describe("BookingModelReservationsSection", () => {
     expect(screen.getByText("1 of 1 unit still to assign")).toBeInTheDocument();
   });
 
+  it("flags the reservation whose free units are not all back", () => {
+    render(
+      <BookingModelReservationsSection
+        modelRequests={[projectors, lenses]}
+        unitsNotReturned={[
+          { assetModelId: "model-1", count: 2, bookings: [], needed: true },
+        ]}
+      />
+    );
+
+    // One chip, on the projectors' row only.
+    const chips = screen.getAllByText("2 not returned yet");
+    expect(chips).toHaveLength(1);
+    expect(chips[0].closest("tr")).toHaveTextContent("PT-DZ21K Projector");
+  });
+
+  it("drops the late-unit chip once units can no longer be assigned", () => {
+    render(
+      <BookingModelReservationsSection
+        modelRequests={[projectors]}
+        canAssign={false}
+        unitsNotReturned={[
+          { assetModelId: "model-1", count: 2, bookings: [], needed: true },
+        ]}
+      />
+    );
+
+    expect(screen.queryByText("2 not returned yet")).not.toBeInTheDocument();
+  });
+
   it("renders nothing when every reservation is fulfilled", () => {
     const { container } = render(
       <BookingModelReservationsSection

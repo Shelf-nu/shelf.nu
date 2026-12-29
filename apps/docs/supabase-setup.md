@@ -62,6 +62,23 @@ SUPABASE_SECRET_KEY="sb_secret_..."
 > is retiring the legacy keys too. Upgrading an existing instance? Follow
 > [Upgrade to Supabase's new API keys](./upgrading/supabase-api-keys.md).
 
+### Multi-factor authentication (optional)
+
+Shelf offers users an optional authenticator-app (TOTP) second sign-in step. It
+needs TOTP switched on in Supabase:
+
+1. **Hosted project:** **Go to Authentication** → **Multi-Factor** and make
+   sure **TOTP** is enabled (it is by default).
+2. **Local CLI or self-hosted config:** TOTP is off by default. In
+   `supabase/config.toml` set `enroll_enabled = true` and
+   `verify_enabled = true` under `[auth.mfa.totp]`. Then restart the stack. With
+   Docker, set `GOTRUE_MFA_TOTP_ENROLL_ENABLED=true` and
+   `GOTRUE_MFA_TOTP_VERIFY_ENABLED=true` on the Auth container.
+
+No paid Supabase feature is needed. See
+[Multi-factor authentication](./multi-factor-authentication.md) for how it works
+and what to watch when rotating `SESSION_SECRET`.
+
 ### Sign-in Rate Limits
 
 Shelf signs people in from its server, so without extra setup Supabase Auth sees
