@@ -16,6 +16,9 @@
  * into both zorm forms (`zo.fields.x()`) and plain `<Form>`s without any
  * server-side change.
  *
+ * Typed text that names no date makes the visible input invalid, so the form
+ * around it does not submit: the wire it would post is not what the user typed.
+ *
  * The picker operates on a NAIVE wall-clock Date: the typed text and the emitted
  * wire are the wall-clock value (no timezone conversion). Each call site's server
  * keeps its own timezone handling (booking `coerceLocalDate`, audit
@@ -50,6 +53,9 @@ import {
  * is > 12 so day/month position can never be confused when teaching the format.
  */
 const PLACEHOLDER_EXAMPLE_DATE = new Date(2026, 6, 24); // Jul 24, 2026
+
+/** Shown, and set as the input's validity message, for text that is no date. */
+const UNREADABLE_DATE_MESSAGE = "Please enter a valid date";
 
 /**
  * Map a workspace `dateFormat` preference to the date-fns token string used both
@@ -233,6 +239,7 @@ export function DateTimePicker({
   // ref a pointer-down / focus on the input reads as "interact outside" and
   // dismisses the popover the same tick it opened. We use it to veto that.
   const fieldRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   // The last wire string this component emitted via `commit`/onChange. A
   // controlled parent round-trips it back through `value`; the sync effect below
   // uses this to tell its OWN echo (preserve local typing state) from a genuine
@@ -249,11 +256,13 @@ export function DateTimePicker({
     const { date } = parseWireToParts(value ?? defaultValue ?? "");
     return date ? format(date, tokens) : "";
   });
-  // Internal validation message for a NON-EMPTY typed value that does not
-  // resolve to a valid, in-range date. Set on blur (never mid-typing) so a
-  // stale prior wire is not silently submitted; rendered exactly like the
-  // external `error` prop. `null` when the typed value is empty or valid.
-  const [typedError, setTypedError] = useState<string | null>(null);
+  // Whether the typed text can be submitted. "readable": empty, or a valid
+  // in-range date. "unreadable": neither, while the user is still typing, so
+  // the message waits. "reported": neither, and the message shows, from a blur
+  // or a refused submit until the next edit.
+  const [textState, setTextState] = useState<
+    "readable" | "unreadable" | "reported"
+  >("readable");
 
   // In controlled mode, reflect the external value into internal state AND
   // re-normalize the text to canonical format. This only fires on external
@@ -276,8 +285,27 @@ export function DateTimePicker({
     // field auto-adjusting this one): normalize the text, drop any stale error.
     const { date } = parseWireToParts(nextWire);
     setTypedText(date ? format(date, tokens) : "");
-    setTypedError(null);
+    setTextState("readable");
   }, [isControlled, value, tokens]);
+
+  // Refuse every submit of the form while the text is unreadable. The browser
+  // asks the input itself, except in a `noValidate` form: that one submits
+  // without asking, so it is asked here, before the form's own handlers.
+  const isUnreadable = textState !== "readable";
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.setCustomValidity(isUnreadable ? UNREADABLE_DATE_MESSAGE : "");
+    const { form } = input;
+    if (!isUnreadable || !form) return;
+    const refuseSubmit = (event: Event) => {
+      if (input.reportValidity()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    form.addEventListener("submit", refuseSubmit, true);
+    return () => form.removeEventListener("submit", refuseSubmit, true);
+  }, [isUnreadable]);
 
   const wire = internalWire;
   const { date: selectedDate, time } = parseWireToParts(wire);
@@ -306,8 +334,10 @@ export function DateTimePicker({
   /**
    * Parse typed text in the workspace format and return the Date only when it
    * is valid AND within the min/max bounds (day granularity). Returns `null`
-   * for empty, unparseable, or out-of-range input. Shared by the change (commit
-   * gating) and blur (validity surfacing) handlers so both agree on validity.
+   * for empty, unparseable, or out-of-range input, and for a year of fewer than
+   * four digits: `yyyy` reads "26" as the year 26, which the wire cannot carry.
+   * Shared by the change (commit gating) and blur (validity surfacing) handlers
+   * so both agree on validity.
    *
    * @param text - the raw typed text
    * @returns the parsed in-range Date, or `null` when invalid/out-of-range
@@ -315,7 +345,7 @@ export function DateTimePicker({
   const parseTypedText = (text: string): Date | null => {
     if (text.trim() === "") return null;
     const parsed = parse(text, tokens, new Date());
-    if (!isValid(parsed)) return null;
+    if (!isValid(parsed) || parsed.getFullYear() < 1000) return null;
     if (min && compareDay(parsed, min) < 0) return null;
     if (max && compareDay(parsed, max) > 0) return null;
     return parsed;
@@ -326,18 +356,20 @@ export function DateTimePicker({
    * the wire only when the text parses to a valid date within min/max (day
    * granularity). Empty text commits "". Invalid/partial text leaves the wire
    * unchanged (mid-typing) — validated on blur. Clears any prior "invalid date"
-   * message as soon as the user edits (it re-surfaces on blur if still invalid).
+   * message as soon as the user edits (it re-surfaces on blur or on a refused
+   * submit if still invalid).
    */
   const handleTypedChange = (text: string) => {
     setTypedText(text);
-    setTypedError(null);
 
     if (text.trim() === "") {
+      setTextState("readable");
       commit("");
       return;
     }
 
     const parsed = parseTypedText(text);
+    setTextState(parsed ? "readable" : "unreadable");
     if (!parsed) return;
 
     // Preserve the current time in datetime mode; a fresh pick falls back to the
@@ -351,13 +383,13 @@ export function DateTimePicker({
    * in-range value is normalized to the canonical workspace format. A NON-EMPTY
    * value that does not resolve to a valid, in-range date is NOT silently
    * reverted to the prior value: the typed text is kept, an internal error is
-   * surfaced, and the wire is cleared so downstream `required`/zod validation
-   * fails rather than the form silently submitting the stale prior wire.
+   * surfaced, and the wire is cleared so a controlled parent does not go on
+   * using the stale prior date.
    */
   const handleTypedBlur = () => {
     if (typedText.trim() === "") {
       // Cleared field — keep the empty state (already committed "" on change).
-      setTypedError(null);
+      setTextState("readable");
       setTypedText("");
       return;
     }
@@ -365,16 +397,26 @@ export function DateTimePicker({
     const parsed = parseTypedText(typedText);
     if (parsed) {
       // Valid in-range date: normalize the text, drop any error.
-      setTypedError(null);
+      setTextState("readable");
       setTypedText(dateToText(parsed));
       return;
     }
 
-    // Invalid, non-empty text: surface an error and clear the stale wire so the
-    // prior value can't be submitted. The invalid text stays visible for the
-    // user to correct.
-    setTypedError("Please enter a valid date");
+    // Invalid, non-empty text: surface an error and clear the stale wire. The
+    // invalid text stays visible for the user to correct.
+    setTextState("reported");
     commit("");
+  };
+
+  /**
+   * A submit was refused. When unreadable text is why, show the message and
+   * close the calendar that opens over it. An empty required field also lands
+   * here and keeps the browser's own message.
+   */
+  const handleInvalid = () => {
+    if (!isUnreadable) return;
+    setTextState("reported");
+    setOpen(false);
   };
 
   const handleDaySelect = (day: Date | undefined) => {
@@ -382,7 +424,7 @@ export function DateTimePicker({
     // partsToWire default ("00:00") for consistency across the picker.
     const nextTime = mode === "datetime" ? time : "";
     setTypedText(dateToText(day));
-    setTypedError(null);
+    setTextState("readable");
     commit(partsToWire(day, nextTime, mode));
     setOpen(false);
   };
@@ -397,7 +439,7 @@ export function DateTimePicker({
 
   const handleClear = () => {
     setTypedText("");
-    setTypedError(null);
+    setTextState("readable");
     commit("");
     setOpen(false);
   };
@@ -405,10 +447,12 @@ export function DateTimePicker({
   // Stable id linking the field to its error message via aria-describedby.
   const errorId = `${name}-error`;
 
-  // External (server/validation) error takes precedence; otherwise fall back to
-  // the internal typed-validity error. Drives the red border, aria-invalid, and
-  // the error message below the field — one rendering path for both sources.
-  const displayError = error || typedError;
+  // The typed-validity error wins over the external (server/validation) one,
+  // which speaks of the emptied wire, not of the text the user sees. Drives the
+  // red border, aria-invalid, and the error message below the field — one
+  // rendering path for both sources.
+  const displayError =
+    textState === "reported" ? UNREADABLE_DATE_MESSAGE : error;
 
   // Placeholder: a caller-supplied override wins. Otherwise — because this is a
   // TYPEABLE input — show a concrete EXAMPLE date in the user's own format
@@ -459,6 +503,7 @@ export function DateTimePicker({
               )}
             >
               <input
+                ref={inputRef}
                 type="text"
                 value={typedText}
                 onChange={(e) => handleTypedChange(e.target.value)}
@@ -466,8 +511,11 @@ export function DateTimePicker({
                 // Open the calendar as soon as the field is focused — users who
                 // never think to click the calendar icon still get the picker.
                 // Focus is kept in the input (see Content onOpenAutoFocus) so the
-                // calendar appearing doesn't block typing.
-                onFocus={() => setOpen(true)}
+                // calendar appearing doesn't block typing. Not over a shown
+                // message, which sits where the calendar opens; the icon still
+                // opens it then.
+                onFocus={() => setOpen(textState !== "reported")}
+                onInvalid={handleInvalid}
                 placeholder={placeholderText}
                 disabled={disabled}
                 required={required}
@@ -541,6 +589,14 @@ export function DateTimePicker({
             // focus). Without this, Radix moves focus into the day grid, which
             // would blur the input and stop the user from typing a date.
             onOpenAutoFocus={(e) => e.preventDefault()}
+            // Radix moves focus to the calendar icon on close. Leave it in the
+            // text input when it is there: a submit refused from the keyboard
+            // closes the calendar and must keep the field to correct focused.
+            onCloseAutoFocus={(e) => {
+              if (document.activeElement === inputRef.current) {
+                e.preventDefault();
+              }
+            }}
             // The input is the Anchor, not the Trigger, so Radix treats the
             // focus/pointer-down that OPENS the calendar as an outside
             // interaction and dismisses it the same tick. Veto dismissal when

@@ -241,6 +241,17 @@ function AdvancedFilter() {
     // Dont do anything if there are validation errors
     if (!validation.canApplyFilters) return;
 
+    // This form never submits, so ask the date fields: one whose text names no
+    // date still holds the date typed before it. Their own complaint only: a
+    // number input calls a decimal invalid by its default step.
+    const unreadableDate = Array.from(
+      zo.form?.querySelectorAll("input") ?? []
+    ).find((input) => input.validity.customError);
+    if (unreadableDate) {
+      unreadableDate.reportValidity();
+      return;
+    }
+
     isApplyingInternally.current = true;
     setSearchParams((prev) => {
       // Clear existing filter params
