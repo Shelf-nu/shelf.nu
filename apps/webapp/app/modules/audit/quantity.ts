@@ -103,6 +103,31 @@ export function auditUnitScope(scopeMeta: unknown): AuditUnitScope | null {
 }
 
 /**
+ * An audit row as it may be sent to a client: its `scopeMeta` without the
+ * person a custody audit covers. That id says whose custody is audited, which
+ * the viewer may not be allowed to see, and only the server reads it (see
+ * {@link auditUnitScope}). Pass every whole audit row through here before it
+ * leaves a loader.
+ *
+ * @param audit - the audit row as stored
+ * @returns the same row when it names no person, otherwise a copy without it
+ */
+export function withoutScopeCustodian<T extends { scopeMeta?: unknown }>(
+  audit: T
+): T {
+  const { scopeMeta } = audit;
+  if (
+    !scopeMeta ||
+    typeof scopeMeta !== "object" ||
+    !("custodianUserId" in scopeMeta)
+  ) {
+    return audit;
+  }
+  const { custodianUserId: _custodianUserId, ...sentScope } = scopeMeta;
+  return { ...audit, scopeMeta: sentScope };
+}
+
+/**
  * The expected units of a pool in a scoped audit: the units in scope, never
  * more than the pool, or the whole pool when none are in scope (a pool added
  * by hand, or scanned without being on the list, is expected in full rather
