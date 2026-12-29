@@ -345,6 +345,19 @@ describe("AuthProvider sign-in", () => {
     assert.equal(mounted.auth().session?.user.id, "test-user");
   });
 
+  it("stays signed in when supabase-js reports late that there was no session", async () => {
+    mounted = await renderProvider();
+    fake.nextSignIn = session("aal1");
+    await act(async () => {
+      await mounted!.auth().signIn("test@example.com", "password");
+    });
+    // Only the event: supabase-js read "no session" before the sign-in.
+    await act(async () => fake.listener!("INITIAL_SESSION", null));
+
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+    assert.equal(mounted.auth().isLoading, false);
+  });
+
   it("returns the error of a failed sign-in", async () => {
     mounted = await renderProvider();
 

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
 import { createSessionBlock } from "./session-block";
+import { createSessionRefreshes } from "./session-refreshes";
 import {
   createSessionStorage,
   PREVIOUS_SIGN_IN_NOT_CLEARED,
@@ -87,6 +88,47 @@ describe("adapter", () => {
 
     assert.equal(await storage.adapter.getItem(KEY), null);
     assert.equal(store.data.has(KEY), false);
+  });
+
+  it("stores the last of two writes in one piece when they overlap", async () => {
+    const first = storage.adapter.setItem(
+      KEY,
+      "a session in five or so chunks"
+    );
+    const second = storage.adapter.setItem(KEY, "the next session");
+    const readMeanwhile = storage.adapter.getItem(KEY);
+    await Promise.all([first, second]);
+
+    assert.equal(await readMeanwhile, "the next session");
+    assert.equal(await storage.adapter.getItem(KEY), "the next session");
+  });
+
+  it("leaves nothing behind when a delete overlaps a write", async () => {
+    const write = storage.adapter.setItem(
+      KEY,
+      "a session in five or so chunks"
+    );
+    await Promise.all([write, storage.removeSession(KEY)]);
+
+    assert.deepEqual([...store.data.keys()], []);
+  });
+
+  it("keeps a refreshed session when the store could not be read meanwhile", async () => {
+    const refreshes = createSessionRefreshes();
+    storage = createSessionStorage({ store, block, refreshes });
+    const renewed = JSON.stringify({ refresh_token: "second" });
+    await storage.adapter.setItem(
+      KEY,
+      JSON.stringify({ refresh_token: "one" })
+    );
+
+    store.fail.get = true;
+    assert.equal(await storage.adapter.getItem(KEY), null);
+    store.fail.get = false;
+    refreshes.exchanged("one", "second");
+    await storage.adapter.setItem(KEY, renewed);
+
+    assert.equal(await storage.adapter.getItem(KEY), renewed);
   });
 
   it("swallows store errors, as supabase-js expects", async () => {

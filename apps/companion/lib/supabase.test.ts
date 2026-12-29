@@ -21,6 +21,7 @@ import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import type { ServerConfig } from "./server/contract";
 import { endSessionOnDevice } from "./server/end-session";
 import { userCheckShowsSessionEnded } from "./session-ended";
+import { createSessionRefreshes } from "./session-refreshes";
 import { createTokenRefreshFetch } from "./token-refresh-fetch";
 
 // why: React Native defines `__DEV__`; the storage logs behind it.
@@ -88,6 +89,8 @@ const answers: Record<"refresh" | "password" | "user" | "logout", Answer> = {
 
 /** Every request that left the phone, as `<method> <url>`, and when. */
 let requests: { sent: string; at: number }[] = [];
+/** While set, a refresh request gets its answer only once this resolves. */
+let refreshAnswered: Promise<void> | null = null;
 
 /** When each refresh request left the phone for one server. */
 function refreshTimes(config: ServerConfig): number[] {
@@ -100,16 +103,35 @@ function refreshesSentTo(config: ServerConfig): number {
   return refreshTimes(config).length;
 }
 
+/**
+ * Holds the answer to every refresh request sent from now on.
+ *
+ * @returns Lets the server answer, with what `answers` holds by then
+ */
+function holdRefreshAnswers(): () => void {
+  let answer = () => {};
+  refreshAnswered = new Promise((resolve) => {
+    answer = resolve;
+  });
+  return () => {
+    refreshAnswered = null;
+    answer();
+  };
+}
+
 /** The error body Supabase Auth sends. */
 function refusal(status: number, code: string, message: string): Answer {
   return { status, body: { code: status, error_code: code, msg: message } };
 }
 
+/** Numbers the tests, because Supabase never issues a refresh token twice. */
+let testNumber = 0;
+
 /** A session as Supabase Auth issues it; `name` marks its tokens. */
 function issuedSession(name: string, expiresInSeconds = 3600) {
   return {
     access_token: `access-${name}`,
-    refresh_token: `refresh-${name}`,
+    refresh_token: `refresh-${name}#${testNumber}`,
     token_type: "bearer",
     expires_in: expiresInSeconds,
     expires_at: Math.floor(Date.now() / 1000) + expiresInSeconds,
@@ -126,14 +148,17 @@ function storeSession(key: string, session: { access_token: string }) {
   keychain.set(`${key}_chunks`, String(chunks.length));
 }
 
-/** The refresh token stored on the phone, or null when signed out. */
+/**
+ * The refresh token stored on the phone, without the test's number, or null
+ * when signed out.
+ */
 function storedRefreshToken(key: string): string | null {
   const count = Number(keychain.get(`${key}_chunks`) ?? 0);
   if (count === 0) return null;
   const parts = Array.from({ length: count }, (_, i) =>
     keychain.get(`${key}_chunk_${i}`)
   );
-  return JSON.parse(parts.join("")).refresh_token;
+  return JSON.parse(parts.join("")).refresh_token.split("#")[0];
 }
 
 /** Lets the simulated clock run, with the work each timer sets off. */
@@ -150,14 +175,17 @@ let supabase: typeof import("./supabase");
 let running: ReturnType<typeof supabase.rebuildSupabase> | null = null;
 /** The auth events of that client. */
 let events: string[] = [];
+/** The access token of its last event: who the app shows as signed in. */
+let shownAs: string | null = null;
 
 /** Starts the app: a new client that finds only what the phone stored. */
 function startApp(config = CLOUD) {
   const client = supabase.rebuildSupabase(config);
   running = client;
   events = [];
-  client.auth.onAuthStateChange((event) => {
+  client.auth.onAuthStateChange((event, session) => {
     events.push(event);
+    shownAs = session?.access_token ?? null;
   });
   return client;
 }
@@ -167,6 +195,7 @@ before(async () => {
 });
 
 beforeEach(() => {
+  testNumber += 1;
   mock.timers.enable({
     apis: ["setTimeout", "setInterval", "Date"],
     now: Date.UTC(2026, 0, 1),
@@ -183,6 +212,7 @@ beforeEach(() => {
       : input.includes("/logout")
       ? "logout"
       : "user";
+    if (kind === "refresh") await refreshAnswered;
     const { status, body } = answers[kind];
     return new Response(
       typeof body === "string" || body === null ? body : JSON.stringify(body),
@@ -191,13 +221,19 @@ beforeEach(() => {
   });
   keychain.clear();
   requests = [];
+  refreshAnswered = null;
   answers.refresh = { status: 200, body: issuedSession("refreshed") };
   answers.logout = { status: 204, body: null };
 });
 
 afterEach(async () => {
-  await running?.auth.stopAutoRefresh();
-  running = null;
+  if (running) {
+    // Let the client finish what it started, so it cannot reach the next test.
+    answers.refresh = refusal(400, "refresh_token_not_found", "Not Found");
+    await pass(30);
+    await running.auth.stopAutoRefresh();
+    running = null;
+  }
   mock.timers.reset();
   mock.restoreAll();
 });
@@ -286,7 +322,7 @@ describe("a rate-limited token refresh", () => {
   });
 
   it("stops waiting when the phone's clock is set back", async () => {
-    const refreshFetch = createTokenRefreshFetch();
+    const refreshFetch = createTokenRefreshFetch(createSessionRefreshes());
     const refresh = () =>
       refreshFetch(
         `${CLOUD.supabaseUrl}/auth/v1/token?grant_type=refresh_token`,
@@ -322,6 +358,100 @@ describe("a refresh token Supabase Auth refuses", () => {
       assert.equal(refreshesSentTo(CLOUD), 1);
     });
   }
+});
+
+describe("a refresh and the session it was made for", () => {
+  /** Signs in with another session, and forgets the events so far. */
+  async function signInAsNext(client: ReturnType<typeof startApp>) {
+    answers.password = { status: 200, body: issuedSession("next") };
+    const { error } = await client.auth.signInWithPassword({
+      email: "next@shelf.test",
+      password: "secret",
+    });
+    assert.equal(error, null);
+    assert.equal(shownAs, "access-next");
+    events = [];
+  }
+
+  for (const status of [429, 500, 503]) {
+    it(`leaves a session stored between two retries alone (${status})`, async () => {
+      storeSession(CLOUD_KEY, issuedSession("stored", -60));
+      answers.refresh = refusal(status, "unavailable", "Try later");
+      const client = startApp();
+      void client.auth.getSession();
+      await pass(52);
+
+      answers.refresh = { status: 200, body: issuedSession("refreshed") };
+      const sent = refreshesSentTo(CLOUD);
+      await signInAsNext(client);
+      await pass(60);
+
+      assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+      assert.equal(shownAs, "access-next");
+      assert.equal(refreshesSentTo(CLOUD), sent);
+    });
+  }
+
+  it("leaves a session stored while the answer was on its way alone", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    const client = startApp();
+    await pass(1);
+    assert.equal(refreshesSentTo(CLOUD), 1);
+
+    await signInAsNext(client);
+    answer();
+    await pass(60);
+
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+    assert.equal(shownAs, "access-next");
+    assert.equal(events.includes("TOKEN_REFRESHED"), false);
+    const { data } = await client.auth.getSession();
+    assert.equal(data.session?.access_token, "access-next");
+  });
+
+  it("leaves the stored session alone when an older refresh is refused", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    const client = startApp();
+    await pass(1);
+
+    await signInAsNext(client);
+    answers.refresh = refusal(400, "refresh_token_not_found", "Not Found");
+    answer();
+    await pass(60);
+
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+    assert.equal(shownAs, "access-next");
+    assert.equal(events.includes("SIGNED_OUT"), false);
+  });
+
+  it("stores nothing once the session was removed", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    const client = startApp();
+    await pass(1);
+
+    await supabase.persistedSessionRemover()();
+    answer();
+    await pass(60);
+
+    assert.deepEqual([...keychain.keys()], []);
+    assert.equal(shownAs, null);
+    assert.equal((await client.auth.getSession()).data.session, null);
+  });
+
+  it("still applies when nothing else happened to the session", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    startApp();
+    await pass(20);
+    answer();
+    await pass(1);
+
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-refreshed");
+    assert.equal(shownAs, "access-refreshed");
+  });
 });
 
 describe("password sign-in", () => {
@@ -415,5 +545,20 @@ describe("a server switch", () => {
     assert.equal(data.session?.access_token, "access-refreshed");
     assert.equal(refreshesSentTo(DEDICATED), 1);
     assert.equal(refreshesSentTo(CLOUD), sentToCloud);
+  });
+
+  it("stores nothing for the server that was left", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    startApp();
+    await pass(1);
+
+    await supabase.persistedSessionRemover()();
+    startApp(DEDICATED);
+    answer();
+    await pass(60);
+
+    assert.equal(refreshesSentTo(CLOUD), 1);
+    assert.deepEqual([...keychain.keys()], []);
   });
 });

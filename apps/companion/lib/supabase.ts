@@ -22,6 +22,7 @@ import { Platform } from "react-native";
 import type { ServerConfig } from "./server/contract";
 import { sessionStorageKey } from "./session-storage-keys";
 import { createSessionBlock } from "./session-block";
+import { createSessionRefreshes } from "./session-refreshes";
 import {
   createSessionStorage,
   type SecureKeyValueStore,
@@ -33,6 +34,9 @@ import { createTokenRefreshFetch } from "./token-refresh-fetch";
  * stored" and delete them (see `./session-block.ts`).
  */
 const sessionBlock = createSessionBlock(AsyncStorage);
+
+/** Which session each token refresh was made for (`./session-refreshes.ts`). */
+const sessionRefreshes = createSessionRefreshes();
 
 /**
  * The key-value store sessions live in: SecureStore on the phone (a refresh
@@ -64,6 +68,7 @@ const secureKeyValueStore: SecureKeyValueStore =
 const sessionStorage = createSessionStorage({
   store: secureKeyValueStore,
   block: sessionBlock,
+  refreshes: sessionRefreshes,
   chunkSize: Platform.OS === "web" ? Number.POSITIVE_INFINITY : 2000,
   onError: (operation, key, error) => {
     if (__DEV__)
@@ -117,7 +122,7 @@ function createForServer(
       persistSession: true,
       detectSessionInUrl: false,
     },
-    global: { fetch: createTokenRefreshFetch() },
+    global: { fetch: createTokenRefreshFetch(sessionRefreshes) },
   });
 
   // Recorded only once construction has succeeded. `createClient` validates the

@@ -10,12 +10,17 @@
  * passes through unchanged, so a refused token still signs the person out and
  * a password sign-in still shows its own error.
  *
+ * It also reports to `./session-refreshes.ts` which token was exchanged for
+ * which, so a refresh only applies to the session that is still stored.
+ *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
  *
  * @see {@link file://./supabase.ts} the wiring
  * @see {@link file://./supabase.test.ts}
  */
+
+import { refreshTokenIn, type SessionRefreshes } from "./session-refreshes";
 
 /** How supabase-js addresses a token refresh, on every Supabase project. */
 const TOKEN_REFRESH = "/auth/v1/token?grant_type=refresh_token";
@@ -41,15 +46,38 @@ function tryAgainLater(): Response {
 }
 
 /**
+ * The answer for a session that has ended meanwhile. The session storage
+ * refuses to store it (`./session-refreshes.ts`), which makes supabase-js stop
+ * retrying at once and leave the session that is stored now alone.
+ */
+function forEndedSession(token: string): Response {
+  return new Response(
+    JSON.stringify({
+      access_token: token,
+      refresh_token: token,
+      expires_in: 1,
+      user: {},
+    })
+  );
+}
+
+/**
  * Builds the fetch for one Supabase client. The rate-limit pause belongs to
  * that client, so switching servers starts without one.
  *
+ * @param refreshes - Knows which sessions have ended
  * @returns A fetch to pass as the client's `global.fetch`
  */
-export function createTokenRefreshFetch(): typeof fetch {
+export function createTokenRefreshFetch(
+  refreshes: SessionRefreshes
+): typeof fetch {
   let rateLimitedAt = -Infinity;
   return async (input, init) => {
     if (!String(input).includes(TOKEN_REFRESH)) return fetch(input, init);
+    const used = refreshTokenIn(init?.body) ?? "";
+
+    if (refreshes.hasEnded(used)) return forEndedSession(used);
+
     // Below zero when the phone's clock was set back: that ends the pause,
     // which would otherwise last as long as the clock moved.
     const sinceRateLimit = Date.now() - rateLimitedAt;
@@ -57,10 +85,20 @@ export function createTokenRefreshFetch(): typeof fetch {
       return tryAgainLater();
     }
 
-    const response = await fetch(input, init);
-    if (response.status === 429) rateLimitedAt = Date.now();
-    return response.status >= 500 || NOT_JUDGED_STATUSES.has(response.status)
-      ? tryAgainLater()
-      : response;
+    const response = await fetch(input, init).catch(() => null);
+    if (response?.status === 429) rateLimitedAt = Date.now();
+    if (refreshes.hasEnded(used)) return forEndedSession(used);
+    if (
+      !response ||
+      response.status >= 500 ||
+      NOT_JUDGED_STATUSES.has(response.status)
+    ) {
+      return tryAgainLater();
+    }
+    if (response.ok) {
+      const next = refreshTokenIn(await response.clone().text());
+      if (next) refreshes.exchanged(used, next);
+    }
+    return response;
   };
 }
