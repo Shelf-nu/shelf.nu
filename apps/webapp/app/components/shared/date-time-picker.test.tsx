@@ -390,6 +390,111 @@ describe("DateTimePicker", () => {
     });
   });
 
+  describe("the time beside a date that is typed wrong and corrected", () => {
+    const textInput = () => screen.getByRole<HTMLInputElement>("textbox");
+    const timeInput = () =>
+      screen.getByLabelText<HTMLInputElement>("Select time");
+    const wire = () =>
+      document.querySelector<HTMLInputElement>('input[name="due"]')?.value;
+
+    /** The parent owns the wire, as the booking forms do. */
+    function Controlled() {
+      const [value, setValue] = useState("2030-05-10T09:30");
+      return (
+        <>
+          <DateTimePicker
+            name="due"
+            mode="datetime"
+            value={value}
+            onChange={setValue}
+          />
+          <button type="button" onClick={() => setValue("2031-01-02")}>
+            Set another date
+          </button>
+        </>
+      );
+    }
+
+    const fields = [
+      [
+        "uncontrolled",
+        <DateTimePicker
+          key="uncontrolled"
+          name="due"
+          mode="datetime"
+          defaultValue="2030-05-10T09:30"
+        />,
+      ],
+      ["controlled", <Controlled key="controlled" />],
+    ] as const;
+
+    it.each(fields)("is kept in a field that is %s", async (_kind, field) => {
+      const user = userEvent.setup();
+      render(field);
+
+      await user.type(textInput(), "x");
+      await user.tab();
+
+      expect(wire()).toBe("");
+      expect(timeInput().value).toBe("09:30");
+
+      await user.type(textInput(), "{Backspace}");
+
+      expect(wire()).toBe("2030-05-10T09:30");
+    });
+
+    it.each(fields)(
+      "can be changed before the date is corrected, %s",
+      async (_kind, field) => {
+        const user = userEvent.setup();
+        render(field);
+
+        await user.type(textInput(), "x");
+        await user.tab();
+        fireEvent.change(timeInput(), { target: { value: "11:15" } });
+
+        expect(wire()).toBe("");
+        expect(timeInput().value).toBe("11:15");
+
+        await user.type(textInput(), "{Backspace}");
+
+        expect(wire()).toBe("2030-05-10T11:15");
+      }
+    );
+
+    it.each(fields)(
+      "starts again once the field is emptied, %s",
+      async (_kind, field) => {
+        const user = userEvent.setup();
+        render(field);
+
+        await user.type(textInput(), "x");
+        await user.tab();
+        await user.clear(textInput());
+
+        expect(timeInput().value).toBe("");
+
+        await user.type(textInput(), "11/05/2030");
+
+        expect(wire()).toBe("2030-05-11T00:00");
+      }
+    );
+
+    it("gives way to a value the parent sets, even one without a time", async () => {
+      const user = userEvent.setup();
+      render(<Controlled />);
+
+      await user.type(textInput(), "x");
+      await user.click(
+        screen.getByRole("button", { name: "Set another date" })
+      );
+
+      expect(textInput().value).toBe("02/01/2031");
+      expect(timeInput().value).toBe("");
+      expect(wire()).toBe("2031-01-02T00:00");
+    });
+  });
+
   // Month-name display prefs render AND parse the typeable input in their
   // natural format (e.g. "20 Jul 2026" / "Jul 20, 2026") — option B.
   describe("month-name prefs render + parse the natural format", () => {

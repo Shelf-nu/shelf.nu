@@ -263,6 +263,10 @@ export function DateTimePicker({
   const [textState, setTextState] = useState<
     "readable" | "unreadable" | "reported"
   >("readable");
+  // The time beside unreadable text, for the corrected date. Leaving the field
+  // with such text empties the wire, which carries the time otherwise. Any other
+  // change of the wire drops it.
+  const [keptTime, setKeptTime] = useState("");
 
   // In controlled mode, reflect the external value into internal state AND
   // re-normalize the text to canonical format. This only fires on external
@@ -286,6 +290,7 @@ export function DateTimePicker({
     const { date } = parseWireToParts(nextWire);
     setTypedText(date ? format(date, tokens) : "");
     setTextState("readable");
+    setKeptTime("");
   }, [isControlled, value, tokens]);
 
   // Refuse every submit of the form while the text is unreadable. The browser
@@ -308,7 +313,8 @@ export function DateTimePicker({
   }, [isUnreadable]);
 
   const wire = internalWire;
-  const { date: selectedDate, time } = parseWireToParts(wire);
+  const { date: selectedDate, time: wireTime } = parseWireToParts(wire);
+  const time = wireTime || keptTime;
 
   // The wire SUBMITTED to the server is always re-derived from the parsed parts,
   // never `internalWire` verbatim. A seeded/controlled value may carry seconds
@@ -322,12 +328,19 @@ export function DateTimePicker({
     mode
   );
 
-  /** Commit a new wire string: update internal state + notify parent. */
-  const commit = (nextWire: string) => {
+  /**
+   * Commit a new wire string: update internal state + notify parent.
+   *
+   * @param nextWire - the wire string to submit
+   * @param timeToKeep - the time an emptied wire loses and a corrected date gets
+   *   back; omit it when the user chose the new value
+   */
+  const commit = (nextWire: string, timeToKeep = "") => {
     // Record what we emit so the controlled sync effect can recognize the
     // parent's echo of this exact value and preserve local typing state.
     lastEmittedRef.current = nextWire;
     setInternalWire(nextWire);
+    setKeptTime(timeToKeep);
     onChange?.(nextWire);
   };
 
@@ -384,7 +397,7 @@ export function DateTimePicker({
    * value that does not resolve to a valid, in-range date is NOT silently
    * reverted to the prior value: the typed text is kept, an internal error is
    * surfaced, and the wire is cleared so a controlled parent does not go on
-   * using the stale prior date.
+   * using the stale prior date. The time stays for the corrected date.
    */
   const handleTypedBlur = () => {
     if (typedText.trim() === "") {
@@ -405,7 +418,7 @@ export function DateTimePicker({
     // Invalid, non-empty text: surface an error and clear the stale wire. The
     // invalid text stays visible for the user to correct.
     setTextState("reported");
-    commit("");
+    commit("", time);
   };
 
   /**
@@ -430,9 +443,12 @@ export function DateTimePicker({
   };
 
   const handleNativeTimeChange = (nextTime: string) => {
-    // No date selected yet → ignore the time change rather than silently
-    // committing today as the base date (which would set the field to today).
-    if (!selectedDate) return;
+    // No date to join: never commit today as the base date. Beside unreadable
+    // text the time waits for the corrected date, in an empty field it is ignored.
+    if (!selectedDate) {
+      if (isUnreadable) setKeptTime(nextTime);
+      return;
+    }
     setTypedText(dateToText(selectedDate));
     commit(partsToWire(selectedDate, nextTime, "datetime"));
   };
