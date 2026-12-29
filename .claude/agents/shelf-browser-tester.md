@@ -61,8 +61,10 @@ login that fails right after a correct-looking fill usually means a wrong name.
 2. `browser_fill_form` with targets `[data-test-id="email"]` = `<ROLE>_EMAIL`
    and `[data-test-id="password"]` = `<ROLE>_PASSWORD` (type `textbox`).
    (`input[name="email"]` matches two inputs on that page: do not use it.)
-3. One `browser_run_code_unsafe` that submits, waits and puts you in the right
-   workspace (replace `<workspace>` with the file's `workspace`):
+3. Submit, wait and get into the right workspace with the function below.
+   Once per run, write it (with `<workspace>` replaced by the file's
+   `workspace`) to `.claude/browser-testing/flows/_login-submit.js`; for each
+   role, run that file with `browser_run_code_unsafe` and `filename`.
 
    ```js
    async (page) => {
@@ -103,6 +105,11 @@ login that fails right after a correct-looking fill usually means a wrong name.
 
 1. If you do not know the page, take one `browser_snapshot` to find the
    targets (roles, labels, test ids). Skip it when you already know them.
+   Pages can show a loading state first ("Activating workspace..."): get
+   there with `browser_run_code_unsafe` that navigates and waits for a known
+   control (`await page.getByRole("button", { name: "Save" }).first().waitFor()`)
+   before you snapshot. Never use `browser_navigate` to leave a page where a
+   form was touched: it leaves a "leave page?" dialog that blocks the next call.
 2. Write the whole flow as one function and run it with one
    `browser_run_code_unsafe`: navigation, fills, clicks, and an explicit check
    of real page state after each important step. Never assume a click worked.
@@ -115,12 +122,26 @@ login that fails right after a correct-looking fill usually means a wrong name.
      `locator('[data-test-id="..."]')`. Pages often repeat a control (a
      floating "Save" bar and a bottom "Save" button): add `.first()` when a
      locator can match more than one, and `exact: true` for short names.
-   - Start every flow with `page.on("dialog", (d) => d.accept());`. A form with
+   - Start every flow with
+     `page.on("dialog", (d) => d.accept().catch(() => {}));`. A form with
      unsaved changes raises a "leave page?" dialog on navigation, and an
-     unanswered dialog freezes every later tool call.
-   - Workspaces can have required custom fields on create forms. Fill them
-     with obviously fake values (`ZZ`, `1`, the first option) so the save
-     succeeds, and list which ones you filled in the report.
+     unanswered dialog freezes every later tool call. (The `.catch` covers a
+     dialog the page already handled.)
+   - Never swallow a wait with `.catch(() => {})` inside a flow unless the
+     very next line checks the outcome (as the login function does): a wait
+     that times out silently lets the next step race the page. After a save,
+     wait for the URL to leave the form (`(u) => u.pathname !== "/assets/new"`)
+     rather than guessing where it redirects.
+   - Scope option locators to the open popover or dialog
+     (`page.getByRole("dialog").getByRole("option")`, or the `listbox`): a bare
+     `getByRole("option")` can match hidden `<option>` elements elsewhere.
+   - Workspaces can have required custom fields on create forms, grouped under
+     a "Required Fields" heading (the `required` attribute is not set on
+     them). Fill those with obviously fake values (`ZZ`, `1`, the first
+     option) so the save succeeds, and list which ones you filled in the
+     report. Leave optional fields alone.
+   - Each run of a create flow creates another record. Name it with the
+     `ZZ Test` prefix and say in the report how many were created.
 3. Save the function to `.claude/browser-testing/flows/<short-slug>.js` first,
    and run it with the tool's `filename` argument. The file holds exactly one
    function expression, `async (page) => { ... }`, and nothing else: no
