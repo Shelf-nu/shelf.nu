@@ -73,8 +73,10 @@ import {
   MIN_ASSET_NAME_LENGTH,
 } from "./create-from-stock";
 import { getCreatedAtStamps } from "./created-at-stamps.server";
-import { buildCustodySourceOptions } from "./custody-source";
-import { loadCustodySources } from "./custody-source.server";
+import {
+  loadCustodySourceOptions,
+  loadCustodySources,
+} from "./custody-source.server";
 import { getNextSequentialIds } from "./sequential-id.server";
 import {
   discardUnsavedAssetMainImage,
@@ -682,24 +684,11 @@ export async function getAssetsFromStockChoices({
     readCommittedUnits({ assetId, organizationId, tx: db }),
     loadCompetingHolds(db, { organizationId, assetIds: [assetId], window }),
   ]);
-  const locations = await db.location.findMany({
-    where: {
-      id: { in: state.placements.map((p) => p.locationId) },
-      organizationId,
-    },
-    select: { id: true, name: true, parent: { select: { name: true } } },
-  });
+  const options = await loadCustodySourceOptions({ state, organizationId });
   return {
     total,
     free: Math.max(0, total - committed),
-    options: buildCustodySourceOptions(
-      state,
-      locations.map((l) => ({
-        id: l.id,
-        name: l.name,
-        parentName: l.parent?.name ?? null,
-      }))
-    ).map((option) => {
+    options: options.map((option) => {
       const key = sourceKey({
         kind: option.locationId ? "LOCATION" : "UNPLACED",
         locationId: option.locationId,

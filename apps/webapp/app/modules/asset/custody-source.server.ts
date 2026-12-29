@@ -607,12 +607,38 @@ export async function createCustodyRehomeNote({
   }
 }
 
-/** Location names the dropdowns need, with the parent for disambiguation. */
-type SourceLocationRow = {
-  id: string;
-  name: string;
-  parent: { name: string } | null;
-};
+/**
+ * A pool's sources as the pickers list them: one option per placement, then
+ * "Unplaced" when there are unplaced units, each with what it has left. Reads
+ * the names of the placements' locations, with the parent for disambiguation.
+ *
+ * @param args.state - The pool's sources, from {@link loadCustodySources}
+ * @param args.organizationId - The pool's organization
+ */
+export async function loadCustodySourceOptions({
+  state,
+  organizationId,
+}: {
+  state: CustodySourceState;
+  organizationId: string;
+}): Promise<CustodySourceSummary["options"]> {
+  const locations = await db.location.findMany({
+    where: {
+      id: { in: state.placements.map((p) => p.locationId) },
+      organizationId,
+    },
+    select: { id: true, name: true, parent: { select: { name: true } } },
+  });
+
+  return buildCustodySourceOptions(
+    state,
+    locations.map((l) => ({
+      id: l.id,
+      name: l.name,
+      parentName: l.parent?.name ?? null,
+    }))
+  );
+}
 
 /**
  * Builds a pool's "From location" options: whether it is placed at two or
@@ -642,24 +668,9 @@ export async function getCustodySourceOptions({
     return { multiSource: false, options: [] };
   }
 
-  const locations: SourceLocationRow[] = await db.location.findMany({
-    where: {
-      id: { in: state.placements.map((p) => p.locationId) },
-      organizationId,
-    },
-    select: { id: true, name: true, parent: { select: { name: true } } },
-  });
-
   return {
     multiSource: true,
-    options: buildCustodySourceOptions(
-      state,
-      locations.map((l) => ({
-        id: l.id,
-        name: l.name,
-        parentName: l.parent?.name ?? null,
-      }))
-    ),
+    options: await loadCustodySourceOptions({ state, organizationId }),
   };
 }
 
