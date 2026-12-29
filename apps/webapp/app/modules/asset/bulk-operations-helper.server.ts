@@ -33,11 +33,9 @@ const label = "Assets";
  * guard (see `.claude/rules/raw-sql-respects-prisma-map.md` and the co-located
  * test).
  *
- * The joins mirror the main paginated query because {@link generateWhereClause}
- * may reference the joined aliases (c.name, l.name, t.id, tm.name, ...). Asset
- * placement lives on the `AssetLocation` pivot (there is no `Asset.locationId`
- * column), so location is joined via a LATERAL primary-pick (oldest pivot row),
- * exactly like the index query.
+ * The WHERE reads `a` and the aliases in `filterJoins`, nothing else: every
+ * other filter and the search carry their own subquery. The category, location,
+ * tag and holder joins are not read, and DISTINCT drops the rows they repeat.
  *
  * @param whereClause - The `Prisma.Sql` WHERE fragment from generateWhereClause.
  * @param filterJoins - The aggregates `whereClause` reads, from
@@ -56,8 +54,7 @@ export function buildAdvancedFilteredAssetIdsQuery(
     ${filterJoins}
     LEFT JOIN public."Category" c ON a."categoryId" = c.id
     -- Placement lives on the AssetLocation pivot (no Asset.locationId FK).
-    -- LATERAL primary-pick yields one location per asset so the search
-    -- clause's l.name reference resolves without row fan-out.
+    -- LATERAL primary-pick: the oldest pivot row, one location per asset.
     LEFT JOIN LATERAL (
       SELECT l.id, l.name, l."parentId"
       FROM public."AssetLocation" al
@@ -79,10 +76,10 @@ export function buildAdvancedFilteredAssetIdsQuery(
  * Gets asset IDs matching advanced filters - optimized for bulk operations
  *
  * Uses the same filter parsing and where clause generation as the advanced
- * paginated query, but returns only IDs without expensive joins/aggregations.
+ * paginated query, but returns only IDs.
  *
- * NOTE: Still requires the same LEFT JOINs as main query because
- * generateWhereClause can reference joined tables (e.g., c.name, t.id, tm.name)
+ * The WHERE can read the `custody_agg` and `pool` aggregates, so those are joined
+ * when a filter needs them. See {@link buildFilterJoins}.
  *
  * @param organizationId - Organization to scope query
  * @param filters - URL search params string with advanced filters
@@ -174,9 +171,7 @@ async function getAdvancedFilteredAssetIds({
       honorArchivedView ? getArchivedFilterFromParams(searchParams) : "active"
     );
 
-    // Minimal query: only SELECT id, but include the same joins the main
-    // paginated query uses, because the WHERE clause may reference joined
-    // aliases (c.name, l.name, t.id, tm.name, etc.).
+    // Minimal query: only SELECT id, with the aggregates these filters can read.
     const query = buildAdvancedFilteredAssetIdsQuery(
       whereClause,
       buildFilterJoins(parsedFilters, { lowStockOnly })
