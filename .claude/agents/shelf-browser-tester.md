@@ -46,6 +46,9 @@ Roles: `OWNER`, `ADMIN`, `MANAGER`, `BASE`, `SELF_SERVICE` (keys in `roles`).
 
 ## 3. Log in as a role
 
+Run the three steps below one after another, never in parallel: each one
+needs the page the previous one left.
+
 Never type a raw password or email. Type the secret **names**; the browser
 fills in the values and redacts them in output. A secret name is the role key
 upper-cased with every other character turned into `_`, plus `_EMAIL` or
@@ -55,13 +58,46 @@ login that fails right after a correct-looking fill usually means a wrong name.
 
 1. `browser_run_code_unsafe`:
    `async (page) => { await page.context().clearCookies(); await page.goto("<baseUrl>/login"); }`
-2. `browser_fill_form` with targets `input[name="email"]` = `<ROLE>_EMAIL`
-   and `input[name="password"]` = `<ROLE>_PASSWORD` (type `textbox`).
-3. `browser_click` target `[data-test-id="login"]`.
-4. Confirm you are past `/login` and in the workspace named `workspace`. If
-   another workspace is active, switch with the workspace switcher in the
-   sidebar. Login failed: report it with the page's error text and stop that
-   role.
+2. `browser_fill_form` with targets `[data-test-id="email"]` = `<ROLE>_EMAIL`
+   and `[data-test-id="password"]` = `<ROLE>_PASSWORD` (type `textbox`).
+   (`input[name="email"]` matches two inputs on that page: do not use it.)
+3. One `browser_run_code_unsafe` that submits, waits and puts you in the right
+   workspace (replace `<workspace>` with the file's `workspace`):
+
+   ```js
+   async (page) => {
+     await page.locator('[data-test-id="login"]').click();
+     await page
+       .waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 15000 })
+       .catch(() => {});
+     if (new URL(page.url()).pathname.startsWith("/login")) {
+       const error = await page.locator("form").first().innerText();
+       throw new Error(`still on /login: ${error.slice(0, 200)}`);
+     }
+     const want = "<workspace>";
+     const trigger = page
+       .locator('[data-sidebar="menu-button"][aria-haspopup="menu"]')
+       .first();
+     const current = (await trigger.innerText()).trim();
+     if (current !== want) {
+       await trigger.click();
+       const items = page.getByRole("menuitem");
+       const item = items.filter({ hasText: want }).first();
+       if (!(await item.count())) {
+         const names = await items.allInnerTexts();
+         throw new Error(
+           `no workspace "${want}"; this account has: ${names.join(", ")}`
+         );
+       }
+       await Promise.all([page.waitForLoadState("load"), item.click()]);
+     }
+     return { url: page.url(), workspace: (await trigger.innerText()).trim() };
+   };
+   ```
+
+   A thrown error is the result for that role: report it as written (login
+   failed, or the workspace is missing) and move on to the next role. Never
+   guess another workspace.
 
 ## 4. Run a flow
 
@@ -76,7 +112,15 @@ login that fails right after a correct-looking fill usually means a wrong name.
      `locator.textContent()` or `locator.isVisible()`, and
      `throw new Error("<what was expected, what was seen>")` when a check fails.
    - Locate by `page.getByRole(...)`, `getByLabel(...)` or
-     `locator('[data-test-id="..."]')`.
+     `locator('[data-test-id="..."]')`. Pages often repeat a control (a
+     floating "Save" bar and a bottom "Save" button): add `.first()` when a
+     locator can match more than one, and `exact: true` for short names.
+   - Start every flow with `page.on("dialog", (d) => d.accept());`. A form with
+     unsaved changes raises a "leave page?" dialog on navigation, and an
+     unanswered dialog freezes every later tool call.
+   - Workspaces can have required custom fields on create forms. Fill them
+     with obviously fake values (`ZZ`, `1`, the first option) so the save
+     succeeds, and list which ones you filled in the report.
 3. Save the function to `.claude/browser-testing/flows/<short-slug>.js` first,
    and run it with the tool's `filename` argument. The file holds exactly one
    function expression, `async (page) => { ... }`, and nothing else: no
@@ -88,6 +132,10 @@ login that fails right after a correct-looking fill usually means a wrong name.
 5. Use `browser_console_messages` once at the end for errors.
 
 Screenshots only when the caller asks or as evidence of a failure.
+
+**Turn budget.** A role costs about 3 calls (reset, fill, submit) and a flow
+about 3 more (snapshot, write, run). If you pass 30 tool calls in one run,
+stop and report what you have instead of exploring further.
 
 ## 5. Limits
 
