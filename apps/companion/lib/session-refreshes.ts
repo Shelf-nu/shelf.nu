@@ -84,6 +84,7 @@ export function createSessionRefreshes(): SessionRefreshes {
         ended.add(token);
         return false;
       }
+      if (used && signingOut.has(used)) signingOut.add(token);
       usedFor.delete(token);
       const previous = stored.get(key);
       if (previous && previous !== token && previous !== used) {
@@ -97,10 +98,7 @@ export function createSessionRefreshes(): SessionRefreshes {
       if (token) ended.add(token);
       stored.delete(key);
     },
-    exchanged(used, next) {
-      usedFor.set(next, used);
-      if (signingOut.has(used)) signingOut.add(next);
-    },
+    exchanged: (used, next) => void usedFor.set(next, used),
     hasEnded: (token) => ended.has(token),
     startSignOut(key) {
       const token = stored.get(key);

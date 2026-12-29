@@ -149,6 +149,24 @@ describe("adapter", () => {
     assert.equal(await storage.adapter.getItem(KEY), renewed);
   });
 
+  it("keeps a sign-out going when it starts while a refresh is being stored", async () => {
+    const refreshes = createSessionRefreshes();
+    storage = createSessionStorage({ store, block, refreshes });
+    await storage.adapter.setItem(
+      KEY,
+      JSON.stringify({ refresh_token: "one" })
+    );
+
+    refreshes.exchanged("one", "second");
+    refreshes.startSignOut(KEY);
+    await storage.adapter.setItem(
+      KEY,
+      JSON.stringify({ refresh_token: "second" })
+    );
+
+    assert.equal(refreshes.isSigningOut("second"), true);
+  });
+
   it("swallows store errors, as supabase-js expects", async () => {
     store.fail.get = true;
     assert.equal(await storage.adapter.getItem(KEY), null);
