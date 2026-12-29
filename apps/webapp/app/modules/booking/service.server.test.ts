@@ -5506,11 +5506,16 @@ describe("reserveBooking", () => {
           asset: {
             id: "asset-1",
             title: "Asset 1",
+            type: AssetType.INDIVIDUAL,
+            unitOfMeasure: null,
+            assetModelId: null,
             status: "AVAILABLE",
             availableToBook: true,
             bookingAssets: [],
           },
           assetId: "asset-1",
+          assetKitId: null,
+          sourceKitId: null,
           quantity: 1,
           id: "ba-1",
           // Fixture default: this slice went out with the booking.
@@ -5690,6 +5695,7 @@ describe("reserveBooking", () => {
       await expect(reserveBooking(mockReserveParams)).rejects.toMatchObject({
         status: 400,
         title: "Asset is archived",
+        message: expect.stringContaining("Remove it from the booking"),
       });
       expect(db.booking.update).not.toHaveBeenCalled();
     });

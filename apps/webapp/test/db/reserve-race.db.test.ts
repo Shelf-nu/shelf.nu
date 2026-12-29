@@ -39,6 +39,14 @@ import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import * as bookings from "~/modules/booking/service.server";
 
+import type { TestWindow } from "./booking-sources-helpers";
+import {
+  createSignal,
+  hoursFromNow,
+  messageOf,
+  pause,
+} from "./booking-sources-helpers";
+
 // why: the reservation confirmation goes out through the mail queue, which
 // does not run in tests. Capturing what is sent is how the test checks that
 // a refused reservation tells nobody it was reserved.
@@ -53,7 +61,6 @@ vi.mock("~/emails/mail.server", () => ({
   },
 }));
 
-const HOUR = 60 * 60 * 1000;
 const HINTS = { timeZone: "UTC", locale: "en-US" } as const;
 
 /** What a draft holds: an asset on its own, or a kit's units of one. */
@@ -63,8 +70,6 @@ type DraftSlice = {
   assetKitId?: string;
   sourceKitId?: string;
 };
-
-type Window = { from: Date; to: Date };
 
 describe("reserve race (real database)", () => {
   const stamp = Date.now().toString(36);
@@ -134,10 +139,9 @@ describe("reserve race (real database)", () => {
       .id;
   }
 
-  /** Two hours, starting `hoursFromNow` from now. */
-  function windowIn(hoursFromNow: number): Window {
-    const from = new Date(Date.now() + hoursFromNow * HOUR);
-    return { from, to: new Date(from.getTime() + 2 * HOUR) };
+  /** Two hours, starting `hours` from now. */
+  function windowIn(hours: number): TestWindow {
+    return { from: hoursFromNow(hours), to: hoursFromNow(hours + 2) };
   }
 
   /** A draft booking holding `slice` over `window` for `custodianId`. */
@@ -145,7 +149,7 @@ describe("reserve race (real database)", () => {
     name: string,
     slice: DraftSlice,
     custodianId: string,
-    window: Window
+    window: TestWindow
   ) {
     return db.booking.create({
       data: {
@@ -197,10 +201,7 @@ describe("reserve race (real database)", () => {
     drafts: Draft[],
     queuedOn: { table: "Asset" | "Kit"; id: string }
   ) {
-    let release = () => {};
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const release = createSignal();
     let locked = (_row: string) => {};
     const lockHeld = new Promise<string>((resolve) => {
       locked = resolve;
@@ -214,7 +215,7 @@ describe("reserve race (real database)", () => {
           WHERE id = ${queuedOn.id}
           FOR UPDATE`;
         locked(held.row);
-        await released;
+        await release.wait();
       },
       { timeout: 30_000 }
     );
@@ -226,7 +227,7 @@ describe("reserve race (real database)", () => {
     try {
       const deadline = Date.now() + 20_000;
       while (queued < drafts.length && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await pause(25);
         [{ queued }] = await db.$queryRaw<[{ queued: number }]>`
           SELECT count(DISTINCT pid)::int AS queued
           FROM pg_locks
@@ -238,7 +239,7 @@ describe("reserve race (real database)", () => {
             AND format('(%s,%s)', page, tuple) = ${row}`;
       }
     } finally {
-      release();
+      release.fire();
       await holder;
     }
 
@@ -256,7 +257,7 @@ describe("reserve race (real database)", () => {
     return outcomes
       .map((outcome) =>
         outcome.status === "rejected"
-          ? `rejected (${(outcome.reason as Error)?.message})`
+          ? `rejected (${messageOf(outcome.reason)})`
           : "fulfilled"
       )
       .join("; ");
