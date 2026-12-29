@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { before, beforeEach, describe, it, mock } from "node:test";
+import { AuthRetryableFetchError } from "@supabase/supabase-js";
 
 // why: React Native defines `__DEV__`; the request path logs behind it.
 (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
@@ -184,6 +185,27 @@ describe("a read whose own refresh ends the session", () => {
 
     assert.equal(result.error, "Session expired. Please sign in again.");
     assert.equal(authErrors, 1);
+  });
+});
+
+describe("a read that could not renew the token for now", () => {
+  it("asks to try again, not to sign in again", async () => {
+    let authErrors = 0;
+    const unregister = client.onAuthError(() => {
+      authErrors += 1;
+    });
+
+    const request = client.apiFetch("/api/mobile/dashboard?orgId=org_1");
+    answerRead(null, new AuthRetryableFetchError("Try later", 503));
+    const result = await request;
+    unregister();
+
+    assert.equal(
+      result.error,
+      "Shelf could not confirm your sign-in. Please try again in a moment."
+    );
+    assert.equal(result.notSent, true);
+    assert.equal(authErrors, 0);
   });
 });
 

@@ -1,3 +1,4 @@
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import {
   getActiveServer,
   getServerVersion,
@@ -148,13 +149,16 @@ export async function getAccessToken(): Promise<string | null> {
 
 /**
  * Reads the access token, telling "no session" apart from "the account
- * changed while it was being read".
+ * changed while it was being read" and from "the token has expired and could
+ * not be renewed for now".
  *
- * @returns `{ token }` (null when there is no session), or `{ changed: true }`
- *   when the server or the account changed during the read
+ * @returns `{ token }` (null when there is no session), `{ changed: true }`
+ *   when the server or the account changed during the read, or
+ *   `{ notRenewed: true }` when the session is kept until Supabase Auth
+ *   answers again
  */
 async function readAccessToken(): Promise<
-  { token: string | null } | { changed: true }
+  { token: string | null } | { changed: true } | { notRenewed: true }
 > {
   const now = Date.now();
   if (cachedAccessToken && now - cachedAt < SESSION_CACHE_TTL_MS) {
@@ -167,14 +171,17 @@ async function readAccessToken(): Promise<
     error,
   } = await getSupabase().auth.getSession();
 
+  const notRenewed = !session && isAuthRetryableFetchError(error);
+
   if (getServerVersion() !== versionAtStart) return { changed: true };
   if (accountGeneration.current() !== generationAtStart) {
     // A read that failed and left no session ended the session itself (a
     // refused refresh signs out): an expired session. Any other move is a
     // sign-out or another account landing during the read.
-    if (!session && error) return { token: null };
+    if (!session && error && !notRenewed) return { token: null };
     return { changed: true };
   }
+  if (notRenewed) return { notRenewed: true };
 
   if (session?.access_token) {
     cachedAccessToken = session.access_token;
@@ -185,6 +192,10 @@ async function readAccessToken(): Promise<
   cachedAt = 0;
   return { token: null };
 }
+
+/** What a screen shows while an expired token cannot be renewed. */
+const NOT_RENEWED_ERROR =
+  "Shelf could not confirm your sign-in. Please try again in a moment.";
 
 /**
  * Resolves the base URL and token for one authenticated request, proving both
@@ -217,6 +228,10 @@ async function resolveRequestTarget(): Promise<
   // sign-out landed): not an expired session, so no sign-out prompt.
   if ("changed" in read) {
     return { ok: false, result: { data: null, error: SESSION_CHANGED_ERROR } };
+  }
+  // The person is still signed in, so nothing asks them to sign in again.
+  if ("notRenewed" in read) {
+    return { ok: false, result: { data: null, error: NOT_RENEWED_ERROR } };
   }
   const accessToken = read.token;
 
