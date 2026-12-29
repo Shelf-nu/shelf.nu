@@ -40,7 +40,12 @@ vi.mock("~/components/assets/assets-index/use-advanced-sticky-header", () => ({
 }));
 
 /** One placement of an asset at the location, as the loader returns it. */
-type Placement = { assetId: string; quantity: number };
+type Placement = {
+  assetId: string;
+  quantity: number;
+  /** Set on a kit-driven row; left out on a row placed by hand. */
+  assetKitId?: string;
+};
 
 /** A quantity-tracked row of the picker's list, with its picker metadata. */
 function cableRow({ maxAllowed }: { maxAllowed: number }) {
@@ -144,6 +149,7 @@ async function renderPicker({
               assetLocations: placements().map((placement) => ({
                 assetId: placement.assetId,
                 quantity: placement.quantity,
+                assetKitId: placement.assetKitId ?? null,
                 asset: { id: placement.assetId },
               })),
             },
@@ -207,6 +213,20 @@ describe("location asset picker", () => {
 
     expect(submittedIds("assetIds")).toEqual(["asset-cables"]);
     expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("shows the quantity placed by hand for an asset a kit also holds here", async () => {
+    // The save writes the row placed by hand, so that is the number to edit,
+    // even when the kit's row loads last.
+    await renderPicker({
+      placements: () => [
+        { assetId: "asset-cables", quantity: 5 },
+        { assetId: "asset-cables", quantity: 3, assetKitId: "ak-1" },
+      ],
+      rows: [cableRow({ maxAllowed: 40 })],
+    });
+
+    expect(await screen.findByLabelText("Qty:")).toHaveValue(5);
   });
 
   it("shows the location's quantity for a row a colleague placed, and submits none", async () => {

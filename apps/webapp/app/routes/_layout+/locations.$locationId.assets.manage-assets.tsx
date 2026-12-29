@@ -60,6 +60,7 @@ import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import type { PickerAssetMeta } from "~/modules/location/picker-meta.server";
 import { getLocationPickerMeta } from "~/modules/location/picker-meta.server";
 import { updateLocationAssets } from "~/modules/location/service.server";
+import { editableQuantityByAsset } from "~/modules/location/utils";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { AssetQuantitiesSchema } from "~/utils/asset-quantities-schema";
 import { ShelfError, makeShelfError } from "~/utils/error";
@@ -307,17 +308,24 @@ export default function AddAssetsToLocation() {
   const manageKitsUrl = `/locations/${location.id}/kits/manage-kits`;
 
   /**
-   * Each placed asset's AssetLocation.quantity at this location, as last
-   * loaded. It is what the quantity input shows for a row the user set no
-   * quantity on, so it follows a change someone else makes meanwhile.
+   * Each placed asset's quantity at this location, as last loaded: that of
+   * the row placed by hand, which is the row a save writes. It is what the
+   * quantity input shows for a row the user set no quantity on, so it follows
+   * a change someone else makes meanwhile.
    */
-  const initialLocationQuantities = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const al of location.assetLocations) {
-      map[al.asset.id] = al.quantity;
-    }
-    return map;
-  }, [location.assetLocations]);
+  const initialLocationQuantities = useMemo<Record<string, number>>(
+    () =>
+      Object.fromEntries(
+        editableQuantityByAsset(
+          location.assetLocations.map((al) => ({
+            assetId: al.asset.id,
+            quantity: al.quantity,
+            assetKitId: al.assetKitId,
+          }))
+        )
+      ),
+    [location.assetLocations]
+  );
 
   // Only assets the user unticked: an asset someone else placed here while
   // the picker is open gets ticked, never submitted as removed.
