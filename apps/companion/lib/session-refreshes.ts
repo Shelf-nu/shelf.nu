@@ -97,7 +97,10 @@ export function createSessionRefreshes(): SessionRefreshes {
       if (token) ended.add(token);
       stored.delete(key);
     },
-    exchanged: (used, next) => void usedFor.set(next, used),
+    exchanged(used, next) {
+      usedFor.set(next, used);
+      if (signingOut.has(used)) signingOut.add(next);
+    },
     hasEnded: (token) => ended.has(token),
     startSignOut(key) {
       const token = stored.get(key);

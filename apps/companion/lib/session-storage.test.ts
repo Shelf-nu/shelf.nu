@@ -131,6 +131,24 @@ describe("adapter", () => {
     assert.equal(await storage.adapter.getItem(KEY), renewed);
   });
 
+  it("takes a refreshed session again after it could not be stored", async () => {
+    const refreshes = createSessionRefreshes();
+    storage = createSessionStorage({ store, block, refreshes });
+    const first = JSON.stringify({ refresh_token: "one" });
+    const renewed = JSON.stringify({ refresh_token: "second" });
+    await storage.adapter.setItem(KEY, first);
+
+    refreshes.exchanged("one", "second");
+    store.fail.set = true;
+    await storage.adapter.setItem(KEY, renewed);
+    store.fail.set = false;
+    assert.equal(await storage.adapter.getItem(KEY), first);
+    refreshes.exchanged("one", "second");
+    await storage.adapter.setItem(KEY, renewed);
+
+    assert.equal(await storage.adapter.getItem(KEY), renewed);
+  });
+
   it("swallows store errors, as supabase-js expects", async () => {
     store.fail.get = true;
     assert.equal(await storage.adapter.getItem(KEY), null);

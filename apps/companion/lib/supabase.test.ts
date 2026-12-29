@@ -94,6 +94,9 @@ const answers: Record<
   logout: { status: 204, body: null },
 };
 
+/** Answers for the next refresh requests, each used once, before `answers`. */
+let nextRefreshAnswers: Answer[] = [];
+
 /** Every request that left the phone, as `<method> <url>`, and when. */
 let requests: { sent: string; at: number }[] = [];
 /** While set, a refresh request gets its answer only once this resolves. */
@@ -220,7 +223,8 @@ beforeEach(() => {
       ? "logout"
       : "user";
     if (kind === "refresh") await refreshAnswered;
-    const answer = answers[kind];
+    const once = kind === "refresh" ? nextRefreshAnswers.shift() : undefined;
+    const answer = once ?? answers[kind];
     if (answer === "offline") throw new TypeError("Network request failed");
     const { status, body } = answer;
     return new Response(
@@ -231,6 +235,7 @@ beforeEach(() => {
   keychain.clear();
   requests = [];
   refreshAnswered = null;
+  nextRefreshAnswers = [];
   answers.refresh = { status: 200, body: issuedSession("refreshed") };
   answers.logout = { status: 204, body: null };
 });
@@ -544,6 +549,25 @@ describe("sign-out", () => {
       assert.equal(shownAs, null);
     });
   }
+
+  it("does not wait when the server fails again after one last refresh", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    const client = startApp();
+    for (let i = 0; i < 3; i++) void client.auth.getSession();
+    await pass(1);
+
+    const signedOut = signOut(client);
+    await pass(1);
+    // Short-lived enough that the next read wants to renew it again.
+    nextRefreshAnswers = [{ status: 200, body: issuedSession("renewed", 60) }];
+    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+    answer();
+
+    const { seconds } = await signedOut;
+    assert.ok(seconds <= 15, `took ${seconds} seconds`);
+    assert.deepEqual([...keychain.keys()], []);
+  });
 
   it("renews an expired token first, so the server can end the session too", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored", 3600));
