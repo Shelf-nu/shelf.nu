@@ -25295,6 +25295,60 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
   });
 });
 
+/** A selected booking holding one loose asset, for the bulk delete and cancel lock tests. */
+function mixedSelectionBooking(
+  id: string,
+  status: BookingStatus,
+  assetId: string
+) {
+  return {
+    id,
+    name: `Booking ${id}`,
+    status,
+    custodianUserId: null,
+    activeSchedulerReference: null,
+    bookingAssets: [
+      {
+        id: `ba-${id}`,
+        asset: { id: assetId, type: AssetType.INDIVIDUAL, assetKits: [] },
+      },
+    ],
+    from: new Date("2025-01-01T09:00:00Z"),
+    to: new Date("2025-01-02T17:00:00Z"),
+    organization: { customEmailFooter: null },
+    custodianUser: null,
+    custodianTeamMember: null,
+    _count: { bookingAssets: 1 },
+  };
+}
+
+/**
+ * Asserts the one asset pass locked every asset the bulk action notes, in the
+ * given mode, before the notes were written.
+ */
+function expectEveryNotedAssetLockedFirst(
+  assetIds: string[],
+  mode: "FOR UPDATE" | "FOR KEY SHARE"
+) {
+  const lock = vitest.mocked(lockAssetsForArchiveGuard);
+  expect(lock).toHaveBeenCalledTimes(1);
+  expect([...(lock.mock.calls[0][1] as string[])].sort()).toEqual(
+    [...assetIds].sort()
+  );
+  expect(lock.mock.calls[0][3]).toBe(mode);
+  const notedAssetIds = vitest
+    .mocked(db.note.createMany)
+    .mock.calls.flatMap(([args]) =>
+      ((args as { data: { assetId: string }[] }).data ?? []).map(
+        (note) => note.assetId
+      )
+    );
+  expect([...new Set(notedAssetIds)].sort()).toEqual([...assetIds].sort());
+  expect(lock.mock.invocationCallOrder[0]).toBeLessThan(
+    vitest.mocked(db.note.createMany).mock.invocationCallOrder[0]
+  );
+}
+
 describe("bulkCancelBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -25521,6 +25575,50 @@ describe("bulkCancelBookings", () => {
       ),
       "the remaining commitment should keep it checked out"
     ).toBe(true);
+  });
+
+  it("locks the assets of every selected booking it notes, not only the released ones", async () => {
+    // why: each asset note takes a key-share lock on its asset. Noting the
+    // RESERVED booking's asset after the asset pass takes it outside the one
+    // sorted order, which deadlocks against a booking start holding it.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-ongoing", BookingStatus.ONGOING, "asset-a"),
+      mixedSelectionBooking("bk-reserved", BookingStatus.RESERVED, "asset-b"),
+    ]);
+    // why: releasing asset-a asks who else holds it; nobody has it in custody.
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-ongoing", "bk-reserved"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    // Releasing asset-a rewrites it, so the one pass takes FOR UPDATE.
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR UPDATE");
+  });
+
+  it("locks the noted assets with only a key-share lock when nothing is released", async () => {
+    // A selection of RESERVED bookings releases nothing: the asset notes are
+    // the only writes, and their foreign key needs no more than FOR KEY SHARE.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-res-a", BookingStatus.RESERVED, "asset-a"),
+      mixedSelectionBooking("bk-res-b", BookingStatus.RESERVED, "asset-b"),
+    ]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-res-a", "bk-res-b"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR KEY SHARE");
   });
 
   /**
@@ -25840,6 +25938,53 @@ describe("bulkDeleteBookings", () => {
       ),
       "the remaining commitment should keep it checked out"
     ).toBe(true);
+  });
+
+  it("locks the assets of every selected booking it notes, not only the released ones", async () => {
+    // why: each asset note takes a key-share lock on its asset. Noting the
+    // RESERVED booking's asset after the asset pass takes it outside the one
+    // sorted order, which deadlocks against a booking start holding it.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-ongoing", BookingStatus.ONGOING, "asset-a"),
+      mixedSelectionBooking("bk-reserved", BookingStatus.RESERVED, "asset-b"),
+    ]);
+    // why: releasing asset-a asks who else holds it; nobody has it in custody.
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-ongoing", "bk-reserved"],
+      confirmation: "2",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    // Releasing asset-a rewrites it, so the one pass takes FOR UPDATE.
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR UPDATE");
+  });
+
+  it("locks the noted assets with only a key-share lock when nothing is released", async () => {
+    // A selection of DRAFT and COMPLETE bookings releases nothing: the asset
+    // notes are the only writes, and their foreign key needs no more than
+    // FOR KEY SHARE.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-draft", BookingStatus.DRAFT, "asset-a"),
+      mixedSelectionBooking("bk-done", BookingStatus.COMPLETE, "asset-b"),
+    ]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-draft", "bk-done"],
+      confirmation: "2",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR KEY SHARE");
   });
 
   it("keeps a URL-shaped booking name inside a name tag in the asset notes", async () => {
