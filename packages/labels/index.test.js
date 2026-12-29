@@ -60,6 +60,11 @@ import {
   archivedAssetBlockedReason,
   archivedAssetsLeftOut,
   archivedAssetsRefusal,
+  describeUnitsNotReturned,
+  reservationNeedsLateUnits,
+  UNITS_NOT_RETURNED_TITLE,
+  unitsNotReturnedLabel,
+  unitsNotReturnedSentence,
   kitWithoutActiveAssetsReason,
   kitsWithoutActiveAssetsRefusal,
   modelReservationsReduced,
@@ -1424,4 +1429,71 @@ test("problem report wording carries no dashes", () => {
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }
+});
+
+test("one late unit is described in the singular", () => {
+  assert.deepEqual(
+    describeUnitsNotReturned({ count: 1, bookingCount: 1, needed: false }),
+    {
+      lead: "1 of the available units is still out on a booking that should have ended",
+      tail: "It is expected back before this booking starts.",
+    }
+  );
+});
+
+test("several late units on several bookings are described in the plural", () => {
+  assert.deepEqual(
+    describeUnitsNotReturned({ count: 2, bookingCount: 2, needed: false }),
+    {
+      lead: "2 of the available units are still out on bookings that should have ended",
+      tail: "They are expected back before this booking starts.",
+    }
+  );
+});
+
+test("a reservation that cannot be filled without the late units says so", () => {
+  assert.equal(
+    describeUnitsNotReturned({ count: 2, bookingCount: 0, needed: true }).tail,
+    "This reservation needs them back before it starts."
+  );
+  assert.equal(
+    describeUnitsNotReturned({ count: 1, bookingCount: 0, needed: true }).tail,
+    "This reservation needs it back before it starts."
+  );
+});
+
+test("the plain sentence names the late bookings only when it is given them", () => {
+  assert.equal(
+    unitsNotReturnedSentence({
+      count: 2,
+      bookingNames: ["Booking A", "Booking B"],
+      needed: false,
+    }),
+    "2 of the available units are still out on bookings that should have ended: Booking A, Booking B. They are expected back before this booking starts."
+  );
+  assert.equal(
+    unitsNotReturnedSentence({ count: 1, bookingNames: [], needed: true }),
+    "1 of the available units is still out on a booking that should have ended. This reservation needs it back before it starts."
+  );
+});
+
+test("the short late-units label counts the units", () => {
+  assert.equal(unitsNotReturnedLabel(2), "2 not returned yet");
+  assert.equal(UNITS_NOT_RETURNED_TITLE, "Available, but not back yet");
+});
+
+test("a reservation needs the late units once it passes the units that are back", () => {
+  // Three free, one of them late: two are on the shelf.
+  const pool = { available: 3, lateUnits: 1 };
+  assert.equal(reservationNeedsLateUnits({ ...pool, footprint: 2 }), false);
+  assert.equal(reservationNeedsLateUnits({ ...pool, footprint: 3 }), true);
+  assert.equal(
+    reservationNeedsLateUnits({ ...pool, footprint: 1, quantity: 2 }),
+    true
+  );
+  // No late unit, nothing to depend on, however full the pool is.
+  assert.equal(
+    reservationNeedsLateUnits({ available: 1, lateUnits: 0, footprint: 5 }),
+    false
+  );
 });

@@ -18,6 +18,11 @@
  *
  * @see {@link file://./../../modules/booking-model-request/service.server.ts} `AssetModelUnitsNotReturned`, where the count is measured
  */
+import {
+  describeUnitsNotReturned,
+  UNITS_NOT_RETURNED_TITLE,
+  unitsNotReturnedLabel,
+} from "@shelf/labels";
 import { tw } from "~/utils/tw";
 import { AvailabilityBadge } from "./availability-label";
 import { Button } from "../shared/button";
@@ -31,35 +36,8 @@ export type ModelUnitsNotReturned = {
 };
 
 /**
- * The words around the booking names, split so both shapes can put links
- * between them.
- *
- * @param args.count - Late units among the available ones
- * @param args.bookingCount - Bookings named after the lead (0 when hidden)
- * @param args.needed - Whether the reservation cannot be filled without them
- * @returns `lead` (what is late), and `tail` (what that means for the reader)
- */
-export function describeUnitsNotReturned({
-  count,
-  bookingCount,
-  needed,
-}: {
-  count: number;
-  bookingCount: number;
-  needed: boolean;
-}): { lead: string; tail: string } {
-  const one = count === 1;
-  const where = bookingCount > 1 ? "bookings" : "a booking";
-  const verb = one ? "is" : "are";
-  const lead = `${count} of the available units ${verb} still out on ${where} that should have ended`;
-  const tail = needed
-    ? `This reservation needs ${one ? "it" : "them"} back before it starts.`
-    : `${one ? "It is" : "They are"} expected back before this booking starts.`;
-  return { lead, tail };
-}
-
-/**
- * The sentence itself, with each late booking linked when there are any.
+ * The sentence itself, with each late booking linked when there are any. Its
+ * words come from `@shelf/labels`, which the phone app reads too.
  * Links open in a new tab: every surface showing this is a form or a dialog
  * the reader is in the middle of.
  */
@@ -128,8 +106,8 @@ export function ModelUnitsNotReturnedBadge({
   if (!notReturned || notReturned.count === 0) return null;
   return (
     <AvailabilityBadge
-      badgeText={`${notReturned.count} not returned yet`}
-      tooltipTitle="Available, but not back yet"
+      badgeText={unitsNotReturnedLabel(notReturned.count)}
+      tooltipTitle={UNITS_NOT_RETURNED_TITLE}
       tooltipContent={
         <span>
           <UnitsNotReturnedSentence notReturned={notReturned} needed={needed} />

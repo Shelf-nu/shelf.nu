@@ -31,6 +31,7 @@
 
 import type { ChangeEvent } from "react";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { reservationNeedsLateUnits as footprintNeedsLateUnits } from "@shelf/labels";
 import { useFetcher } from "react-router";
 import { useZorm } from "react-zorm";
 import { CategoryBadge } from "~/components/assets/category-badge";
@@ -630,10 +631,14 @@ export function reservationNeedsLateUnits(
   >,
   request?: Pick<ManageModelRequestsRequest, "quantity" | "fulfilledQuantity">
 ): boolean {
-  if (!request || model.notReturned.count === 0) return false;
+  if (!request) return false;
   const outstanding = Math.max(0, request.quantity - request.fulfilledQuantity);
-  const backOnShelf = model.available - model.notReturned.count;
-  return model.namedNotInCustody + outstanding > backOnShelf;
+  // The comparison itself is shared with the phone app's picker.
+  return footprintNeedsLateUnits({
+    available: model.available,
+    lateUnits: model.notReturned.count,
+    footprint: model.namedNotInCustody + outstanding,
+  });
 }
 
 /**

@@ -4,7 +4,8 @@
  * The first request runs at once. Requests inside the gap after a run are
  * folded into one trailing run at the end of the gap, so a burst costs at
  * most two runs and the last request is never dropped. The workspace context
- * uses it to re-read `/api/mobile/me` after refused (403) requests.
+ * uses it to re-read `/api/mobile/me` after refused (403) requests and when the
+ * app comes back to the foreground.
  *
  * @see lib/org-context.tsx
  */

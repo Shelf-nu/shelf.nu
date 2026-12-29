@@ -47,20 +47,39 @@ type ArchiveLockTx = {
  *
  * Org-scoped for the same reason {@link lockAssetForQuantityUpdate} is: a
  * foreign-org id must not be able to take a real lock on another org's row.
- * Missing / foreign ids simply match nothing — the caller's own org guard
+ * Missing / foreign ids simply match nothing: the caller's own org guard
  * reports them.
+ *
+ * `mode` is `FOR UPDATE` unless the caller only inserts rows that point at
+ * these assets (notes, slices) and changes none of them. `FOR KEY SHARE` is
+ * the lock such an insert's foreign-key check takes anyway; taking it here, in
+ * the same sorted order, still queues behind every `FOR UPDATE` locker without
+ * blocking other inserts. One call takes one mode: a second call in another
+ * mode would lock rows outside the sorted order and can deadlock.
  *
  * @param tx - Prisma interactive transaction client.
  * @param assetIds - Asset ids to lock. Deduped and sorted here.
  * @param organizationId - The caller's validated organization id.
+ * @param mode - The row lock to take; `FOR UPDATE` by default.
  */
 export async function lockAssetsForArchiveGuard(
   tx: ArchiveLockTx,
   assetIds: Asset["id"][],
-  organizationId: string
+  organizationId: string,
+  mode: "FOR UPDATE" | "FOR KEY SHARE" = "FOR UPDATE"
 ): Promise<void> {
   const ids = [...new Set(assetIds)].sort();
   if (ids.length === 0) return;
+
+  if (mode === "FOR KEY SHARE") {
+    await tx.$queryRaw`
+      SELECT id FROM "Asset"
+      WHERE id = ANY(${ids}::text[]) AND "organizationId" = ${organizationId}
+      ORDER BY id COLLATE "C"
+      FOR KEY SHARE
+    `;
+    return;
+  }
 
   await tx.$queryRaw`
     SELECT id FROM "Asset"

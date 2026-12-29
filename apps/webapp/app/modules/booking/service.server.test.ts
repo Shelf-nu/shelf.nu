@@ -27,6 +27,7 @@ import { onTestFinished } from "vitest";
 import { createBookingSettings } from "@factories";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { accessFor } from "@helpers/role-access";
+import { withSliceAssetsKitGuard } from "@mocks/kit-membership-guard";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 
 import { db } from "~/database/db.server";
@@ -179,6 +180,13 @@ afterAll(() => {
 });
 
 // Mock dependencies
+// why: the db mock echoes AssetKit rows by id and cannot know each row's
+// asset; the wrapper runs the real kit membership guard with each row's asset
+// taken from the slices the call sent, unless the test returns one itself.
+vitest.mock("~/utils/org-validation.server", async (importOriginal) =>
+  withSliceAssetsKitGuard(await importOriginal())
+);
+
 // why: testing booking service business logic without executing actual database operations
 // why: lockAssetsForArchiveGuard runs a raw SELECT ... FOR UPDATE that a
 // mocked tx cannot execute. Stub the lock itself, NOT the archived guard —
@@ -4479,6 +4487,53 @@ describe("updateBookingAssets", () => {
     expect(db.booking.findUniqueOrThrow).toHaveBeenCalled();
   });
 
+  it("refuses a kit slice that names another asset's kit membership", async () => {
+    // A slice books one asset's units inside one kit. A request pairing
+    // asset-1 with asset-other's membership must not reach the insert.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      name: "Test Booking",
+      status: BookingStatus.DRAFT,
+    });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      { id: "asset-1", type: "QUANTITY_TRACKED" },
+    ]);
+    // why: the membership row is the database's answer: ak-1 belongs to
+    // asset-other, not to the asset the slice names.
+    restoreMockImplementationAfterTest(
+      db.assetKit.findMany
+    ).fn.mockResolvedValue([
+      { id: "ak-1", kitId: "kit-1", assetId: "asset-other" },
+    ]);
+
+    await expect(
+      updateBookingAssets({
+        id: "booking-1",
+        organizationId: "org-1",
+        access: accessFor([OrganizationRoles.ADMIN]),
+        assetIds: [],
+        kitIds: ["kit-1"],
+        kitSlices: [
+          {
+            assetId: "asset-1",
+            assetKitId: "ak-1",
+            kitId: "kit-1",
+            quantity: 1,
+          },
+        ],
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    const kitInsertCall = (
+      db.$executeRaw as unknown as ReturnType<typeof vitest.fn>
+    ).mock.calls.find((call: unknown[]) =>
+      call.some((arg) => Array.isArray(arg) && arg.includes("ak-1"))
+    );
+    expect(kitInsertCall).toBeUndefined();
+  });
+
   /**
    * The windowed QUANTITY_TRACKED availability guard wired into
    * `updateBookingAssets` (over-commit-on-add). Only fires for bookings
@@ -5157,6 +5212,21 @@ function lockReadsStagedBookingInEachTest(status?: string) {
     if (prior) queryRaw.mockImplementation(prior);
     else queryRaw.mockReset();
   });
+}
+
+/**
+ * Puts back the default `assetKit.findMany` echo (each requested id with a
+ * derived kitId). Earlier suites override it with fixed rows, and
+ * `clearAllMocks` keeps implementations, so suites that rely on the echo
+ * reset it first.
+ */
+function echoKitMemberships() {
+  (db.assetKit.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+    (args?: { where?: { id?: { in?: string[] } } }) =>
+      Promise.resolve(
+        (args?.where?.id?.in ?? []).map((id) => ({ id, kitId: `kit-of-${id}` }))
+      )
+  );
 }
 
 /**
@@ -25374,6 +25444,60 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
   });
 });
 
+/** A selected booking holding one loose asset, for the bulk delete and cancel lock tests. */
+function mixedSelectionBooking(
+  id: string,
+  status: BookingStatus,
+  assetId: string
+) {
+  return {
+    id,
+    name: `Booking ${id}`,
+    status,
+    custodianUserId: null,
+    activeSchedulerReference: null,
+    bookingAssets: [
+      {
+        id: `ba-${id}`,
+        asset: { id: assetId, type: AssetType.INDIVIDUAL, assetKits: [] },
+      },
+    ],
+    from: new Date("2025-01-01T09:00:00Z"),
+    to: new Date("2025-01-02T17:00:00Z"),
+    organization: { customEmailFooter: null },
+    custodianUser: null,
+    custodianTeamMember: null,
+    _count: { bookingAssets: 1 },
+  };
+}
+
+/**
+ * Asserts the one asset pass locked every asset the bulk action notes, in the
+ * given mode, before the notes were written.
+ */
+function expectEveryNotedAssetLockedFirst(
+  assetIds: string[],
+  mode: "FOR UPDATE" | "FOR KEY SHARE"
+) {
+  const lock = vitest.mocked(lockAssetsForArchiveGuard);
+  expect(lock).toHaveBeenCalledTimes(1);
+  expect([...(lock.mock.calls[0][1] as string[])].sort()).toEqual(
+    [...assetIds].sort()
+  );
+  expect(lock.mock.calls[0][3]).toBe(mode);
+  const notedAssetIds = vitest
+    .mocked(db.note.createMany)
+    .mock.calls.flatMap(([args]) =>
+      ((args as { data: { assetId: string }[] }).data ?? []).map(
+        (note) => note.assetId
+      )
+    );
+  expect([...new Set(notedAssetIds)].sort()).toEqual([...assetIds].sort());
+  expect(lock.mock.invocationCallOrder[0]).toBeLessThan(
+    vitest.mocked(db.note.createMany).mock.invocationCallOrder[0]
+  );
+}
+
 describe("bulkCancelBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -25600,6 +25724,50 @@ describe("bulkCancelBookings", () => {
       ),
       "the remaining commitment should keep it checked out"
     ).toBe(true);
+  });
+
+  it("locks the assets of every selected booking it notes, not only the released ones", async () => {
+    // why: each asset note takes a key-share lock on its asset. Noting the
+    // RESERVED booking's asset after the asset pass takes it outside the one
+    // sorted order, which deadlocks against a booking start holding it.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-ongoing", BookingStatus.ONGOING, "asset-a"),
+      mixedSelectionBooking("bk-reserved", BookingStatus.RESERVED, "asset-b"),
+    ]);
+    // why: releasing asset-a asks who else holds it; nobody has it in custody.
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-ongoing", "bk-reserved"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    // Releasing asset-a rewrites it, so the one pass takes FOR UPDATE.
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR UPDATE");
+  });
+
+  it("locks the noted assets with only a key-share lock when nothing is released", async () => {
+    // A selection of RESERVED bookings releases nothing: the asset notes are
+    // the only writes, and their foreign key needs no more than FOR KEY SHARE.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-res-a", BookingStatus.RESERVED, "asset-a"),
+      mixedSelectionBooking("bk-res-b", BookingStatus.RESERVED, "asset-b"),
+    ]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-res-a", "bk-res-b"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR KEY SHARE");
   });
 
   /**
@@ -25959,6 +26127,53 @@ describe("bulkDeleteBookings", () => {
     expect(order).toEqual(["transaction committed", "announced"]);
   });
 
+  it("locks the assets of every selected booking it notes, not only the released ones", async () => {
+    // why: each asset note takes a key-share lock on its asset. Noting the
+    // RESERVED booking's asset after the asset pass takes it outside the one
+    // sorted order, which deadlocks against a booking start holding it.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-ongoing", BookingStatus.ONGOING, "asset-a"),
+      mixedSelectionBooking("bk-reserved", BookingStatus.RESERVED, "asset-b"),
+    ]);
+    // why: releasing asset-a asks who else holds it; nobody has it in custody.
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-ongoing", "bk-reserved"],
+      confirmation: "2",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    // Releasing asset-a rewrites it, so the one pass takes FOR UPDATE.
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR UPDATE");
+  });
+
+  it("locks the noted assets with only a key-share lock when nothing is released", async () => {
+    // A selection of DRAFT and COMPLETE bookings releases nothing: the asset
+    // notes are the only writes, and their foreign key needs no more than
+    // FOR KEY SHARE.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      mixedSelectionBooking("bk-draft", BookingStatus.DRAFT, "asset-a"),
+      mixedSelectionBooking("bk-done", BookingStatus.COMPLETE, "asset-b"),
+    ]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-draft", "bk-done"],
+      confirmation: "2",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expectEveryNotedAssetLockedFirst(["asset-a", "asset-b"], "FOR KEY SHARE");
+  });
+
   it("keeps a URL-shaped booking name inside a name tag in the asset notes", async () => {
     //@ts-expect-error missing vitest type
     db.booking.findMany.mockResolvedValue([
@@ -26294,6 +26509,7 @@ describe("booking ends refuse a slice that joined after their read", () => {
 describe("addScannedAssetsToBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    echoKitMemberships();
   });
 
   // A scan session can carry a hundred assets that each fill a model
@@ -27348,10 +27564,10 @@ describe("addScannedAssetsToBooking", () => {
     // why: one mock serves both assetKit reads — assertAssetKitsBelongToOrg
     // (which only counts rows) and the quantity/kitId resolution. `kit-real`
     // is the AssetKit's true owner and must win over the caller's value.
-    //@ts-expect-error missing vitest type
-    db.assetKit.findMany.mockResolvedValue([
-      { id: "ak-1", quantity: 7, kitId: "kit-real" },
-    ]);
+    // Restored when the test ends so later scans see the default echo.
+    restoreMockImplementationAfterTest(
+      db.assetKit.findMany
+    ).fn.mockResolvedValue([{ id: "ak-1", quantity: 7, kitId: "kit-real" }]);
 
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({
@@ -27829,6 +28045,7 @@ describe("getExistingBookingDetails — addable statuses", () => {
 describe("addScannedAssetsToBooking asset notes", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    echoKitMemberships();
   });
 
   /**

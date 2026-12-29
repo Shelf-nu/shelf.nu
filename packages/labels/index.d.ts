@@ -916,3 +916,64 @@ export function matchMentionTerms(
   terms: readonly string[],
   query: string
 ): "wordStart" | "anywhere" | null;
+
+/**
+ * Heading for the explanation of a model's late units: they count as
+ * available for a later window while they are still out on a booking whose
+ * end has passed.
+ */
+export declare const UNITS_NOT_RETURNED_TITLE: string;
+
+/**
+ * The short form of a model's late units, for a chip or a list row:
+ * "2 not returned yet".
+ *
+ * @param count - Late units among the model's available ones
+ */
+export declare function unitsNotReturnedLabel(count: number): string;
+
+/**
+ * The words around the late bookings' names, split so a surface can put
+ * links between them.
+ *
+ * @returns `lead` (what is late) and `tail` (what that means for the reader)
+ */
+export declare function describeUnitsNotReturned(options: {
+  /** Late units among the available ones. */
+  count: number;
+  /** Bookings named after the lead; 0 when the reader may not see them. */
+  bookingCount: number;
+  /** Whether the reservation cannot be filled without the late units. */
+  needed: boolean;
+}): { lead: string; tail: string };
+
+/**
+ * The whole explanation of a model's late units as plain text, for a surface
+ * that cannot link the bookings.
+ */
+export declare function unitsNotReturnedSentence(options: {
+  /** Late units among the available ones. */
+  count: number;
+  /** The late bookings' names; empty when the reader may not see them. */
+  bookingNames: string[];
+  /** Whether the reservation cannot be filled without the late units. */
+  needed: boolean;
+}): string;
+
+/**
+ * Whether a reservation depends on a model's late units: the units the
+ * booking would hold are more than the free units that are back.
+ */
+export declare function reservationNeedsLateUnits(options: {
+  /** Units free for the booking's window, late ones included. */
+  available: number;
+  /** How many of the available units are not back. */
+  lateUnits: number;
+  /**
+   * Units of the pool the booking already takes: the ones it holds by name
+   * outside custody plus the reservation's unassigned ones.
+   */
+  footprint: number;
+  /** Units being added on top of the footprint. Defaults to 0. */
+  quantity?: number;
+}): boolean;
