@@ -47,13 +47,18 @@ function tryAgainLater(): Response {
  * @returns A fetch to pass as the client's `global.fetch`
  */
 export function createTokenRefreshFetch(): typeof fetch {
-  let pausedUntil = 0;
+  let rateLimitedAt = -Infinity;
   return async (input, init) => {
     if (!String(input).includes(TOKEN_REFRESH)) return fetch(input, init);
-    if (Date.now() < pausedUntil) return tryAgainLater();
+    // Below zero when the phone's clock was set back: that ends the pause,
+    // which would otherwise last as long as the clock moved.
+    const sinceRateLimit = Date.now() - rateLimitedAt;
+    if (sinceRateLimit >= 0 && sinceRateLimit < RATE_LIMIT_PAUSE_MS) {
+      return tryAgainLater();
+    }
 
     const response = await fetch(input, init);
-    if (response.status === 429) pausedUntil = Date.now() + RATE_LIMIT_PAUSE_MS;
+    if (response.status === 429) rateLimitedAt = Date.now();
     return response.status >= 500 || NOT_JUDGED_STATUSES.has(response.status)
       ? tryAgainLater()
       : response;

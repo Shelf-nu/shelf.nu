@@ -21,6 +21,7 @@ import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import type { ServerConfig } from "./server/contract";
 import { endSessionOnDevice } from "./server/end-session";
 import { userCheckShowsSessionEnded } from "./session-ended";
+import { createTokenRefreshFetch } from "./token-refresh-fetch";
 
 // why: React Native defines `__DEV__`; the storage logs behind it.
 (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
@@ -255,6 +256,23 @@ describe("a rate-limited token refresh", () => {
     answers.refresh = { status: 200, body: issuedSession("refreshed") };
     await pass(60);
     assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-refreshed");
+  });
+
+  it("stops waiting when the phone's clock is set back", async () => {
+    const refreshFetch = createTokenRefreshFetch();
+    const refresh = () =>
+      refreshFetch(
+        `${CLOUD.supabaseUrl}/auth/v1/token?grant_type=refresh_token`,
+        { method: "POST" }
+      );
+    answers.refresh = refusal(429, "over_request_rate_limit", "Slow down");
+    await refresh();
+    await refresh();
+    assert.equal(refreshesSentTo(CLOUD), 1);
+
+    mock.timers.setTime(Date.now() - 3_600_000);
+    await refresh();
+    assert.equal(refreshesSentTo(CLOUD), 2);
   });
 });
 
