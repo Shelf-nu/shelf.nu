@@ -19,6 +19,7 @@ import {
   findAccountsFile,
   parseAccounts,
   toDotenv,
+  unusableRoles,
   writeSecretsFile,
 } from "../shelf-browser-mcp.mjs";
 
@@ -121,6 +122,18 @@ test("toDotenv skips values that dotenv cannot hold", () => {
   assert.equal(env.NEWLINE_PASSWORD, undefined);
   assert.equal(env.ALLQUOTES_PASSWORD, undefined);
   assert.equal(env.OWNER_PASSWORD, "ok");
+});
+
+test("unusableRoles names the roles left out of the secrets", () => {
+  assert.deepEqual(
+    unusableRoles({
+      OWNER: { email: "o@example.com", password: "ok" },
+      ADMIN: { email: "a@example.com" },
+      BASE: { email: "b@example.com", password: "a\nb" },
+      MANAGER: null,
+    }),
+    ["ADMIN", "BASE", "MANAGER"]
+  );
 });
 
 test("buildArgs gives the lean headless flags plus secrets", () => {

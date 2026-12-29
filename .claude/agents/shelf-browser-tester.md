@@ -47,7 +47,11 @@ Roles: `OWNER`, `ADMIN`, `MANAGER`, `BASE`, `SELF_SERVICE` (keys in `roles`).
 ## 3. Log in as a role
 
 Never type a raw password or email. Type the secret **names**; the browser
-fills in the values and redacts them in output.
+fills in the values and redacts them in output. A secret name is the role key
+upper-cased with every other character turned into `_`, plus `_EMAIL` or
+`_PASSWORD`: key `admin` gives `ADMIN_PASSWORD`, `manager edit` gives
+`MANAGER_EDIT_PASSWORD`. A name that is not a secret is typed literally, so a
+login that fails right after a correct-looking fill usually means a wrong name.
 
 1. `browser_run_code_unsafe`:
    `async (page) => { await page.context().clearCookies(); await page.goto("<baseUrl>/login"); }`
@@ -65,12 +69,19 @@ fills in the values and redacts them in output.
    targets (roles, labels, test ids). Skip it when you already know them.
 2. Write the whole flow as one function and run it with one
    `browser_run_code_unsafe`: navigation, fills, clicks, and an explicit check
-   of real page state after each important step (`expect`-style checks with
-   `page.getByRole(...)`, `waitForURL`, text content). Never assume a click
-   worked. Return a small object of what you observed.
+   of real page state after each important step. Never assume a click worked.
+   Return a small object of what you observed.
+   - The code runs with only `page` in scope: there is **no `expect`** and no
+     `console`. Check with `locator.waitFor()`, `page.waitForURL(...)`,
+     `locator.textContent()` or `locator.isVisible()`, and
+     `throw new Error("<what was expected, what was seen>")` when a check fails.
+   - Locate by `page.getByRole(...)`, `getByLabel(...)` or
+     `locator('[data-test-id="..."]')`.
 3. Save the function to `.claude/browser-testing/flows/<short-slug>.js` first,
-   and run it with the tool's `filename` argument. To re-test after a fix, run
-   the same file again: one call.
+   and run it with the tool's `filename` argument. The file holds exactly one
+   function expression, `async (page) => { ... }`, and nothing else: no
+   `export`, no `module.exports`, no comment before it. To re-test after a fix,
+   run the same file again: one call.
 4. On failure: one `browser_snapshot` (or a screenshot if layout matters) to
    see why, fix the flow if the flow was wrong, re-run once. If the app is
    wrong, report it; do not keep retrying.

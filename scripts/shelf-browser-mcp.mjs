@@ -13,7 +13,9 @@
  *   git worktree.
  * - Converts the accounts JSON into the dotenv secrets file Playwright reads
  *   (`<ROLE>_EMAIL`, `<ROLE>_PASSWORD`). The agent types those names and
- *   Playwright fills in the values, so passwords stay out of transcripts.
+ *   Playwright fills in the values and redacts them in its output. (The agent
+ *   still reads accounts.json itself during preflight, so the values do reach
+ *   its own transcript.)
  * - Pins the Playwright MCP version and the lean flags (no snapshot after every
  *   action, no generated-code echo, errors-only console).
  * - Never fails startup over a missing or broken accounts file: it starts
@@ -99,25 +101,50 @@ function quoteDotenv(value) {
 }
 
 /**
+ * The two dotenv lines for one role, or null when the role cannot be used: an
+ * email or password is missing, or a value is one dotenv cannot hold.
+ *
+ * @param {string} role - Role key from accounts.json
+ * @param {RoleAccount | null | undefined} account - That role's account
+ * @returns {string[] | null}
+ */
+function roleLines(role, account) {
+  if (!account?.email || !account?.password) return null;
+  const email = quoteDotenv(String(account.email));
+  const password = quoteDotenv(String(account.password));
+  if (!email || !password) return null;
+  const name = role.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  return [`${name}_EMAIL=${email}`, `${name}_PASSWORD=${password}`];
+}
+
+/**
  * Converts role accounts to dotenv lines named `<ROLE>_EMAIL` and
  * `<ROLE>_PASSWORD`. Role keys are upper-cased and non-alphanumerics become
- * `_`, so extra accounts such as "manager edit" work too. A role missing an
- * email or password, or holding a value dotenv cannot hold, is left out.
+ * `_`, so extra accounts such as "manager edit" work too. Roles that cannot be
+ * used are left out; `unusableRoles` names them.
  *
  * @param {Accounts["roles"]} roles - Accounts keyed by role
  * @returns {string} Dotenv file contents
  */
 export function toDotenv(roles) {
-  const lines = [];
-  for (const [role, account] of Object.entries(roles)) {
-    if (!account?.email || !account?.password) continue;
-    const email = quoteDotenv(String(account.email));
-    const password = quoteDotenv(String(account.password));
-    if (!email || !password) continue;
-    const name = role.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
-    lines.push(`${name}_EMAIL=${email}`, `${name}_PASSWORD=${password}`);
-  }
+  const lines = Object.entries(roles).flatMap(
+    ([role, account]) => roleLines(role, account) ?? []
+  );
   return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+/**
+ * Names the roles `toDotenv` leaves out, so the launcher can say so. Without
+ * the warning, the agent would type a secret name that does not exist and the
+ * literal name would be filled in, which reads as a wrong password.
+ *
+ * @param {Accounts["roles"]} roles - Accounts keyed by role
+ * @returns {string[]} Role keys as written in accounts.json
+ */
+export function unusableRoles(roles) {
+  return Object.entries(roles)
+    .filter(([role, account]) => !roleLines(role, account))
+    .map(([role]) => role);
 }
 
 /**
@@ -205,6 +232,13 @@ function main() {
     warn("no .claude/browser-testing/accounts.json; starting without logins");
   }
 
+  const skipped = accounts ? unusableRoles(accounts.roles) : [];
+  if (skipped.length) {
+    warn(
+      `roles left out (missing email or password, or a value with a newline ` +
+        `or all three quote characters): ${skipped.join(", ")}`
+    );
+  }
   const dotenv = accounts ? toDotenv(accounts.roles) : "";
   const secretsPath = dotenv ? writeSecretsFile(dotenv) : null;
   const cleanup = () => {
