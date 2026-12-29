@@ -22434,14 +22434,15 @@ export async function bulkDeleteBookings({
       }
 
       /** Making notes for all the assets */
+      const actorLink = wrapUserLinkForNote({ ...user, id: userId });
       const notesData = bookings
         .map((booking) =>
           booking.bookingAssets.map((ba) => ({
             userId,
             assetId: ba.asset.id,
-            content: `${wrapNameForNote(
-              resolveUserDisplayName(user)
-            )} deleted booking ${wrapNameForNote(booking.name)}.`,
+            content: `${actorLink} deleted booking ${wrapNameForNote(
+              booking.name
+            )}.`,
             type: "UPDATE" as const,
           }))
         )

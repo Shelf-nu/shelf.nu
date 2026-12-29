@@ -8579,22 +8579,23 @@ export async function bulkCheckInAssets({
       // why: `assets` is individual-only — QUANTITY_TRACKED were filtered out
       // above (they have no Custody.quantity in this path), so no unit count
       // is surfaced here. Qty-tracked releases go through the per-unit path.
+      const actor = wrapUserLinkForNote({ ...user, id: userId });
       await tx.note.createMany({
         data: assets.map((asset) => {
-          const primaryCustody = getPrimaryCustody(asset.custody);
-          // Actor name, custodian name and asset title are all user-supplied,
-          // so each goes inside a `name` tag. The note is on the asset's own
-          // page, so its title is not a link.
-          const actorName = wrapNameForNote(
-            `${user.firstName?.trim() ?? ""} ${user.lastName ?? ""}`
-          );
-          const custodianName = wrapNameForNote(
-            primaryCustody
-              ? resolveTeamMemberName(primaryCustody.custodian)
-              : "Unknown Custodian"
-          );
+          const custodian = getPrimaryCustody(asset.custody)?.custodian;
+          // The team member's own name stands in when the account has none.
+          const custodianName = resolveTeamMemberName(custodian).trim();
+          const custodianDisplay = custodian?.user
+            ? wrapUserLinkForNote({
+                ...custodian.user,
+                displayName: custodianName,
+              })
+            : custodianName
+            ? wrapNameForNote(custodianName)
+            : "**Unknown Custodian**";
+          // The note is on the asset's own page, so its title is not a link.
           return {
-            content: `${actorName} has released ${custodianName}'s custody over ${wrapNameForNote(
+            content: `${actor} has released ${custodianDisplay}'s custody over ${wrapNameForNote(
               asset.title
             )}`,
             type: "UPDATE",
