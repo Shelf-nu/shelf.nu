@@ -8,11 +8,15 @@
  *    submission carries the exact string the servers parse.
  *  - The typeable date input parses the user's format into the wire string.
  *  - Datetime mode renders a separate native time input reflecting the wire.
+ *  - A form holding text that names no date is not submitted, however it is
+ *    sent, and the field says why.
  *
  * @see {@link file://./date-time-picker.tsx}
  */
+import type { ComponentProps, FormEvent } from "react";
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   DateTimePicker,
@@ -260,6 +264,130 @@ describe("DateTimePicker", () => {
     const timeInput =
       document.querySelector<HTMLInputElement>('input[type="time"]');
     expect(timeInput?.value).toBe("18:30");
+  });
+
+  describe("submitting a form that holds typed text", () => {
+    const INVALID_MESSAGE = "Please enter a valid date";
+
+    /** The date each accepted submit posted. */
+    const submitted = vi.fn();
+
+    function renderForm({
+      noValidate,
+      ...field
+    }: Partial<ComponentProps<typeof DateTimePicker>> & {
+      noValidate?: boolean;
+    } = {}) {
+      submitted.mockClear();
+      const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        submitted(new FormData(event.currentTarget).get("due"));
+      };
+      render(
+        <form onSubmit={onSubmit} noValidate={noValidate}>
+          <DateTimePicker
+            name="due"
+            label="Due"
+            defaultValue="2026-07-24"
+            {...field}
+          />
+          <button type="submit">Save</button>
+        </form>
+      );
+      return {
+        user: userEvent.setup(),
+        input: screen.getByRole<HTMLInputElement>("textbox", { name: "Due" }),
+        save: screen.getByRole("button", { name: "Save" }),
+      };
+    }
+
+    it("does not submit unreadable text with Save, and says why", async () => {
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.type(input, "nonsense");
+      await user.click(save);
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(input.value).toBe("nonsense");
+      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+    });
+
+    it("does not submit unreadable text with Enter, which leaves the field focused", async () => {
+      const { user, input } = renderForm();
+
+      await user.type(input, "x{Enter}");
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      // The calendar opens below the field on focus, over the message.
+      expect(screen.queryByRole("grid")).toBeNull();
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("does not submit unreadable text from a noValidate form", async () => {
+      const { user, input, save } = renderForm({ noValidate: true });
+
+      await user.clear(input);
+      await user.type(input, "nonsense");
+      await user.click(save);
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+    });
+
+    it("does not submit a year typed with two digits", async () => {
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.type(input, "24/07/26");
+      await user.click(save);
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(input.value).toBe("24/07/26");
+      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+    });
+
+    it("keeps its own message over the form's error for the emptied value", async () => {
+      const { user, input, save } = renderForm({ error: "Date is required" });
+
+      await user.clear(input);
+      await user.type(input, "nonsense");
+      await user.click(save);
+
+      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      expect(screen.queryByText("Date is required")).toBeNull();
+    });
+
+    it("submits the date once the text is corrected", async () => {
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.type(input, "nonsense");
+      await user.click(save);
+      await user.clear(input);
+      await user.type(input, "25/07/2026");
+      await user.click(save);
+
+      expect(submitted.mock.calls).toEqual([["2026-07-25"]]);
+    });
+
+    it("submits an emptied optional field as empty", async () => {
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.click(save);
+
+      expect(submitted.mock.calls).toEqual([[""]]);
+    });
+
+    it("submits an untouched date", async () => {
+      const { user, save } = renderForm();
+
+      await user.click(save);
+
+      expect(submitted.mock.calls).toEqual([["2026-07-24"]]);
+    });
   });
 
   // Month-name display prefs render AND parse the typeable input in their
