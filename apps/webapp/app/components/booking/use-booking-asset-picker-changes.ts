@@ -13,17 +13,15 @@
  * @see {@link file://./use-keep-out-items-ticked.ts} the rule for rows that are out
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue } from "jotai";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import type { ListItemData } from "~/components/list/list-item";
+import { usePickerRemovals } from "~/hooks/use-picker-removals";
 import {
   bookedQuantitiesOfTickedRows,
   hasPickerChanges,
-  itemsRemovedByUser,
-  newlyBookedItems,
   withBookedQuantitiesShown,
 } from "~/modules/booking/picker-changes";
-import { withItemsTicked } from "~/modules/booking/picker-removal-guard";
 
 /** A standalone row of the booking, as the picker's loader returns it. */
 export type BookedPickerRow = {
@@ -61,7 +59,6 @@ function quantitiesByAssetId(rows: BookedPickerRow[]): Record<string, number> {
  */
 export function useBookingAssetPickerChanges(bookedRows: BookedPickerRow[]) {
   const selected = useAtomValue(selectedBulkItemsAtom);
-  const setSelected = useSetAtom(selectedBulkItemsAtom);
 
   const bookedAssets = useMemo(
     () => bookedRows.map((row) => row.asset),
@@ -83,24 +80,9 @@ export function useBookingAssetPickerChanges(bookedRows: BookedPickerRow[]) {
     [selected]
   );
 
-  /**
-   * Ids the picker has shown as ticked because they are on the booking: the
-   * rows it opened with, plus rows someone else added since. Only these can
-   * be submitted as removed.
-   */
-  const [knownBookedIds, setKnownBookedIds] = useState(
-    () => new Set(bookedRows.map((row) => row.asset.id))
-  );
-  useEffect(() => {
-    // A reload can bring in an item someone else added. It is on the booking,
-    // so it shows ticked; the user can still untick it on purpose afterwards.
-    const added = newlyBookedItems(bookedAssets, knownBookedIds);
-    if (added.length === 0) return;
-    setKnownBookedIds(
-      (prev) => new Set([...prev, ...added.map((asset) => asset.id)])
-    );
-    setSelected((prev) => withItemsTicked(prev, added));
-  }, [bookedAssets, knownBookedIds, setSelected]);
+  // Booked rows the user unticked. A row someone else added while the picker
+  // is open is ticked on arrival, never submitted as removed.
+  const removedAssets = usePickerRemovals(bookedAssets);
 
   /**
    * The quantity each quantity-tracked row last had on the booking. Kept
@@ -180,16 +162,6 @@ export function useBookingAssetPickerChanges(bookedRows: BookedPickerRow[]) {
       }
     },
     [bookedIds, setQuantity]
-  );
-
-  const removedAssets = useMemo(
-    () =>
-      itemsRemovedByUser({
-        booked: bookedAssets,
-        knownIds: knownBookedIds,
-        selectedIds,
-      }),
-    [bookedAssets, knownBookedIds, selectedIds]
   );
 
   const shownQuantities = useMemo(

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AssetType, type Prisma } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
@@ -291,10 +291,15 @@ export default function AddAssetsToLocation() {
   const hasSelectedAllItems = isSelectingAllItems(selectedBulkItems);
 
   const locationKitIds = location.kits.map((k) => k.id);
-  // Flatten the AssetLocation pivot rows to the simple `asset[]` shape
-  // the component logic expects.
+  // The assets placed here, one entry per asset. A quantity-tracked asset can
+  // hold a manual placement and kit-driven ones at the same location, and the
+  // picker ticks, counts and submits it once.
   const locationAssets = useMemo(
-    () => location.assetLocations.map((al) => al.asset),
+    () => [
+      ...new Map(
+        location.assetLocations.map((al) => [al.asset.id, al.asset])
+      ).values(),
+    ],
     [location.assetLocations]
   );
   const locationAssetsCount = locationAssets.length;
@@ -302,10 +307,9 @@ export default function AddAssetsToLocation() {
   const manageKitsUrl = `/locations/${location.id}/kits/manage-kits`;
 
   /**
-   * Snapshot of each qty-tracked asset's current AssetLocation.quantity
-   * at this location — used to (a) pre-fill the picker qty input on
-   * initial render and (b) let the qty-edit branch detect submitted-vs-
-   * existing deltas inside `updateLocationAssets`.
+   * Each placed asset's AssetLocation.quantity at this location, as last
+   * loaded. It is what the quantity input shows for a row the user set no
+   * quantity on, so it follows a change someone else makes meanwhile.
    */
   const initialLocationQuantities = useMemo(() => {
     const map: Record<string, number> = {};
@@ -326,15 +330,55 @@ export default function AddAssetsToLocation() {
   });
 
   /**
-   * Per-asset quantity for QUANTITY_TRACKED rows. Submitted as a hidden
-   * JSON field so the action can apply the diff against
-   * `initialLocationQuantities`. Initialised from the location's
-   * current pivot rows so users see "currently 30 at this location"
-   * rather than starting from a blank input.
+   * Quantities the user set, by asset id. A placed row the user did not edit
+   * has no entry: it shows the location's quantity and submits none, so a
+   * save cannot write an old quantity over one someone else changed.
    */
-  const [quantities, setQuantities] = useState<Record<string, number>>(() => ({
-    ...initialLocationQuantities,
-  }));
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
+
+  /**
+   * The quantity each asset last had at this location. Kept after a row
+   * leaves: a row someone else took away is still ticked, and it keeps
+   * showing, and goes back with, the quantity the user was looking at.
+   */
+  const [lastLocationQuantities, setLastLocationQuantities] = useState(
+    initialLocationQuantities
+  );
+  useEffect(() => {
+    setLastLocationQuantities((prev) => {
+      const changed = Object.entries(initialLocationQuantities).some(
+        ([assetId, quantity]) => prev[assetId] !== quantity
+      );
+      return changed ? { ...prev, ...initialLocationQuantities } : prev;
+    });
+  }, [initialLocationQuantities]);
+
+  /**
+   * What the form submits as `assetQuantities`: the quantities the user set,
+   * plus the last quantity of each ticked row that is no longer placed here.
+   * The action writes a quantity only where one is submitted, and for a row
+   * it has to add it would otherwise fall back to the asset's whole stock.
+   */
+  const submittedQuantities = useMemo(() => {
+    const submitted = { ...quantities };
+    for (const item of selectedBulkItems) {
+      const last = lastLocationQuantities[item.id];
+      const leftThisLocation = initialLocationQuantities[item.id] === undefined;
+      if (
+        submitted[item.id] === undefined &&
+        leftThisLocation &&
+        last !== undefined
+      ) {
+        submitted[item.id] = last;
+      }
+    }
+    return submitted;
+  }, [
+    quantities,
+    selectedBulkItems,
+    lastLocationQuantities,
+    initialLocationQuantities,
+  ]);
 
   const handleQuantityChange = useCallback(
     (assetId: string, quantity: number) => {
@@ -479,15 +523,20 @@ export default function AddAssetsToLocation() {
             );
             if (isCurrentlySelected) {
               removeQuantity(item.id);
-            } else if (item.type === AssetType.QUANTITY_TRACKED) {
+            } else if (
+              item.type === AssetType.QUANTITY_TRACKED &&
+              submittedQuantities[item.id] === undefined &&
+              lastLocationQuantities[item.id] === undefined
+            ) {
+              // A row new to this location starts at the most it can take. A
+              // row that is, or was, placed here keeps the location's own
+              // quantity and gets no entry until the user edits it.
               const meta = (
                 item as typeof item & { pickerMeta?: PickerAssetMeta | null }
               ).pickerMeta;
               const fallbackMax =
                 meta?.maxAllowedForThisLocation ?? item.quantity ?? 1;
-              const initial =
-                initialLocationQuantities[item.id] ?? Math.max(1, fallbackMax);
-              handleQuantityChange(item.id, initial);
+              handleQuantityChange(item.id, Math.max(1, fallbackMax));
             }
             updateItem(item);
           }}
@@ -507,7 +556,7 @@ export default function AddAssetsToLocation() {
             </>
           }
           extraItemComponentProps={{
-            quantities,
+            quantities: submittedQuantities,
             onQuantityChange: handleQuantityChange,
             initialLocationQuantities,
           }}
@@ -542,14 +591,14 @@ export default function AddAssetsToLocation() {
                 value={asset.id}
               />
             ))}
-            {/* JSON-encoded `Record<assetId, quantity>` — picker writes
-                one entry per selected QUANTITY_TRACKED asset. INDIVIDUAL
-                rows are absent and the service falls back to
-                Asset.quantity (legacy default). */}
+            {/* JSON-encoded `Record<assetId, quantity>`: the quantities the
+                user set, plus the last quantity of a ticked row that left
+                this location. A placed row the user did not edit is absent,
+                and the service leaves its quantity alone. */}
             <input
               type="hidden"
               name="assetQuantities"
-              value={JSON.stringify(quantities)}
+              value={JSON.stringify(submittedQuantities)}
             />
             {hasUnsavedChanges && isAlertOpen ? (
               <input name="redirectTo" value={manageKitsUrl} type="hidden" />
@@ -628,8 +677,9 @@ const RowComponent = ({
    * on the page).
    */
   const showQtyInput = isQty && isSelected && !!meta;
-  // A row the user set no quantity on shows what the location holds: a row
-  // someone else placed here while the picker is open has no entry.
+  // `quantities` holds an entry only where the user set one, or for a ticked
+  // row that left this location. Every other placed row shows what the
+  // location holds, as last loaded.
   const currentValue =
     quantities[item.id] ??
     initialLocationQuantities[item.id] ??

@@ -8,8 +8,10 @@
  * "attached but not ticked" as a removal would detach it on the next save.
  *
  * This hook ticks such an item when it arrives and reports as removed only
- * the items it has shown as ticked. The rules themselves are pure and live in
- * `picker-changes.ts`.
+ * the items it has shown as ticked. A tick the hook made itself follows the
+ * item: when a later reload shows the item detached again, the hook unticks
+ * it, so a save does not attach something the user never chose. The pure
+ * rules live in `picker-changes.ts`.
  *
  * @see {@link file://./../modules/booking/picker-changes.ts}
  * @see {@link file://./use-seed-form-selection.ts} the opening selection
@@ -24,14 +26,36 @@ import {
 } from "~/modules/booking/picker-changes";
 import { withItemsTicked } from "~/modules/booking/picker-removal-guard";
 
+/** What the hook remembers about the attached items it has seen. */
+type TrackedIds = {
+  /**
+   * Ids the picker has shown as ticked because they are attached: the ones it
+   * opened with, plus the ones someone else attached since. Only these can be
+   * submitted as removed.
+   */
+  known: ReadonlySet<string>;
+  /**
+   * The subset of `known` the hook ticked itself, because the item became
+   * attached while the picker was open. The opening items are never in it.
+   */
+  tickedByHook: ReadonlySet<string>;
+};
+
 /**
  * Tracks the attached items the user unticked.
  *
- * Seeding the opening selection stays with the picker; this hook only adds
- * the items that become attached afterwards.
+ * Seeding the opening selection stays with the picker; this hook only handles
+ * the items that become attached, or stop being attached, afterwards:
  *
- * @param attached - The items attached now, as last loaded. Pass a memoized
- *   array: a new one on every render re-runs the tick-on-reload check
+ * - an item someone else attached is ticked when it arrives
+ * - that same item is unticked when a reload shows it detached again, even if
+ *   the user unticked and ticked it in between
+ * - an item the picker opened with stays ticked when someone else detaches
+ *   it, so the user keeps the selection they were looking at
+ *
+ * @param attached - The items attached now, as last loaded, in full (not one
+ *   page of them). Pass a memoized array: a new one on every render re-runs
+ *   the reload check
  * @returns The items of `attached` to submit as removed: those the picker
  *   has shown as ticked and the user unticked
  */
@@ -39,23 +63,42 @@ export function usePickerRemovals<T extends ListItemData>(attached: T[]): T[] {
   const selected = useAtomValue(selectedBulkItemsAtom);
   const setSelected = useSetAtom(selectedBulkItemsAtom);
 
-  /**
-   * Ids the picker has shown as ticked because they are attached: the ones it
-   * opened with, plus the ones someone else attached since. Only these can be
-   * submitted as removed.
-   */
-  const [knownIds, setKnownIds] = useState(
-    () => new Set(attached.map((item) => item.id))
-  );
+  const [tracked, setTracked] = useState<TrackedIds>(() => ({
+    known: new Set(attached.map((item) => item.id)),
+    tickedByHook: new Set(),
+  }));
 
   useEffect(() => {
-    // A reload can bring in an item someone else attached. It is attached, so
-    // it shows ticked; the user can still untick it on purpose afterwards.
-    const added = newlyBookedItems(attached, knownIds);
-    if (added.length === 0) return;
-    setKnownIds((prev) => new Set([...prev, ...added.map((item) => item.id)]));
-    setSelected((prev) => withItemsTicked(prev, added));
-  }, [attached, knownIds, setSelected]);
+    const attachedIds = new Set(attached.map((item) => item.id));
+    const arrived = newlyBookedItems(attached, tracked.known);
+    const departedIds = new Set(
+      [...tracked.tickedByHook].filter((id) => !attachedIds.has(id))
+    );
+    if (arrived.length === 0 && departedIds.size === 0) return;
+
+    setTracked((prev) => {
+      const known = new Set(prev.known);
+      const tickedByHook = new Set(prev.tickedByHook);
+      for (const item of arrived) {
+        known.add(item.id);
+        tickedByHook.add(item.id);
+      }
+      // Forgotten entirely, so it is ticked again if it is attached again.
+      for (const id of departedIds) {
+        known.delete(id);
+        tickedByHook.delete(id);
+      }
+      return { known, tickedByHook };
+    });
+    setSelected((prev) =>
+      withItemsTicked(
+        departedIds.size > 0
+          ? prev.filter((item) => !departedIds.has(item.id))
+          : prev,
+        arrived
+      )
+    );
+  }, [attached, tracked, setSelected]);
 
   const selectedIds = useMemo(
     () => new Set(selected.map((item) => item.id)),
@@ -63,7 +106,12 @@ export function usePickerRemovals<T extends ListItemData>(attached: T[]): T[] {
   );
 
   return useMemo(
-    () => itemsRemovedByUser({ booked: attached, knownIds, selectedIds }),
-    [attached, knownIds, selectedIds]
+    () =>
+      itemsRemovedByUser({
+        booked: attached,
+        knownIds: tracked.known,
+        selectedIds,
+      }),
+    [attached, tracked.known, selectedIds]
   );
 }

@@ -96,4 +96,43 @@ describe("usePickerRemovals", () => {
 
     expect(picker.removedIds()).toEqual([]);
   });
+
+  it("keeps an item the picker opened with ticked when someone else detaches it", () => {
+    const picker = setup([{ id: "kit-a" }, { id: "kit-b" }]);
+
+    picker.reload([{ id: "kit-a" }]);
+
+    expect(picker.selectedIds()).toEqual(["kit-a", "kit-b"]);
+  });
+
+  it("unticks an item it ticked itself when someone else detaches it again", () => {
+    // The user never chose this item, so a save must not attach it.
+    const picker = setup([{ id: "kit-a" }]);
+    picker.reload([{ id: "kit-a" }, { id: "kit-added-by-colleague" }]);
+
+    picker.reload([{ id: "kit-a" }]);
+
+    expect(picker.selectedIds()).toEqual(["kit-a"]);
+    expect(picker.removedIds()).toEqual([]);
+  });
+
+  it("ticks an item again when it is attached, detached and attached again", () => {
+    const picker = setup([{ id: "kit-a" }]);
+    picker.reload([{ id: "kit-a" }, { id: "kit-added-by-colleague" }]);
+    picker.reload([{ id: "kit-a" }]);
+
+    picker.reload([{ id: "kit-a" }, { id: "kit-added-by-colleague" }]);
+
+    expect(picker.selectedIds()).toEqual(["kit-a", "kit-added-by-colleague"]);
+    expect(picker.removedIds()).toEqual([]);
+  });
+
+  it("ticks once an item the attached list names twice", () => {
+    // An asset with a manual and a kit-driven placement at one location.
+    const picker = setup([{ id: "asset-a" }]);
+
+    picker.reload([{ id: "asset-a" }, { id: "asset-b" }, { id: "asset-b" }]);
+
+    expect(picker.selectedIds()).toEqual(["asset-a", "asset-b"]);
+  });
 });

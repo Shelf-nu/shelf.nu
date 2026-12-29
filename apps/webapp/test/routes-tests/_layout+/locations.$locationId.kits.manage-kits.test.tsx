@@ -5,13 +5,13 @@
  *
  * @see {@link file://../../../app/routes/_layout+/locations.$locationId.kits.manage-kits.tsx}
  */
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createStore, Provider } from "jotai";
 import { createRoutesStub } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { createLayoutLoaderData } from "@factories";
-import { selectedBulkItemsAtom } from "~/atoms/list";
+import { selectedBulkItemsAtom, setSelectedBulkItemAtom } from "~/atoms/list";
 import ManageLocationKits from "~/routes/_layout+/locations.$locationId.kits.manage-kits";
 
 // why: importing the route reaches the Prisma client through its loader and
@@ -73,6 +73,13 @@ async function renderPicker(kitsAtLocation: () => LocationKit[] = () => []) {
     </Provider>
   );
   await screen.findByRole("combobox", { name: "Filter by status" });
+  return {
+    /** Ticks or unticks a kit, as a click on its row does. */
+    toggle: (id: string) =>
+      act(() => {
+        store.set(setSelectedBulkItemAtom, { id });
+      }),
+  };
 }
 
 describe("location kit picker", () => {
@@ -98,7 +105,7 @@ describe("location kit picker", () => {
   it("keeps a kit a colleague placed here while the picker was open", async () => {
     const user = userEvent.setup();
     let kits: LocationKit[] = [{ id: "kit-a", name: "ZZ Kit A" }];
-    await renderPicker(() => kits);
+    const picker = await renderPicker(() => kits);
     expect(submittedIds("kitIds")).toEqual(["kit-a"]);
 
     // A colleague places a second kit here; a filter change reloads the rows.
@@ -112,5 +119,10 @@ describe("location kit picker", () => {
       expect(submittedIds("kitIds")).toEqual(["kit-a", "kit-b"])
     );
     expect(submittedIds("removedKitIds")).toEqual([]);
+
+    // A kit the user unticks is the only one submitted as removed.
+    picker.toggle("kit-a");
+    expect(submittedIds("removedKitIds")).toEqual(["kit-a"]);
+    expect(submittedIds("kitIds")).toEqual(["kit-b"]);
   });
 });
