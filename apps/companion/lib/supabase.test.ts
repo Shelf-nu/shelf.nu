@@ -141,12 +141,15 @@ async function pass(seconds: number) {
 }
 
 let supabase: typeof import("./supabase");
-/** The auth events of the client {@link startApp} built last. */
+/** The client {@link startApp} built last in this test, if any. */
+let running: ReturnType<typeof supabase.rebuildSupabase> | null = null;
+/** The auth events of that client. */
 let events: string[] = [];
 
 /** Starts the app: a new client that finds only what the phone stored. */
 function startApp(config = CLOUD) {
   const client = supabase.rebuildSupabase(config);
+  running = client;
   events = [];
   client.auth.onAuthStateChange((event) => {
     events.push(event);
@@ -188,7 +191,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await supabase.getSupabase().auth.stopAutoRefresh();
+  await running?.auth.stopAutoRefresh();
+  running = null;
   mock.timers.reset();
   mock.restoreAll();
 });
