@@ -1641,6 +1641,7 @@ describe("manage-assets loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       // Models without assets are hidden unless the URL turns them on.
       showModelsWithoutAssets: false,
       clampPageToResults: true,
@@ -1658,6 +1659,28 @@ describe("manage-assets loader — Models tab payload", () => {
       matchedAssetModels: mockModelTabData.matchedAssetModels,
       modelRequests: mockModelTabData.modelRequests,
     });
+  });
+
+  it("tells the Models tab a member who sees only their own bookings may not have late bookings named", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+      ...permissionContext({
+        organizationId: "org123",
+        roles: [OrganizationRoles.SELF_SERVICE],
+      }),
+      userOrganizations: [],
+      organizations: [],
+      currentOrganization: {} as any,
+      canUseBarcodes: false,
+      canUseAudits: false,
+    });
+
+    await loader(
+      createLoaderArgs({ context: mockContext, params: mockParams })
+    );
+
+    expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 
   it("forwards the Models tab search and page from the URL", async () => {
@@ -1684,6 +1707,7 @@ describe("manage-assets loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       search: "dell",
       page: 2,
       showModelsWithoutAssets: true,
@@ -1908,6 +1932,7 @@ describe("manage-assets loader — units reserved by model elsewhere", () => {
       reserved: 3 - 1 - available,
       available,
       peak: { at: null, requestedBy: [] },
+      notReturned: { count: 0, bookings: [] },
     });
   }
 

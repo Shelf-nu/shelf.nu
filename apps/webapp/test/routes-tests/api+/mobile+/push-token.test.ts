@@ -101,6 +101,13 @@ describe("POST /api/mobile/push-token", () => {
     ]);
   });
 
+  it("requires a session that completed any second step", async () => {
+    await call("POST", { token: TOKEN, platform: "IOS" }, "user-a");
+
+    const [, options] = vi.mocked(requireMobileAuth).mock.calls[0];
+    expect(options?.allowPendingSecondFactor).not.toBe(true);
+  });
+
   it("moves a token registered by user A to user B", async () => {
     await call("POST", { token: TOKEN, platform: "IOS" }, "user-a");
 
@@ -181,6 +188,16 @@ describe("DELETE /api/mobile/push-token", () => {
 
     expect(result).toEqual({ status: 200, body: { ok: true } });
     expect(pushStore.pushTokens).toEqual([]);
+  });
+
+  it("accepts a session still owing its second step", async () => {
+    seedPushToken({ token: TOKEN, userId: "user-a" });
+
+    await call("DELETE", { token: TOKEN }, "user-a");
+
+    expect(requireMobileAuth).toHaveBeenCalledWith(expect.any(Request), {
+      allowPendingSecondFactor: true,
+    });
   });
 
   it("answers 400 for a token that is not an Expo push token", async () => {
