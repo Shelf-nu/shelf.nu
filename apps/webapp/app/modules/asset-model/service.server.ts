@@ -1,4 +1,5 @@
-import type { AssetModel, Organization, Prisma, User } from "@prisma/client";
+import type { AssetModel, Organization, User } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import type { RecordEventTxClient } from "~/modules/activity-event/service.server";
@@ -611,6 +612,42 @@ export async function assertAssetModelDeleteConfirmed({
 }
 
 /**
+ * Locks the models a delete removes, before it writes anything about their
+ * assets.
+ *
+ * The delete writes an event and a note per asset first, and each insert takes
+ * a key-share lock on its asset through the foreign key. Archiving and taking
+ * an asset out of service lock the asset's model and then the asset. Taking
+ * the model rows here, first, puts the delete in that same order: models, then
+ * assets. Without it, a delete holding an asset's key share and waiting for
+ * the model would deadlock with an archive holding the model and waiting for
+ * the asset.
+ *
+ * Ids are locked in the byte order every model locker uses, scoped to the
+ * workspace. A model already gone matches no row; the delete's own count
+ * reports it.
+ *
+ * @param tx - The delete transaction, before its first write
+ * @param assetModelIds - The models being deleted
+ * @param organizationId - The caller's workspace
+ */
+async function lockAssetModelsForDelete(
+  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+  assetModelIds: string[],
+  organizationId: string
+): Promise<void> {
+  const ids = [...new Set(assetModelIds)].sort();
+  if (ids.length === 0) return;
+  // Column names are literal: `AssetModel` declares no `@map`.
+  await tx.$queryRaw`
+    SELECT id FROM "AssetModel"
+    WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
+    ORDER BY id COLLATE "C"
+    FOR UPDATE
+  `;
+}
+
+/**
  * Deletes an asset model by ID, scoped to the given organization.
  */
 export async function deleteAssetModel({
@@ -647,6 +684,7 @@ export async function deleteAssetModel({
 
     const result = await db.$transaction(
       async (tx) => {
+        await lockAssetModelsForDelete(tx, [id], organizationId);
         await recordAssetModelDeletionUnlinks(
           {
             assets: assetsLosingTheModel,
@@ -899,6 +937,11 @@ export async function bulkDeleteAssetModels({
 
     return await db.$transaction(
       async (tx) => {
+        await lockAssetModelsForDelete(
+          tx,
+          modelsToDelete.map((model) => model.id),
+          organizationId
+        );
         await recordAssetModelDeletionUnlinks(
           {
             assets: assetsLosingTheirModel,
