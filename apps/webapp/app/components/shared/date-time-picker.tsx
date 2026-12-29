@@ -51,7 +51,8 @@ import {
  * A fixed, unambiguous example date, shown in the user's own format by the
  * input placeholder ("e.g. Jul 24, 2026" / "e.g. 24/07/2026") and by the message
  * for unreadable text. The day (24) is > 12 so day/month position can never be
- * confused when teaching the format.
+ * confused when teaching the format. A field whose `min` or `max` rules it out
+ * shows that limit instead.
  */
 const PLACEHOLDER_EXAMPLE_DATE = new Date(2026, 6, 24); // Jul 24, 2026
 
@@ -309,9 +310,12 @@ export function DateTimePicker({
   }, [isControlled, value, tokens]);
 
   // One message for the page and the browser's own bubble. The example shows the
-  // format, and that a year needs four digits. A date outside min/max is in the
-  // right format, so it gets no example.
-  const exampleText = format(PLACEHOLDER_EXAMPLE_DATE, tokens);
+  // format, and that a year needs four digits. It is always a date the field
+  // accepts. A typed date outside min/max is in the right format: no example.
+  let exampleDate = PLACEHOLDER_EXAMPLE_DATE;
+  if (min && min > exampleDate) exampleDate = min;
+  if (max && max < exampleDate) exampleDate = max;
+  const exampleText = format(exampleDate, tokens);
   const unreadableMessage = readTypedDate(typedText, tokens)
     ? INVALID_DATE_MESSAGE
     : `${INVALID_DATE_MESSAGE}, like ${exampleText}`;

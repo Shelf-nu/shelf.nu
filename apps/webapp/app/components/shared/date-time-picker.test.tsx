@@ -362,6 +362,31 @@ describe("DateTimePicker", () => {
       expect(input.validationMessage).toBe(message);
     });
 
+    it.each([
+      ["from", { min: new Date(2026, 11, 29) }, "29/12/2026"],
+      ["up to", { max: new Date(2026, 2, 30) }, "30/03/2026"],
+    ])(
+      "shows the limit as the example where dates %s it are allowed",
+      async (_what, limit, example) => {
+        const { user, input, save } = renderForm(limit);
+
+        await user.clear(input);
+        expect(input.placeholder).toBe(`e.g. ${example}`);
+        await user.type(input, "nonsense");
+        await user.click(save);
+
+        expect(input.validationMessage).toBe(
+          `Please enter a valid date, like ${example}`
+        );
+
+        await user.clear(input);
+        await user.type(input, example);
+        await user.click(save);
+
+        expect(submitted).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it("shows no example for a date outside the allowed range", async () => {
       const { user, input, save } = renderForm({ min: new Date(2026, 11, 29) });
 
