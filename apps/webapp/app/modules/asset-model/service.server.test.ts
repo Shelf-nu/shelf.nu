@@ -675,8 +675,10 @@ describe("updateAssetModel", () => {
 });
 
 /**
- * Asserts the delete took one `FOR UPDATE` on `modelIds` (in that order, in
- * the caller's workspace) before its first unlink event or note.
+ * Asserts the delete took one `FOR NO KEY UPDATE` on `modelIds` (in that
+ * order, in the caller's workspace) before its first unlink event or note.
+ * Not `FOR UPDATE`: that would block the key share a link of an asset to the
+ * model takes after locking the asset, and deadlock with it.
  */
 function expectModelsLockedBeforeTheTrail(modelIds: string[]) {
   const raw = db.$queryRaw as unknown as ReturnType<typeof vitest.fn>;
@@ -687,7 +689,7 @@ function expectModelsLockedBeforeTheTrail(modelIds: string[]) {
   ];
   const sql = strings.join("?");
   expect(sql).toContain('FROM "AssetModel"');
-  expect(sql).toMatch(/ORDER BY id COLLATE "C"\s+FOR UPDATE/);
+  expect(sql).toMatch(/ORDER BY id COLLATE "C"\s+FOR NO KEY UPDATE/);
   const joined = values[0] as { values: unknown[] };
   expect(joined.values).toEqual(modelIds);
   expect(values[1]).toBe("org-123");

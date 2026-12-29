@@ -623,6 +623,14 @@ export async function assertAssetModelDeleteConfirmed({
  * the model would deadlock with an archive holding the model and waiting for
  * the asset.
  *
+ * `FOR NO KEY UPDATE`, as the archive takes: it waits for, and is waited on
+ * by, archives, out-of-service changes and reservations on the model, but not
+ * the key-share lock a row pointing at the model takes. Linking assets to the
+ * model locks those assets and then takes that key share, so with
+ * `FOR UPDATE` here a delete holding the model and waiting on one of them
+ * would deadlock with the link. The `DELETE` itself takes the full row lock
+ * once the trail is written.
+ *
  * Ids are locked in the byte order every model locker uses, scoped to the
  * workspace. A model already gone matches no row; the delete's own count
  * reports it.
@@ -643,7 +651,7 @@ async function lockAssetModelsForDelete(
     SELECT id FROM "AssetModel"
     WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
     ORDER BY id COLLATE "C"
-    FOR UPDATE
+    FOR NO KEY UPDATE
   `;
 }
 
