@@ -13,11 +13,16 @@
  *   git worktree.
  * - Converts the accounts JSON into the dotenv secrets file Playwright reads
  *   (`<ROLE>_EMAIL`, `<ROLE>_PASSWORD`). The agent types those names and
- *   Playwright fills in the values and redacts them in its output. (The agent
- *   still reads accounts.json itself during preflight, so the values do reach
- *   its own transcript.)
+ *   Playwright fills in the values and redacts them in its output.
+ * - Writes `.claude/browser-testing/session.json` in this checkout: base URL,
+ *   workspace and role names, never an email or password. The agent reads that
+ *   file, and `.claude/settings.json` denies every agent the accounts file.
+ * - Locks the browser to the base URL's origin (plus local Supabase) and skips
+ *   certificate checks only for a loopback base URL.
  * - Pins the Playwright MCP version and the lean flags (no snapshot after every
  *   action, no generated-code echo, errors-only console).
+ * - Removes the secrets file when it exits, and on start removes old ones a
+ *   killed launcher left behind.
  * - Never fails startup over a missing or broken accounts file: it starts
  *   without secrets and explains on stderr. Stdout belongs to the MCP protocol,
  *   so this script never writes to it.
@@ -27,17 +32,46 @@
  * @see {@link file://./../apps/docs/browser-testing.md}
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 /** Pinned so every contributor drives the same Playwright MCP build. */
 const PLAYWRIGHT_MCP = "@playwright/mcp@0.0.88";
 
 /** Where the accounts file lives, relative to a checkout root. */
 const ACCOUNTS_PATH = join(".claude", "browser-testing", "accounts.json");
+
+/** The password-free file the agent reads, relative to a checkout root. */
+const SESSION_PATH = join(".claude", "browser-testing", "session.json");
+
+/**
+ * Origins the browser may load besides the base URL: the local Supabase API
+ * (storage images, auth) on its default port.
+ */
+const LOCAL_SUPABASE_ORIGINS = [
+  "http://127.0.0.1:54321",
+  "http://localhost:54321",
+];
+
+/** Secrets files have this name; anything else in tmpdir is never touched. */
+const SECRETS_FILE_NAME = /^shelf-browser-[0-9a-f]{16}\.env$/;
+
+/**
+ * Playwright reads the secrets file once at startup, so a file older than this
+ * is no longer needed by any running launcher and can be removed.
+ */
+const STALE_SECRETS_MS = 10 * 60_000;
 
 /**
  * @typedef {{ email: string, password: string }} RoleAccount
@@ -113,8 +147,19 @@ function roleLines(role, account) {
   const email = quoteDotenv(String(account.email));
   const password = quoteDotenv(String(account.password));
   if (!email || !password) return null;
-  const name = role.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  const name = secretPrefix(role);
   return [`${name}_EMAIL=${email}`, `${name}_PASSWORD=${password}`];
+}
+
+/**
+ * The secret name prefix for a role key: upper-cased, every other character
+ * turned into `_`. `manager edit` gives `MANAGER_EDIT`.
+ *
+ * @param {string} role - Role key from accounts.json
+ * @returns {string}
+ */
+function secretPrefix(role) {
+  return role.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
 }
 
 /**
@@ -148,20 +193,97 @@ export function unusableRoles(roles) {
 }
 
 /**
+ * Whether a hostname is this machine: only then may certificate errors be
+ * ignored (a local mkcert or self-signed certificate).
+ *
+ * @param {string} hostname - URL hostname, IPv6 in brackets as URL gives it
+ * @returns {boolean}
+ */
+function isLoopbackHost(hostname) {
+  return (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]"
+  );
+}
+
+/**
+ * The base URL the agent tests: the configured one, else the local dev server
+ * (https when the local certificate exists).
+ *
+ * @param {object} args
+ * @param {string | undefined} args.configured - `baseUrl` from accounts.json
+ * @param {boolean} args.certExists - Whether `apps/webapp/.cert/cert.pem` exists
+ * @returns {string} URL without a trailing slash
+ */
+export function resolveBaseUrl({ configured, certExists }) {
+  const url =
+    configured ||
+    (certExists ? "https://localhost:3000" : "http://localhost:3000");
+  return url.replace(/\/+$/, "");
+}
+
+/**
+ * What the agent may know about the accounts: no email, no password.
+ *
+ * @param {object} args
+ * @param {boolean} args.accountsFound - Whether an accounts file was found
+ * @param {Accounts | null} args.accounts - Parsed accounts, or null
+ * @param {string} args.baseUrl - Resolved base URL
+ * @returns {{ accountsFound: boolean, baseUrl: string, workspace: string | null,
+ *   roles: Record<string, string>, leftOut: string[] }} Role key to secret prefix
+ */
+export function sessionInfo({ accountsFound, accounts, baseUrl }) {
+  const roles = {};
+  for (const [role, account] of Object.entries(accounts?.roles ?? {})) {
+    if (roleLines(role, account)) roles[role] = secretPrefix(role);
+  }
+  return {
+    accountsFound,
+    baseUrl,
+    workspace: accounts?.workspace ?? null,
+    roles,
+    leftOut: accounts ? unusableRoles(accounts.roles) : [],
+  };
+}
+
+/**
+ * Names of secrets files a killed launcher left behind: launcher-named regular
+ * files owned by this user and older than any live launcher still needs.
+ *
+ * @param {{ name: string, mtimeMs: number, uid: number, isFile: boolean }[]} entries
+ * @param {{ now: number, uid: number }} options
+ * @returns {string[]}
+ */
+export function staleSecretFiles(entries, { now, uid }) {
+  return entries
+    .filter(
+      (entry) =>
+        SECRETS_FILE_NAME.test(entry.name) &&
+        entry.isFile &&
+        entry.uid === uid &&
+        now - entry.mtimeMs > STALE_SECRETS_MS
+    )
+    .map((entry) => entry.name);
+}
+
+/**
  * Builds the `npx -y` arguments that start Playwright MCP.
  *
  * @param {object} args
  * @param {boolean} args.headed - Show the browser window
  * @param {string | null} args.secretsPath - Dotenv secrets file, or null for none
+ * @param {string} args.baseUrl - The app under test; the browser is kept to its
+ *   origin plus local Supabase
  * @returns {string[]} Arguments, starting with the pinned package
  */
-export function buildArgs({ headed, secretsPath }) {
+export function buildArgs({ headed, secretsPath, baseUrl }) {
+  const url = new URL(baseUrl);
   const args = [
     PLAYWRIGHT_MCP,
     // In-memory profile: parallel sessions never collide; each starts logged out.
     "--isolated",
-    // Local dev may use a mkcert or self-signed certificate.
-    "--ignore-https-errors",
     // The agent asks for a snapshot when it needs one, not after every action.
     "--snapshot-mode",
     "none",
@@ -171,7 +293,14 @@ export function buildArgs({ headed, secretsPath }) {
     "error",
     "--viewport-size",
     "1440x900",
+    // Requests to any other site fail, so page text cannot send the agent (and
+    // a secret it fills) elsewhere. Playwright does not apply this to
+    // redirects, so it is one layer, next to the agent's own rule.
+    "--allowed-origins",
+    [url.origin, ...LOCAL_SUPABASE_ORIGINS].join(";"),
   ];
+  // Only the local dev server may use a mkcert or self-signed certificate.
+  if (isLoopbackHost(url.hostname)) args.push("--ignore-https-errors");
   if (!headed) args.push("--headless");
   if (secretsPath) args.push("--secrets", secretsPath);
   return args;
@@ -213,23 +342,86 @@ function warn(message) {
   process.stderr.write(`shelf-browser: ${message}\n`);
 }
 
+/** Removes secrets files a killed launcher left in tmpdir. Never throws. */
+function removeStaleSecrets() {
+  try {
+    const dir = tmpdir();
+    const entries = readdirSync(dir)
+      .filter((name) => SECRETS_FILE_NAME.test(name))
+      .map((name) => {
+        // lstat: a symlink is never followed, and is not a regular file.
+        const stat = lstatSync(join(dir, name));
+        return {
+          name,
+          mtimeMs: stat.mtimeMs,
+          uid: stat.uid,
+          isFile: stat.isFile(),
+        };
+      });
+    const uid = process.getuid?.() ?? -1;
+    for (const name of staleSecretFiles(entries, { now: Date.now(), uid })) {
+      rmSync(join(dir, name), { force: true });
+    }
+  } catch {
+    // Best effort: a sweep failure must not stop the browser from starting.
+  }
+}
+
 /** Starts Playwright MCP with the developer's accounts as secrets. */
 function main() {
+  removeStaleSecrets();
+
   // The repository root is the parent of this script's folder, whatever the cwd.
   const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+  const mainCheckout = mainCheckoutRoot(repoRoot);
   const accountsFile = findAccountsFile({
     cwd: repoRoot,
-    mainCheckout: mainCheckoutRoot(repoRoot),
+    mainCheckout,
     exists: existsSync,
   });
 
   let accounts = null;
   if (accountsFile) {
-    const parsed = parseAccounts(readFileSync(accountsFile, "utf8"));
-    if (parsed.error) warn(`${parsed.error}; starting without logins`);
-    accounts = parsed.accounts;
+    let text = null;
+    try {
+      text = readFileSync(accountsFile, "utf8");
+    } catch (error) {
+      warn(
+        `cannot read accounts.json (${error.code}); starting without logins`
+      );
+    }
+    if (text !== null) {
+      const parsed = parseAccounts(text);
+      if (parsed.error) warn(`${parsed.error}; starting without logins`);
+      accounts = parsed.accounts;
+    }
   } else {
     warn("no .claude/browser-testing/accounts.json; starting without logins");
+  }
+
+  // A worktree often lacks the gitignored certificate, so check both checkouts.
+  const cert = join("apps", "webapp", ".cert", "cert.pem");
+  const baseUrl = resolveBaseUrl({
+    configured: accounts?.baseUrl,
+    certExists: [repoRoot, mainCheckout].some(
+      (root) => root && existsSync(join(root, cert))
+    ),
+  });
+  try {
+    writeFileSync(
+      join(repoRoot, SESSION_PATH),
+      `${JSON.stringify(
+        sessionInfo({
+          accountsFound: Boolean(accountsFile),
+          accounts,
+          baseUrl,
+        }),
+        null,
+        2
+      )}\n`
+    );
+  } catch (error) {
+    warn(`cannot write session.json (${error.code})`);
   }
 
   const skipped = accounts ? unusableRoles(accounts.roles) : [];
@@ -244,10 +436,16 @@ function main() {
   const cleanup = () => {
     if (secretsPath) rmSync(secretsPath, { force: true });
   };
+  // Covers every exit path that runs JavaScript, including an uncaught error.
+  // A SIGKILL runs nothing; the next start's sweep removes that file.
+  process.on("exit", cleanup);
 
   const child = spawn(
     "npx",
-    ["-y", ...buildArgs({ headed: accounts?.headed === true, secretsPath })],
+    [
+      "-y",
+      ...buildArgs({ headed: accounts?.headed === true, secretsPath, baseUrl }),
+    ],
     { stdio: "inherit" }
   );
   child.on("exit", (code, signal) => {
@@ -267,9 +465,11 @@ function main() {
   }
 }
 
+// Run only when executed directly. Compare real paths: a checkout reached
+// through a symlink gives argv[1] and import.meta.url different spellings.
 if (
   process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   main();
 }

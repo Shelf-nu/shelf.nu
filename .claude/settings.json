@@ -87,7 +87,9 @@
       "Read(**/.env.staging)",
       "Read(**/.env.test)",
       "Edit(**/.env)",
-      "Edit(**/.env.*)"
+      "Edit(**/.env.*)",
+      "Read(**/.claude/browser-testing/accounts.json)",
+      "Edit(**/.claude/browser-testing/accounts.json)"
     ],
     "ask": [
       "Bash(git reset --hard:*)",

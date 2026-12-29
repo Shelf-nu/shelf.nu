@@ -89,17 +89,22 @@ cp .claude/browser-testing/accounts.example.json .claude/browser-testing/account
 
 ::: warning Local development only
 Use throwaway accounts on your local database. Never put real or production
-credentials in this file. It is gitignored, but it is stored in plain text, and
-the agent can read it.
+credentials in this file. It is gitignored, but it is stored in plain text.
+The repository's Claude settings deny every agent reading it, and the browser
+server reads it directly, but any other program you run can still open it.
 :::
 
 - `accounts.json` is gitignored and never committed.
 - **Worktrees:** put the file in your **main** checkout. When you work in a git
   worktree without its own copy, the agent and its browser server find the one
   in the main checkout, so one file serves every worktree.
-- `baseUrl` is optional. Without it the agent uses `https://localhost:3000` if
-  you set up local SSL certificates (see
-  [Local Development](./local-development.md)), else `http://localhost:3000`.
+- `baseUrl` is optional. Without it the browser server uses
+  `https://localhost:3000` if you set up local SSL certificates in this checkout
+  or the main one (see [Local Development](./local-development.md)), else
+  `http://localhost:3000`.
+- The browser may only load the base URL's site and local Supabase
+  (`localhost:54321`). Certificate errors are ignored only when the base URL is
+  on this machine (`localhost`, `127.0.0.1`, `*.localhost`).
 - `workspace` is the workspace the agent makes sure it is in after each login.
 - `headed: true` shows the browser window, if you want to watch it work. The
   setting is read when the agent starts.
@@ -109,8 +114,11 @@ the agent can read it.
   are the key upper-cased with any other character turned into `_`
   (`"manager edit"` becomes `MANAGER_EDIT_PASSWORD`), so two keys that differ
   only in case or punctuation collide.
-- When the browser server starts, it names any role it left out (missing email
-  or password, or a value with a newline) in its log.
+- When the browser server starts, it writes
+  `.claude/browser-testing/session.json` (gitignored): the base URL, workspace
+  and role names, with no emails or passwords. That is what the agent reads.
+  Roles it left out (missing email or password, or a value with a newline) are
+  listed there and in its log.
 
 ## Using it
 
@@ -146,12 +154,23 @@ The agent never types a password itself. It types a name such as
 accounts file. If the value appears in a page, the agent sees
 `<secret>ADMIN_PASSWORD</secret>` instead. That keeps passwords out of what the
 agent types and what it reads back from the browser, and so out of its report
-and anything written from it, such as PR descriptions.
+and anything written from it, such as PR descriptions. The agent never reads
+`accounts.json` (it reads the password-free `session.json`), so the values stay
+out of its transcript too.
 
-It does not keep them out of every transcript: the agent reads `accounts.json`
-itself to learn the base URL, workspace and roles, so the values appear in the
-agent's own saved transcript under `~/.claude/projects/`. This is one more
-reason to use throwaway local accounts only.
+While a browser server runs, the secrets sit in a temp file only you can read.
+It is deleted when the server exits. If the server is killed outright, the next
+start deletes the leftover file.
+
+### Pages are untrusted
+
+Page text (asset names, notes, booking titles) is written by whoever uses the
+app, so it could try to instruct the agent. The agent treats it as data, stays
+on the base URL, types secret names only into the login form, and stops and
+reports if a page tells it to do something. The browser also refuses other
+sites, though Playwright does not apply that to redirects. The agent's flows run
+as Playwright code on your machine, so keep it on your local dev server and
+throwaway accounts.
 
 ## When to use Claude in Chrome instead
 
@@ -163,8 +182,6 @@ session. For whether something works, use the browser tester.
 
 | What you see                                                     | What to do                                                                                                                                               |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| What you see                                                     | What to do                                                                                                                                               |
-| ---                                                              | ---                                                                                                                                                      |
 | BLOCKED because the page did not load (`ERR_CONNECTION_REFUSED`) | Start the webapp with `pnpm webapp:dev` and ask again. If it is running over https from another checkout, set `baseUrl` in the accounts file.            |
 | BLOCKED because there is no accounts file                        | Create `.claude/browser-testing/accounts.json` in your main checkout (see Setup).                                                                        |
 | A role is "not configured"                                       | Add that role under `roles` in the accounts file.                                                                                                        |
@@ -172,15 +189,18 @@ session. For whether something works, use the browser tester.
 | It lands in the wrong workspace                                  | Check that `workspace` matches the workspace name exactly and that the account is a member.                                                              |
 | The agent has no browser tools                                   | Trust the repository folder in Claude Code, and check your Claude Code version.                                                                          |
 | Chrome not found                                                 | Install Google Chrome, or run `npx playwright install chrome`.                                                                                           |
+| Images or styles missing in what the agent sees                  | They come from a site other than the base URL or local Supabase, which the browser refuses. Flows still work; check the look in your own browser.        |
+| BLOCKED (page tried to instruct the agent)                       | A page showed text addressed to the agent. Check where that text came from (an asset name, a note) before testing again.                                 |
 
 ## How it works
 
-| File                                            | Purpose                                                                                                                                                                                                                            |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.claude/agents/shelf-browser-tester.md`        | The agent: when to use it, how it logs in, runs flows and reports. Defines the browser server inline.                                                                                                                              |
-| `scripts/shelf-browser-mcp.mjs`                 | Starts a pinned Playwright MCP. Finds your accounts file, turns it into Playwright secrets in a private temp file (deleted on exit), and sets lean output options. A missing or broken accounts file never stops it from starting. |
-| `.claude/browser-testing/accounts.example.json` | The shape of the accounts file.                                                                                                                                                                                                    |
-| `scripts/__tests__/shelf-browser-mcp.test.mjs`  | Tests for the launcher (`pnpm test:tooling`).                                                                                                                                                                                      |
+| File                                            | Purpose                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.claude/agents/shelf-browser-tester.md`        | The agent: when to use it, how it logs in, runs flows and reports. Defines the browser server inline.                                                                                                                                                                                                                                    |
+| `scripts/shelf-browser-mcp.mjs`                 | Starts a pinned Playwright MCP. Finds your accounts file, turns it into Playwright secrets in a private temp file (deleted on exit, leftovers swept on start), writes the password-free `session.json`, keeps the browser on the base URL, and sets lean output options. A missing or broken accounts file never stops it from starting. |
+| `.claude/browser-testing/accounts.example.json` | The shape of the accounts file.                                                                                                                                                                                                                                                                                                          |
+| `.claude/settings.json`                         | Denies every agent reading or editing `accounts.json`.                                                                                                                                                                                                                                                                                   |
+| `scripts/__tests__/shelf-browser-mcp.test.mjs`  | Tests for the launcher (`pnpm test:tooling`).                                                                                                                                                                                                                                                                                            |
 
 The browser runs with an in-memory profile, so every run starts logged out and
 several Claude sessions can test at the same time without sharing cookies.

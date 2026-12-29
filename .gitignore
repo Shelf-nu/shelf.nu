@@ -39,6 +39,7 @@ CLAUDE.local.md
 
 # shelf-browser-tester: each developer's local role logins and saved flows
 .claude/browser-testing/accounts.json
+.claude/browser-testing/session.json
 .claude/browser-testing/flows/
 
 **/coverage

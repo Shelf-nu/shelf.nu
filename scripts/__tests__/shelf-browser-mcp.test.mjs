@@ -4,24 +4,50 @@
  * Covers the pure parts the launcher is built from: finding the developer's
  * accounts file (worktree first, then the main checkout), reading it without
  * ever crashing, turning roles into Playwright secret names, the exact
- * Playwright MCP arguments, and the private temp secrets file.
+ * Playwright MCP arguments (origin lock, loopback-only certificate bypass),
+ * the password-free session file, the stale secrets sweep and the private temp
+ * secrets file. One end-to-end case runs the launcher against a fake `npx` and
+ * checks the secrets file is gone afterwards.
  *
  * @see {@link file://./../shelf-browser-mcp.mjs}
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 
 import {
   buildArgs,
   findAccountsFile,
   parseAccounts,
+  resolveBaseUrl,
+  sessionInfo,
+  staleSecretFiles,
   toDotenv,
   unusableRoles,
   writeSecretsFile,
 } from "../shelf-browser-mcp.mjs";
+
+/** The launcher under test, copied into a scratch repo for the end-to-end case. */
+const LAUNCHER = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "shelf-browser-mcp.mjs"
+);
 
 const REL = join(".claude", "browser-testing", "accounts.json");
 
@@ -136,29 +162,211 @@ test("unusableRoles names the roles left out of the secrets", () => {
   );
 });
 
-test("buildArgs gives the lean headless flags plus secrets", () => {
-  assert.deepEqual(buildArgs({ headed: false, secretsPath: "/tmp/s.env" }), [
-    "@playwright/mcp@0.0.88",
-    "--isolated",
-    "--ignore-https-errors",
-    "--snapshot-mode",
-    "none",
-    "--codegen",
-    "none",
-    "--console-level",
-    "error",
-    "--viewport-size",
-    "1440x900",
-    "--headless",
-    "--secrets",
-    "/tmp/s.env",
-  ]);
+test("buildArgs gives the lean headless flags, origin lock and secrets", () => {
+  assert.deepEqual(
+    buildArgs({
+      headed: false,
+      secretsPath: "/tmp/s.env",
+      baseUrl: "https://localhost:3000",
+    }),
+    [
+      "@playwright/mcp@0.0.88",
+      "--isolated",
+      "--snapshot-mode",
+      "none",
+      "--codegen",
+      "none",
+      "--console-level",
+      "error",
+      "--viewport-size",
+      "1440x900",
+      "--allowed-origins",
+      "https://localhost:3000;http://127.0.0.1:54321;http://localhost:54321",
+      "--ignore-https-errors",
+      "--headless",
+      "--secrets",
+      "/tmp/s.env",
+    ]
+  );
 });
 
 test("buildArgs omits headless and secrets when not wanted", () => {
-  const args = buildArgs({ headed: true, secretsPath: null });
+  const args = buildArgs({
+    headed: true,
+    secretsPath: null,
+    baseUrl: "http://localhost:3000",
+  });
   assert.ok(!args.includes("--headless"));
   assert.ok(!args.includes("--secrets"));
+});
+
+test("buildArgs ignores certificate errors only for a loopback base URL", () => {
+  for (const baseUrl of [
+    "https://localhost:3000",
+    "https://127.0.0.1:3000",
+    "https://[::1]:3000",
+    "https://shelf.localhost",
+  ]) {
+    assert.ok(
+      buildArgs({ headed: false, secretsPath: null, baseUrl }).includes(
+        "--ignore-https-errors"
+      ),
+      baseUrl
+    );
+  }
+  const remote = buildArgs({
+    headed: false,
+    secretsPath: null,
+    baseUrl: "https://staging.example.com",
+  });
+  assert.ok(!remote.includes("--ignore-https-errors"));
+  assert.equal(
+    remote[remote.indexOf("--allowed-origins") + 1].split(";")[0],
+    "https://staging.example.com"
+  );
+});
+
+test("resolveBaseUrl prefers the configured URL, then https with a cert", () => {
+  assert.equal(
+    resolveBaseUrl({ configured: "http://x.localhost/", certExists: true }),
+    "http://x.localhost"
+  );
+  assert.equal(
+    resolveBaseUrl({ configured: undefined, certExists: true }),
+    "https://localhost:3000"
+  );
+  assert.equal(
+    resolveBaseUrl({ configured: undefined, certExists: false }),
+    "http://localhost:3000"
+  );
+});
+
+test("sessionInfo carries no email or password", () => {
+  const info = sessionInfo({
+    accountsFound: true,
+    accounts: {
+      workspace: "ZZ Test",
+      roles: {
+        OWNER: { email: "owner@example.com", password: "hunter2secret" },
+        "manager edit": { email: "m@example.com", password: "pw2secret" },
+        BASE: { email: "b@example.com" },
+      },
+    },
+    baseUrl: "https://localhost:3000",
+  });
+  assert.deepEqual(info, {
+    accountsFound: true,
+    baseUrl: "https://localhost:3000",
+    workspace: "ZZ Test",
+    roles: { OWNER: "OWNER", "manager edit": "MANAGER_EDIT" },
+    leftOut: ["BASE"],
+  });
+  const text = JSON.stringify(info);
+  assert.ok(!text.includes("hunter2secret") && !text.includes("@example.com"));
+});
+
+test("staleSecretFiles picks only old launcher files owned by this user", () => {
+  const now = 1_000_000_000;
+  const old = now - 11 * 60_000;
+  const names = staleSecretFiles(
+    [
+      {
+        name: "shelf-browser-0123456789abcdef.env",
+        mtimeMs: old,
+        uid: 501,
+        isFile: true,
+      },
+      {
+        name: "shelf-browser-fedcba9876543210.env",
+        mtimeMs: now - 1000,
+        uid: 501,
+        isFile: true,
+      },
+      {
+        name: "shelf-browser-aaaaaaaaaaaaaaaa.env",
+        mtimeMs: old,
+        uid: 0,
+        isFile: true,
+      },
+      {
+        name: "shelf-browser-bbbbbbbbbbbbbbbb.env",
+        mtimeMs: old,
+        uid: 501,
+        isFile: false,
+      },
+      {
+        name: "other-0123456789abcdef.env",
+        mtimeMs: old,
+        uid: 501,
+        isFile: true,
+      },
+    ],
+    { now, uid: 501 }
+  );
+  assert.deepEqual(names, ["shelf-browser-0123456789abcdef.env"]);
+});
+
+test("launcher removes its secrets file and writes a password-free session file", async () => {
+  const root = mkdtempSync(join(tmpdir(), "shelf-browser-test-"));
+  try {
+    const scriptDir = join(root, "scripts");
+    const accountsDir = join(root, ".claude", "browser-testing");
+    const binDir = join(root, "bin");
+    for (const dir of [scriptDir, accountsDir, binDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    copyFileSync(LAUNCHER, join(scriptDir, "shelf-browser-mcp.mjs"));
+    writeFileSync(
+      join(accountsDir, "accounts.json"),
+      JSON.stringify({
+        baseUrl: "https://localhost:3000",
+        workspace: "ZZ Test",
+        roles: {
+          OWNER: { email: "owner@example.com", password: "hunter2secret" },
+          ADMIN: { email: "admin@example.com" },
+        },
+      })
+    );
+    // Fake npx: records its arguments and whether the secrets file exists.
+    const record = join(root, "record.json");
+    const fakeNpx = join(binDir, "npx");
+    writeFileSync(
+      fakeNpx,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const secrets = args[args.indexOf("--secrets") + 1];
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({
+  args, secrets, existed: fs.existsSync(secrets),
+}));
+`
+    );
+    chmodSync(fakeNpx, 0o755);
+
+    const result = spawnSync(
+      process.execPath,
+      [join(scriptDir, "shelf-browser-mcp.mjs")],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      }
+    );
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /roles left out.*ADMIN/);
+    const seen = JSON.parse(readFileSync(record, "utf8"));
+    assert.ok(seen.existed, "secrets file existed while Playwright ran");
+    assert.ok(!existsSync(seen.secrets), "secrets file removed after exit");
+    assert.ok(seen.args.includes("--ignore-https-errors"));
+    assert.ok(seen.args.includes("--headless"));
+    const session = readFileSync(join(accountsDir, "session.json"), "utf8");
+    assert.ok(!session.includes("hunter2secret"));
+    assert.equal(JSON.parse(session).workspace, "ZZ Test");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("writeSecretsFile writes a file only the owner can read", () => {
