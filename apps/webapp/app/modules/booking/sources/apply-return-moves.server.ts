@@ -54,29 +54,44 @@ const label: ErrorLabel = "Booking";
 /**
  * Refuses a check-in that names return locations for a caller who may not
  * move placements (`booking: checkin` plus `asset: update`, resolved by the
- * caller). Runs before anything is written.
+ * caller), or that names no acting user: a move records who made it, so
+ * choices are refused rather than dropped. Runs before anything is written.
  *
  * @param args.returnLocations - The parsed choices; absent or empty passes
  * @param args.canMovePlacements - Whether the caller may move placements
+ * @param args.userId - The acting user, required when there are choices
  * @throws {ShelfError} 403 when choices are present without the permission
+ * @throws {ShelfError} 400 when choices are present without an acting user
  */
 export function assertMayChooseReturnLocations({
   returnLocations,
   canMovePlacements,
+  userId,
 }: {
   returnLocations: ReturnLocationChoices | undefined;
   canMovePlacements: boolean;
+  userId: string | null | undefined;
 }): void {
-  if (!returnLocations || returnLocations.size === 0 || canMovePlacements) {
-    return;
+  if (!returnLocations || returnLocations.size === 0) return;
+  if (!canMovePlacements) {
+    throw new ShelfError({
+      cause: null,
+      label,
+      status: 403,
+      shouldBeCaptured: false,
+      message: "You don't have permission to choose where returned units go.",
+    });
   }
-  throw new ShelfError({
-    cause: null,
-    label,
-    status: 403,
-    shouldBeCaptured: false,
-    message: "You don't have permission to choose where returned units go.",
-  });
+  if (!userId) {
+    throw new ShelfError({
+      cause: null,
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+      message:
+        "Choosing where returned units go needs a signed-in user. Sign in and try again.",
+    });
+  }
 }
 
 /** The slice fields that decide whether and from where its units move. */
@@ -217,7 +232,10 @@ export function createReturnMoveCollector(
               tx
             );
           } catch (cause) {
-            if (!isLikeShelfError(cause)) throw cause;
+            // Only "not a location of this workspace" (the guard's 400)
+            // asks the operator to pick again; any other failure is a real
+            // error and keeps its own status.
+            if (!isLikeShelfError(cause) || cause.status !== 400) throw cause;
             throw new ShelfError({
               cause,
               label,

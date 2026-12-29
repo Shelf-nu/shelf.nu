@@ -36484,6 +36484,51 @@ describe("check-in return locations", () => {
       expect(db.booking.update).not.toHaveBeenCalled();
     });
 
+    it("keeps a real failure of the destination check as it is", async () => {
+      arrangeBooking();
+      // why: the location read fails for a reason other than the location
+      // being outside the workspace.
+      (
+        db.location.findFirst as ReturnType<typeof vitest.fn>
+      ).mockRejectedValueOnce(
+        new ShelfError({
+          cause: null,
+          label: "Location",
+          status: 500,
+          message: "The database is unavailable.",
+        })
+      );
+
+      await expect(
+        checkinBooking(
+          params({ returnLocations: new Map([["ba-pens", "warehouse"]]) })
+        )
+      ).rejects.toMatchObject({
+        status: 500,
+        message: "The database is unavailable.",
+      });
+      expect(moveLoosePlacementUnitsInTx).not.toHaveBeenCalled();
+    });
+
+    it("refuses choices from a check-in with no acting user, rather than dropping them", async () => {
+      arrangeBooking();
+
+      await expect(
+        checkinBooking(
+          params({
+            userId: undefined,
+            returnLocations: new Map([["ba-pens", "warehouse"]]),
+          })
+        )
+      ).rejects.toMatchObject({
+        status: 400,
+        message:
+          "Choosing where returned units go needs a signed-in user. Sign in and try again.",
+      });
+      expect(db.booking.update).not.toHaveBeenCalled();
+      expect(moveLoosePlacementUnitsInTx).not.toHaveBeenCalled();
+    });
+
     it("writes the asset note and both location lines after the transaction", async () => {
       arrangeBooking();
 
@@ -36599,9 +36644,10 @@ describe("check-in return locations", () => {
       ...extra,
     });
 
-    it("moves the 4 units returned of 10, and nothing on a later batch with no choice", async () => {
+    it("moves the 4 units returned of 10, then only the 2 a later batch returns", async () => {
       arrange([poolSlice("ba-pens", 10), fillerSlice]);
-      // why: the group is converted; its 10 units are out from Studio, then 6.
+      // why: the group is converted; its 10 units are out from Studio, and 6
+      // once the first batch has returned 4.
       vitest
         .mocked(bookingSources.openSettlement)
         .mockResolvedValueOnce(
@@ -36624,31 +36670,37 @@ describe("check-in return locations", () => {
             ]),
           ])
         );
+      const toWarehouse = {
+        returnLocations: new Map([["ba-pens", "warehouse"]]),
+      };
 
       await partialCheckinBooking(
         params(
           [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }],
-          { returnLocations: new Map([["ba-pens", "warehouse"]]) }
+          toWarehouse
+        )
+      );
+      await partialCheckinBooking(
+        params(
+          [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 2 }],
+          toWarehouse
         )
       );
 
-      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
-      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
-        db,
-        expect.objectContaining({
-          fromLocationId: "studio",
-          toLocationId: "warehouse",
-          quantity: 4,
-        }),
-        { capToAvailable: true }
-      );
-      expect(createAssetLocationMoveNotes).toHaveBeenCalledTimes(1);
-
-      await partialCheckinBooking(
-        params([{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 2 }])
-      );
-
-      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+      // Each batch moves its own returned units: 4, then 2 (not the 6 out).
+      expect(
+        vitest
+          .mocked(moveLoosePlacementUnitsInTx)
+          .mock.calls.map(([, move]) => [
+            move.fromLocationId,
+            move.toLocationId,
+            move.quantity,
+          ])
+      ).toEqual([
+        ["studio", "warehouse", 4],
+        ["studio", "warehouse", 2],
+      ]);
+      expect(createAssetLocationMoveNotes).toHaveBeenCalledTimes(2);
     });
 
     it("moves units out from Unplaced and from an unknown source from Unplaced, capped", async () => {

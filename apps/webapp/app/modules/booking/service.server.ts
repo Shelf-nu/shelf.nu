@@ -8561,7 +8561,11 @@ async function checkinBookingAndCountUnits({
   canMovePlacements?: boolean;
 }) {
   try {
-    assertMayChooseReturnLocations({ returnLocations, canMovePlacements });
+    assertMayChooseReturnLocations({
+      returnLocations,
+      canMovePlacements,
+      userId,
+    });
 
     const bookingFound = await db.booking
       .findUniqueOrThrow({
@@ -10562,7 +10566,11 @@ export async function partialCheckinBooking({
   canMovePlacements?: boolean;
 }) {
   try {
-    assertMayChooseReturnLocations({ returnLocations, canMovePlacements });
+    assertMayChooseReturnLocations({
+      returnLocations,
+      canMovePlacements,
+      userId,
+    });
 
     // Dedupe once up front so counts, the PartialBookingCheckin record, and the
     // per-asset events are idempotent — the mobile endpoint's body schema does
