@@ -93,6 +93,10 @@ import {
 } from "../asset/utils.server";
 import type { ArchivedFilter } from "../asset/utils.server";
 import { KIT_MEMBER_OUT_OF_SERVICE_SELECT } from "../kit/out-of-service-members";
+import {
+  cascadeKitLocationToAssets,
+  kitMemberMoveOrigin,
+} from "../kit/service.server";
 import { getKitsWhereInput } from "../kit/utils.server";
 import {
   createAssetLocationMoveNotes,
@@ -150,10 +154,10 @@ async function assertAssetsInOrganization({
  * SECURITY: Asserts that every supplied kit ID belongs to `organizationId`.
  *
  * Service-layer defense-in-depth guard for the location ↔ kit mutation
- * helpers (`updateLocationKits`). Without this check, Prisma's 1:N
- * `connect`/`disconnect` on `Location.kits` happily accepts cross-org
- * `kitId`s supplied via the form payload — silently reparenting a victim's
- * kit (and its cascading assets) out of their workspace (CWE-862 / IDOR).
+ * helpers (`updateLocationKits`). Without this check, Prisma's 1:N `connect`
+ * on `Location.kits` happily accepts cross-org `kitId`s supplied via the form
+ * payload, silently reparenting a victim's kit (and its cascading assets) out
+ * of their workspace (CWE-862 / IDOR).
  *
  * @throws {ShelfError} 403 if any of `ids` does not belong to `organizationId`
  */
@@ -2902,12 +2906,7 @@ export async function updateLocationKits({
       .findUniqueOrThrow({
         where: { id: locationId, organizationId },
         include: {
-          kits: {
-            select: {
-              id: true,
-              assetKits: { select: { asset: { select: { id: true } } } },
-            },
-          },
+          kits: { select: { id: true } },
         },
       })
       .catch((cause) => {
@@ -2950,24 +2949,23 @@ export async function updateLocationKits({
         },
       });
 
-      const locationKits = location.kits.map((kit) => kit.id);
       /**
        * New kits that needs to be added are
        * - Previously added kits
        * - All kits with applied filters
+       * without the ones the user unticked. An unticked kit can have moved to
+       * another location since the page loaded: adding it here only to remove
+       * it again would leave it without a location.
        */
       kitIds = [
-        ...new Set([
-          ...allKits.map((kit) => kit.id),
-          ...locationKits.filter((kit) => !removedKitIds.includes(kit)),
-        ]),
-      ];
+        ...new Set([...allKits, ...location.kits].map((kit) => kit.id)),
+      ].filter((kitId) => !removedKitIds.includes(kitId));
     }
 
     /**
      * SECURITY: every submitted kit ID (add or remove) must belong to the
-     * caller's organization. Without this guard, Prisma's `connect`/`disconnect`
-     * on `Location.kits` accepts cross-org IDs, silently reparenting another
+     * caller's organization. Without this guard, Prisma's `connect` on
+     * `Location.kits` accepts cross-org IDs, silently reparenting another
      * workspace's kit (and its cascading assets) to the caller's location
      * (CWE-862).
      */
@@ -2984,19 +2982,9 @@ export async function updateLocationKits({
     const existingKitIds = new Set(location.kits.map((k) => k.id));
     const actuallyNewKitIds = kitIds.filter((id) => !existingKitIds.has(id));
 
-    /**
-     * Also compute asset IDs that are already at this location via existing kits
-     * so we don't create duplicate notes for them.
-     */
-    const existingKitAssetIds = new Set(
-      location.kits.flatMap((kit) => kit.assetKits.map((ak) => ak.asset.id))
-    );
-
     if (kitIds.length > 0) {
-      // Get all asset IDs from the kits that are being added to this
-      // location. Pull `type` + `quantity` on the kit's assets to compute
-      // the new `AssetLocation.quantity`, and read each asset's previous
-      // placement through the `assetLocations` pivot.
+      // The submitted kits with their members, read before the move: the
+      // notes name where each kit and asset came from.
       const kitsToAdd = await db.kit.findMany({
         where: { id: { in: kitIds }, organizationId },
         select: {
@@ -3010,12 +2998,14 @@ export async function updateLocationKits({
           assetKits: {
             where: { asset: { archivedAt: null } },
             select: {
+              // This kit's units of the member, the ones that move with it.
+              quantity: true,
               asset: {
                 select: {
                   id: true,
                   title: true,
                   type: true,
-                  quantity: true,
+                  unitOfMeasure: true,
                   assetLocations: {
                     select: {
                       location: { select: { id: true, name: true } },
@@ -3028,21 +3018,14 @@ export async function updateLocationKits({
         },
       });
 
-      const assetIds = kitsToAdd.flatMap((kit) =>
-        kit.assetKits.map((ak) => ak.asset.id)
-      );
-
       /**
-       * Kits remain a direct relation on Location, but assets are placed
-       * via the `AssetLocation` pivot. We wrap the `kits.connect`
-       * mutation and the pivot inserts in a single transaction so the
-       * cascade is atomic. `skipDuplicates` matters because an asset
-       * already placed at this location (e.g. added solo before its kit
-       * was reparented) would violate `@@unique([assetId, locationId])`
-       * — the no-op is the desired behaviour.
+       * Connects the kits and moves their members, atomically. The picker
+       * submits every ticked kit, so the ones already here are left out of
+       * both steps: connecting a kit without moving its members would part
+       * them when another save moves that kit away at the same time.
+       * Returns the members that moved, for the notes.
        */
-      const flattenedKitAssets = kitsToAdd.flatMap((kit) => kit.assetKits);
-      await db
+      const memberMoves = await db
         .$transaction(async (tx) => {
           await tx.location.update({
             where: {
@@ -3051,56 +3034,64 @@ export async function updateLocationKits({
             },
             data: {
               kits: {
-                connect: kitIds.map((id) => ({ id })),
+                connect: actuallyNewKitIds.map((id) => ({ id })),
               },
             },
           });
 
-          if (flattenedKitAssets.length > 0) {
-            // A kit being attached to this location should drive
-            // kit-driven AssetLocation rows (`assetKitId` set) rather
-            // than manual ones, so the "via kit" badge and the
-            // kit-cascade flow downstream still work. Drop any
-            // pre-existing kit-driven rows for these AssetKits (the
-            // kit might be moving in from another location), then
-            // create fresh kit-driven rows here.
-            const newKitIds = kitsToAdd.map((k) => k.id);
-            // Active members only: an archived member's placement is frozen.
-            await tx.assetLocation.deleteMany({
-              where: {
-                assetKit: {
-                  kitId: { in: newKitIds },
-                  asset: { archivedAt: null },
-                },
-              },
-            });
-            const assetKitsForKits = await tx.assetKit.findMany({
-              where: {
-                kitId: { in: newKitIds },
-                asset: { archivedAt: null },
-              },
-              select: { id: true, assetId: true, quantity: true },
-            });
-            if (assetKitsForKits.length > 0) {
-              await tx.assetLocation.createMany({
-                data: assetKitsForKits.map((ak) => ({
-                  assetId: ak.assetId,
-                  locationId,
-                  organizationId,
-                  quantity: ak.quantity,
-                  assetKitId: ak.id,
-                })),
-              });
-            }
-          }
+          const placedAssetIds = await cascadeKitLocationToAssets(
+            {
+              kitIds: actuallyNewKitIds,
+              newLocationId: locationId,
+              organizationId,
+            },
+            tx
+          );
+
+          // One move per member of each kit that moved, read per kit: a
+          // quantity-tracked asset can sit in several of them, each coming
+          // from its own location. A member that was already here has not
+          // moved.
+          const moves = kitsToAdd
+            .filter((kit) => actuallyNewKitIds.includes(kit.id))
+            .flatMap((kit) =>
+              kit.assetKits
+                .filter(({ asset }) => placedAssetIds.has(asset.id))
+                .map(({ asset, quantity }) => ({
+                  kitId: kit.id,
+                  asset,
+                  from: kitMemberMoveOrigin(asset, kit.location),
+                  to: location,
+                  quantity,
+                }))
+            )
+            .filter((move) => move.from?.id !== locationId);
+
+          await recordEvents(
+            moves.map(({ kitId, asset, from, quantity }) => ({
+              organizationId,
+              actorUserId: userId,
+              action: "ASSET_LOCATION_CHANGED" as const,
+              entityType: "ASSET" as const,
+              entityId: asset.id,
+              assetId: asset.id,
+              kitId,
+              locationId,
+              field: "locationId",
+              fromValue: from?.id ?? null,
+              toValue: locationId,
+              // `meta.quantity` (qty-tracked only) = this kit's units.
+              meta: { viaKit: true, ...assetQtyMeta(asset, quantity) },
+            })),
+            tx
+          );
+
+          return moves;
         })
         .catch((cause) => {
-          // Adding kit-driven `AssetLocation` rows can trip two DB triggers.
-          // Translate both into friendly 400s (no-op for any other error):
-          // - a QUANTITY_TRACKED member exceeding Asset.quantity across
-          //   locations, and
-          // - an INDIVIDUAL member still placed at another location.
-          // See SHELF-WEBAPP-1P4.
+          // A member that another save places at the same time trips a
+          // database trigger. Translate that into a friendly 400 (no-op for
+          // any other error).
           throwIfAssetQuantityOverAllocation(cause, {
             label,
             additionalData: { kitIds, userId, locationId },
@@ -3199,25 +3190,20 @@ export async function updateLocationKits({
         }
       }
 
-      // Add notes to the assets that their location was updated via their parent kit
-      // Only include assets not already at this location
-      if (assetIds.length > 0) {
-        const allAssets = kitsToAdd
-          .flatMap((kit) => kit.assetKits.map((ak) => ak.asset))
-          .filter((asset) => !existingKitAssetIds.has(asset.id));
-
-        // Create individual notes for each asset — previous placement
-        // comes from the `AssetLocation` pivot.
+      if (memberMoves.length > 0) {
         await Promise.all(
-          allAssets.map((asset) =>
+          memberMoves.map(({ asset, from, to, quantity }) =>
             createNote({
               content: getKitLocationUpdateNoteContent({
-                currentLocation: getPrimaryLocation(asset),
-                newLocation: location,
+                currentLocation: from,
+                newLocation: to,
                 userId,
                 firstName: user?.firstName ?? "",
                 lastName: user?.lastName ?? "",
                 isRemoving: false,
+                type: asset.type,
+                unitOfMeasure: asset.unitOfMeasure,
+                quantity,
               }),
               type: "UPDATE",
               userId,
@@ -3229,61 +3215,91 @@ export async function updateLocationKits({
             })
           )
         );
+        await createAssetLocationMoveNotes({
+          moves: memberMoves,
+          actor: { ...user, id: userId },
+        });
       }
     }
 
     /** If some kits were removed, we also need to handle those */
     if (removedKitIds.length > 0) {
-      // Get asset IDs from the kits being removed
-      const kitsBeingRemoved = await db.kit.findMany({
-        where: { id: { in: removedKitIds }, organizationId },
-        select: {
-          id: true,
-          name: true,
-          // Archived members keep their placement and get no note.
-          assetKits: {
-            where: { asset: { archivedAt: null } },
-            select: { asset: { select: { id: true, title: true } } },
-          },
-        },
-      });
-
-      const removedAssetIds = kitsBeingRemoved.flatMap((kit) =>
-        kit.assetKits.map((ak) => ak.asset.id)
-      );
-
-      // Detach kits via the direct relation and drop the corresponding
-      // `AssetLocation` pivot rows for the kit's assets, atomically in
-      // one transaction.
-      await db
+      // Detaches the kits that are still here and drops their members'
+      // placements, atomically. The kits come first, as in every flow that
+      // moves one, so two saves of the same kit wait for each other. A kit
+      // that is no longer here (a stale page names it, or it lost its
+      // location meanwhile) is left alone, placements included. Returns what
+      // was detached and dropped, for the notes.
+      const { detachedKits, clearedPlacements } = await db
         .$transaction(async (tx) => {
-          await tx.location.update({
-            where: {
-              organizationId,
-              id: locationId,
-            },
-            data: {
-              kits: {
-                disconnect: removedKitIds.map((id) => ({ id })),
+          const detachedKits = await tx.kit.updateManyAndReturn({
+            where: { id: { in: removedKitIds }, organizationId, locationId },
+            data: { locationId: null },
+            select: { id: true, name: true },
+          });
+          const detachedKitIds = detachedKits.map((kit) => kit.id);
+
+          // The kits' own rows here: every row linked to them, and an
+          // INDIVIDUAL member's one placement, which is a plain row (see
+          // `cascadeKitLocationToAssets`). Units of a QUANTITY_TRACKED
+          // asset placed here by hand are not the kit's and stay.
+          // Archived members are frozen and keep their placement.
+          const kitPlacementsHere = {
+            locationId,
+            organizationId,
+            asset: { archivedAt: null },
+            OR: [
+              { assetKit: { kitId: { in: detachedKitIds } } },
+              {
+                asset: {
+                  type: AssetType.INDIVIDUAL,
+                  assetKits: { some: { kitId: { in: detachedKitIds } } },
+                },
+              },
+            ],
+          } satisfies Prisma.AssetLocationWhereInput;
+          const clearedPlacements = await tx.assetLocation.findMany({
+            where: kitPlacementsHere,
+            select: {
+              quantity: true,
+              assetKit: { select: { kitId: true } },
+              asset: {
+                select: {
+                  id: true,
+                  title: true,
+                  type: true,
+                  unitOfMeasure: true,
+                  assetKits: {
+                    where: { kitId: { in: detachedKitIds } },
+                    select: { kitId: true },
+                  },
+                },
               },
             },
           });
+          await tx.assetLocation.deleteMany({ where: kitPlacementsHere });
 
-          if (removedAssetIds.length > 0) {
-            // Only drop the kit-driven rows for the kits being
-            // detached from this location. Manual rows the user
-            // created at this location for the same assets survive.
-            await tx.assetLocation.deleteMany({
-              where: {
-                assetKit: {
-                  kitId: { in: removedKitIds },
-                  asset: { archivedAt: null },
-                },
-                locationId,
-                organizationId,
-              },
-            });
-          }
+          await recordEvents(
+            clearedPlacements.map(({ asset, assetKit, quantity }) => ({
+              organizationId,
+              actorUserId: userId,
+              action: "ASSET_LOCATION_CHANGED" as const,
+              entityType: "ASSET" as const,
+              entityId: asset.id,
+              assetId: asset.id,
+              // A plain row is an INDIVIDUAL member's, and that sits in one
+              // kit only.
+              kitId: assetKit?.kitId ?? asset.assetKits[0]?.kitId,
+              field: "locationId",
+              fromValue: locationId,
+              toValue: null,
+              // `meta.quantity` (qty-tracked only) = the units on this row.
+              meta: { viaKit: true, ...assetQtyMeta(asset, quantity) },
+            })),
+            tx
+          );
+
+          return { detachedKits, clearedPlacements };
         })
         .catch((cause) => {
           throw new ShelfError({
@@ -3295,8 +3311,7 @@ export async function updateLocationKits({
           });
         });
 
-      // Add notes to the assets that their location was removed via their parent kit
-      if (removedAssetIds.length > 0) {
+      if (detachedKits.length > 0) {
         const user = await getUserByID(userId, {
           select: {
             id: true,
@@ -3305,32 +3320,20 @@ export async function updateLocationKits({
             displayName: true,
           } satisfies Prisma.UserSelect,
         });
-        const allRemovedAssets = kitsBeingRemoved.flatMap((kit) =>
-          kit.assetKits.map((ak) => ak.asset)
-        );
+        const actor = { ...user, id: userId };
 
-        // Create location activity note for removed kits
-        const removedKitsSummary = kitsBeingRemoved.map((kit) => ({
-          id: kit.id,
-          name: kit.name ?? kit.id,
-        }));
+        await createSystemLocationActivityNote({
+          locationId,
+          content: `${wrapUserLinkForNote(actor)} removed ${buildKitListMarkup(
+            detachedKits,
+            "removed"
+          )} from ${formatLocationLink(location)}.`,
+          userId,
+        });
 
-        if (removedKitsSummary.length > 0) {
-          const userLink = wrapUserLinkForNote({ ...user, id: userId });
-
-          await createSystemLocationActivityNote({
-            locationId,
-            content: `${userLink} removed ${buildKitListMarkup(
-              removedKitsSummary,
-              "removed"
-            )} from ${formatLocationLink(location)}.`,
-            userId,
-          });
-        }
-
-        // Create individual notes for each asset
+        // One note per dropped row: a member placed elsewhere has not left.
         await Promise.all(
-          allRemovedAssets.map((asset) =>
+          clearedPlacements.map(({ asset, quantity }) =>
             createNote({
               content: getKitLocationUpdateNoteContent({
                 currentLocation: location,
@@ -3339,6 +3342,9 @@ export async function updateLocationKits({
                 firstName: user?.firstName ?? "",
                 lastName: user?.lastName ?? "",
                 isRemoving: true,
+                type: asset.type,
+                unitOfMeasure: asset.unitOfMeasure,
+                quantity,
               }),
               type: "UPDATE",
               userId,
@@ -3350,6 +3356,15 @@ export async function updateLocationKits({
             })
           )
         );
+        await createAssetLocationMoveNotes({
+          moves: clearedPlacements.map(({ asset, quantity }) => ({
+            asset,
+            from: location,
+            to: null,
+            quantity,
+          })),
+          actor,
+        });
       }
     }
   } catch (cause) {

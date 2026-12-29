@@ -41,6 +41,8 @@ const dbMocks = vi.hoisted(() => ({
     findMany: vi.fn(),
     // why: org-scope assertion in updateLocationKits calls db.kit.count
     count: vi.fn(),
+    // why: updateLocationKits detaches removed kits with this write
+    updateManyAndReturn: vi.fn(),
   },
   // why: kit-driven AssetLocation cascade in `updateLocationKits`
   // re-creates rows from the matching AssetKit rows; the cascade
@@ -949,9 +951,7 @@ describe("location service activity logging", () => {
         },
       ];
 
-      dbMocks.kit.findMany
-        .mockResolvedValueOnce(kitRecords)
-        .mockResolvedValueOnce(kitRecords);
+      dbMocks.kit.findMany.mockResolvedValueOnce(kitRecords);
 
       await updateLocationKits({
         locationId: "loc-1",
@@ -966,6 +966,36 @@ describe("location service activity logging", () => {
         expect.objectContaining({
           locationId: "loc-1",
           content: expect.stringContaining("Shoot Kit"),
+        })
+      );
+    });
+  });
+
+  describe("updateLocationKits with a kit that is already there", () => {
+    it("connects and moves only the kit that is new to the location", async () => {
+      dbMocks.location.findUniqueOrThrow.mockResolvedValueOnce({
+        id: "loc-1",
+        organizationId: "org-1",
+        kits: [{ id: "kit-here", assetKits: [] }],
+      });
+      dbMocks.kit.findMany.mockResolvedValue([]);
+
+      await updateLocationKits({
+        locationId: "loc-1",
+        kitIds: ["kit-here", "kit-new"],
+        removedKitIds: [],
+        organizationId: "org-1",
+        userId: "user-1",
+        request: new Request("https://example.com"),
+      });
+
+      expect(dbMocks.location.update).toHaveBeenCalledExactlyOnceWith({
+        where: { id: "loc-1", organizationId: "org-1" },
+        data: { kits: { connect: [{ id: "kit-new" }] } },
+      });
+      expect(dbMocks.assetKit.findMany).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          where: { kitId: { in: ["kit-new"] }, asset: { archivedAt: null } },
         })
       );
     });
@@ -1047,7 +1077,7 @@ describe("location service activity logging", () => {
         })
       ).rejects.toMatchObject({ status: 403 });
 
-      expect(dbMocks.location.update).not.toHaveBeenCalled();
+      expect(dbMocks.kit.updateManyAndReturn).not.toHaveBeenCalled();
     });
 
     it("skips the count query when no kit IDs are submitted", async () => {
