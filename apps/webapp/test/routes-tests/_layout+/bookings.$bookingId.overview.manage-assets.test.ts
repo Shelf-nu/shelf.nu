@@ -1044,6 +1044,110 @@ describe("manage-assets route validation", () => {
     });
   });
 
+  describe("the quantity the picker showed, for a row the save has to add", () => {
+    const gloves = {
+      id: "asset-gloves",
+      title: "Gloves",
+      type: "QUANTITY_TRACKED",
+      status: AssetStatus.AVAILABLE,
+      organizationId: "org123",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as any;
+
+    it("adds a ticked row that left the booking with the quantity shown, not 1", async () => {
+      // The picker opened with the gloves booked at 5 and the user never
+      // touched the row; someone else took them off the booking meanwhile.
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset2", "asset-gloves"],
+        removedAssetIds: [],
+        redirectTo: null,
+        quantities: JSON.stringify({}),
+        bookedQuantities: JSON.stringify({ "asset-gloves": 5 }),
+      } as any);
+      vi.mocked(db.asset.findMany).mockResolvedValue([gloves]);
+
+      await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(bookingService.updateBookingAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assetIds: ["asset-gloves"],
+          quantities: { "asset-gloves": 5 },
+        })
+      );
+    });
+
+    it("prefers the quantity the user set", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset2", "asset-gloves"],
+        removedAssetIds: [],
+        redirectTo: null,
+        quantities: JSON.stringify({ "asset-gloves": 2 }),
+        bookedQuantities: JSON.stringify({ "asset-gloves": 5 }),
+      } as any);
+      vi.mocked(db.asset.findMany).mockResolvedValue([gloves]);
+
+      await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(bookingService.updateBookingAssets).toHaveBeenCalledWith(
+        expect.objectContaining({ quantities: { "asset-gloves": 2 } })
+      );
+    });
+
+    it("never writes it over a row that is still on the booking", async () => {
+      // asset1 and asset2 are on the booking; the shown quantity is stale.
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset2"],
+        removedAssetIds: [],
+        redirectTo: null,
+        quantities: JSON.stringify({}),
+        bookedQuantities: JSON.stringify({ asset1: 9 }),
+      } as any);
+
+      await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("refuses a malformed shown quantity", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset2"],
+        removedAssetIds: [],
+        redirectTo: null,
+        bookedQuantities: JSON.stringify({ asset1: -3 }),
+      } as any);
+
+      const response = await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+    });
+  });
+
   describe("error handling", () => {
     it("should provide descriptive error messages for checked out assets", async () => {
       const mockAssets = [
@@ -1641,6 +1745,7 @@ describe("manage-assets loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       // Models without assets are hidden unless the URL turns them on.
       showModelsWithoutAssets: false,
       clampPageToResults: true,
@@ -1658,6 +1763,28 @@ describe("manage-assets loader — Models tab payload", () => {
       matchedAssetModels: mockModelTabData.matchedAssetModels,
       modelRequests: mockModelTabData.modelRequests,
     });
+  });
+
+  it("tells the Models tab a member who sees only their own bookings may not have late bookings named", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+      ...permissionContext({
+        organizationId: "org123",
+        roles: [OrganizationRoles.SELF_SERVICE],
+      }),
+      userOrganizations: [],
+      organizations: [],
+      currentOrganization: {} as any,
+      canUseBarcodes: false,
+      canUseAudits: false,
+    });
+
+    await loader(
+      createLoaderArgs({ context: mockContext, params: mockParams })
+    );
+
+    expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 
   it("forwards the Models tab search and page from the URL", async () => {
@@ -1684,6 +1811,7 @@ describe("manage-assets loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       search: "dell",
       page: 2,
       showModelsWithoutAssets: true,
@@ -1908,6 +2036,7 @@ describe("manage-assets loader — units reserved by model elsewhere", () => {
       reserved: 3 - 1 - available,
       available,
       peak: { at: null, requestedBy: [] },
+      notReturned: { count: 0, bookings: [] },
     });
   }
 

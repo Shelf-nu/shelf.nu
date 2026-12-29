@@ -156,6 +156,15 @@ export const AUDIT_ASSET_STATUS_LABELS = Object.freeze({
   UNEXPECTED: "Unexpected",
 });
 
+// How an audit's result splits the expected lines it located. A quantity-
+// tracked pool located with fewer units than expected is "Counted short" (a
+// count of 0 included); one located without a count is "Not counted", which is
+// not the same answer as a count of 0.
+export const AUDIT_RESULT_LABELS = Object.freeze({
+  countedShort: "Counted short",
+  notCounted: "Not counted",
+});
+
 /**
  * Wording for an audit scan whose asset no longer exists.
  *
@@ -412,6 +421,54 @@ function quotedNameList(names, limit = NAMED_IN_REFUSAL) {
 }
 
 /**
+ * Why an active asset cannot be archived yet, or `null` when it can. Both apps
+ * say it before the tap (the web as the disabled Archive item's tooltip, the
+ * phone when the Archive item is tapped). The server (`archiveAsset`) refuses
+ * the first two itself; the kit reason is checked only in the apps. Checked in
+ * this order, so one reason shows.
+ *
+ * @param {{ isQuantityTracked: boolean; isInUse: boolean; isInUnavailableKit: boolean }} state -
+ *   `isInUse` is checked out or held in custody; `isInUnavailableKit` is a
+ *   member of a kit that is not available
+ * @returns {string | null}
+ */
+export function archiveAssetBlockedReason({
+  isQuantityTracked,
+  isInUse,
+  isInUnavailableKit,
+}) {
+  if (isQuantityTracked)
+    return "Quantity-tracked assets can't be archived yet.";
+  if (isInUse) {
+    return "Check the asset in and release any custody before archiving it.";
+  }
+  if (isInUnavailableKit) {
+    return "This asset is part of a kit that's currently in use.";
+  }
+  return null;
+}
+
+/**
+ * The machine-readable `reason` the mobile API sends, beside its `message`,
+ * when archiving would leave a model reservation short: the archive was
+ * refused and rolled back, and may be resent as confirmed.
+ */
+export const MODEL_SHORTFALL_REASON = "model_shortfall";
+
+/**
+ * What archiving does, after "They " (web) or the asset's title (phone) in the
+ * text both apps show before archiving.
+ */
+export const ARCHIVE_EFFECT =
+  "will be hidden from your lists and can't be booked or assigned custody.";
+
+/** Words of the prompt both apps show for a model-reservation shortfall. */
+export const ARCHIVE_SHORTFALL_LABELS = Object.freeze({
+  TITLE: "Model reservations affected",
+  CONFIRM: "Archive anyway",
+});
+
+/**
  * The reason an action on an archived asset is disabled.
  *
  * @param {{ canReinstate: boolean; action?: "change" | "book" }} options -
@@ -620,8 +677,10 @@ export const ASSET_DISPLAY_STATE_LABELS = Object.freeze({
  * - `NOT_BOOKABLE`: an asset whose "Available for bookings" switch
  *   (`availableToBook`) is off. Not drawn for an asset that is out of service,
  *   whose state already says it cannot be used.
- * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: a kit with at least one member out of
- *   service. A kit has no out-of-service state of its own.
+ * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: beside a kit's status when at least one
+ *   member is out of service. A kit has no out-of-service column of its own. A
+ *   badge that follows {@link kitDisplayState}, as both apps' kit badges do,
+ *   draws it only for a held kit (`outOfServiceChip: true`).
  */
 export const ASSET_CHIP_LABELS = Object.freeze({
   OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
@@ -711,6 +770,66 @@ export function assetDisplayState(asset) {
     label: ASSET_DISPLAY_STATE_LABELS[asset.status],
     outOfServiceChip: outOfService,
   };
+}
+
+/**
+ * Which state a kit's status badge shows, and whether the "Has out-of-service
+ * asset" chip sits beside it, for the kit badges of the website and the phone
+ * app. The kit form of {@link assetDisplayState}: a kit has no out-of-service
+ * column, so the state comes from its members.
+ *
+ * - An available kit with an out-of-service member reads "Out of service": it
+ *   cannot be booked, checked out or given custody, so the badge never calls it
+ *   available.
+ * - A kit in custody, checked out or partly checked in keeps its status, so the
+ *   badge still says that someone holds it, and `outOfServiceChip` is true.
+ * - Otherwise the status itself.
+ *
+ * Pass only members that are not archived: an archived member never blocks the
+ * kit.
+ *
+ * @param {{
+ *   status: "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN",
+ *   outOfServiceMemberCount: number,
+ * }} kit - the kit's status in the surface's context (`PARTIALLY_CHECKED_IN`
+ *   only inside a booking) and how many of its members are out of service
+ * @returns {{
+ *   state: "OUT_OF_SERVICE" | "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN",
+ *   label: string,
+ *   outOfServiceChip: boolean,
+ * }}
+ */
+export function kitDisplayState({ status, outOfServiceMemberCount }) {
+  const outOfService = outOfServiceMemberCount > 0;
+  if (outOfService && status === "AVAILABLE") {
+    return {
+      state: "OUT_OF_SERVICE",
+      label: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+      outOfServiceChip: false,
+    };
+  }
+  return {
+    state: status,
+    label: KIT_STATUS_LABELS[status],
+    outOfServiceChip: outOfService,
+  };
+}
+
+/** How many members {@link outOfServiceMemberNames} names before the count. */
+const OUT_OF_SERVICE_MEMBERS_NAMED = 5;
+
+/**
+ * Names a kit's out-of-service members where the kit's state is shown: the
+ * website's badge tooltip and the phone app's booking picker. Up to five
+ * titles, then "and N more".
+ *
+ * @param {readonly string[]} titles - the members' titles
+ * @returns {string}
+ */
+export function outOfServiceMemberNames(titles) {
+  const named = titles.slice(0, OUT_OF_SERVICE_MEMBERS_NAMED).join(", ");
+  const more = titles.length - OUT_OF_SERVICE_MEMBERS_NAMED;
+  return more > 0 ? `${named} and ${more} more` : named;
 }
 
 /** A calendar date with no time: `YYYY-MM-DD`. */
@@ -944,6 +1063,28 @@ export function reinstatedOutOfServiceSentence({ availableToBook }) {
   return availableToBook
     ? "It is still out of service: put it back in service to book it or give custody."
     : "It is still out of service and marked as unavailable for bookings.";
+}
+
+/**
+ * The out-of-service card's line for the asset's stored "Available for
+ * bookings" switch, which putting it back leaves as it is. With the switch off
+ * it warns that the asset returns not bookable. With it on the line says how
+ * the asset can be booked: an individually tracked kit member only through its
+ * kit, any other asset on its own.
+ *
+ * Not for an archived asset, which cannot be booked whatever its switch says.
+ *
+ * @param {{ availableToBook: boolean, isKitMember: boolean }} args - the
+ *   stored switch, and whether the asset is booked through a kit
+ * @returns {string}
+ */
+export function outOfServiceBookableLine({ availableToBook, isKitMember }) {
+  if (!availableToBook) {
+    return 'Comes back not bookable: "Available for bookings" is off.';
+  }
+  return isKitMember
+    ? "Comes back available for bookings as part of its kit."
+    : "Comes back available for bookings.";
 }
 
 /**
@@ -1513,4 +1654,87 @@ export function describeAuditPhoto(photo, { format, now = new Date() }) {
     flagLabel: flag ? AUDIT_PHOTO_FLAG_LABELS[flag] : null,
     detail: sentence.charAt(0).toUpperCase() + sentence.slice(1),
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                Model units that are available but not back yet              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Heading for the explanation of a model's late units: they count as
+ * available for a later window while they are still out on a booking whose
+ * end has passed.
+ */
+export const UNITS_NOT_RETURNED_TITLE = "Available, but not back yet";
+
+/**
+ * The short form, for a chip or a list row.
+ *
+ * @param {number} count - Late units among the model's available ones
+ * @returns {string} "2 not returned yet"
+ */
+export function unitsNotReturnedLabel(count) {
+  return `${count} not returned yet`;
+}
+
+/**
+ * The words around the late bookings' names, split so a surface can put
+ * links between them.
+ *
+ * @param {{ count: number; bookingCount: number; needed: boolean }} options
+ *   `count`: late units among the available ones. `bookingCount`: bookings
+ *   named after the lead (0 when the reader may not see them). `needed`:
+ *   whether the reservation cannot be filled without the late units.
+ * @returns {{ lead: string; tail: string }} `lead` says what is late, `tail`
+ *   what that means for the reader
+ */
+export function describeUnitsNotReturned({ count, bookingCount, needed }) {
+  const one = count === 1;
+  const where = bookingCount > 1 ? "bookings" : "a booking";
+  const verb = one ? "is" : "are";
+  const lead = `${count} of the available units ${verb} still out on ${where} that should have ended`;
+  const tail = needed
+    ? `This reservation needs ${one ? "it" : "them"} back before it starts.`
+    : `${one ? "It is" : "They are"} expected back before this booking starts.`;
+  return { lead, tail };
+}
+
+/**
+ * The whole explanation as plain text, for a surface that cannot link the
+ * bookings.
+ *
+ * @param {{ count: number; bookingNames: string[]; needed: boolean }} options
+ *   `bookingNames` is empty when the reader may not see the bookings.
+ * @returns {string} "1 of the available units is still out on a booking that
+ *   should have ended: Booking A. It is expected back before this booking
+ *   starts."
+ */
+export function unitsNotReturnedSentence({ count, bookingNames, needed }) {
+  const { lead, tail } = describeUnitsNotReturned({
+    count,
+    bookingCount: bookingNames.length,
+    needed,
+  });
+  const names = bookingNames.length > 0 ? `: ${bookingNames.join(", ")}` : "";
+  return `${lead}${names}. ${tail}`;
+}
+
+/**
+ * Whether a reservation depends on a model's late units: the units the
+ * booking would hold are more than the free units that are back.
+ *
+ * @param {{ available: number; lateUnits: number; footprint: number; quantity?: number }} options
+ *   `available`: units free for the booking's window, late ones included.
+ *   `lateUnits`: how many of those are not back. `footprint`: units of the
+ *   pool the booking already takes (named ones outside custody plus the
+ *   reservation's unassigned ones). `quantity`: units being added on top.
+ * @returns {boolean}
+ */
+export function reservationNeedsLateUnits({
+  available,
+  lateUnits,
+  footprint,
+  quantity = 0,
+}) {
+  return lateUnits > 0 && footprint + quantity > available - lateUnits;
 }

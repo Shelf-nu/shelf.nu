@@ -21,6 +21,8 @@ import {
 } from "@shelf/labels";
 import { describeRoleAudience } from "@shelf/permissions";
 
+import { isUnconfirmedRequest } from "./request-outcome";
+
 /**
  * The report form. `editing` holds the text and the error shown under it;
  * `sending` holds the text on its way; `sent` holds the server's answer.
@@ -174,33 +176,6 @@ const REPORT_UNCONFIRMED_MESSAGES = {
 } as const;
 
 /**
- * Whether a send that saved no confirmed report may still have saved one.
- *
- * A 5xx answer, a gateway timeout included, does not say the server refused
- * the report, so it counts like no answer at all. A 4xx is a refusal (the
- * hourly cap, a Personal workspace): nothing was saved.
- *
- * A send that never left the phone (`notSent`: the session failed its checks
- * before the request) saved nothing either.
- *
- * @param result.status - The HTTP status of the answer. Undefined when no
- *   readable answer arrived: offline, a timeout, or a success body the app
- *   could not read
- * @param result.notSent - True when no request was made
- * @returns true for a sent request with no status or with a 5xx
- */
-export function isUnconfirmedReport({
-  status,
-  notSent,
-}: {
-  status?: number;
-  notSent?: boolean;
-}): boolean {
-  if (notSent) return false;
-  return status === undefined || status >= 500;
-}
-
-/**
  * Whether the asset screen reloads after a send: only for one that saved no
  * confirmed report but may have saved one, so the activity the member is
  * sent to check is fresh. Not for a saved report (the screen reloads on
@@ -214,7 +189,7 @@ export function shouldReloadAfterReport(result: {
   status?: number;
   notSent?: boolean;
 }): boolean {
-  return !result.data && isUnconfirmedReport(result);
+  return !result.data && isUnconfirmedRequest(result);
 }
 
 /** Said when the server is too old to take reports from the app. */
@@ -225,7 +200,7 @@ export const REPORT_SERVER_NEEDS_UPDATE =
  * The sentence for a report that was not saved, or may not have been.
  *
  * A server without the report route asks for an update. An unconfirmed send
- * ({@link isUnconfirmedReport}) asks the member to check before sending
+ * ({@link isUnconfirmedRequest}) asks the member to check before sending
  * again. A refusal, or a send that never left the phone, shows its message.
  *
  * @param result.error - The call's error
@@ -254,7 +229,7 @@ export function reportFailureMessage({
   canReadActivity: boolean;
 }): string {
   if (serverLacksRoute) return REPORT_SERVER_NEEDS_UPDATE;
-  if (isUnconfirmedReport({ status, notSent })) {
+  if (isUnconfirmedRequest({ status, notSent })) {
     return canReadActivity
       ? REPORT_UNCONFIRMED_MESSAGES.withActivity
       : REPORT_UNCONFIRMED_MESSAGES.withoutActivity;

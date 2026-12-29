@@ -10,13 +10,13 @@
  * @see {@link file://./../assets/asset-last-audit-card.tsx}
  * @see {@link file://./../../modules/audit/asset-audit-history.server.ts}
  */
-import { auditAssetStatusLabel } from "@shelf/labels";
 import { Link } from "react-router";
 import { AuditAssetStatusBadge } from "~/components/audit/audit-asset-status-badge";
 import { AuditStatusBadge } from "~/components/audit/audit-status-badge";
 import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import type { AssetAuditHistoryItem } from "~/modules/audit/asset-audit-history.server";
+import { getAuditStatusLabel } from "~/modules/audit/audit-filter-utils";
 
 /**
  * One audit in an asset's history. Dates arrive as `Date` from a loader and
@@ -86,8 +86,13 @@ export function AuditRow({
           <AuditStatusBadge status={item.status} />
         ) : (
           <AuditAssetStatusBadge
-            status={auditAssetStatusLabel(
-              item.assetStatus,
+            status={getAuditStatusLabel(
+              {
+                expected: item.expected,
+                auditStatus: item.assetStatus,
+                expectedQuantity: item.expectedQuantity,
+                foundQuantity: item.foundQuantity,
+              },
               section === "recent"
             )}
           />

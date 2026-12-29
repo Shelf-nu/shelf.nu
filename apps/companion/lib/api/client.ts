@@ -14,9 +14,11 @@ import { CLIENT_USER_AGENT } from "./user-agent";
 import { clientCapabilityHeaders } from "./client-capabilities";
 import { chainAbort } from "../latest-request";
 import { extractErrorDetails, type ApiErrorDetails } from "./error-details";
-import { notifyForbidden, recheckAfterRefusal } from "./forbidden";
+import { notifyForbidden } from "./forbidden";
+import { notifyAuthError } from "./auth-error";
 
 export type { ApiErrorDetails };
+export { onAuthError, notifyAuthError } from "./auth-error";
 
 /**
  * Base URL of the Shelf server the app is currently connected to.
@@ -33,21 +35,6 @@ export type { ApiErrorDetails };
  */
 export function getApiBaseUrl(): string {
   return getActiveServer().baseUrl;
-}
-
-/**
- * Global auth error listener.
- * Screens can subscribe to be notified when the session expires
- * so they can redirect to the login screen.
- */
-type AuthErrorListener = () => void;
-const authErrorListeners = new Set<AuthErrorListener>();
-export function onAuthError(listener: AuthErrorListener): () => void {
-  authErrorListeners.add(listener);
-  return () => authErrorListeners.delete(listener);
-}
-export function notifyAuthError() {
-  authErrorListeners.forEach((fn) => fn());
 }
 
 /** Default request timeout (20 seconds -- generous for first cold-start request) */
@@ -391,9 +378,11 @@ export async function apiFetch<T>(
         };
       }
       const errorDetails = extractErrorDetails(json);
-      // 403 = forbidden → user lacks permission, but session is valid
+      // 403 = forbidden: the user lacks permission, the workspace became
+      // inactive, or the session still owes the code from an authenticator.
+      // The listeners (`./forbidden.ts`) tell those apart.
       if (response.status === 403) {
-        if (recheckAfterRefusal(path)) notifyForbidden();
+        notifyForbidden(path);
         return {
           data: null,
           error:
@@ -500,7 +489,7 @@ export async function apiUpload<T>(
         return { data: null, error: "Session expired. Please sign in again." };
       }
       if (response.status === 403) {
-        if (recheckAfterRefusal(path)) notifyForbidden();
+        notifyForbidden(path);
         return {
           data: null,
           error:

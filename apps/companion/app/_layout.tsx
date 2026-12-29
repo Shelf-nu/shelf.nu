@@ -58,7 +58,7 @@ if (__DEV__) {
 preloadScanSound();
 
 function RootLayoutNav() {
-  const { session, isLoading } = useAuth();
+  const { session, isLoading, mfaPending } = useAuth();
   const { isDark } = useTheme();
   const segments = useSegments();
   const router = useRouter();
@@ -78,7 +78,10 @@ function RootLayoutNav() {
   // Handle incoming deep links (shelf:// and universal links)
   useDeepLinkHandler();
 
-  // Open the screen a tapped push is about, and keep this device registered
+  // Open the screen a tapped push is about, and keep this device registered.
+  // Both wait for a fully signed-in session: `session` stays null while the
+  // code from an authenticator app is owed, and the server refuses the
+  // registration until then.
   usePushTapHandler();
   usePushRegistration();
 
@@ -90,8 +93,16 @@ function RootLayoutNav() {
     if (isLoading || !splashComplete) return;
 
     const inAuthGroup = segments[0] === "(auth)";
+    // why: the typed segments list only routes generated at build time;
+    // reading the second segment as a string keeps this check independent
+    // of that generated union.
+    const onCodeScreen = inAuthGroup && (segments as string[])[1] === "mfa";
 
-    if (!session && !inAuthGroup) {
+    if (mfaPending) {
+      // Signed in with a password, code still owed: the code screen and
+      // nothing else, wherever the app was.
+      if (!onCodeScreen) router.replace("/(auth)/mfa");
+    } else if (!session && (!inAuthGroup || onCodeScreen)) {
       router.replace("/(auth)/login");
     } else if (session && inAuthGroup) {
       router.replace(startPageRoute as any);
@@ -99,7 +110,14 @@ function RootLayoutNav() {
     // why: router from expo-router is a stable reference across renders; including it
     // would not affect behavior but adds noise to the dep array
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, isLoading, segments, splashComplete, startPageRoute]);
+  }, [
+    session,
+    mfaPending,
+    isLoading,
+    segments,
+    splashComplete,
+    startPageRoute,
+  ]);
 
   return (
     <>

@@ -309,14 +309,17 @@ export async function lockAndAssertBookingStartIsInService(
 
 /**
  * Thrown inside a transaction that, under its kit or asset locks, finds a
- * booking or kit it had to lock first: one took the kit, or the kit gained a
- * member, after the transaction read what to lock. Locking it now would break
- * the lock order above, so {@link lockOrderedTransaction} rolls the
- * transaction back and runs it again, and the new read locks that row too.
+ * booking or kit it had to lock first: one took the kit, the kit gained a
+ * member, or a booking reserved an archived asset's model, after the
+ * transaction read what to lock. Locking it now would break the lock order
+ * above, so {@link lockOrderedTransaction} rolls the transaction back and runs
+ * it again, and the new read locks that row too.
  */
 export class LockSetChangedError extends Error {
   constructor() {
-    super("A booking or kit changed while its kit slices were being changed.");
+    super(
+      "A booking or kit this change has to lock first changed after the locks were read."
+    );
   }
 }
 

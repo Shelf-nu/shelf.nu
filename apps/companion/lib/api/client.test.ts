@@ -388,9 +388,13 @@ describe("apiFetch and a refused request", () => {
     path = "/api/mobile/dashboard?orgId=org_1"
   ) {
     const realFetch = globalThis.fetch;
-    let refusals = 0;
-    const unsubscribe = forbidden.onForbidden(() => {
-      refusals += 1;
+    const refusedPaths: string[] = [];
+    let workspaceRefusals = 0;
+    const unsubscribe = forbidden.onForbidden((refused) => {
+      refusedPaths.push(refused);
+    });
+    const unsubscribeWorkspace = forbidden.onWorkspaceRefusal(() => {
+      workspaceRefusals += 1;
     });
     // why: the network is the boundary under test; the server answers with
     // the mobile API's error envelope and the given status.
@@ -402,30 +406,39 @@ describe("apiFetch and a refused request", () => {
       const request = client.apiFetch(path);
       answerRead("token-a");
       const result = await request;
-      return { result, refusals };
+      return { result, refusedPaths, workspaceRefusals };
     } finally {
       unsubscribe();
+      unsubscribeWorkspace();
       globalThis.fetch = realFetch;
     }
   }
 
-  it("tells the 403 listeners, so the workspace context re-reads /me", async () => {
-    const { result, refusals } = await fetchAnswering(403);
+  it("tells the 403 listeners the refused path, so the workspace context re-reads /me", async () => {
+    const { result, refusedPaths, workspaceRefusals } =
+      await fetchAnswering(403);
 
     assert.equal(result.status, 403);
-    assert.equal(refusals, 1);
+    assert.deepEqual(refusedPaths, ["/api/mobile/dashboard?orgId=org_1"]);
+    assert.equal(workspaceRefusals, 1);
   });
 
-  it("does not tell them when /me itself is refused, so the re-check cannot loop", async () => {
-    const { refusals } = await fetchAnswering(403, "/api/mobile/me");
+  it("tells them when /me is refused, without setting off the workspace re-check that reads /me", async () => {
+    const { refusedPaths, workspaceRefusals } = await fetchAnswering(
+      403,
+      "/api/mobile/me"
+    );
 
-    assert.equal(refusals, 0);
+    // The second-step check needs this refusal: it is the first request a
+    // restored session sends.
+    assert.deepEqual(refusedPaths, ["/api/mobile/me"]);
+    assert.equal(workspaceRefusals, 0);
   });
 
   it("does not tell them about a 404", async () => {
-    const { refusals } = await fetchAnswering(404);
+    const { refusedPaths } = await fetchAnswering(404);
 
-    assert.equal(refusals, 0);
+    assert.deepEqual(refusedPaths, []);
   });
 });
 

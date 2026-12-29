@@ -50,11 +50,13 @@ import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
+import { usePickerRemovals } from "~/hooks/use-picker-removals";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import {
   assertPickerRemovalKeepsOutSlices,
   refusalAfterSavedChanges,
@@ -248,6 +250,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const modelTabData = await getBookingModelTabData({
       organizationId,
       booking,
+      viewer: { seesAllBookings: access.bookings.seeAll },
       ...readModelTabParams(getCurrentSearchParams(request)),
       // A stale page in the URL lands on the last page, not an empty one.
       clampPageToResults: true,
@@ -857,13 +860,17 @@ export default function AddKitsToBooking() {
   const selectedBulkItemsCount = useAtomValue(selectedBulkItemsCountAtom);
   const setDisabledBulkItems = useSetAtom(setDisabledBulkItemsAtom);
 
+  /** The booking's kits, in the shape the selection holds them. */
+  const bookingKits = useMemo(
+    () => bookingKitIds.map((kitId) => ({ id: kitId })),
+    [bookingKitIds]
+  );
+  // Only kits the user unticked: a kit someone else added while the picker
+  // is open gets ticked, never submitted as removed.
+  const removedKits = usePickerRemovals(bookingKits);
   const removedKitIds = useMemo(
-    () =>
-      bookingKitIds.filter(
-        (kitId) =>
-          !selectedBulkItems.some((selectedItem) => selectedItem.id === kitId)
-      ),
-    [bookingKitIds, selectedBulkItems]
+    () => removedKits.map((kit) => kit.id),
+    [removedKits]
   );
 
   const manageAssetsUrl = `/bookings/${
@@ -879,7 +886,11 @@ export default function AddKitsToBooking() {
   const totalAssetsSelected = booking.bookingAssets.filter(
     (ba) => ba.asset.assetKits.length === 0
   ).length;
-  const hasUnsavedChanges = selectedBulkItems.length !== bookingKitIds.length;
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedKitIds.length,
+    selectedCount: selectedBulkItems.length,
+    attachedCount: bookingKitIds.length,
+  });
 
   /**
    * Total quantity reserved via model-level requests — shown as a count
@@ -903,7 +914,7 @@ export default function AddKitsToBooking() {
   const didInitializeSelectedItemsRef = useRef(false);
   if (!didInitializeSelectedItemsRef.current) {
     didInitializeSelectedItemsRef.current = true;
-    seedFormSelection(bookingKitIds.map((kitId) => ({ id: kitId })));
+    seedFormSelection(bookingKits);
   }
 
   /**
