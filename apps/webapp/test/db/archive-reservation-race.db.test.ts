@@ -32,17 +32,21 @@ import { commitTx, pause, statusOf } from "./booking-sources-helpers";
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
- * Waits until `count` connections are blocked on a row lock while running a
- * statement on the `AssetModel` table.
+ * Waits until `count` connections of this database are blocked on a lock
+ * while running a statement on the `AssetModel` table.
  *
  * @param count - How many waiters to wait for
  * @throws {Error} When fewer than `count` are waiting after five seconds
  */
 async function waitForModelLockWaiters(count: number): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt++) {
+    // Scoped to this database, so a session waiting in another database on
+    // the same server cannot stand in for the archive.
     const [row] = await db.$queryRaw<{ waiting: bigint }[]>`
       SELECT count(*) AS waiting FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock' AND query ILIKE '%"AssetModel"%'
+      WHERE datname = current_database()
+        AND wait_event_type = 'Lock'
+        AND query ILIKE '%"AssetModel"%'
     `;
     if (Number(row?.waiting ?? 0) >= count) return;
     await pause(25);

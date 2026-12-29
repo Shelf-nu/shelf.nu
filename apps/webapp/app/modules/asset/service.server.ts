@@ -113,7 +113,7 @@ import {
 } from "~/modules/booking/out-of-service-guard.server";
 import {
   findModelReservationsShortAfterArchive,
-  lockAssetModelsForReservation,
+  lockAssetModelPoolsForShrink,
   MODEL_SHORTFALL_BOOKING_STATUSES,
 } from "~/modules/booking-model-request/service.server";
 import {
@@ -3941,7 +3941,9 @@ type ArchiveLockSet = {
  *   while the shortfall is measured means a reservation either commits first,
  *   and the shortfall sees it, or waits and then measures the pool without
  *   the archived units. Without it both can commit over a pool too small for
- *   them, with no shortfall named.
+ *   them, with no shortfall named. Taken with
+ *   {@link lockAssetModelPoolsForShrink}, which skips a model already deleted
+ *   and does not block linking an asset to the model.
  *
  * Every read here runs before any lock, on every attempt, so a model changed
  * since an earlier attempt is read afresh. The caller re-reads the models
@@ -3972,9 +3974,8 @@ async function lockArchiveBookingsAndModels(
   const assetModelIds = [
     ...new Set(assets.flatMap((a) => (a.assetModelId ? [a.assetModelId] : []))),
   ];
-  const modelIds = new Set(assetModelIds);
   if (assetModelIds.length === 0) {
-    return { bookingIds: new Set(), modelIds };
+    return { bookingIds: new Set(), modelIds: new Set() };
   }
 
   const bookingIds = confirmed
@@ -3983,7 +3984,13 @@ async function lockArchiveBookingsAndModels(
         organizationId,
       })
     : new Set<string>();
-  await lockAssetModelsForReservation(tx, assetModelIds, organizationId);
+  // Only the models that still exist: a model deleted since the read leaves
+  // its assets with none, as the re-read under the asset lock will show.
+  const modelIds = await lockAssetModelPoolsForShrink(
+    tx,
+    assetModelIds,
+    organizationId
+  );
   return { bookingIds, modelIds };
 }
 

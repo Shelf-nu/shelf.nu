@@ -39,7 +39,7 @@ import {
 import { sliceHoldsKitsWhere } from "~/modules/booking/slice-kit-attribution";
 import {
   findModelReservationsShortAfterArchive,
-  lockAssetModelsForReservation,
+  lockAssetModelPoolsForShrink,
 } from "~/modules/booking-model-request/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { getUserByID } from "~/modules/user/service.server";
@@ -984,10 +984,13 @@ async function lockAndClassify(
   }
 ): Promise<LockedClassification> {
   const ids = rows.map((row) => row.id);
-  const lockedModelIds = new Set(
-    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : []))
+  // Only the models that still exist: a model deleted since the first read
+  // leaves its assets with none, as the re-read below shows.
+  const lockedModelIds = await lockAssetModelPoolsForShrink(
+    tx,
+    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : [])),
+    organizationId
   );
-  await lockAssetModelsForReservation(tx, [...lockedModelIds], organizationId);
   await lockAssetsForArchiveGuard(tx, ids, organizationId);
   const locked = await tx.asset.findMany({
     // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: a row archived since the first read is counted as skipped
