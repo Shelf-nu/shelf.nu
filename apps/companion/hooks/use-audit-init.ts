@@ -13,7 +13,7 @@ import {
 import { auditDeletedAssetLabel } from "@shelf/labels";
 import { announce } from "@/lib/a11y";
 import { reportAuditDurabilityEvent } from "@/lib/sentry";
-import { scannerLineCounts } from "@/lib/audit-result";
+import { scannerLineCounts, unsyncedDraftRows } from "@/lib/audit-result";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -268,8 +268,9 @@ export function useAuditInit({
         const serverScannedIds = new Set(
           data.existingScans.map((s) => s.assetId)
         );
-        const recoveredItems = persisted.scannedItems.filter(
-          (item) => !serverScannedIds.has(item.assetId)
+        const recoveredItems = unsyncedDraftRows(
+          persisted.scannedItems,
+          serverScannedIds
         );
         // Re-sync BOTH still-pending scans and scans that previously exhausted
         // their retries (failedQueue). Without the failedQueue, a scan dropped

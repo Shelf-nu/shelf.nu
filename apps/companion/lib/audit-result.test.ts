@@ -27,6 +27,7 @@ import {
   rowsOnAudit,
   scannedRowMark,
   rowAfterScanAnswer,
+  unsyncedDraftRows,
   scanResultFeedback,
   scannedRowSpokenLabel,
   scannedTabCount,
@@ -302,6 +303,24 @@ describe("scannedRowSpokenLabel", () => {
     );
     assert.equal(label, "Deleted asset (Mug), asset deleted, not counted.");
     assert.doesNotMatch(label, /found/);
+  });
+});
+
+describe("unsyncedDraftRows", () => {
+  it("offers back only rows that never reached the server", () => {
+    const draft = [
+      // Saved, then its asset was deleted: the server lists the scan without
+      // an asset id, so the draft's copy must not come back with a tick.
+      { assetId: "deleted", auditAssetId: "row-d" },
+      // Scanned offline, never saved.
+      { assetId: "offline" },
+      // Saved and still on the server.
+      { assetId: "kept", auditAssetId: "row-k" },
+    ];
+    assert.deepEqual(
+      unsyncedDraftRows(draft, new Set(["kept", ""])).map((row) => row.assetId),
+      ["offline"]
+    );
   });
 });
 
@@ -937,6 +956,11 @@ describe("screens read the split", () => {
     );
     assert.match(init, /setFoundCount\(resumedLines\.located\);/);
     assert.match(init, /setUnexpectedCount\(lines\.unexpected\);/);
+    // Resume offers back only draft rows that never reached the server.
+    assert.match(
+      init,
+      /const recoveredItems = unsyncedDraftRows\(\s*persisted\.scannedItems,\s*serverScannedIds\s*\);/
+    );
     assert.match(init, /setUnexpectedCount\(resumedLines\.unexpected\);/);
     assert.doesNotMatch(init, /\(prev\) => prev \+/);
     assert.doesNotMatch(init, /auditSummaryFigures/);

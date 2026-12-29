@@ -450,6 +450,25 @@ export function scannedRowSpokenLabel(
   }`;
 }
 
+/**
+ * The rows of a saved draft that never reached the server, which Resume
+ * offers back: those the server holds no scan for and that never got a
+ * server row id. A row with a row id was saved; when the server no longer
+ * lists it under its asset (the asset was deleted, so its scan comes back
+ * without an asset id, or the scan was removed elsewhere), the server's own
+ * answer stands, and the draft's copy is not offered back.
+ *
+ * @param draftRows - the rows of the saved draft
+ * @param serverScannedIds - the assets the server holds a scan for
+ */
+export function unsyncedDraftRows<
+  T extends { assetId: string; auditAssetId?: string },
+>(draftRows: readonly T[], serverScannedIds: ReadonlySet<string>): T[] {
+  return draftRows.filter(
+    (row) => !serverScannedIds.has(row.assetId) && !row.auditAssetId
+  );
+}
+
 /** The server's answer to one queued scan, as the scanner applies it. */
 export type ScanSaveAnswer =
   | {
