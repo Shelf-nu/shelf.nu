@@ -53,8 +53,9 @@ export type ModelLateUnitsNote = {
   /** The full explanation, naming the late bookings when they were sent. */
   sentence: string;
   /**
-   * Whether the booking already takes more of the pool than the units that
-   * are back. The row turns amber when it does.
+   * Whether the booking's reservation takes more of the pool than the units
+   * that are back. The row turns amber when it does. Never true for a model
+   * the booking does not reserve.
    */
   needed: boolean;
 };
@@ -73,16 +74,18 @@ export function modelLateUnitsNote(
   const late = model.notReturned;
   if (!late || late.count <= 0) return null;
 
-  // What the booking already takes from the pool: the units it holds by name
+  // A model the booking does not reserve depends on nothing yet. With a
+  // reservation, the booking takes from the pool the units it holds by name
   // (assigned ones are among them) plus the reservation's unassigned ones.
-  const outstanding = reservation
-    ? Math.max(0, reservation.quantity - reservation.fulfilledQuantity)
-    : 0;
-  const needed = reservationNeedsLateUnits({
-    available: model.available,
-    lateUnits: late.count,
-    footprint: Math.max(0, model.namedNotInCustody ?? 0) + outstanding,
-  });
+  const needed =
+    reservation !== undefined &&
+    reservationNeedsLateUnits({
+      available: model.available,
+      lateUnits: late.count,
+      footprint:
+        Math.max(0, model.namedNotInCustody ?? 0) +
+        Math.max(0, reservation.quantity - reservation.fulfilledQuantity),
+    });
 
   return {
     label: unitsNotReturnedLabel(late.count),

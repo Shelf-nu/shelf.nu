@@ -73,6 +73,17 @@ test("units the booking holds by name count against the units that are back", ()
   assert.equal(note?.needed, true);
 });
 
+test("a model the booking has not reserved never needs the late units", () => {
+  // The booking holds all three by name, but reserves none by model: there is
+  // no reservation for the note to speak of.
+  const note = modelLateUnitsNote({ ...model, namedNotInCustody: 3 });
+  assert.equal(note?.needed, false);
+  assert.match(
+    note?.sentence ?? "",
+    /It is expected back before this booking starts\.$/
+  );
+});
+
 test("no note when nothing is late, or the server sent no late units", () => {
   assert.equal(
     modelLateUnitsNote({
