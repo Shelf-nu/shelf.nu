@@ -3021,8 +3021,9 @@ export async function updateLocationKits({
        * submits every ticked kit, so the ones already here are left out of
        * both steps: connecting a kit without moving its members would part
        * them when another save moves that kit away at the same time.
+       * Returns the members that moved, for the notes.
        */
-      const placedAssetIds = await db
+      const memberMoves = await db
         .$transaction(async (tx) => {
           await tx.location.update({
             where: {
@@ -3036,7 +3037,7 @@ export async function updateLocationKits({
             },
           });
 
-          return cascadeKitLocationToAssets(
+          const placedAssetIds = await cascadeKitLocationToAssets(
             {
               kitIds: actuallyNewKitIds,
               newLocationId: locationId,
@@ -3044,6 +3045,46 @@ export async function updateLocationKits({
             },
             tx
           );
+
+          // One move per member of each kit that moved, read per kit: a
+          // quantity-tracked asset can sit in several of them, each coming
+          // from its own location. A member that was already here has not
+          // moved.
+          const moves = kitsToAdd
+            .filter((kit) => actuallyNewKitIds.includes(kit.id))
+            .flatMap((kit) =>
+              kit.assetKits
+                .filter(({ asset }) => placedAssetIds.has(asset.id))
+                .map(({ asset, quantity }) => ({
+                  kitId: kit.id,
+                  asset,
+                  from: kitMemberMoveOrigin(asset, kit.location),
+                  to: location,
+                  quantity,
+                }))
+            )
+            .filter((move) => move.from?.id !== locationId);
+
+          await recordEvents(
+            moves.map(({ kitId, asset, from, quantity }) => ({
+              organizationId,
+              actorUserId: userId,
+              action: "ASSET_LOCATION_CHANGED" as const,
+              entityType: "ASSET" as const,
+              entityId: asset.id,
+              assetId: asset.id,
+              kitId,
+              locationId,
+              field: "locationId",
+              fromValue: from?.id ?? null,
+              toValue: locationId,
+              // `meta.quantity` (qty-tracked only) = this kit's units.
+              meta: { viaKit: true, ...assetQtyMeta(asset, quantity) },
+            })),
+            tx
+          );
+
+          return moves;
         })
         .catch((cause) => {
           // A member that another save places at the same time trips a
@@ -3147,23 +3188,6 @@ export async function updateLocationKits({
         }
       }
 
-      // One move per member of each kit that moved, read per kit: a
-      // quantity-tracked asset can sit in several of them, each coming from
-      // its own location. A member that was already here has not moved.
-      const memberMoves = kitsToAdd
-        .filter((kit) => actuallyNewKitIds.includes(kit.id))
-        .flatMap((kit) =>
-          kit.assetKits
-            .filter(({ asset }) => placedAssetIds.has(asset.id))
-            .map(({ asset, quantity }) => ({
-              asset,
-              from: kitMemberMoveOrigin(asset, kit.location),
-              to: location,
-              quantity,
-            }))
-        )
-        .filter((move) => move.from?.id !== locationId);
-
       if (memberMoves.length > 0) {
         await Promise.all(
           memberMoves.map(({ asset, from, to, quantity }) =>
@@ -3254,10 +3278,42 @@ export async function updateLocationKits({
             where: kitPlacementsHere,
             select: {
               quantity: true,
-              asset: { select: { id: true, type: true, unitOfMeasure: true } },
+              assetKit: { select: { kitId: true } },
+              asset: {
+                select: {
+                  id: true,
+                  type: true,
+                  unitOfMeasure: true,
+                  assetKits: {
+                    where: { kitId: { in: detachedKitIds } },
+                    select: { kitId: true },
+                  },
+                },
+              },
             },
           });
           await tx.assetLocation.deleteMany({ where: kitPlacementsHere });
+
+          await recordEvents(
+            cleared.map(({ asset, assetKit, quantity }) => ({
+              organizationId,
+              actorUserId: userId,
+              action: "ASSET_LOCATION_CHANGED" as const,
+              entityType: "ASSET" as const,
+              entityId: asset.id,
+              assetId: asset.id,
+              // A plain row is an INDIVIDUAL member's, and that sits in one
+              // kit only.
+              kitId: assetKit?.kitId ?? asset.assetKits[0]?.kitId,
+              field: "locationId",
+              fromValue: locationId,
+              toValue: null,
+              // `meta.quantity` (qty-tracked only) = the units on this row.
+              meta: { viaKit: true, ...assetQtyMeta(asset, quantity) },
+            })),
+            tx
+          );
+
           return cleared;
         })
         .catch((cause) => {

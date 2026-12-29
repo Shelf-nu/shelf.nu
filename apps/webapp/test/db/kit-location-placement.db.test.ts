@@ -6,7 +6,9 @@
  * `AssetLocation` rows: one plain row for an INDIVIDUAL member, and one row
  * linked to the kit for a QUANTITY_TRACKED member's slice. The single-location
  * trigger and the partial unique indexes decide whether a write is accepted,
- * so only a real database can prove it.
+ * so only a real database can prove it. The history each save leaves (asset
+ * notes, location activity and recorded events) is checked next to the rows it
+ * describes.
  *
  * @see {@link file://./../../app/modules/kit/service.server.ts} `cascadeKitLocationToAssets`
  * @see {@link file://./../../app/modules/location/service.server.ts} `updateLocationKits`
@@ -14,6 +16,7 @@
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { recordEvents } from "~/modules/activity-event/service.server";
 import {
   bulkUpdateKitLocation,
   updateKitLocation,
@@ -22,6 +25,16 @@ import { updateLocationKits } from "~/modules/location/service.server";
 
 import { disconnectTestDb, getTestDb } from "./client";
 import { seedOrgWithPool } from "./fixtures";
+
+// why: events are written for real, except in the test that makes the write
+// fail, which no valid save can cause.
+vi.mock("~/modules/activity-event/service.server", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("~/modules/activity-event/service.server")
+    >();
+  return { ...original, recordEvents: vi.fn(original.recordEvents) };
+});
 
 /** Ids of the workspace each test starts from. */
 let organizationId: string;
@@ -96,6 +109,73 @@ async function locationActivity(locationId: string): Promise<string[]> {
     select: { content: true },
   });
   return notes.map((note) => readable(note.content)).sort();
+}
+
+/** One `ASSET_LOCATION_CHANGED` event, with names in place of ids. */
+type MoveEvent = {
+  asset: string;
+  kit: string | null;
+  from: string | null;
+  to: string | null;
+  /** Only recorded for a QUANTITY_TRACKED asset. */
+  units?: number;
+};
+
+/** Every location change recorded in the workspace, in a stable order. */
+async function moveEvents(): Promise<MoveEvent[]> {
+  const db = getTestDb();
+  const [events, assets, kits, locations] = await Promise.all([
+    db.activityEvent.findMany({
+      where: {
+        organizationId,
+        action: "ASSET_LOCATION_CHANGED",
+        actorUserId: userId,
+      },
+      select: {
+        assetId: true,
+        kitId: true,
+        fromValue: true,
+        toValue: true,
+        meta: true,
+      },
+    }),
+    db.asset.findMany({
+      where: { organizationId },
+      select: { id: true, title: true },
+    }),
+    db.kit.findMany({
+      where: { organizationId },
+      select: { id: true, name: true },
+    }),
+    db.location.findMany({
+      where: { organizationId },
+      select: { id: true, name: true },
+    }),
+  ]);
+  const names = new Map<unknown, string>([
+    ...assets.map(({ id, title }) => [id, title] as const),
+    ...[...kits, ...locations].map(({ id, name }) => [id, name] as const),
+  ]);
+  return events
+    .map((event) => {
+      const { quantity } = event.meta as { quantity?: number };
+      return {
+        asset: names.get(event.assetId) ?? "unknown",
+        kit: names.get(event.kitId) ?? null,
+        from: names.get(event.fromValue) ?? null,
+        to: names.get(event.toValue) ?? null,
+        ...(quantity === undefined ? {} : { units: quantity }),
+      };
+    })
+    .sort((a, b) => `${a.asset} ${a.kit}`.localeCompare(`${b.asset} ${b.kit}`));
+}
+
+/** Forgets the notes and events of a test's own preparation. */
+async function clearHistory() {
+  const db = getTestDb();
+  await db.activityEvent.deleteMany({ where: { organizationId } });
+  await db.note.deleteMany({ where: { asset: { organizationId } } });
+  await db.locationNote.deleteMany({ where: { location: { organizationId } } });
 }
 
 /** The ids of an asset's placement rows. */
@@ -392,6 +472,49 @@ describe("saving a location's Add kits picker", () => {
     expect(await assetHistory(lensId)).toEqual([
       "Db set the location to Van via parent kit assignment.",
     ]);
+    expect(await moveEvents()).toEqual([
+      { asset: "Lens", kit: "Lens kit", from: null, to: "Van" },
+      {
+        asset: "Pool asset",
+        kit: "Camera kit",
+        from: null,
+        to: "Van",
+        units: 3,
+      },
+      { asset: "Pool asset", kit: "Lens kit", from: null, to: "Van", units: 4 },
+    ]);
+  });
+
+  it("records nothing for kits that are already there", async () => {
+    await bulkMove([cameraKitId, lensKitId], vanId);
+    await clearHistory();
+
+    await savePicker(vanId, [cameraKitId, lensKitId]);
+
+    expect(await moveEvents()).toEqual([]);
+    expect(await locationActivity(vanId)).toEqual([]);
+  });
+
+  it("records where each member of a kit came from", async () => {
+    await bulkMove([cameraKitId], warehouseId);
+    await placeByHand(lensId, warehouseId);
+    await clearHistory();
+
+    await savePicker(vanId, [cameraKitId, lensKitId]);
+
+    // The Lens kit had no location, so its units of the pool came from none.
+    expect(await moveEvents()).toEqual([
+      { asset: "Camera", kit: "Camera kit", from: "Warehouse", to: "Van" },
+      { asset: "Lens", kit: "Lens kit", from: "Warehouse", to: "Van" },
+      {
+        asset: "Pool asset",
+        kit: "Camera kit",
+        from: "Warehouse",
+        to: "Van",
+        units: 3,
+      },
+      { asset: "Pool asset", kit: "Lens kit", from: null, to: "Van", units: 4 },
+    ]);
   });
 
   it("records a member's departure on the location it leaves", async () => {
@@ -428,9 +551,7 @@ describe("saving a location's Add kits picker", () => {
       where: { assetId: cameraId, organizationId },
       data: { locationId: warehouseId },
     });
-    await getTestDb().note.deleteMany({
-      where: { assetId: { in: [cameraId, filtersId] } },
-    });
+    await clearHistory();
 
     await savePicker(vanId, [], [cameraKitId]);
 
@@ -438,7 +559,69 @@ describe("saving a location's Add kits picker", () => {
     expect(await assetHistory(filtersId)).toEqual([
       "Db removed 3 units from Van via parent kit removal.",
     ]);
+    expect(await moveEvents()).toEqual([
+      {
+        asset: "Pool asset",
+        kit: "Camera kit",
+        from: "Van",
+        to: null,
+        units: 3,
+      },
+    ]);
   });
+
+  it.each(["plain", "linked"])(
+    "records one event per placement the removed kits held when a member's row is %s",
+    async (shape) => {
+      await bulkMove([cameraKitId, lensKitId], vanId);
+      if (shape === "linked") await linkPlacementToKit(cameraId, cameraKitId);
+      await clearHistory();
+
+      await savePicker(vanId, [], [cameraKitId, lensKitId]);
+
+      // The 2 units placed at Van by hand stay there and are not recorded.
+      expect(await moveEvents()).toEqual([
+        { asset: "Camera", kit: "Camera kit", from: "Van", to: null },
+        { asset: "Lens", kit: "Lens kit", from: "Van", to: null },
+        {
+          asset: "Pool asset",
+          kit: "Camera kit",
+          from: "Van",
+          to: null,
+          units: 3,
+        },
+        {
+          asset: "Pool asset",
+          kit: "Lens kit",
+          from: "Van",
+          to: null,
+          units: 4,
+        },
+      ]);
+    }
+  );
+
+  it.each([
+    {
+      change: "adding",
+      save: () => savePicker(vanId, [lensKitId]),
+    },
+    {
+      change: "removing",
+      save: () => savePicker(vanId, [], [cameraKitId]),
+    },
+  ])(
+    "leaves everything in place when $change a kit cannot be recorded",
+    async ({ save }) => {
+      await bulkMove([cameraKitId], vanId);
+      const before = [await kitLocations(), await placements()];
+      vi.mocked(recordEvents).mockRejectedValueOnce(new Error("not recorded"));
+
+      await expect(save()).rejects.toThrow();
+
+      expect([await kitLocations(), await placements()]).toEqual(before);
+    }
+  );
 
   it.each(["plain", "linked"])(
     "clears only the removed kit's own rows when its member's row is %s",
