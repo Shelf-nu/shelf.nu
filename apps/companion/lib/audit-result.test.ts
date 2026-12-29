@@ -353,10 +353,43 @@ describe("rowAfterScanAnswer", () => {
         assetId: "a",
         isExpected: true,
         syncFailed: false,
+        assetDeleted: false,
         foundQuantity: 2,
         auditAssetId: "row-a",
       }
     );
+  });
+
+  it("clears an earlier deleted marker once a save succeeds", () => {
+    const saved = rowAfterScanAnswer(
+      row({
+        assetId: "a",
+        isExpected: true,
+        assetDeleted: true,
+        syncFailed: true,
+      }),
+      { kind: "synced", auditAssetId: "row-a" },
+      expectedIds
+    );
+    assert.equal(saved.assetDeleted, false);
+    assert.equal(scannerLineCounts(expectedIds, [saved]).located, 1);
+  });
+
+  it("takes an expected asset refused as gone out of every count", () => {
+    // A and B expected; A scanned offline, then deleted on the web.
+    const ids = new Set(["a", "b"]);
+    const refused = rowAfterScanAnswer(
+      row({ assetId: "a", isExpected: true }),
+      { kind: "failed", gone: true },
+      ids
+    );
+    assert.deepEqual(scannerLineCounts(ids, [refused]), {
+      expected: 1,
+      located: 0,
+      unexpected: 0,
+    });
+    assert.equal(scannedTabCount(ids, [refused]), 0);
+    assert.equal(scannedResult(0, rowsOnAudit(ids, [refused])).countedShort, 0);
   });
 
   it("makes a saved scan of an asset removed from the audit unexpected, so it counts as one", () => {
@@ -924,6 +957,8 @@ describe("screens read the split", () => {
       /color=\{toast\.type === "short" \? "#1C1917" : "#fff"\}/
     );
     assert.doesNotMatch(scan, /uncounted/);
+    // Sync answers go through applyScanAnswerRef only.
+    assert.doesNotMatch(scan, /setScannedItemsRef|setSelectedItemRef/);
     assert.match(scan, /foundCount=\{liveResult\.found\}/);
     const header = scan.slice(scan.indexOf("<ProgressHeader"));
     const headerProps = header.slice(0, header.indexOf("/>"));
@@ -956,6 +991,12 @@ describe("screens read the split", () => {
     );
     assert.match(init, /setFoundCount\(resumedLines\.located\);/);
     assert.match(init, /setUnexpectedCount\(lines\.unexpected\);/);
+    // A queued count of a saved row left out rebuilds it from the draft row,
+    // keeping its name and evidence.
+    assert.match(
+      init,
+      /const draftRow = persisted\.scannedItems\.find\(\s*\(row\) => row\.assetId === e\.assetId\s*\);/
+    );
     // Resume offers back only draft rows that never reached the server.
     assert.match(
       init,

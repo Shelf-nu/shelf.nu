@@ -1126,6 +1126,15 @@ export const AUDIT_ASSET_STATUS_TONES = Object.freeze({
 });
 
 /**
+ * The message a scan save answers with (404) when the scanned asset is gone
+ * from the workspace: deleted, or never in it. The phone tells this refusal
+ * apart from the other 404s of the save (the audit itself not found) by this
+ * text, so the server sends it and the phone compares with it.
+ */
+export const AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE =
+  "The scanned asset could not be found in this workspace. It may have been deleted or belong to a different organization.";
+
+/**
  * Tone for each way an expected, located pool can read
  * ({@link AUDIT_RESULT_LABELS}). A pool counted short is located with units
  * short, so it warns like the statistic that counts it; a pool without a

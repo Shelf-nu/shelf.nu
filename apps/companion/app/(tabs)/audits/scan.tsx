@@ -271,16 +271,6 @@ function AuditScannerContent() {
     { assetId: string; name: string; isExpected: boolean; scannedAt: string }[]
   >([]);
 
-  // Ref to hold setScannedItems - populated after useAuditInit
-  const setScannedItemsRef = useRef<React.Dispatch<
-    React.SetStateAction<ScannedItem[]>
-  > | null>(null);
-
-  // Ref to hold setSelectedItem - used by handleScanSynced
-  const setSelectedItemRef = useRef<React.Dispatch<
-    React.SetStateAction<ScannedItem | null>
-  > | null>(null);
-
   // Applies the server's answer to a queued scan to the list, the open sheet
   // and the figures; populated after useAuditInit, which owns that state.
   const applyScanAnswerRef = useRef<
@@ -406,8 +396,6 @@ function AuditScannerContent() {
 
   // Keep the stable ref in sync with the audit init ref
   stableScannedItemsRef.current = scannedItemsRef.current;
-  // Wire up setScannedItems for the scan sync callback
-  setScannedItemsRef.current = setScannedItems;
 
   // Track expectedTotal in a ref for animateProgress
   const expectedTotalRef = useRef(expectedTotal);
@@ -433,8 +421,6 @@ function AuditScannerContent() {
   // Opening the sheet once proves the user found evidence capture, which
   // retires the coachmark for good.
   const [hasOpenedEvidence, setHasOpenedEvidence] = useState(false);
-  // Wire up setSelectedItem for the scan sync callback
-  setSelectedItemRef.current = setSelectedItem;
   // The server answered a queued scan: correct its row (and the open sheet)
   // by `rowAfterScanAnswer`, then count the figures again from the rows.
   applyScanAnswerRef.current = (assetId, answer) => {

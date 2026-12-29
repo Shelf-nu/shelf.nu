@@ -19,6 +19,7 @@
  */
 
 import { countExpectation, countPromptDefault } from "@shelf/quantity-control";
+import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
 
 import { scanToastKind } from "./audit-result";
 
@@ -430,8 +431,9 @@ export type DrainScanQueueArgs<
   ) => void;
   /**
    * A scan exhausted its retries and moved to `failed`. `gone` is true when
-   * the last answer was a 404: the asset (or the audit) no longer exists, so
-   * the scan can never land.
+   * the last answer was the save's "asset not found" 404: the asset no longer
+   * exists, so the scan can never land. Other 404s (the audit not found) are
+   * not `gone`.
    */
   onFailed?: (entry: E, info: { gone: boolean }) => void;
   /**
@@ -548,7 +550,11 @@ export async function drainScanQueue<
       const rows = items.current;
       const index = rows.findIndex((item) => item.assetId === entry.assetId);
       if (index !== -1) rows[index] = { ...rows[index], syncFailed: true };
-      onFailed?.(entry, { gone: answer?.status === 404 });
+      onFailed?.(entry, {
+        gone:
+          answer?.status === 404 &&
+          answer?.error === AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+      });
       persist(entry);
       continue;
     }

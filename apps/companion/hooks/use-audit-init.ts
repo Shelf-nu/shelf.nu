@@ -335,29 +335,44 @@ export function useAuditInit({
                     !recoveredIds.has(e.assetId) &&
                     !serverScannedIds.has(e.assetId)
                 )
-                .map((e) => ({
-                  assetId: e.assetId,
-                  name:
-                    expectedAssetMapRef.current.get(e.assetId)?.name ??
-                    "Scanned asset",
-                  isExpected: e.isExpected,
-                  scannedAt: new Date().toISOString(),
-                  expectedQuantity:
-                    expectedAssetMapRef.current.get(e.assetId)
-                      ?.expectedQuantity ?? null,
-                  foundQuantity: e.foundQuantity ?? null,
-                  unitOfMeasure:
-                    expectedAssetMapRef.current.get(e.assetId)?.unitOfMeasure ??
-                    null,
-                  locationName:
-                    expectedAssetMapRef.current.get(e.assetId)?.locationName ??
-                    null,
-                  thumbnailImage:
-                    expectedAssetMapRef.current.get(e.assetId)
-                      ?.thumbnailImage ??
-                    expectedAssetMapRef.current.get(e.assetId)?.mainImage ??
-                    null,
-                }));
+                .map((e) => {
+                  // A saved row left out of the recovered rows (it got a
+                  // server row id) keeps its name and evidence when its
+                  // queued count rebuilds it.
+                  const draftRow = persisted.scannedItems.find(
+                    (row) => row.assetId === e.assetId
+                  );
+                  if (draftRow) {
+                    return {
+                      ...draftRow,
+                      foundQuantity:
+                        e.foundQuantity ?? draftRow.foundQuantity ?? null,
+                    };
+                  }
+                  return {
+                    assetId: e.assetId,
+                    name:
+                      expectedAssetMapRef.current.get(e.assetId)?.name ??
+                      "Scanned asset",
+                    isExpected: e.isExpected,
+                    scannedAt: new Date().toISOString(),
+                    expectedQuantity:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.expectedQuantity ?? null,
+                    foundQuantity: e.foundQuantity ?? null,
+                    unitOfMeasure:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.unitOfMeasure ?? null,
+                    locationName:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.locationName ?? null,
+                    thumbnailImage:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.thumbnailImage ??
+                      expectedAssetMapRef.current.get(e.assetId)?.mainImage ??
+                      null,
+                  };
+                });
               const allRecovered = [...recoveredItems, ...queuedOnlyItems];
 
               // Merge recovered items into state

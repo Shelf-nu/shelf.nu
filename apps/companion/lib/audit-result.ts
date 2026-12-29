@@ -137,6 +137,11 @@ export function auditSummaryFigures(
  *
  * @param located - expected lines scanned, at any count
  * @param expected - lines the audit expects
+ *
+ * MIRROR of the web's `foundPercentage` in
+ * `apps/webapp/app/modules/audit/quantity.ts` (round, then never 100 while
+ * short); change one, change both. Display only. Extraction target:
+ * `@shelf/quantity-control`.
  */
 export function scannedPercent(located: number, expected: number): number {
   if (expected <= 0) return 0;
@@ -222,6 +227,12 @@ export type AuditRowResultKey =
  *   a server that does not send the counts
  * @returns `countedShort` or `notCounted` for a located pool that falls short
  *   or has no count, otherwise the status itself
+ *
+ * MIRROR of the web's row label choice, `getAuditStatusLabel` in
+ * `apps/webapp/app/modules/audit/audit-filter-utils.ts`: the deciding rule is
+ * shared (`locatedLineKind`), the choice of key and words is copied. The
+ * server decides nothing from it. Extraction target: `@shelf/quantity-control`
+ * (a pure row-result key both apps read).
  */
 export function auditRowResultKey(
   row: { status: AuditAssetStatusKey } & Partial<AuditRowQuantity>
@@ -248,19 +259,19 @@ export function auditRowResultLabel(key: AuditRowResultKey): string {
 
 /**
  * The scanned rows that are lines of the audit: expected rows whose asset the
- * audit still expects, and unexpected rows. An expected row whose asset has
- * left the audit (deleted, or removed from it) is a line of nothing, so it
+ * audit still expects, and unexpected rows. A row whose asset was deleted, or
+ * an expected row whose asset left the audit, is a line of nothing, so it
  * counts nowhere: not located, not unexpected, not in the split.
  *
  * @param expectedIds - the assets the audit expects, from the same payload
  * @param items - the scanned rows
  */
-export function rowsOnAudit<T extends { assetId: string; isExpected: boolean }>(
-  expectedIds: ReadonlySet<string>,
-  items: readonly T[]
-): T[] {
+export function rowsOnAudit<
+  T extends { assetId: string; isExpected: boolean; assetDeleted?: boolean },
+>(expectedIds: ReadonlySet<string>, items: readonly T[]): T[] {
   return items.filter(
-    (item) => !item.isExpected || expectedIds.has(item.assetId)
+    (item) =>
+      !item.assetDeleted && (!item.isExpected || expectedIds.has(item.assetId))
   );
 }
 
@@ -273,8 +284,9 @@ export function rowsOnAudit<T extends { assetId: string; isExpected: boolean }>(
  * @param expectedIds - the assets the audit expects
  * @param items - the scanned rows
  * @returns expected lines; expected lines scanned at any count; and unexpected
- *   lines, an unexpected scan whose asset was deleted left out, as the
- *   audit's rows leave it out
+ *   lines. A scan whose asset was deleted counts in none of them, and an
+ *   expected asset found deleted leaves the expected lines, as the audit's
+ *   rows leave it out
  */
 export function scannerLineCounts(
   expectedIds: ReadonlySet<string>,
@@ -289,12 +301,17 @@ export function scannerLineCounts(
     onAudit.filter((item) => item.isExpected).map((item) => item.assetId)
   );
   const unexpected = new Set(
-    onAudit
-      .filter((item) => !item.isExpected && !item.assetDeleted)
+    onAudit.filter((item) => !item.isExpected).map((item) => item.assetId)
+  );
+  // An expected asset found deleted since the audit loaded (its save was
+  // refused as gone) leaves the expected lines too, as the server's rows do.
+  const deletedExpected = new Set(
+    items
+      .filter((item) => item.assetDeleted && expectedIds.has(item.assetId))
       .map((item) => item.assetId)
   );
   return {
-    expected: expectedIds.size,
+    expected: expectedIds.size - deletedExpected.size,
     located: located.size,
     unexpected: unexpected.size,
   };
@@ -517,7 +534,9 @@ export function rowAfterScanAnswer<
   return {
     ...row,
     ...(answer.auditAssetId ? { auditAssetId: answer.auditAssetId } : {}),
+    // Saved: the asset exists, whatever an earlier answer said.
     syncFailed: false,
+    assetDeleted: false,
     ...(answer.storedCount !== undefined
       ? { foundQuantity: answer.storedCount }
       : {}),

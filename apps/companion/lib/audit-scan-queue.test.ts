@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
 
 import {
   auditScanDecision,
@@ -664,13 +665,23 @@ describe("drainScanQueue", () => {
     assert.deepEqual(run.gone, [false]);
   });
 
-  it("reports a scan refused with a 404 as gone: its asset no longer exists", async () => {
+  it("reports a scan refused because its asset is gone as gone", async () => {
     const run = await replay({
       queue: [queued({ foundQuantity: 8, retryCount: 2 })],
-      answers: [{ data: null, error: "Not found", status: 404 }],
+      answers: [
+        { data: null, error: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE, status: 404 },
+      ],
     });
     assert.deepEqual(run.failures, ["pool-1"]);
     assert.deepEqual(run.gone, [true]);
+  });
+
+  it("does not take any other 404 (the audit not found) for a gone asset", async () => {
+    const run = await replay({
+      queue: [queued({ foundQuantity: 8, retryCount: 2 })],
+      answers: [{ data: null, error: "Audit session not found", status: 404 }],
+    });
+    assert.deepEqual(run.gone, [false]);
   });
 
   it("updates the rows the screen holds now, not the array it held when the request left", async () => {
