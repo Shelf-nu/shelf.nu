@@ -927,6 +927,27 @@ test("a mention in a fenced block reads as a name, and a code label as its words
   );
 });
 
+test("code in a link's label keeps its asterisks and spaces", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "[**see** `**a  b**`](https://example.com)",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
+    [{ type: "link", text: "see `**a  b**`", url: "https://example.com" }]
+  );
+  assert.deepEqual(
+    markdocToSegments(
+      "[**mail** `**a  b**`](mailto:zz@example.com)",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
+    [{ type: "text", text: "mail `**a  b**`" }]
+  );
+});
+
 test("a comment full of unmatched backticks and fences is read quickly", () => {
   const long = [
     Array.from({ length: 200 }, (_, i) => "`".repeat(i + 1)).join(" "),
