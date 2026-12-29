@@ -388,6 +388,8 @@ export type ReplayScannedItem = {
   assetId: string;
   auditAssetId?: string | null;
   syncFailed?: boolean;
+  /** The save was refused because the asset is gone: the row counts nowhere. */
+  assetDeleted?: boolean;
   foundQuantity?: number | null;
 };
 
@@ -542,19 +544,28 @@ export async function drainScanQueue<
 
     const retries = (entry.retryCount ?? 0) + 1;
     if (retries >= maxRetries) {
-      // Never silently drop the scan, or an asset the worker saw as Found is
-      // lost and later marked MISSING on completion. Move it to the failed
-      // queue (persisted, re-syncable) and mark its row.
+      // The save's "asset not found" 404: the asset no longer exists, so the
+      // scan can never land. It leaves the queue for good (kept, it would be
+      // offered back and sent again on every Resume, and would hold back
+      // completion), and its row is marked deleted so it counts nowhere.
+      const gone =
+        answer?.status === 404 &&
+        answer?.error === AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE;
+      // Never silently drop any other scan, or an asset the worker saw as
+      // Found is lost and later marked MISSING on completion. Move it to the
+      // failed queue (persisted, re-syncable) and mark its row.
       queue.current.shift();
-      failed.current.push({ ...entry, retryCount: undefined });
+      if (!gone) failed.current.push({ ...entry, retryCount: undefined });
       const rows = items.current;
       const index = rows.findIndex((item) => item.assetId === entry.assetId);
-      if (index !== -1) rows[index] = { ...rows[index], syncFailed: true };
-      onFailed?.(entry, {
-        gone:
-          answer?.status === 404 &&
-          answer?.error === AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
-      });
+      if (index !== -1) {
+        rows[index] = {
+          ...rows[index],
+          syncFailed: true,
+          ...(gone ? { assetDeleted: true } : {}),
+        };
+      }
+      onFailed?.(entry, { gone });
       persist(entry);
       continue;
     }

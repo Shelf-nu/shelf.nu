@@ -98,7 +98,7 @@ type UseAuditInitParams = {
    */
   userId: string | undefined;
   progressAnim: Animated.Value;
-  animateProgress: (newFound: number) => void;
+  animateProgress: (newFound: number, expected?: number) => void;
   processQueue: () => void;
   scanQueueRef: React.MutableRefObject<ScanQueueEntry[]>;
 };
@@ -419,7 +419,7 @@ export function useAuditInit({
               const resumedLines = scannerLineCounts(expectedIds, merged);
               setExpectedTotal(resumedLines.expected);
               setFoundCount(resumedLines.located);
-              animateProgress(resumedLines.located);
+              animateProgress(resumedLines.located, resumedLines.expected);
               setUnexpectedCount(resumedLines.unexpected);
 
               announce(

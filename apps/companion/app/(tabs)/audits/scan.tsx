@@ -248,9 +248,10 @@ function AuditScannerContent() {
   // ── Scan line animation (shared hook) ───────────────
 
   const animateProgress = useCallback(
-    (newFound: number) => {
-      // Need expectedTotal, but it's from auditInit — we'll use a ref
-      const total = expectedTotalRef.current;
+    (newFound: number, expected?: number) => {
+      // The expected lines when the caller just counted them (the state has
+      // not rendered yet); otherwise the last rendered total.
+      const total = expected ?? expectedTotalRef.current;
       if (total === 0) return;
       const progress = Math.min(newFound / total, 1);
       Animated.timing(progressAnim, {
@@ -441,7 +442,7 @@ function AuditScannerContent() {
     setExpectedTotal(lines.expected);
     setFoundCount(lines.located);
     setUnexpectedCount(lines.unexpected);
-    animateProgress(lines.located);
+    animateProgress(lines.located, lines.expected);
   };
 
   const handleItemPress = useCallback((item: ScannedItem) => {
@@ -544,7 +545,7 @@ function AuditScannerContent() {
       setExpectedTotal(linesLeft.expected);
       setFoundCount(linesLeft.located);
       setUnexpectedCount(linesLeft.unexpected);
-      animateProgress(linesLeft.located);
+      animateProgress(linesLeft.located, linesLeft.expected);
 
       handleCloseEvidenceModal();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

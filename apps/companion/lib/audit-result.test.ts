@@ -316,6 +316,8 @@ describe("unsyncedDraftRows", () => {
       { assetId: "offline" },
       // Saved and still on the server.
       { assetId: "kept", auditAssetId: "row-k" },
+      // Refused because its asset is gone: it can never land.
+      { assetId: "refused", assetDeleted: true },
     ];
     assert.deepEqual(
       unsyncedDraftRows(draft, new Set(["kept", ""])).map((row) => row.assetId),
@@ -1008,6 +1010,26 @@ describe("screens read the split", () => {
     assert.match(init, /setUnexpectedCount\(resumedLines\.unexpected\);/);
     assert.doesNotMatch(init, /\(prev\) => prev \+/);
     assert.doesNotMatch(init, /auditSummaryFigures/);
+  });
+
+  it("the progress bar divides by the expected total it was just counted with", () => {
+    // The expected total is state: the next render brings it, so a bar
+    // animated from the last rendered total lags a recount that changed it.
+    const scan = source("app", "(tabs)", "audits", "scan.tsx");
+    const init = source("hooks", "use-audit-init.ts");
+    assert.match(scan, /animateProgress\(lines\.located, lines\.expected\);/);
+    assert.match(
+      scan,
+      /animateProgress\(linesLeft\.located, linesLeft\.expected\);/
+    );
+    assert.match(
+      init,
+      /animateProgress\(resumedLines\.located, resumedLines\.expected\);/
+    );
+    assert.match(
+      scan,
+      /const total = expected \?\? expectedTotalRef\.current;/
+    );
   });
 
   it("every scanner count of located lines comes from the one source", () => {

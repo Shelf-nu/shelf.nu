@@ -479,10 +479,14 @@ export function scannedRowSpokenLabel(
  * @param serverScannedIds - the assets the server holds a scan for
  */
 export function unsyncedDraftRows<
-  T extends { assetId: string; auditAssetId?: string },
+  T extends { assetId: string; auditAssetId?: string; assetDeleted?: boolean },
 >(draftRows: readonly T[], serverScannedIds: ReadonlySet<string>): T[] {
   return draftRows.filter(
-    (row) => !serverScannedIds.has(row.assetId) && !row.auditAssetId
+    (row) =>
+      !serverScannedIds.has(row.assetId) &&
+      !row.auditAssetId &&
+      // Refused because its asset is gone: it can never land.
+      !row.assetDeleted
   );
 }
 

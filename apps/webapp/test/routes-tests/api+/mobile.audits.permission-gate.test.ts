@@ -76,6 +76,7 @@ import {
   requireMobilePermission,
 } from "~/modules/api/mobile-auth.server";
 import {
+  getAuditResult,
   getAuditSessionDetails,
   getAuditsForOrganization,
 } from "~/modules/audit/service.server";
@@ -151,5 +152,7 @@ describe.each([
     refuse.on = true;
     expect(await statusOf(run())).toBe(403);
     expect(read).not.toHaveBeenCalled();
+    // The detail route's result figures are a read of their own.
+    expect(getAuditResult).not.toHaveBeenCalled();
   });
 });

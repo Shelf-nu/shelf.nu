@@ -674,6 +674,12 @@ describe("drainScanQueue", () => {
     });
     assert.deepEqual(run.failures, ["pool-1"]);
     assert.deepEqual(run.gone, [true]);
+    // It can never land: it leaves for good instead of waiting to be resent,
+    // and its row is marked deleted so it counts nowhere.
+    assert.deepEqual(run.refs.queue.current, []);
+    assert.deepEqual(run.refs.failed.current, []);
+    assert.equal(run.refs.items.current[0].assetDeleted, true);
+    assert.equal(run.persisted, 1);
   });
 
   it("does not take any other 404 (the audit not found) for a gone asset", async () => {
@@ -682,6 +688,8 @@ describe("drainScanQueue", () => {
       answers: [{ data: null, error: "Audit session not found", status: 404 }],
     });
     assert.deepEqual(run.gone, [false]);
+    assert.equal(run.refs.failed.current.length, 1);
+    assert.equal(run.refs.items.current[0].assetDeleted, undefined);
   });
 
   it("updates the rows the screen holds now, not the array it held when the request left", async () => {
