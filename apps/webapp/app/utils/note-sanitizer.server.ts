@@ -43,21 +43,43 @@ const parseMarkdocAttributes = (rawAttributes: string) => {
  */
 type NoteTagName = Exclude<MarkdocTagName, "raw">;
 
+/**
+ * Marks where a name belongs while the note around it is cleaned, as
+ * `<mark>index<mark>`. A private-use character: it has no meaning in ordinary
+ * text, and the Markdown cleanup leaves it alone.
+ */
+const NAME_MARK = "\uE000";
+const NAME_MARK_REGEX = /\uE000(\d+)\uE000/g;
+
+/**
+ * Replaces each Markdoc tag with the words it stands for.
+ *
+ * @param text - Raw note content
+ * @param prefs - Fully-resolved format prefs for `{% date %}` tags
+ * @param names - Collects the names of records. The returned text holds a mark
+ *   for each instead of the name, so cleaning it cannot change them.
+ */
 const sanitizeMarkdocTags = (
   text: string,
-  prefs: ResolvedFormatPrefs
+  prefs: ResolvedFormatPrefs,
+  names: string[]
 ): string =>
   text.replace(
     MARKDOC_TAG_REGEX,
     (_fullMatch, tagName: string, rawAttributes: string) => {
       const attrs = parseMarkdocAttributes(rawAttributes);
+      const markName = (name = "") =>
+        name
+          ? `${NAME_MARK}${
+              names.push(decodeHtmlEntities(name)) - 1
+            }${NAME_MARK}`
+          : "";
       // Typed as the registered tags so a missing case fails typecheck. A
       // stored note can still hold any other tag, which `default` reads.
       const noteTag = tagName as NoteTagName;
       switch (noteTag) {
         case "link": {
-          const textAttr = attrs.text ?? attrs.to ?? "";
-          return decodeHtmlEntities(textAttr);
+          return markName(attrs.text ?? attrs.to);
         }
         case "date": {
           const value = attrs.value;
@@ -113,11 +135,11 @@ const sanitizeMarkdocTags = (
           return newText || oldText;
         }
         case "name": {
-          return decodeHtmlEntities(attrs.text ?? "");
+          return markName(attrs.text);
         }
         case "tag":
         case "category_badge": {
-          return decodeHtmlEntities(attrs.name ?? "");
+          return markName(attrs.name);
         }
         // Thumbnails have no words; the text around the tag stands on its own.
         case "audit_images": {
@@ -134,7 +156,8 @@ const sanitizeMarkdocTags = (
 
 /**
  * Strips Markdoc tags from a note and formats any `{% date %}` tags with the
- * caller's resolved date/time preferences.
+ * caller's resolved date/time preferences. Markdown is stripped from the words
+ * around the tags; the names in them stay as typed.
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)
@@ -146,10 +169,11 @@ export const sanitizeNoteContent = (
 ): string => {
   if (!content) return "";
 
-  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs);
+  const names: string[] = [];
+  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, names);
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
   return cleanMarkdownFormatting(decodedEntities, {
     preserveLineBreaks: true,
-  });
+  }).replace(NAME_MARK_REGEX, (mark, index) => names[Number(index)] ?? mark);
 };

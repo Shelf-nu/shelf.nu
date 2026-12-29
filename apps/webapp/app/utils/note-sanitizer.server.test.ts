@@ -171,6 +171,25 @@ Bold text with link and code const x = 1.`);
     expect(sanitize(`Before ${tag} after.`)).toBe(`Before ${words} after.`);
   });
 
+  it.each([
+    ["link", (name: string) => wrapLinkForNote("/assets/1", name)],
+    ["typed name", (name: string) => wrapNameForNote(name)],
+    ["asset tag", (name: string) => wrapTagForNote({ name })],
+    [
+      "category",
+      (name: string) =>
+        wrapCategoryForNote({ id: "1", name, color: "#AB339F" }),
+    ],
+  ])("keeps the punctuation of the name in a %s", (_writer, wrap) => {
+    // Each of these is Markdown syntax in the note around the name.
+    const first = wrap("CAM_01 [spare]");
+    const second = wrap("Rack ~2 * A*B");
+
+    expect(sanitize(`**Moved** ${first} to _the_ ${second}.`)).toBe(
+      "Moved CAM_01 [spare] to the Rack ~2 * A*B."
+    );
+  });
+
   it("leaves only the written text of a note with photos", () => {
     const note = buildAuditImagesNoteContent({
       content: "Lens is scratched",
