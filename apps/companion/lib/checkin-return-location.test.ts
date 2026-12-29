@@ -19,6 +19,8 @@ import {
   describeReturnOriginOption,
   hasKitSlices,
   returnOriginFor,
+  scannedReturnLocations,
+  scannerReturnOriginFor,
   setReturnChoice,
 } from "./checkin-return-location";
 
@@ -109,6 +111,50 @@ test("setting a choice records it; choosing the origin again clears it", () => {
   const picked = setReturnChoice({}, "ba-1", "loc-bench");
   assert.deepEqual(picked, { "ba-1": "loc-bench" });
   assert.deepEqual(setReturnChoice(picked, "ba-1", null), {});
+});
+
+test("a choice can carry the picked location's name as well as its id", () => {
+  const bench = { id: "loc-bench", name: "ZZ Bench" };
+  const picked = setReturnChoice({}, "asset-1", bench);
+  assert.deepEqual(picked, { "asset-1": bench });
+  assert.deepEqual(setReturnChoice(picked, "asset-1", null), {});
+});
+
+test("a scanned one-way row offers no choice: the scanner sends a bare id, which returns nothing", () => {
+  const withOrigin = row([slice({ returnOrigin: ORIGIN })]);
+  assert.equal(
+    scannerReturnOriginFor({ ...withOrigin, consumptionType: "ONE_WAY" }),
+    null
+  );
+  assert.equal(
+    scannerReturnOriginFor({ ...withOrigin, consumptionType: "TWO_WAY" })
+      ?.sliceId,
+    "ba-1"
+  );
+  assert.equal(scannerReturnOriginFor(withOrigin)?.sliceId, "ba-1");
+});
+
+test("a scanned check-in sends only choices for rows sent now that still offer a choice", () => {
+  const bench = { id: "loc-bench", name: "ZZ Bench" };
+  const choices = {
+    "asset-1": bench,
+    // Its row no longer offers a choice (refreshed to one-way, say).
+    "asset-stale": { id: "loc-x", name: "ZZ X" },
+    // Not in this submit.
+    "asset-gone": { id: "loc-y", name: "ZZ Y" },
+  };
+  assert.deepEqual(
+    scannedReturnLocations(
+      choices,
+      ["asset-1", "asset-stale"],
+      (assetId) => assetId !== "asset-stale"
+    ),
+    { "asset-1": "loc-bench" }
+  );
+  assert.equal(
+    scannedReturnLocations(choices, ["asset-stale"], () => false),
+    undefined
+  );
 });
 
 test("return locations carry only real choices, and are absent when there are none", () => {

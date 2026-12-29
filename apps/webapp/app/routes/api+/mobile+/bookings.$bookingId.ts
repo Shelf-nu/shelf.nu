@@ -517,6 +517,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           ? ba.asset.assetKits.find((ak) => ak.id === ba.assetKitId)?.kit ??
             null
           : null;
+      // Sent only on a standalone pool slice, to a caller who may choose.
+      const returnOrigin = returnOrigins.get(ba.id);
       const slice: SliceRow = {
         bookingAssetId: ba.id,
         quantity: ba.quantity,
@@ -535,11 +537,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             hasPlacements: placedPoolIds.has(ba.asset.id),
           })?.parts ?? [],
         sourceAllocation: ba.sourceAllocation,
-        ...(returnOrigins.has(ba.id)
+        ...(returnOrigin
           ? {
               returnOrigin: {
-                locationId: returnOrigins.get(ba.id)!.locationId,
-                label: returnOrigins.get(ba.id)!.label,
+                locationId: returnOrigin.locationId,
+                label: returnOrigin.label,
               },
             }
           : {}),

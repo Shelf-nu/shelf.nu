@@ -11102,1373 +11102,1339 @@ export async function partialCheckinBooking({
     const submittedDispositions = dispositions;
     /** Return moves this check-in applied, for the notes after the commit. */
     let appliedReturnMoves: AppliedReturnMove[] = [];
-    const txResult = await lockOrderedTransaction(async (tx) => {
-      appliedReturnMoves = [];
-      // A copy per run: the loop below writes the default of a bare quantity
-      // scan onto its disposition, and a run that starts again has to work
-      // that default out from what is out by then.
-      const dispositions = submittedDispositions.map((d) => ({ ...d }));
-      // The lock order (`out-of-service-guard.server.ts`) before the first
-      // write: this booking and the planning bookings that can lose kit
-      // slices to units destroyed here, then the booking's kits, then the
-      // asset rows this session writes. The booking row comes first: removing
-      // a slice holds it while it marks the slice's logs and deletes it, so a
-      // check-in queues behind it and never writes a log between the two.
-      const lockedBookings = await lockForKitSliceRemoval(tx, {
-        assetKitIds: bookingFound.bookingAssets.flatMap((ba) =>
-          ba.assetKitId &&
-          assetTypeById.get(ba.assetId) === AssetType.QUANTITY_TRACKED
-            ? [ba.assetKitId]
-            : []
-        ),
-        kitIds: [...kitIdsBySliceId.values()].flatMap((ids) => [...ids]),
-        assetIds: effectiveAssetIds,
-        ownBookingId: id,
-        organizationId,
-      });
+    const txResult = await lockOrderedTransaction(
+      async (tx) => {
+        appliedReturnMoves = [];
+        // A copy per run: the loop below writes the default of a bare quantity
+        // scan onto its disposition, and a run that starts again has to work
+        // that default out from what is out by then.
+        const dispositions = submittedDispositions.map((d) => ({ ...d }));
+        // The lock order (`out-of-service-guard.server.ts`) before the first
+        // write: this booking and the planning bookings that can lose kit
+        // slices to units destroyed here, then the booking's kits, then the
+        // asset rows this session writes. The booking row comes first: removing
+        // a slice holds it while it marks the slice's logs and deletes it, so a
+        // check-in queues behind it and never writes a log between the two.
+        const lockedBookings = await lockForKitSliceRemoval(tx, {
+          assetKitIds: bookingFound.bookingAssets.flatMap((ba) =>
+            ba.assetKitId &&
+            assetTypeById.get(ba.assetId) === AssetType.QUANTITY_TRACKED
+              ? [ba.assetKitId]
+              : []
+          ),
+          kitIds: [...kitIdsBySliceId.values()].flatMap((ids) => [...ids]),
+          assetIds: effectiveAssetIds,
+          ownBookingId: id,
+          organizationId,
+        });
 
-      /**
-       * Per-asset quantity dispositions for QUANTITY_TRACKED assets.
-       * Runs before the status updates so the pool-drain guard can
-       * read the current `Asset.quantity`. Uses the row-lock pattern
-       * to serialize concurrent check-in sessions on the same asset.
-       */
-      const qtySummaries: QtyDispositionSummary[] = [];
+        /**
+         * Per-asset quantity dispositions for QUANTITY_TRACKED assets.
+         * Runs before the status updates so the pool-drain guard can
+         * read the current `Asset.quantity`. Uses the row-lock pattern
+         * to serialize concurrent check-in sessions on the same asset.
+         */
+        const qtySummaries: QtyDispositionSummary[] = [];
 
-      /**
-       * Each pool's destroyed units over all of this check-in's dispositions
-       * (the drawer sends one per slice): one reconcile and one ledger write
-       * per pool after the loop, against the stock read before the pool's
-       * first write (see {@link reconcilePoolPlacementDrop}).
-       */
-      const placementDropsByAssetId = new Map<
-        string,
-        PoolPlacementDrop & { stockBefore: StockChangeInput["before"] }
-      >();
-      const fullyReconciledQtyAssetIds: string[] = [];
+        /**
+         * Each pool's destroyed units over all of this check-in's dispositions
+         * (the drawer sends one per slice): one reconcile and one ledger write
+         * per pool after the loop, against the stock read before the pool's
+         * first write (see {@link reconcilePoolPlacementDrop}).
+         */
+        const placementDropsByAssetId = new Map<
+          string,
+          PoolPlacementDrop & { stockBefore: StockChangeInput["before"] }
+        >();
+        const fullyReconciledQtyAssetIds: string[] = [];
 
-      // Structured `ASSET_QUANTITY_CHANGED` events for the pool decrements
-      // below — collected across dispositions and flushed once with
-      // `recordEvents` so the loop stays within the interactive-tx budget.
-      const quantityChangeEvents: Parameters<typeof recordEvents>[0] = [];
+        // Structured `ASSET_QUANTITY_CHANGED` events for the pool decrements
+        // below — collected across dispositions and flushed once with
+        // `recordEvents` so the loop stays within the interactive-tx budget.
+        const quantityChangeEvents: Parameters<typeof recordEvents>[0] = [];
 
-      /**
-       * Quantity-tracked assets holding at least one kit slice on this
-       * booking. Units destroyed out of a kit slice leave the kit too, so for
-       * these the session's dispositions are kept and later spread over the
-       * slices (see `spreadSessionDispositionsOverSlices`).
-       */
-      const qtyAssetIdsWithKitSlice = new Set(
-        bookingFound.bookingAssets
-          .filter(
-            (ba) =>
-              ba.assetKitId &&
-              assetTypeById.get(ba.assetId) === AssetType.QUANTITY_TRACKED
-          )
-          .map((ba) => ba.assetId)
-      );
-      /** Dispositions logged before this session, per kit-holding asset. */
-      const priorLogsByAssetId = new Map<
-        string,
-        Array<{ bookingAssetId: string | null; quantity: number }>
-      >();
-      /** This session's dispositions, per kit-holding asset. */
-      const sessionLogsByAssetId = new Map<
-        string,
-        Array<{
-          bookingAssetId: string | null;
-          category: CheckinDispositionCategory;
-          quantity: number;
-        }>
-      >();
-
-      /** Every QUANTITY_TRACKED asset this session touches, in id order. */
-      const qtyAssetIdsInSession = [
-        ...new Set(
-          dispositions
+        /**
+         * Quantity-tracked assets holding at least one kit slice on this
+         * booking. Units destroyed out of a kit slice leave the kit too, so for
+         * these the session's dispositions are kept and later spread over the
+         * slices (see `spreadSessionDispositionsOverSlices`).
+         */
+        const qtyAssetIdsWithKitSlice = new Set(
+          bookingFound.bookingAssets
             .filter(
-              (d) => assetTypeById.get(d.assetId) === AssetType.QUANTITY_TRACKED
+              (ba) =>
+                ba.assetKitId &&
+                assetTypeById.get(ba.assetId) === AssetType.QUANTITY_TRACKED
             )
-            .map((d) => d.assetId)
-        ),
-      ].sort();
-      /** Every asset this session checks in, whatever its type. */
-      const sessionAssetIds = [
-        ...new Set(dispositions.map((d) => d.assetId)),
-      ].sort();
+            .map((ba) => ba.assetId)
+        );
+        /** Dispositions logged before this session, per kit-holding asset. */
+        const priorLogsByAssetId = new Map<
+          string,
+          Array<{ bookingAssetId: string | null; quantity: number }>
+        >();
+        /** This session's dispositions, per kit-holding asset. */
+        const sessionLogsByAssetId = new Map<
+          string,
+          Array<{
+            bookingAssetId: string | null;
+            category: CheckinDispositionCategory;
+            quantity: number;
+          }>
+        >();
 
-      /**
-       * Lock order: the booking first, then every asset of the session up
-       * front in one sorted statement, the order every other booking flow
-       * locks in. The booking lock serializes this session with every other
-       * writer of the booking's slices and source rows. The loop below walks
-       * `dispositions` in payload order, so locking as it goes would let two
-       * sessions that share assets take the locks in reverse and deadlock.
-       * The asset statement returns the rows; they are kept, and this
-       * session's own pool decrements are applied to them as it goes, so no
-       * disposition has to read its asset again.
-       *
-       * The locked status is the one that holds: a booking cancelled,
-       * completed or archived since the read above is refused here, before
-       * the asset lock and before anything is written.
-       */
-      assertBookingIsCheckinable({
-        status: await lockBookingForStatusCheck(tx, id, organizationId),
-        bookingId: id,
-      });
-      const lockedAssetById = await lockAssetRowsForQuantityUpdate(
-        tx,
-        qtyAssetIdsInSession,
-        organizationId
-      );
-
-      /**
-       * Source rows of converted groups: each disposition is settled on the
-       * rows its units were out from before its logs are written, and every
-       * log gets its shares at `commitSettlement` below. LEGACY groups keep
-       * the path below unchanged. The asset lock above covers every asset the
-       * settlement opens. This is the transaction's only source call, so its
-       * own probe is the one probe: with adoption off and no converted group
-       * it reads nothing else.
-       */
-      const settlement = await openSettlement(tx, {
-        organizationId,
-        bookingId: id,
-        assetIds: qtyAssetIdsInSession,
-        assetsLocked: true,
-      });
-
-      /**
-       * The booking's slices as they stand under the locks. The booking was
-       * loaded before the transaction, and a check-out of the same booking
-       * that commits in between changes what a slice sent, where it left from
-       * and whether it is still out. Everything below that sizes, places or
-       * settles a slice reads these rows.
-       */
-      const dispatchBySliceId = new Map(
-        (sessionAssetIds.length > 0
-          ? await tx.bookingAsset.findMany({
-              where: { bookingId: id, assetId: { in: sessionAssetIds } },
-              select: {
-                id: true,
-                assetId: true,
-                quantity: true,
-                checkedOutAt: true,
-                checkedOutQuantity: true,
-                checkedInAt: true,
-                sourceLocationId: true,
-                sourceKitId: true,
-              },
-            })
-          : []
-        ).map((row) => [row.id, row])
-      );
-      assertSessionSlicesStillOnBooking({
-        bookingId: id,
-        readSliceIds: bookingFound.bookingAssets
-          .filter((slice) => sessionAssetIds.includes(slice.assetId))
-          .map((slice) => slice.id),
-        lockedSliceIds: [...dispatchBySliceId.values()]
-          .filter((slice) => sessionAssetIds.includes(slice.assetId))
-          .map((slice) => slice.id),
-      });
-      const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
-        ...slice,
-        ...dispatchBySliceId.get(slice.id),
-      }));
-
-      /** Return moves of the dispositions below, applied after the commit. */
-      const returnMoves = createReturnMoveCollector(tx, organizationId);
-      const lockedSliceById = new Map(
-        lockedSlices.map((slice) => [slice.id, slice])
-      );
-
-      /**
-       * Units still to check in, read once under the locks. The asset's
-       * figure is counted down as each disposition claims units (see
-       * `computeBookingCheckinRemaining` for why that matches a fresh read).
-       */
-      const checkinRemaining = await computeBookingCheckinRemaining(
-        tx,
-        id,
-        qtyAssetIdsInSession
-      );
-
-      /**
-       * Units each asset has in custody, for the pool-drain guard. Read once
-       * under the locks: nothing in this transaction moves custody.
-       */
-      const custodyUnitsByAssetId = new Map<string, number>();
-      if (qtyAssetIdsInSession.length > 0) {
-        const custodyGroups = (await tx.custody.groupBy({
-          by: ["assetId"],
-          where: { assetId: { in: qtyAssetIdsInSession } },
-          _sum: { quantity: true },
-        })) as Array<{
-          assetId: string;
-          _sum: { quantity: number | null } | null;
-        }>;
-        for (const group of custodyGroups) {
-          custodyUnitsByAssetId.set(group.assetId, group._sum?.quantity ?? 0);
-        }
-      }
-
-      /**
-       * Units logged on this booking before this session, for the assets that
-       * hold a kit slice. Read once, under the locks and before this session
-       * writes any log, so a concurrent session cannot slip in between.
-       */
-      const kitHoldingAssetIds = qtyAssetIdsInSession.filter((assetId) =>
-        qtyAssetIdsWithKitSlice.has(assetId)
-      );
-      if (kitHoldingAssetIds.length > 0) {
-        const priorLogs = (await tx.consumptionLog.findMany({
-          where: {
-            ...COUNTS_ON_BOOKING,
-            bookingId: id,
-            assetId: { in: kitHoldingAssetIds },
-            category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
-          },
-          select: { assetId: true, bookingAssetId: true, quantity: true },
-        })) as Array<{
-          assetId: string;
-          bookingAssetId: string | null;
-          quantity: number;
-        }>;
-        for (const assetId of kitHoldingAssetIds) {
-          priorLogsByAssetId.set(
-            assetId,
-            priorLogs
-              .filter((log) => log.assetId === assetId)
-              .map(({ bookingAssetId, quantity }) => ({
-                bookingAssetId,
-                quantity,
-              }))
-          );
-        }
-      }
-
-      /**
-       * Every RETURN log of the request, written in one insert after the loop.
-       * No step in the loop reads logs from the database: what this request
-       * has already claimed is counted down in memory (`checkinRemaining`,
-       * the settlement, and `sessionLogsByAssetId` for kit-holding assets).
-       */
-      const returnLogs: ConsumptionLogEntry[] = [];
-      for (const disp of dispositions) {
-        if (assetTypeById.get(disp.assetId) !== AssetType.QUANTITY_TRACKED) {
-          continue;
-        }
-
-        const lockedAsset = lockedAssetById.get(disp.assetId);
-        if (!lockedAsset) {
-          // Unreachable: every quantity-tracked disposition's asset is in
-          // `qtyAssetIdsInSession`, and the lock throws a 404 for any it
-          // cannot find. Narrows the type for the code below.
-          throw new ShelfError({
-            cause: null,
-            status: 500,
-            label,
-            message: "Something went wrong while checking in the booking.",
-            additionalData: { assetId: disp.assetId, bookingId: id },
-          });
-        }
+        /** Every QUANTITY_TRACKED asset this session touches, in id order. */
+        const qtyAssetIdsInSession = [
+          ...new Set(
+            dispositions
+              .filter(
+                (d) =>
+                  assetTypeById.get(d.assetId) === AssetType.QUANTITY_TRACKED
+              )
+              .map((d) => d.assetId)
+          ),
+        ].sort();
+        /** Every asset this session checks in, whatever its type. */
+        const sessionAssetIds = [
+          ...new Set(dispositions.map((d) => d.assetId)),
+        ].sort();
 
         /**
-         * Remaining as read under the lock, minus what this session already
-         * claimed. Reading inside the transaction closes the race with another
-         * check-in session that committed between our loader read and our tx
-         * start.
-         */
-        const remaining = checkinRemaining.byAsset.get(disp.assetId) ?? 0;
-
-        /**
-         * Per-slice cap (Polish-7b): when the drawer targets a specific
-         * BookingAsset slice, bound the claim by BOTH the slice's own
-         * remaining AND the asset-level remaining. The asset-level guard
-         * still backstops the total (and counts legacy NULL-tagged logs),
-         * while the slice guard stops one slice over-claiming into
-         * another. Legacy callers omit `bookingAssetId` → asset-level cap
-         * only, unchanged.
-         */
-        /**
-         * A converted group gives back what is out from its source rows: on
-         * the named slice, or on every slice of the asset for an untagged
-         * request. The log arithmetic above is the LEGACY reading.
-         */
-        const convertedOut = unitsOutInSettlement(settlement, {
-          assetId: disp.assetId,
-          sliceId: disp.bookingAssetId,
-        });
-        let cap = convertedOut ?? remaining;
-        if (convertedOut === null && disp.bookingAssetId) {
-          const sliceRemaining =
-            checkinRemaining.bySlice.get(disp.bookingAssetId) ?? 0;
-          cap = Math.min(cap, sliceRemaining);
-        }
-
-        /**
-         * Units of the asset that left and are not accounted for yet. Only
-         * these can come back or have been used up: consuming units that
-         * never left the shelf would destroy stock (and on a kit slice leave
-         * the kit holding units the stock no longer has), and returning them
-         * would log a return for units that never went out. Mirrors the
-         * auto-default in `checkinBooking`.
+         * Lock order: the booking first, then every asset of the session up
+         * front in one sorted statement, the order every other booking flow
+         * locks in. The booking lock serializes this session with every other
+         * writer of the booking's slices and source rows. The loop below walks
+         * `dispositions` in payload order, so locking as it goes would let two
+         * sessions that share assets take the locks in reverse and deadlock.
+         * The asset statement returns the rows; they are kept, and this
+         * session's own pool decrements are applied to them as it goes, so no
+         * disposition has to read its asset again.
          *
-         * Every entry is held to this figure for the asset. One that names
-         * its slice is also held to what that slice still has out
-         * (`sliceStillOut`), so it cannot claim a sibling's units either.
-         * A converted group reads both from its source rows (`convertedOut`,
-         * already scoped to the named slice), never from the logs.
+         * The locked status is the one that holds: a booking cancelled,
+         * completed or archived since the read above is refused here, before
+         * the asset lock and before anything is written.
          */
-        const slicesOfAsset = lockedSlices.filter(
-          (slice) => slice.assetId === disp.assetId
+        assertBookingIsCheckinable({
+          status: await lockBookingForStatusCheck(tx, id, organizationId),
+          bookingId: id,
+        });
+        const lockedAssetById = await lockAssetRowsForQuantityUpdate(
+          tx,
+          qtyAssetIdsInSession,
+          organizationId
         );
-        /**
-         * Units a slice sent on its current trip. The remaining figures count
-         * only the current trip's logs, so the units sent must match:
-         * subtracting one from the other leaves the units still out.
-         */
-        const sentOnThisTrip = (slice: (typeof slicesOfAsset)[number]) =>
-          resolveSentUnits(slice) - unitsSentOnEarlierTrips(slice);
-        const unitsStillOut =
-          convertedOut ??
-          Math.max(
-            0,
-            slicesOfAsset.reduce(
-              (sum, slice) => sum + sentOnThisTrip(slice),
-              0
-            ) -
-              (slicesOfAsset.reduce((sum, slice) => sum + slice.quantity, 0) -
-                remaining)
-          );
 
         /**
-         * What the named slice still has out: the units it sent minus the
-         * logs tagged with it. `null` for an entry that names no slice, and
-         * for a converted group, whose `convertedOut` already answers it.
+         * Source rows of converted groups: each disposition is settled on the
+         * rows its units were out from before its logs are written, and every
+         * log gets its shares at `commitSettlement` below. LEGACY groups keep
+         * the path below unchanged. The asset lock above covers every asset the
+         * settlement opens. This is the transaction's only source call, so its
+         * own probe is the one probe: with adoption off and no converted group
+         * it reads nothing else.
          */
-        const namedSlice =
-          convertedOut === null && disp.bookingAssetId
-            ? slicesOfAsset.find((slice) => slice.id === disp.bookingAssetId)
-            : undefined;
-        const sliceStillOut = namedSlice
-          ? Math.max(
-              0,
-              sentOnThisTrip(namedSlice) -
-                (namedSlice.quantity -
-                  (checkinRemaining.bySlice.get(namedSlice.id) ?? 0))
-            )
-          : null;
-
-        // Bare scan of a QUANTITY_TRACKED asset (no explicit disposition):
-        // default to the units still out: return them for a returnable
-        // (TWO_WAY) asset, consume them for a consumable (ONE_WAY) one. Mirrors
-        // checkinBooking's big-button default. Only bare ids reach here with a
-        // zero disposition (the guard above rejects an explicit zero), so this
-        // never overrides an operator's explicit returned/consumed split.
-        if (
-          bareCheckinAssetIds.has(disp.assetId) &&
-          sumDisposition(disp) === 0
-        ) {
-          // Re-scan of an asset with no units left to check in (`cap === 0`):
-          // reject instead of writing a no-op PartialBookingCheckin + event.
-          // Matches the `claimed > cap` rejection an explicit re-scan gets.
-          if (cap <= 0) {
-            throw new ShelfError({
-              cause: null,
-              status: 400,
-              label,
-              message: `Cannot check in "${lockedAsset.title}" — no units remain to check in on this booking.`,
-              shouldBeCaptured: false,
-            });
-          }
-          if (unitsStillOut === 0) {
-            throw new ShelfError({
-              cause: null,
-              status: 400,
-              label,
-              message: `Cannot check in "${lockedAsset.title}": none of its units are out on this booking.`,
-              shouldBeCaptured: false,
-            });
-          }
-          if (lockedAsset.consumptionType === "ONE_WAY") {
-            disp.consumed = Math.min(cap, unitsStillOut);
-          } else {
-            disp.returned = Math.min(cap, unitsStillOut);
-          }
-        }
-
-        const claimed = sumDisposition(disp);
-
-        if (claimed > cap) {
-          throw new ShelfError({
-            cause: null,
-            status: 400,
-            label,
-            message:
-              convertedOut === null
-                ? `Cannot check in ${claimed} units for "${lockedAsset.title}". Only ${cap} remaining on this booking.`
-                : `Cannot check in ${claimed} units for "${lockedAsset.title}". Only ${cap} are out on this booking.`,
-            shouldBeCaptured: false,
-          });
-        }
-        const stillOut = Math.min(
-          unitsStillOut,
-          sliceStillOut ?? unitsStillOut
-        );
-        if (claimed > stillOut) {
-          throw new ShelfError({
-            cause: null,
-            status: 400,
-            label,
-            message: `Cannot check in ${claimed} units for "${lockedAsset.title}". Only ${stillOut} are out on this booking.`,
-            shouldBeCaptured: false,
-          });
-        }
-
-        // Settled on the source rows before any log is written. An untagged
-        // request is spread over the slices standalone first, the order the
-        // LEGACY spread below uses; the pieces it plans are this
-        // disposition's, read back below to tag each log with the slice its
-        // units were settled on.
-        const plannedBefore = settlement.planned.length;
-        const settled = settleUnits(settlement, {
-          sliceId: disp.bookingAssetId ?? null,
-          assetId: disp.assetId,
-          returned: disp.returned,
-          consumed: disp.consumed,
-          lost: disp.lost,
-          damaged: disp.damaged,
+        const settlement = await openSettlement(tx, {
+          organizationId,
+          bookingId: id,
+          assetIds: qtyAssetIdsInSession,
+          assetsLocked: true,
         });
 
-        const poolDecrement =
-          (disp.consumed ?? 0) + (disp.lost ?? 0) + (disp.damaged ?? 0);
-
-        /** The pool's stock before this check-in's first write, for the ledger. */
-        const stockBefore =
-          poolDecrement > 0 && !placementDropsByAssetId.has(disp.assetId)
-            ? await readStockState(tx, {
-                assetId: disp.assetId,
-                organizationId,
+        /**
+         * The booking's slices as they stand under the locks. The booking was
+         * loaded before the transaction, and a check-out of the same booking
+         * that commits in between changes what a slice sent, where it left from
+         * and whether it is still out. Everything below that sizes, places or
+         * settles a slice reads these rows.
+         */
+        const dispatchBySliceId = new Map(
+          (sessionAssetIds.length > 0
+            ? await tx.bookingAsset.findMany({
+                where: { bookingId: id, assetId: { in: sessionAssetIds } },
+                select: {
+                  id: true,
+                  assetId: true,
+                  quantity: true,
+                  checkedOutAt: true,
+                  checkedOutQuantity: true,
+                  checkedInAt: true,
+                  sourceLocationId: true,
+                  sourceKitId: true,
+                },
               })
+            : []
+          ).map((row) => [row.id, row])
+        );
+        assertSessionSlicesStillOnBooking({
+          bookingId: id,
+          readSliceIds: bookingFound.bookingAssets
+            .filter((slice) => sessionAssetIds.includes(slice.assetId))
+            .map((slice) => slice.id),
+          lockedSliceIds: [...dispatchBySliceId.values()]
+            .filter((slice) => sessionAssetIds.includes(slice.assetId))
+            .map((slice) => slice.id),
+        });
+        const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
+          ...slice,
+          ...dispatchBySliceId.get(slice.id),
+        }));
+
+        /** Return moves of the dispositions below, applied after the commit. */
+        const returnMoves = createReturnMoveCollector(tx, organizationId);
+        const lockedSliceById = new Map(
+          lockedSlices.map((slice) => [slice.id, slice])
+        );
+
+        /**
+         * Units still to check in, read once under the locks. The asset's
+         * figure is counted down as each disposition claims units (see
+         * `computeBookingCheckinRemaining` for why that matches a fresh read).
+         */
+        const checkinRemaining = await computeBookingCheckinRemaining(
+          tx,
+          id,
+          qtyAssetIdsInSession
+        );
+
+        /**
+         * Units each asset has in custody, for the pool-drain guard. Read once
+         * under the locks: nothing in this transaction moves custody.
+         */
+        const custodyUnitsByAssetId = new Map<string, number>();
+        if (qtyAssetIdsInSession.length > 0) {
+          const custodyGroups = (await tx.custody.groupBy({
+            by: ["assetId"],
+            where: { assetId: { in: qtyAssetIdsInSession } },
+            _sum: { quantity: true },
+          })) as Array<{
+            assetId: string;
+            _sum: { quantity: number | null } | null;
+          }>;
+          for (const group of custodyGroups) {
+            custodyUnitsByAssetId.set(group.assetId, group._sum?.quantity ?? 0);
+          }
+        }
+
+        /**
+         * Units logged on this booking before this session, for the assets that
+         * hold a kit slice. Read once, under the locks and before this session
+         * writes any log, so a concurrent session cannot slip in between.
+         */
+        const kitHoldingAssetIds = qtyAssetIdsInSession.filter((assetId) =>
+          qtyAssetIdsWithKitSlice.has(assetId)
+        );
+        if (kitHoldingAssetIds.length > 0) {
+          const priorLogs = (await tx.consumptionLog.findMany({
+            where: {
+              ...COUNTS_ON_BOOKING,
+              bookingId: id,
+              assetId: { in: kitHoldingAssetIds },
+              category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
+            },
+            select: { assetId: true, bookingAssetId: true, quantity: true },
+          })) as Array<{
+            assetId: string;
+            bookingAssetId: string | null;
+            quantity: number;
+          }>;
+          for (const assetId of kitHoldingAssetIds) {
+            priorLogsByAssetId.set(
+              assetId,
+              priorLogs
+                .filter((log) => log.assetId === assetId)
+                .map(({ bookingAssetId, quantity }) => ({
+                  bookingAssetId,
+                  quantity,
+                }))
+            );
+          }
+        }
+
+        /**
+         * Every RETURN log of the request, written in one insert after the loop.
+         * No step in the loop reads logs from the database: what this request
+         * has already claimed is counted down in memory (`checkinRemaining`,
+         * the settlement, and `sessionLogsByAssetId` for kit-holding assets).
+         */
+        const returnLogs: ConsumptionLogEntry[] = [];
+        for (const disp of dispositions) {
+          if (assetTypeById.get(disp.assetId) !== AssetType.QUANTITY_TRACKED) {
+            continue;
+          }
+
+          const lockedAsset = lockedAssetById.get(disp.assetId);
+          if (!lockedAsset) {
+            // Unreachable: every quantity-tracked disposition's asset is in
+            // `qtyAssetIdsInSession`, and the lock throws a 404 for any it
+            // cannot find. Narrows the type for the code below.
+            throw new ShelfError({
+              cause: null,
+              status: 500,
+              label,
+              message: "Something went wrong while checking in the booking.",
+              additionalData: { assetId: disp.assetId, bookingId: id },
+            });
+          }
+
+          /**
+           * Remaining as read under the lock, minus what this session already
+           * claimed. Reading inside the transaction closes the race with another
+           * check-in session that committed between our loader read and our tx
+           * start.
+           */
+          const remaining = checkinRemaining.byAsset.get(disp.assetId) ?? 0;
+
+          /**
+           * Per-slice cap (Polish-7b): when the drawer targets a specific
+           * BookingAsset slice, bound the claim by BOTH the slice's own
+           * remaining AND the asset-level remaining. The asset-level guard
+           * still backstops the total (and counts legacy NULL-tagged logs),
+           * while the slice guard stops one slice over-claiming into
+           * another. Legacy callers omit `bookingAssetId` → asset-level cap
+           * only, unchanged.
+           */
+          /**
+           * A converted group gives back what is out from its source rows: on
+           * the named slice, or on every slice of the asset for an untagged
+           * request. The log arithmetic above is the LEGACY reading.
+           */
+          const convertedOut = unitsOutInSettlement(settlement, {
+            assetId: disp.assetId,
+            sliceId: disp.bookingAssetId,
+          });
+          let cap = convertedOut ?? remaining;
+          if (convertedOut === null && disp.bookingAssetId) {
+            const sliceRemaining =
+              checkinRemaining.bySlice.get(disp.bookingAssetId) ?? 0;
+            cap = Math.min(cap, sliceRemaining);
+          }
+
+          /**
+           * Units of the asset that left and are not accounted for yet. Only
+           * these can come back or have been used up: consuming units that
+           * never left the shelf would destroy stock (and on a kit slice leave
+           * the kit holding units the stock no longer has), and returning them
+           * would log a return for units that never went out. Mirrors the
+           * auto-default in `checkinBooking`.
+           *
+           * Every entry is held to this figure for the asset. One that names
+           * its slice is also held to what that slice still has out
+           * (`sliceStillOut`), so it cannot claim a sibling's units either.
+           * A converted group reads both from its source rows (`convertedOut`,
+           * already scoped to the named slice), never from the logs.
+           */
+          const slicesOfAsset = lockedSlices.filter(
+            (slice) => slice.assetId === disp.assetId
+          );
+          /**
+           * Units a slice sent on its current trip. The remaining figures count
+           * only the current trip's logs, so the units sent must match:
+           * subtracting one from the other leaves the units still out.
+           */
+          const sentOnThisTrip = (slice: (typeof slicesOfAsset)[number]) =>
+            resolveSentUnits(slice) - unitsSentOnEarlierTrips(slice);
+          const unitsStillOut =
+            convertedOut ??
+            Math.max(
+              0,
+              slicesOfAsset.reduce(
+                (sum, slice) => sum + sentOnThisTrip(slice),
+                0
+              ) -
+                (slicesOfAsset.reduce((sum, slice) => sum + slice.quantity, 0) -
+                  remaining)
+            );
+
+          /**
+           * What the named slice still has out: the units it sent minus the
+           * logs tagged with it. `null` for an entry that names no slice, and
+           * for a converted group, whose `convertedOut` already answers it.
+           */
+          const namedSlice =
+            convertedOut === null && disp.bookingAssetId
+              ? slicesOfAsset.find((slice) => slice.id === disp.bookingAssetId)
+              : undefined;
+          const sliceStillOut = namedSlice
+            ? Math.max(
+                0,
+                sentOnThisTrip(namedSlice) -
+                  (namedSlice.quantity -
+                    (checkinRemaining.bySlice.get(namedSlice.id) ?? 0))
+              )
             : null;
 
-        /**
-         * Pool-drain guard: `Asset.quantity` must stay ≥ current custody
-         * sum. Mirrors the invariant from `adjustQuantity` — we never let
-         * the physical pool drop below what team members are holding.
-         */
-        if (poolDecrement > 0) {
-          const inCustody = custodyUnitsByAssetId.get(disp.assetId) ?? 0;
-          const projected = (lockedAsset.quantity ?? 0) - poolDecrement;
-          if (projected < inCustody) {
+          // Bare scan of a QUANTITY_TRACKED asset (no explicit disposition):
+          // default to the units still out: return them for a returnable
+          // (TWO_WAY) asset, consume them for a consumable (ONE_WAY) one. Mirrors
+          // checkinBooking's big-button default. Only bare ids reach here with a
+          // zero disposition (the guard above rejects an explicit zero), so this
+          // never overrides an operator's explicit returned/consumed split.
+          if (
+            bareCheckinAssetIds.has(disp.assetId) &&
+            sumDisposition(disp) === 0
+          ) {
+            // Re-scan of an asset with no units left to check in (`cap === 0`):
+            // reject instead of writing a no-op PartialBookingCheckin + event.
+            // Matches the `claimed > cap` rejection an explicit re-scan gets.
+            if (cap <= 0) {
+              throw new ShelfError({
+                cause: null,
+                status: 400,
+                label,
+                message: `Cannot check in "${lockedAsset.title}" — no units remain to check in on this booking.`,
+                shouldBeCaptured: false,
+              });
+            }
+            if (unitsStillOut === 0) {
+              throw new ShelfError({
+                cause: null,
+                status: 400,
+                label,
+                message: `Cannot check in "${lockedAsset.title}": none of its units are out on this booking.`,
+                shouldBeCaptured: false,
+              });
+            }
+            if (lockedAsset.consumptionType === "ONE_WAY") {
+              disp.consumed = Math.min(cap, unitsStillOut);
+            } else {
+              disp.returned = Math.min(cap, unitsStillOut);
+            }
+          }
+
+          const claimed = sumDisposition(disp);
+
+          if (claimed > cap) {
             throw new ShelfError({
               cause: null,
               status: 400,
               label,
-              message: `Cannot remove ${poolDecrement} units from "${lockedAsset.title}" — ${inCustody} are currently in custody and would be left uncovered.`,
+              message:
+                convertedOut === null
+                  ? `Cannot check in ${claimed} units for "${lockedAsset.title}". Only ${cap} remaining on this booking.`
+                  : `Cannot check in ${claimed} units for "${lockedAsset.title}". Only ${cap} are out on this booking.`,
               shouldBeCaptured: false,
             });
           }
-        }
-
-        /**
-         * The slice these units belong to, for the location they left from.
-         * A disposition that names no slice (an older phone app, or a
-         * check-in that sends only asset ids) resolves when the asset has a
-         * single slice on this booking.
-         */
-        const sourceSlice = sliceForDisposition(lockedSlices, {
-          assetId: disp.assetId,
-          bookingAssetId: disp.bookingAssetId,
-        });
-        /**
-         * The disposition as the logs record it: one share per slice, each
-         * tagged with its `bookingAssetId` where a slice can be found for it,
-         * so no reader has to guess later which slice the units came back to.
-         * Units beyond every slice's room have no slice to name and stay
-         * untagged.
-         *
-         * A disposition that names its slice, or whose asset has one slice
-         * here, is a single share. One that names none on an asset with
-         * several slices is split by {@link spreadUntaggedCheckin}, in the
-         * order every reader uses, against the asset's earlier logs.
-         */
-        let shares: Array<
-          UntaggedCheckinShare & {
-            slice: (typeof bookingFound.bookingAssets)[number] | null;
-          }
-        > = [
-          {
-            slice: sourceSlice,
-            bookingAssetId: disp.bookingAssetId ?? sourceSlice?.id ?? null,
-            returned: disp.returned ?? 0,
-            consumed: disp.consumed ?? 0,
-            lost: disp.lost ?? 0,
-            damaged: disp.damaged ?? 0,
-          },
-        ];
-        /**
-         * Where used-up, lost and damaged units come off: the manual source
-         * of each share's slice.
-         */
-        let placementSources = checkinPlacementSources({
-          slice: sourceSlice,
-          consumed: disp.consumed,
-          lost: disp.lost,
-          damaged: disp.damaged,
-        });
-        /**
-         * A converted group's logs follow its settlement: one share per slice
-         * the units were settled on, sized from the pieces planned on that
-         * slice's rows, and the units come off the LOCATION rows they were
-         * out from. Empty for a LEGACY group, which keeps the shares above.
-         */
-        const convertedShares = settled.legacy
-          ? new Map<string, SettledLogShare>()
-          : settledLogShares(settlement.planned.slice(plannedBefore));
-        if (convertedShares.size > 0) {
-          shares = [...convertedShares.values()].map(({ share }) => ({
-            ...share,
-            slice:
-              lockedSlices.find((slice) => slice.id === share.bookingAssetId) ??
-              null,
-          }));
-          placementSources = settled.destroyedFromLocations;
-        } else if (!sourceSlice && !disp.bookingAssetId) {
-          const assetSlices = lockedSlices.filter(
-            (ba) => ba.assetId === disp.assetId
+          const stillOut = Math.min(
+            unitsStillOut,
+            sliceStillOut ?? unitsStillOut
           );
-          // Everything logged for the asset so far: what was there before
-          // this session (read once under the locks) and what this session's
-          // earlier entries wrote. An asset with several slices always holds
-          // a kit slice, so both are kept for it.
-          const priorLogs = [
-            ...(priorLogsByAssetId.get(disp.assetId) ?? []),
-            ...(sessionLogsByAssetId.get(disp.assetId) ?? []),
-          ];
-          shares = spreadUntaggedCheckin({
-            slices: assetSlices,
-            priorLogs,
+          if (claimed > stillOut) {
+            throw new ShelfError({
+              cause: null,
+              status: 400,
+              label,
+              message: `Cannot check in ${claimed} units for "${lockedAsset.title}". Only ${stillOut} are out on this booking.`,
+              shouldBeCaptured: false,
+            });
+          }
+
+          // Settled on the source rows before any log is written. An untagged
+          // request is spread over the slices standalone first, the order the
+          // LEGACY spread below uses; the pieces it plans are this
+          // disposition's, read back below to tag each log with the slice its
+          // units were settled on.
+          const plannedBefore = settlement.planned.length;
+          const settled = settleUnits(settlement, {
+            sliceId: disp.bookingAssetId ?? null,
+            assetId: disp.assetId,
             returned: disp.returned,
             consumed: disp.consumed,
             lost: disp.lost,
             damaged: disp.damaged,
-          }).map((share) => ({
-            ...share,
-            slice:
-              assetSlices.find((slice) => slice.id === share.bookingAssetId) ??
-              null,
-          }));
-          placementSources = placementSourcesForShares({
-            slices: assetSlices,
-            shares,
           });
-        }
 
-        // The returned units' new home, when the operator chose one.
-        if ((disp.returned ?? 0) > 0) {
-          await returnMoves.add(
-            {
-              id: disp.assetId,
-              title: lockedAsset.title,
-              type: lockedAsset.type,
-              unitOfMeasure: lockedAsset.unitOfMeasure,
-            },
-            planDispositionReturnMoves({
-              choices: returnLocations,
-              legacy: settled.legacy,
-              planned: settlement.planned.slice(plannedBefore),
-              legacyReturns: shares.map((share) => ({
-                slice: share.slice,
-                returned: share.returned,
-              })),
-              sliceById: lockedSliceById,
-            })
-          );
-        }
+          const poolDecrement =
+            (disp.consumed ?? 0) + (disp.lost ?? 0) + (disp.damaged ?? 0);
 
-        // One RETURN log per share, queued for the single insert after the
-        // loop. CONSUME / LOSS / DAMAGE are written with the stock ledger below.
-        for (const share of shares) {
-          if (share.returned <= 0) continue;
-          returnLogs.push({
-            assetId: disp.assetId,
-            category: "RETURN",
-            quantity: share.returned,
-            userId,
-            bookingId: id,
-            bookingAssetId: share.bookingAssetId,
-            // The location the units left from: returned units go back there.
-            locationId:
-              convertedShares.size > 0
-                ? convertedShares.get(share.bookingAssetId ?? "")
-                    ?.returnLocationId ?? null
-                : share.slice?.sourceLocationId ?? null,
-          });
-        }
-
-        if (settled.legacy && qtyAssetIdsWithKitSlice.has(disp.assetId)) {
-          const sessionLogs = sessionLogsByAssetId.get(disp.assetId) ?? [];
-          for (const share of shares) {
-            for (const category of CHECKIN_DISPOSITION_CATEGORIES) {
-              const quantity = share[CATEGORY_FIELD[category]] ?? 0;
-              if (quantity > 0) {
-                sessionLogs.push({
-                  bookingAssetId: share.bookingAssetId,
-                  category,
-                  quantity,
-                });
-              }
-            }
-          }
-          sessionLogsByAssetId.set(disp.assetId, sessionLogs);
-        }
-
-        // Decrement the pool for CONSUME/LOSS/DAMAGE only. RETURN leaves
-        // the pool alone — the unit is back where it came from.
-        if (poolDecrement > 0) {
-          const beforeQuantity = lockedAsset.quantity ?? 0;
-          await tx.asset.update({
-            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `disp.assetId` validated against `bookingFoundAssets` (loaded org-scoped) before this loop
-            where: { id: disp.assetId },
-            data: { quantity: { decrement: poolDecrement } },
-          });
-          // Keep the locked row in step with the write, so a later
-          // disposition of the same asset starts from the decremented pool.
-          lockedAssetById.set(disp.assetId, {
-            ...lockedAsset,
-            quantity: beforeQuantity - poolDecrement,
-          });
-          // Audit the stock drop. from/to chains through sequential
-          // decrements when one asset has several dispositions.
-          quantityChangeEvents.push({
-            organizationId,
-            actorUserId: userId,
-            action: "ASSET_QUANTITY_CHANGED",
-            entityType: "ASSET",
-            entityId: disp.assetId,
-            assetId: disp.assetId,
-            field: "quantity",
-            fromValue: beforeQuantity,
-            toValue: beforeQuantity - poolDecrement,
-          });
+          /** The pool's stock before this check-in's first write, for the ledger. */
+          const stockBefore =
+            poolDecrement > 0 && !placementDropsByAssetId.has(disp.assetId)
+              ? await readStockState(tx, {
+                  assetId: disp.assetId,
+                  organizationId,
+                })
+              : null;
 
           /**
-           * Gather the drop for the pool's one reconcile after the loop:
-           * destroyed units lower the total the location-axis invariant is
-           * measured against, so the placement sum is brought back inside it
-           * within this tx.
+           * Pool-drain guard: `Asset.quantity` must stay ≥ current custody
+           * sum. Mirrors the invariant from `adjustQuantity` — we never let
+           * the physical pool drop below what team members are holding.
            */
-          const drop = placementDropsByAssetId.get(disp.assetId) ?? {
-            stockBefore: stockBefore!,
-            previousTotal: beforeQuantity,
-            newTotal: beforeQuantity,
-            sources: [],
-            kitSlices: [],
-            events: [],
-          };
-          drop.newTotal -= poolDecrement;
-          drop.sources.push(...placementSources);
-          // A kit share's units leave the kit: in a LEGACY group all of them
-          // go to the kit step, in a converted one those settled on the
-          // slice's KIT rows (the rest name the LOCATION rows they came off).
-          const plannedHere = settlement.planned.slice(plannedBefore);
-          for (const share of shares) {
-            const kitId = share.slice?.assetKitId ?? null;
-            const kitUnits = !kitId
-              ? 0
-              : settled.legacy
-              ? share.consumed + share.lost + share.damaged
-              : kitRowUnitsDestroyed(plannedHere, share.bookingAssetId ?? "");
-            if (kitId && kitUnits > 0) {
-              drop.kitSlices.push({ assetKitId: kitId, quantity: kitUnits });
+          if (poolDecrement > 0) {
+            const inCustody = custodyUnitsByAssetId.get(disp.assetId) ?? 0;
+            const projected = (lockedAsset.quantity ?? 0) - poolDecrement;
+            if (projected < inCustody) {
+              throw new ShelfError({
+                cause: null,
+                status: 400,
+                label,
+                message: `Cannot remove ${poolDecrement} units from "${lockedAsset.title}" — ${inCustody} are currently in custody and would be left uncovered.`,
+                shouldBeCaptured: false,
+              });
             }
-            const settledSlice =
-              convertedShares.size > 0
-                ? convertedShares.get(share.bookingAssetId ?? "")
-                    ?.placementSlice ?? null
-                : share.slice;
-            drop.events.push({
+          }
+
+          /**
+           * The slice these units belong to, for the location they left from.
+           * A disposition that names no slice (an older phone app, or a
+           * check-in that sends only asset ids) resolves when the asset has a
+           * single slice on this booking.
+           */
+          const sourceSlice = sliceForDisposition(lockedSlices, {
+            assetId: disp.assetId,
+            bookingAssetId: disp.bookingAssetId,
+          });
+          /**
+           * The disposition as the logs record it: one share per slice, each
+           * tagged with its `bookingAssetId` where a slice can be found for it,
+           * so no reader has to guess later which slice the units came back to.
+           * Units beyond every slice's room have no slice to name and stay
+           * untagged.
+           *
+           * A disposition that names its slice, or whose asset has one slice
+           * here, is a single share. One that names none on an asset with
+           * several slices is split by {@link spreadUntaggedCheckin}, in the
+           * order every reader uses, against the asset's earlier logs.
+           */
+          let shares: Array<
+            UntaggedCheckinShare & {
+              slice: (typeof bookingFound.bookingAssets)[number] | null;
+            }
+          > = [
+            {
+              slice: sourceSlice,
+              bookingAssetId: disp.bookingAssetId ?? sourceSlice?.id ?? null,
+              returned: disp.returned ?? 0,
+              consumed: disp.consumed ?? 0,
+              lost: disp.lost ?? 0,
+              damaged: disp.damaged ?? 0,
+            },
+          ];
+          /**
+           * Where used-up, lost and damaged units come off: the manual source
+           * of each share's slice.
+           */
+          let placementSources = checkinPlacementSources({
+            slice: sourceSlice,
+            consumed: disp.consumed,
+            lost: disp.lost,
+            damaged: disp.damaged,
+          });
+          /**
+           * A converted group's logs follow its settlement: one share per slice
+           * the units were settled on, sized from the pieces planned on that
+           * slice's rows, and the units come off the LOCATION rows they were
+           * out from. Empty for a LEGACY group, which keeps the shares above.
+           */
+          const convertedShares = settled.legacy
+            ? new Map<string, SettledLogShare>()
+            : settledLogShares(settlement.planned.slice(plannedBefore));
+          if (convertedShares.size > 0) {
+            shares = [...convertedShares.values()].map(({ share }) => ({
+              ...share,
               slice:
-                !settled.legacy &&
-                kitId &&
-                kitUnits > 0 &&
-                !settledSlice?.sourceLocationId
-                  ? {
-                      assetKitId: kitId,
-                      sourceKitId: null,
-                      sourceLocationId: null,
-                    }
-                  : settledSlice,
-              disposition: share,
-              bookingId: id,
-              bookingAssetId: share.bookingAssetId,
+                lockedSlices.find(
+                  (slice) => slice.id === share.bookingAssetId
+                ) ?? null,
+            }));
+            placementSources = settled.destroyedFromLocations;
+          } else if (!sourceSlice && !disp.bookingAssetId) {
+            const assetSlices = lockedSlices.filter(
+              (ba) => ba.assetId === disp.assetId
+            );
+            // Everything logged for the asset so far: what was there before
+            // this session (read once under the locks) and what this session's
+            // earlier entries wrote. An asset with several slices always holds
+            // a kit slice, so both are kept for it.
+            const priorLogs = [
+              ...(priorLogsByAssetId.get(disp.assetId) ?? []),
+              ...(sessionLogsByAssetId.get(disp.assetId) ?? []),
+            ];
+            shares = spreadUntaggedCheckin({
+              slices: assetSlices,
+              priorLogs,
+              returned: disp.returned,
+              consumed: disp.consumed,
+              lost: disp.lost,
+              damaged: disp.damaged,
+            }).map((share) => ({
+              ...share,
+              slice:
+                assetSlices.find(
+                  (slice) => slice.id === share.bookingAssetId
+                ) ?? null,
+            }));
+            placementSources = placementSourcesForShares({
+              slices: assetSlices,
+              shares,
             });
           }
-          placementDropsByAssetId.set(disp.assetId, drop);
+
+          // The returned units' new home, when the operator chose one.
+          if ((disp.returned ?? 0) > 0) {
+            await returnMoves.add(
+              {
+                id: disp.assetId,
+                title: lockedAsset.title,
+                type: lockedAsset.type,
+                unitOfMeasure: lockedAsset.unitOfMeasure,
+              },
+              planDispositionReturnMoves({
+                choices: returnLocations,
+                legacy: settled.legacy,
+                planned: settlement.planned.slice(plannedBefore),
+                legacyReturns: shares.map((share) => ({
+                  slice: share.slice,
+                  returned: share.returned,
+                })),
+                sliceById: lockedSliceById,
+              })
+            );
+          }
+
+          // One RETURN log per share, queued for the single insert after the
+          // loop. CONSUME / LOSS / DAMAGE are written with the stock ledger below.
+          for (const share of shares) {
+            if (share.returned <= 0) continue;
+            returnLogs.push({
+              assetId: disp.assetId,
+              category: "RETURN",
+              quantity: share.returned,
+              userId,
+              bookingId: id,
+              bookingAssetId: share.bookingAssetId,
+              // The location the units left from: returned units go back there.
+              locationId:
+                convertedShares.size > 0
+                  ? convertedShares.get(share.bookingAssetId ?? "")
+                      ?.returnLocationId ?? null
+                  : share.slice?.sourceLocationId ?? null,
+            });
+          }
+
+          if (settled.legacy && qtyAssetIdsWithKitSlice.has(disp.assetId)) {
+            const sessionLogs = sessionLogsByAssetId.get(disp.assetId) ?? [];
+            for (const share of shares) {
+              for (const category of CHECKIN_DISPOSITION_CATEGORIES) {
+                const quantity = share[CATEGORY_FIELD[category]] ?? 0;
+                if (quantity > 0) {
+                  sessionLogs.push({
+                    bookingAssetId: share.bookingAssetId,
+                    category,
+                    quantity,
+                  });
+                }
+              }
+            }
+            sessionLogsByAssetId.set(disp.assetId, sessionLogs);
+          }
+
+          // Decrement the pool for CONSUME/LOSS/DAMAGE only. RETURN leaves
+          // the pool alone — the unit is back where it came from.
+          if (poolDecrement > 0) {
+            const beforeQuantity = lockedAsset.quantity ?? 0;
+            await tx.asset.update({
+              // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `disp.assetId` validated against `bookingFoundAssets` (loaded org-scoped) before this loop
+              where: { id: disp.assetId },
+              data: { quantity: { decrement: poolDecrement } },
+            });
+            // Keep the locked row in step with the write, so a later
+            // disposition of the same asset starts from the decremented pool.
+            lockedAssetById.set(disp.assetId, {
+              ...lockedAsset,
+              quantity: beforeQuantity - poolDecrement,
+            });
+            // Audit the stock drop. from/to chains through sequential
+            // decrements when one asset has several dispositions.
+            quantityChangeEvents.push({
+              organizationId,
+              actorUserId: userId,
+              action: "ASSET_QUANTITY_CHANGED",
+              entityType: "ASSET",
+              entityId: disp.assetId,
+              assetId: disp.assetId,
+              field: "quantity",
+              fromValue: beforeQuantity,
+              toValue: beforeQuantity - poolDecrement,
+            });
+
+            /**
+             * Gather the drop for the pool's one reconcile after the loop:
+             * destroyed units lower the total the location-axis invariant is
+             * measured against, so the placement sum is brought back inside it
+             * within this tx.
+             */
+            const drop = placementDropsByAssetId.get(disp.assetId) ?? {
+              stockBefore: stockBefore!,
+              previousTotal: beforeQuantity,
+              newTotal: beforeQuantity,
+              sources: [],
+              kitSlices: [],
+              events: [],
+            };
+            drop.newTotal -= poolDecrement;
+            drop.sources.push(...placementSources);
+            // A kit share's units leave the kit: in a LEGACY group all of them
+            // go to the kit step, in a converted one those settled on the
+            // slice's KIT rows (the rest name the LOCATION rows they came off).
+            const plannedHere = settlement.planned.slice(plannedBefore);
+            for (const share of shares) {
+              const kitId = share.slice?.assetKitId ?? null;
+              const kitUnits = !kitId
+                ? 0
+                : settled.legacy
+                ? share.consumed + share.lost + share.damaged
+                : kitRowUnitsDestroyed(plannedHere, share.bookingAssetId ?? "");
+              if (kitId && kitUnits > 0) {
+                drop.kitSlices.push({ assetKitId: kitId, quantity: kitUnits });
+              }
+              const settledSlice =
+                convertedShares.size > 0
+                  ? convertedShares.get(share.bookingAssetId ?? "")
+                      ?.placementSlice ?? null
+                  : share.slice;
+              drop.events.push({
+                slice:
+                  !settled.legacy &&
+                  kitId &&
+                  kitUnits > 0 &&
+                  !settledSlice?.sourceLocationId
+                    ? {
+                        assetKitId: kitId,
+                        sourceKitId: null,
+                        sourceLocationId: null,
+                      }
+                    : settledSlice,
+                disposition: share,
+                bookingId: id,
+                bookingAssetId: share.bookingAssetId,
+              });
+            }
+            placementDropsByAssetId.set(disp.assetId, drop);
+          }
+
+          // A converted group is fully reconciled when its rows hold nothing
+          // unsettled; the log arithmetic (`remaining`) is the LEGACY reading
+          // and disagrees once units were re-dispatched.
+          const pendingAfter =
+            remainingInSettlement(settlement, disp.assetId) ??
+            remaining - claimed;
+          // Count the claim off what is left for the asset: this disposition
+          // queued logs for exactly these units. A slice's remaining needs
+          // no count-down: a session names each slice at most once (repeated
+          // asset and slice pairs collapse above), and an entry that names no
+          // slice runs after the named ones and sizes its shares from the logs
+          // (or, in a converted group, from its source rows).
+          checkinRemaining.byAsset.set(
+            disp.assetId,
+            Math.max(0, remaining - claimed)
+          );
+          if (pendingAfter === 0) {
+            fullyReconciledQtyAssetIds.push(disp.assetId);
+          }
+
+          qtySummaries.push({
+            assetId: disp.assetId,
+            title: lockedAsset.title,
+            type: lockedAsset.type,
+            unitOfMeasure: lockedAsset.unitOfMeasure,
+            returned: disp.returned ?? 0,
+            consumed: disp.consumed ?? 0,
+            lost: disp.lost ?? 0,
+            damaged: disp.damaged ?? 0,
+            pendingAfter,
+          });
         }
 
-        // A converted group is fully reconciled when its rows hold nothing
-        // unsettled; the log arithmetic (`remaining`) is the LEGACY reading
-        // and disagrees once units were re-dispatched.
-        const pendingAfter =
-          remainingInSettlement(settlement, disp.assetId) ??
-          remaining - claimed;
-        // Count the claim off what is left for the asset: this disposition
-        // queued logs for exactly these units. A slice's remaining needs
-        // no count-down: a session names each slice at most once (repeated
-        // asset and slice pairs collapse above), and an entry that names no
-        // slice runs after the named ones and sizes its shares from the logs
-        // (or, in a converted group, from its source rows).
-        checkinRemaining.byAsset.set(
-          disp.assetId,
-          Math.max(0, remaining - claimed)
-        );
-        if (pendingAfter === 0) {
-          fullyReconciledQtyAssetIds.push(disp.assetId);
+        await createConsumptionLogs(returnLogs, tx);
+
+        /**
+         * One reconcile per pool over every disposition's drop, then its ledger
+         * rows, recorded against the stock the check-in found and landing where
+         * the reconcile took the units.
+         */
+        for (const [assetId, drop] of placementDropsByAssetId) {
+          await recordStockChanges(tx, {
+            organizationId,
+            userId,
+            changes: [
+              {
+                assetId,
+                before: drop.stockBefore,
+                events: await reconcilePoolPlacementDrop({
+                  tx,
+                  assetId,
+                  bookingId: id,
+                  drop,
+                  context: "Partial check-in",
+                }),
+              },
+            ],
+          });
         }
 
-        qtySummaries.push({
-          assetId: disp.assetId,
-          title: lockedAsset.title,
-          type: lockedAsset.type,
-          unitOfMeasure: lockedAsset.unitOfMeasure,
-          returned: disp.returned ?? 0,
-          consumed: disp.consumed ?? 0,
-          lost: disp.lost ?? 0,
-          damaged: disp.damaged ?? 0,
-          pendingAfter,
-        });
-      }
+        // Flush the accumulated pool-decrement audit events atomically with the
+        // decrements (same tx, single insert).
+        if (quantityChangeEvents.length > 0) {
+          await recordEvents(quantityChangeEvents, tx);
+        }
 
-      await createConsumptionLogs(returnLogs, tx);
+        // Every disposition log of the session is written: shares, settled
+        // rows and any conversion go in one write.
+        await commitSettlement(tx, settlement);
 
-      /**
-       * One reconcile per pool over every disposition's drop, then its ledger
-       * rows, recorded against the stock the check-in found and landing where
-       * the reconcile took the units.
-       */
-      for (const [assetId, drop] of placementDropsByAssetId) {
-        await recordStockChanges(tx, {
+        // After the commit: the placement re-home reads the units out on
+        // bookings, and this session's returned units are no longer out.
+        appliedReturnMoves = await applyReturnMoves(tx, {
           organizationId,
           userId,
-          changes: [
-            {
-              assetId,
-              before: drop.stockBefore,
-              events: await reconcilePoolPlacementDrop({
-                tx,
-                assetId,
-                bookingId: id,
-                drop,
-                context: "Partial check-in",
-              }),
-            },
-          ],
+          pending: returnMoves.pending,
         });
-      }
 
-      // Flush the accumulated pool-decrement audit events atomically with the
-      // decrements (same tx, single insert).
-      if (quantityChangeEvents.length > 0) {
-        await recordEvents(quantityChangeEvents, tx);
-      }
-
-      // Every disposition log of the session is written: shares, settled
-      // rows and any conversion go in one write.
-      await commitSettlement(tx, settlement);
-
-      // After the commit: the placement re-home reads the units out on
-      // bookings, and this session's returned units are no longer out.
-      appliedReturnMoves = await applyReturnMoves(tx, {
-        organizationId,
-        userId,
-        pending: returnMoves.pending,
-      });
-
-      // ---- Individual asset status updates (unchanged) ----
-      const individualAssetIds = effectiveAssetIds.filter(
-        (id_) => assetTypeById.get(id_) === AssetType.INDIVIDUAL
-      );
-      if (individualAssetIds.length > 0) {
-        // Scope to the caller's org (cross-org IDOR defence).
-        await tx.asset.updateMany({
-          where: { id: { in: individualAssetIds }, organizationId },
-          data: { status: AssetStatus.AVAILABLE },
-        });
-      }
-
-      // QUANTITY_TRACKED assets: only reset status to AVAILABLE if they
-      // have no other active bookings and no custody records — pools
-      // shared across bookings must not flicker on a partial check-in.
-      // De-dup: with multiple slices of the same asset in one submit
-      // (Polish-7b) `effectiveAssetIds` can list an asset twice — the
-      // status reset must run once per asset.
-      const qtyCheckinIds = [
-        ...new Set(
-          effectiveAssetIds.filter(
-            (id_) => assetTypeById.get(id_) === AssetType.QUANTITY_TRACKED
-          )
-        ),
-      ];
-      // One grouped read per question for the whole batch, not one per asset.
-      if (qtyCheckinIds.length > 0) {
-        const [heldByOtherBookings, heldInCustody] = (await Promise.all([
-          tx.bookingAsset.groupBy({
-            by: ["assetId"],
-            where: {
-              assetId: { in: qtyCheckinIds },
-              bookingId: { not: id },
-              booking: {
-                status: {
-                  in: [BookingStatus.ONGOING, BookingStatus.OVERDUE],
-                },
-              },
-            },
-          }),
-          tx.custody.groupBy({
-            by: ["assetId"],
-            where: { assetId: { in: qtyCheckinIds } },
-          }),
-        ])) as [Array<{ assetId: string }>, Array<{ assetId: string }>];
-        const stillHeld = new Set([
-          ...heldByOtherBookings.map((row) => row.assetId),
-          ...heldInCustody.map((row) => row.assetId),
-        ]);
-        const freedAssetIds = qtyCheckinIds.filter(
-          (assetId) => !stillHeld.has(assetId)
+        // ---- Individual asset status updates (unchanged) ----
+        const individualAssetIds = effectiveAssetIds.filter(
+          (id_) => assetTypeById.get(id_) === AssetType.INDIVIDUAL
         );
-        if (freedAssetIds.length > 0) {
+        if (individualAssetIds.length > 0) {
+          // Scope to the caller's org (cross-org IDOR defence).
           await tx.asset.updateMany({
-            // Scope to the caller's org (cross-org IDOR defence).
-            where: { id: { in: freedAssetIds }, organizationId },
+            where: { id: { in: individualAssetIds }, organizationId },
             data: { status: AssetStatus.AVAILABLE },
           });
         }
-      }
 
-      /**
-       * PartialBookingCheckin session row. `assetIds` intentionally only
-       * lists assets FULLY reconciled in this session:
-       *   - INDIVIDUAL: always included (presence = checked in).
-       *   - QUANTITY_TRACKED: only when `remaining` hit zero.
-       *
-       * Partially-reconciled qty-tracked assets are tracked via
-       * ConsumptionLog instead — that's the source of truth for
-       * "how much has flowed back". The "touched" signal for the drawer
-       * (so the scanner can mark an asset as already-handled) should key
-       * off consumption-log presence, not just this row.
-       */
-      const sessionReconciledAssetIds = [
-        ...individualAssetIds,
-        ...fullyReconciledQtyAssetIds,
-      ];
-      await tx.partialBookingCheckin.create({
-        data: {
-          bookingId: id,
-          checkedInById: userId,
-          assetIds: sessionReconciledAssetIds,
-          checkinCount: sessionReconciledAssetIds.length,
-        },
-      });
-
-      /**
-       * The slices this session finished, at slice grain.
-       *
-       * `checkedInAt` means FULLY reconciled, and "fully" is a property of the
-       * SLICE. `sessionReconciledAssetIds` above is asset-level on purpose —
-       * the session row and `isBookingFullyCheckedIn` read it as an asset-level
-       * obligation — and an asset's `remaining` sums across every slice it has
-       * on the booking. Returning one kit's slice in full finishes that slice
-       * whatever its siblings still owe, and finishes nothing else, so the
-       * marker and the kit gate need their own set.
-       */
-      const settledSliceIds = new Set<string>();
-
-      /**
-       * Units this session consumed, lost or damaged out of each kit slice,
-       * keyed by the slice's `AssetKit` id. Filled below, where each slice's
-       * sent-out units are known.
-       */
-      const destroyedUnitsByAssetKitId = new Map<string, number>();
-
-      /** Went out on this booking and has not been reconciled yet. */
-      const isOutstandingSlice = (slice: {
-        checkedOutAt: Date | null;
-        checkedInAt: Date | null;
-      }) => Boolean(slice.checkedOutAt) && !slice.checkedInAt;
-
-      const bookingSlicesByAssetId = new Map<
-        string,
-        (typeof bookingFound.bookingAssets)[number][]
-      >();
-      for (const slice of lockedSlices) {
-        const bucket = bookingSlicesByAssetId.get(slice.assetId);
-        if (bucket) {
-          bucket.push(slice);
-        } else {
-          bookingSlicesByAssetId.set(slice.assetId, [slice]);
-        }
-      }
-
-      /**
-       * INDIVIDUAL assets reconcile by presence: scanning one returns every
-       * slice of it that went out. Unchanged from what the marker has always
-       * done for them.
-       */
-      for (const assetId of individualAssetIds) {
-        for (const slice of bookingSlicesByAssetId.get(assetId) ?? []) {
-          if (isOutstandingSlice(slice)) {
-            settledSliceIds.add(slice.id);
+        // QUANTITY_TRACKED assets: only reset status to AVAILABLE if they
+        // have no other active bookings and no custody records — pools
+        // shared across bookings must not flicker on a partial check-in.
+        // De-dup: with multiple slices of the same asset in one submit
+        // (Polish-7b) `effectiveAssetIds` can list an asset twice — the
+        // status reset must run once per asset.
+        const qtyCheckinIds = [
+          ...new Set(
+            effectiveAssetIds.filter(
+              (id_) => assetTypeById.get(id_) === AssetType.QUANTITY_TRACKED
+            )
+          ),
+        ];
+        // One grouped read per question for the whole batch, not one per asset.
+        if (qtyCheckinIds.length > 0) {
+          const [heldByOtherBookings, heldInCustody] = (await Promise.all([
+            tx.bookingAsset.groupBy({
+              by: ["assetId"],
+              where: {
+                assetId: { in: qtyCheckinIds },
+                bookingId: { not: id },
+                booking: {
+                  status: {
+                    in: [BookingStatus.ONGOING, BookingStatus.OVERDUE],
+                  },
+                },
+              },
+            }),
+            tx.custody.groupBy({
+              by: ["assetId"],
+              where: { assetId: { in: qtyCheckinIds } },
+            }),
+          ])) as [Array<{ assetId: string }>, Array<{ assetId: string }>];
+          const stillHeld = new Set([
+            ...heldByOtherBookings.map((row) => row.assetId),
+            ...heldInCustody.map((row) => row.assetId),
+          ]);
+          const freedAssetIds = qtyCheckinIds.filter(
+            (assetId) => !stillHeld.has(assetId)
+          );
+          if (freedAssetIds.length > 0) {
+            await tx.asset.updateMany({
+              // Scope to the caller's org (cross-org IDOR defence).
+              where: { id: { in: freedAssetIds }, organizationId },
+              data: { status: AssetStatus.AVAILABLE },
+            });
           }
         }
-      }
 
-      /**
-       * A QUANTITY_TRACKED slice is finished when everything that actually LEFT
-       * on it is accounted for — not when its booked quantity is. Progressive
-       * checkout stamps `checkedOutAt` as soon as any unit goes, so a slice
-       * booked at 10 with 3 in the field is ordinary; measuring against 10 would
-       * leave it outstanding after all 3 came back, and its kit checked out with
-       * nothing of it anywhere.
-       *
-       * Read this booking's dispositions back — including the rows written above
-       * — and spread them with
-       * {@link attributeDispositionsByBookingAsset}, the same function every
-       * read site uses: a log tagged with a slice lands on it, an untagged one
-       * greedy-fills in `compareSlicesForGreedyFill` order.
-       *
-       * Resolving an untagged claim any other way would settle a slice the
-       * booking's own screens still report as out — the agreement
-       * `.claude/rules/booking-checkout-is-recorded-per-slice` requires between
-       * the marker writer and the quantity attribution.
-       *
-       * One query for every touched asset rather than one per slice: this loop
-       * runs over a whole batch inside an interactive transaction that already
-       * spends several round-trips per disposition (SHELF-WEBAPP-217).
-       */
-      const qtyAssetIdsTouched = [
-        ...new Set(qtySummaries.map((s) => s.assetId)),
-      ];
-      if (qtyAssetIdsTouched.length > 0) {
-        const dispositionLogs = await tx.consumptionLog.findMany({
-          where: {
-            ...COUNTS_ON_BOOKING,
+        /**
+         * PartialBookingCheckin session row. `assetIds` intentionally only
+         * lists assets FULLY reconciled in this session:
+         *   - INDIVIDUAL: always included (presence = checked in).
+         *   - QUANTITY_TRACKED: only when `remaining` hit zero.
+         *
+         * Partially-reconciled qty-tracked assets are tracked via
+         * ConsumptionLog instead — that's the source of truth for
+         * "how much has flowed back". The "touched" signal for the drawer
+         * (so the scanner can mark an asset as already-handled) should key
+         * off consumption-log presence, not just this row.
+         */
+        const sessionReconciledAssetIds = [
+          ...individualAssetIds,
+          ...fullyReconciledQtyAssetIds,
+        ];
+        await tx.partialBookingCheckin.create({
+          data: {
             bookingId: id,
-            assetId: { in: qtyAssetIdsTouched },
-            category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
+            checkedInById: userId,
+            assetIds: sessionReconciledAssetIds,
+            checkinCount: sessionReconciledAssetIds.length,
           },
-          select: { assetId: true, bookingAssetId: true, quantity: true },
         });
 
-        const logsByAssetId = new Map<
+        /**
+         * The slices this session finished, at slice grain.
+         *
+         * `checkedInAt` means FULLY reconciled, and "fully" is a property of the
+         * SLICE. `sessionReconciledAssetIds` above is asset-level on purpose —
+         * the session row and `isBookingFullyCheckedIn` read it as an asset-level
+         * obligation — and an asset's `remaining` sums across every slice it has
+         * on the booking. Returning one kit's slice in full finishes that slice
+         * whatever its siblings still owe, and finishes nothing else, so the
+         * marker and the kit gate need their own set.
+         */
+        const settledSliceIds = new Set<string>();
+
+        /**
+         * Units this session consumed, lost or damaged out of each kit slice,
+         * keyed by the slice's `AssetKit` id. Filled below, where each slice's
+         * sent-out units are known.
+         */
+        const destroyedUnitsByAssetKitId = new Map<string, number>();
+
+        /** Went out on this booking and has not been reconciled yet. */
+        const isOutstandingSlice = (slice: {
+          checkedOutAt: Date | null;
+          checkedInAt: Date | null;
+        }) => Boolean(slice.checkedOutAt) && !slice.checkedInAt;
+
+        const bookingSlicesByAssetId = new Map<
           string,
-          Array<{ bookingAssetId: string | null; quantity: number }>
+          (typeof bookingFound.bookingAssets)[number][]
         >();
-        for (const log of dispositionLogs) {
-          const entry = {
-            bookingAssetId: log.bookingAssetId,
-            quantity: log.quantity,
-          };
-          const bucket = logsByAssetId.get(log.assetId);
+        for (const slice of lockedSlices) {
+          const bucket = bookingSlicesByAssetId.get(slice.assetId);
           if (bucket) {
-            bucket.push(entry);
+            bucket.push(slice);
           } else {
-            logsByAssetId.set(log.assetId, [entry]);
+            bookingSlicesByAssetId.set(slice.assetId, [slice]);
           }
         }
 
-        for (const assetId of qtyAssetIdsTouched) {
-          const slices = bookingSlicesByAssetId.get(assetId) ?? [];
-          if (slices.length === 0) continue;
-
-          /**
-           * A converted group reads its source rows, never the log spread: a
-           * slice is finished when units left on it and nothing is out from
-           * its rows any more, and the units destroyed out of a kit slice are
-           * its settled shares. Its slices are the settlement's, read under
-           * the locks; a slice already marked checked in stays as it is.
-           */
-          const convertedGroup = settlement.groups.get(assetId);
-          if (convertedGroup) {
-            const destroyedBySlice = destroyedUnitsBySlice(settlement, assetId);
-            for (const working of convertedGroup.slices) {
-              const destroyed = destroyedBySlice.get(working.id) ?? 0;
-              if (working.assetKitId && destroyed > 0) {
-                destroyedUnitsByAssetKitId.set(
-                  working.assetKitId,
-                  (destroyedUnitsByAssetKitId.get(working.assetKitId) ?? 0) +
-                    destroyed
-                );
-              }
-              const read = slices.find((s) => s.id === working.id);
-              if (
-                !read?.checkedInAt &&
-                working.checkedOutQuantity > 0 &&
-                unitsOutInSettlement(settlement, {
-                  assetId,
-                  sliceId: working.id,
-                }) === 0
-              ) {
-                settledSliceIds.add(working.id);
-              }
-            }
-            continue;
-          }
-
-          /**
-           * What each slice owes: the units it actually sent out.
-           *
-           * Both halves of the decision below measure against this one number.
-           * As the CAPACITY it stops a slice that never left from absorbing an
-           * untagged return — the mobile payload names no slice, so its units
-           * are spread standalone-first, and every unit swallowed by a slice
-           * that owes nothing is one the kit-driven slice needs to settle. As
-           * the THRESHOLD it settles a slice on what it owes rather than what
-           * it booked. Sizing the two differently strands a kit either way.
-           *
-           * How a slice is sized, including a slice that never left, is
-           * {@link resolveSentUnits}, the same reading the check-in receipt
-           * prints.
-           */
-          const owedBySlice = new Map<string, number>();
-          for (const slice of slices) {
-            owedBySlice.set(slice.id, resolveSentUnits(slice));
-          }
-
-          // Units this session destroyed out of each kit slice of the asset,
-          // spread over what each slice actually sent out.
-          const sessionLogs = sessionLogsByAssetId.get(assetId);
-          if (sessionLogs) {
-            const spread = spreadSessionDispositionsOverSlices({
-              slices: slices.map((slice) => ({
-                id: slice.id,
-                assetKitId: slice.assetKitId,
-                booked: slice.quantity,
-                owed: owedBySlice.get(slice.id) ?? 0,
-              })),
-              priorLogs: priorLogsByAssetId.get(assetId) ?? [],
-              sessionLogs,
-            });
-            for (const slice of slices) {
-              const onSlice = spread.get(slice.id);
-              const destroyed = onSlice
-                ? onSlice.consumed + onSlice.lost + onSlice.damaged
-                : 0;
-              if (slice.assetKitId && destroyed > 0) {
-                destroyedUnitsByAssetKitId.set(
-                  slice.assetKitId,
-                  (destroyedUnitsByAssetKitId.get(slice.assetKitId) ?? 0) +
-                    destroyed
-                );
-              }
-            }
-          }
-
-          // The asset's FULL slice set, so a claim tagged to one slice never
-          // leaks into a sibling and the untagged pool is capped per slice.
-          const attributed = attributeDispositionsByBookingAsset({
-            bookingAssetRows: slices.map((slice) => ({
-              id: slice.id,
-              quantity: owedBySlice.get(slice.id) ?? 0,
-              assetKitId: slice.assetKitId,
-            })),
-            consumptionLogs: logsByAssetId.get(assetId) ?? [],
-          });
-          for (const slice of slices) {
-            const owed = owedBySlice.get(slice.id) ?? 0;
-            if (
-              isOutstandingSlice(slice) &&
-              owed > 0 &&
-              (attributed.get(slice.id) ?? 0) >= owed
-            ) {
+        /**
+         * INDIVIDUAL assets reconcile by presence: scanning one returns every
+         * slice of it that went out. Unchanged from what the marker has always
+         * done for them.
+         */
+        for (const assetId of individualAssetIds) {
+          for (const slice of bookingSlicesByAssetId.get(assetId) ?? []) {
+            if (isOutstandingSlice(slice)) {
               settledSliceIds.add(slice.id);
             }
           }
         }
-      }
 
-      /**
-       * Mark the slices this session fully reconciled.
-       *
-       * Keyed by `BookingAsset.id`. Keyed by `assetId` it stamped a return on
-       * every sibling slice at once — kit B reading as returned because kit A's
-       * units came back — and, in the other direction, refused to stamp kit A's
-       * slice until kit B's units were accounted for too, because an asset's
-       * remaining sums across all of them.
-       *
-       * `checkedOutAt: { not: null }` still guards the write: a slice added
-       * after checkout never left, and stamping `checkedInAt` beside a NULL
-       * `checkedOutAt` claims a return for units that never went anywhere.
-       *
-       * `checkedInAt: null` keeps the first reconciliation: where one slice was
-       * settled in an earlier session and a sibling in this one, each keeps the
-       * moment it was actually reconciled.
-       */
-      if (settledSliceIds.size > 0) {
-        await tx.bookingAsset.updateMany({
-          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: these slice ids come from this booking's own rows, which the action's `findUniqueOrThrow({ id, organizationId })` already org-checked
-          where: {
-            bookingId: id,
-            id: { in: [...settledSliceIds] },
-            checkedOutAt: { not: null },
-            checkedInAt: null,
-          },
-          data: { checkedInAt: new Date(), checkedInById: userId },
-        });
-      }
+        /**
+         * A QUANTITY_TRACKED slice is finished when everything that actually LEFT
+         * on it is accounted for — not when its booked quantity is. Progressive
+         * checkout stamps `checkedOutAt` as soon as any unit goes, so a slice
+         * booked at 10 with 3 in the field is ordinary; measuring against 10 would
+         * leave it outstanding after all 3 came back, and its kit checked out with
+         * nothing of it anywhere.
+         *
+         * Read this booking's dispositions back — including the rows written above
+         * — and spread them with
+         * {@link attributeDispositionsByBookingAsset}, the same function every
+         * read site uses: a log tagged with a slice lands on it, an untagged one
+         * greedy-fills in `compareSlicesForGreedyFill` order.
+         *
+         * Resolving an untagged claim any other way would settle a slice the
+         * booking's own screens still report as out — the agreement
+         * `.claude/rules/booking-checkout-is-recorded-per-slice` requires between
+         * the marker writer and the quantity attribution.
+         *
+         * One query for every touched asset rather than one per slice: this loop
+         * runs over a whole batch inside an interactive transaction that already
+         * spends several round-trips per disposition (SHELF-WEBAPP-217).
+         */
+        const qtyAssetIdsTouched = [
+          ...new Set(qtySummaries.map((s) => s.assetId)),
+        ];
+        if (qtyAssetIdsTouched.length > 0) {
+          const dispositionLogs = await tx.consumptionLog.findMany({
+            where: {
+              ...COUNTS_ON_BOOKING,
+              bookingId: id,
+              assetId: { in: qtyAssetIdsTouched },
+              category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
+            },
+            select: { assetId: true, bookingAssetId: true, quantity: true },
+          });
 
-      /**
-       * Kits released by this session: one whose slices this session finished,
-       * and which has nothing left out on this booking.
-       *
-       * Both halves are per slice. Counted by asset, a kit's own returned slice
-       * read as outstanding because a SIBLING kit's slice of the same asset had
-       * not come back — the kit stayed CHECKED_OUT with nothing of its own out
-       * — and a kit was released because a sibling kit's slice had come back,
-       * sending it AVAILABLE with its units in the field. Over-release is the
-       * failure that loses equipment, so a kit needs BOTH: something of its own
-       * settled here, and nothing of its own still owed.
-       *
-       * A partially returned QUANTITY_TRACKED slice is outstanding by exactly
-       * this test — `checkedInAt` stays NULL while it still owes units — so its
-       * kit keeps reading CHECKED_OUT until the last unit is logged.
-       */
-      const kitIdsSettledHere = new Set<string>();
-      const kitIdsStillOut = new Set<string>();
-      for (const slice of bookingFound.bookingAssets) {
-        const kitIds = kitIdsBySliceId.get(slice.id);
-        if (!kitIds) continue;
-        if (settledSliceIds.has(slice.id)) {
-          for (const kitId of kitIds) kitIdsSettledHere.add(kitId);
-        } else if (isOutstandingSlice(slice)) {
-          for (const kitId of kitIds) kitIdsStillOut.add(kitId);
-        }
-      }
-      /**
-       * A slice settled here that the read before the transaction did not
-       * see (a converted group's slice that joined since) has no entry in
-       * `kitIdsBySliceId`. Its kits are resolved from a read under the locks,
-       * so finishing it can release its kit too.
-       */
-      const settledUnseenIds = [...settledSliceIds].filter(
-        (sliceId) => !sliceById.has(sliceId)
-      );
-      if (settledUnseenIds.length > 0) {
-        const settledUnseen = await tx.bookingAsset.findMany({
-          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: scoped to this booking, which the action's `findUniqueOrThrow({ id, organizationId })` already org-checked
-          where: { bookingId: id, id: { in: settledUnseenIds } },
-          select: SLICE_KIT_ATTRIBUTION_SELECT,
-        });
-        const settledUnseenKitIds = await getKitIdsBySlice({
-          slices: settledUnseen.map(sliceKitAttribution),
-          organizationId,
-          client: tx,
-        });
-        for (const kitIds of settledUnseenKitIds.values()) {
-          for (const kitId of kitIds) kitIdsSettledHere.add(kitId);
-        }
-      }
+          const logsByAssetId = new Map<
+            string,
+            Array<{ bookingAssetId: string | null; quantity: number }>
+          >();
+          for (const log of dispositionLogs) {
+            const entry = {
+              bookingAssetId: log.bookingAssetId,
+              quantity: log.quantity,
+            };
+            const bucket = logsByAssetId.get(log.assetId);
+            if (bucket) {
+              bucket.push(entry);
+            } else {
+              logsByAssetId.set(log.assetId, [entry]);
+            }
+          }
 
-      /**
-       * Slices still out as the transaction sees them.
-       *
-       * The booking was loaded before the transaction opened, several
-       * round-trips earlier, so a check-out that committed in between is
-       * invisible to it: a slice it never saw, or one it calls returned that
-       * has gone out again. Releasing a kit whose gear left in that window is
-       * the failure this gate exists to prevent.
-       *
-       * Read as a VETO only: it runs when a kit is already a candidate, and
-       * every slice it finds can only hold a kit back, never release one. So
-       * a read that comes back short leaves the decision exactly where the
-       * loaded booking put it. Slices settled above are stamped before this
-       * read, so they are not in it.
-       */
-      if (kitIdsSettledHere.size > 0) {
-        const stillOutNow = await tx.bookingAsset.findMany({
-          where: {
-            bookingId: id,
-            checkedOutAt: { not: null },
-            checkedInAt: null,
-          },
-          select: SLICE_KIT_ATTRIBUTION_SELECT,
-        });
-        // A slice the loaded booking knows but calls returned: it went out
-        // again since the load. Its kits are already resolved.
-        for (const slice of stillOutNow) {
-          for (const kitId of kitIdsBySliceId.get(slice.id) ?? []) {
-            kitIdsStillOut.add(kitId);
+          for (const assetId of qtyAssetIdsTouched) {
+            const slices = bookingSlicesByAssetId.get(assetId) ?? [];
+            if (slices.length === 0) continue;
+
+            /**
+             * A converted group reads its source rows, never the log spread: a
+             * slice is finished when units left on it and nothing is out from
+             * its rows any more, and the units destroyed out of a kit slice are
+             * its settled shares. Its slices are the settlement's, read under
+             * the locks; a slice already marked checked in stays as it is.
+             */
+            const convertedGroup = settlement.groups.get(assetId);
+            if (convertedGroup) {
+              const destroyedBySlice = destroyedUnitsBySlice(
+                settlement,
+                assetId
+              );
+              for (const working of convertedGroup.slices) {
+                const destroyed = destroyedBySlice.get(working.id) ?? 0;
+                if (working.assetKitId && destroyed > 0) {
+                  destroyedUnitsByAssetKitId.set(
+                    working.assetKitId,
+                    (destroyedUnitsByAssetKitId.get(working.assetKitId) ?? 0) +
+                      destroyed
+                  );
+                }
+                const read = slices.find((s) => s.id === working.id);
+                if (
+                  !read?.checkedInAt &&
+                  working.checkedOutQuantity > 0 &&
+                  unitsOutInSettlement(settlement, {
+                    assetId,
+                    sliceId: working.id,
+                  }) === 0
+                ) {
+                  settledSliceIds.add(working.id);
+                }
+              }
+              continue;
+            }
+
+            /**
+             * What each slice owes: the units it actually sent out.
+             *
+             * Both halves of the decision below measure against this one number.
+             * As the CAPACITY it stops a slice that never left from absorbing an
+             * untagged return — the mobile payload names no slice, so its units
+             * are spread standalone-first, and every unit swallowed by a slice
+             * that owes nothing is one the kit-driven slice needs to settle. As
+             * the THRESHOLD it settles a slice on what it owes rather than what
+             * it booked. Sizing the two differently strands a kit either way.
+             *
+             * How a slice is sized, including a slice that never left, is
+             * {@link resolveSentUnits}, the same reading the check-in receipt
+             * prints.
+             */
+            const owedBySlice = new Map<string, number>();
+            for (const slice of slices) {
+              owedBySlice.set(slice.id, resolveSentUnits(slice));
+            }
+
+            // Units this session destroyed out of each kit slice of the asset,
+            // spread over what each slice actually sent out.
+            const sessionLogs = sessionLogsByAssetId.get(assetId);
+            if (sessionLogs) {
+              const spread = spreadSessionDispositionsOverSlices({
+                slices: slices.map((slice) => ({
+                  id: slice.id,
+                  assetKitId: slice.assetKitId,
+                  booked: slice.quantity,
+                  owed: owedBySlice.get(slice.id) ?? 0,
+                })),
+                priorLogs: priorLogsByAssetId.get(assetId) ?? [],
+                sessionLogs,
+              });
+              for (const slice of slices) {
+                const onSlice = spread.get(slice.id);
+                const destroyed = onSlice
+                  ? onSlice.consumed + onSlice.lost + onSlice.damaged
+                  : 0;
+                if (slice.assetKitId && destroyed > 0) {
+                  destroyedUnitsByAssetKitId.set(
+                    slice.assetKitId,
+                    (destroyedUnitsByAssetKitId.get(slice.assetKitId) ?? 0) +
+                      destroyed
+                  );
+                }
+              }
+            }
+
+            // The asset's FULL slice set, so a claim tagged to one slice never
+            // leaks into a sibling and the untagged pool is capped per slice.
+            const attributed = attributeDispositionsByBookingAsset({
+              bookingAssetRows: slices.map((slice) => ({
+                id: slice.id,
+                quantity: owedBySlice.get(slice.id) ?? 0,
+                assetKitId: slice.assetKitId,
+              })),
+              consumptionLogs: logsByAssetId.get(assetId) ?? [],
+            });
+            for (const slice of slices) {
+              const owed = owedBySlice.get(slice.id) ?? 0;
+              if (
+                isOutstandingSlice(slice) &&
+                owed > 0 &&
+                (attributed.get(slice.id) ?? 0) >= owed
+              ) {
+                settledSliceIds.add(slice.id);
+              }
+            }
           }
         }
-        const unseenSlices = stillOutNow.filter(
-          (slice) => !sliceById.has(slice.id)
-        );
-        if (unseenSlices.length > 0) {
-          const unseenKitIds = await getKitIdsBySlice({
-            slices: unseenSlices.map(sliceKitAttribution),
-            organizationId,
-            client: tx,
+
+        /**
+         * Mark the slices this session fully reconciled.
+         *
+         * Keyed by `BookingAsset.id`. Keyed by `assetId` it stamped a return on
+         * every sibling slice at once — kit B reading as returned because kit A's
+         * units came back — and, in the other direction, refused to stamp kit A's
+         * slice until kit B's units were accounted for too, because an asset's
+         * remaining sums across all of them.
+         *
+         * `checkedOutAt: { not: null }` still guards the write: a slice added
+         * after checkout never left, and stamping `checkedInAt` beside a NULL
+         * `checkedOutAt` claims a return for units that never went anywhere.
+         *
+         * `checkedInAt: null` keeps the first reconciliation: where one slice was
+         * settled in an earlier session and a sibling in this one, each keeps the
+         * moment it was actually reconciled.
+         */
+        if (settledSliceIds.size > 0) {
+          await tx.bookingAsset.updateMany({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: these slice ids come from this booking's own rows, which the action's `findUniqueOrThrow({ id, organizationId })` already org-checked
+            where: {
+              bookingId: id,
+              id: { in: [...settledSliceIds] },
+              checkedOutAt: { not: null },
+              checkedInAt: null,
+            },
+            data: { checkedInAt: new Date(), checkedInById: userId },
           });
-          for (const kitIds of unseenKitIds.values()) {
+        }
+
+        /**
+         * Kits released by this session: one whose slices this session finished,
+         * and which has nothing left out on this booking.
+         *
+         * Both halves are per slice. Counted by asset, a kit's own returned slice
+         * read as outstanding because a SIBLING kit's slice of the same asset had
+         * not come back — the kit stayed CHECKED_OUT with nothing of its own out
+         * — and a kit was released because a sibling kit's slice had come back,
+         * sending it AVAILABLE with its units in the field. Over-release is the
+         * failure that loses equipment, so a kit needs BOTH: something of its own
+         * settled here, and nothing of its own still owed.
+         *
+         * A partially returned QUANTITY_TRACKED slice is outstanding by exactly
+         * this test — `checkedInAt` stays NULL while it still owes units — so its
+         * kit keeps reading CHECKED_OUT until the last unit is logged.
+         */
+        const kitIdsSettledHere = new Set<string>();
+        const kitIdsStillOut = new Set<string>();
+        for (const slice of bookingFound.bookingAssets) {
+          const kitIds = kitIdsBySliceId.get(slice.id);
+          if (!kitIds) continue;
+          if (settledSliceIds.has(slice.id)) {
+            for (const kitId of kitIds) kitIdsSettledHere.add(kitId);
+          } else if (isOutstandingSlice(slice)) {
             for (const kitId of kitIds) kitIdsStillOut.add(kitId);
           }
         }
-      }
-
-      const completeKitIds = [...kitIdsSettledHere].filter(
-        (kitId) => !kitIdsStillOut.has(kitId)
-      );
-
-      await releaseCheckedOutKits(tx, {
-        kitIds: completeKitIds,
-        organizationId,
-        excludeBookingIds: [id],
-      });
-
-      // Activity events — one BOOKING_PARTIAL_CHECKIN per asset that had
-      // activity in this session (qty disposition or individual flip).
-      // Inside the tx so audit-trail recording is atomic with the writes
-      // (matches `checkoutBooking` + the project's `use-record-event` rule).
-      // Qty assets with 0/0/0/0 dispositions are filtered out — they
-      // haven't actually been touched.
-      // De-dup assetIds: multiple slices of one asset (Polish-7b) share
-      // a single BOOKING_PARTIAL_CHECKIN event per asset.
-      const assetIdsTouchedInTx = [
-        ...new Set([
-          ...individualAssetIds,
-          ...qtySummaries.map((s) => s.assetId),
-        ]),
-      ];
-      /**
-       * The slices each asset's dispositions named. The asset's one event
-       * covers all of them, so its method is the one they share, or `null`
-       * when a ticked slice met a scanned one in the same batch.
-       */
-      const sliceIdsByAssetId = new Map<string, BatchSliceId[]>();
-      for (const d of dispositions) {
-        const slices = sliceIdsByAssetId.get(d.assetId) ?? [];
-        slices.push(d.bookingAssetId);
-        sliceIdsByAssetId.set(d.assetId, slices);
-      }
-      /**
-       * Units this batch accounts for on each quantity-tracked asset
-       * (returned, used up, lost and damaged together, over every slice the
-       * batch named). The asset's event carries it as `meta.quantity`, the
-       * same meaning the BOOKING_CHECKED_IN event of a full check-in gives
-       * it, so a booking's check-in events add up to the units accounted for.
-       */
-      const checkedInNowByAssetId = new Map<
-        string,
-        { asset: QtyDispositionSummary; quantity: number }
-      >();
-      for (const summary of qtySummaries) {
-        const units =
-          summary.returned + summary.consumed + summary.lost + summary.damaged;
-        const entry = checkedInNowByAssetId.get(summary.assetId);
-        checkedInNowByAssetId.set(summary.assetId, {
-          asset: summary,
-          quantity: (entry?.quantity ?? 0) + units,
-        });
-      }
-      if (assetIdsTouchedInTx.length > 0) {
-        await recordEvents(
-          assetIdsTouchedInTx.map((assetId) => {
-            const checkedInNow = checkedInNowByAssetId.get(assetId);
-            return {
-              organizationId,
-              actorUserId: userId,
-              action: "BOOKING_PARTIAL_CHECKIN" as const,
-              entityType: "BOOKING" as const,
-              entityId: id,
-              bookingId: id,
-              assetId,
-              meta: {
-                ...(checkedInNow
-                  ? assetQtyMeta(checkedInNow.asset, checkedInNow.quantity)
-                  : {}),
-                ...bookingMethodMeta(
-                  provenance,
-                  sliceIdsByAssetId.get(assetId) ?? []
-                ),
-              },
-            };
-          }),
-          tx
-        );
-      }
-
-      // Determine completion uniformly via the shared helper — keeps
-      // individual + qty-tracked semantics in one place.
-      const bookingIsComplete = await isBookingFullyCheckedIn(tx, id);
-
-      /**
-       * Units destroyed out of a kit slice leave the kit too. Runs after the
-       * completion decision above and every other read of this booking's
-       * slices, because emptying a membership can merge its slice into a
-       * standalone sibling.
-       */
-      const destroyedKitUnits =
-        destroyedUnitsByAssetKitId.size > 0
-          ? await removeDestroyedUnitsFromKits(tx, {
-              destroyedUnitsByAssetKitId,
-              organizationId,
-              actorUserId: userId,
-              bookingId: id,
-              finishingBookingIds: bookingIsComplete ? [id] : [],
-              lockedBookingIds: lockedBookings.bookingIds,
-            })
-          : null;
-
-      const updatedBookingSnapshot = await tx.booking.findUniqueOrThrow({
-        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking `id` already org-checked via findUniqueOrThrow({where:{id,organizationId}}) in partialCheckinBooking
-        where: { id },
-        include: {
-          bookingAssets: true,
-          custodianUser: true,
-          custodianTeamMember: true,
-          _count: { select: { bookingAssets: true } },
-        },
-      });
-
-      if (bookingIsComplete) {
-        const dataToComplete: Prisma.BookingUpdateInput = {
-          status: BookingStatus.COMPLETE,
-        };
-
         /**
-         * Same end-date rewrite `checkinBooking` performs, so a booking's
-         * period does not depend on which check-in route completed it: `to`
-         * becomes the actual return moment when the booking is being returned
-         * late, or early with the operator's consent. The planned end stays in
-         * `originalTo` (seeded only for rows predating that column).
+         * A slice settled here that the read before the transaction did not
+         * see (a converted group's slice that joined since) has no entry in
+         * `kitIdsBySliceId`. Its kits are resolved from a read under the locks,
+         * so finishing it can release its kit too.
          */
-        const shouldAdjustEndDate =
-          updatedBookingSnapshot.status === BookingStatus.OVERDUE ||
-          (!!updatedBookingSnapshot.to &&
-            isBookingEarlyCheckin(updatedBookingSnapshot.to) &&
-            intentChoice === CheckinIntentEnum["with-adjusted-date"]);
-
-        if (shouldAdjustEndDate) {
-          dataToComplete.originalTo = plannedEndToPreserve(
-            updatedBookingSnapshot
-          );
-
-          const toDateStr = DateTime.fromJSDate(new Date(), {
-            zone: hints.timeZone,
-          }).toFormat(DATE_TIME_FORMAT);
-
-          dataToComplete.to = DateTime.fromFormat(toDateStr, DATE_TIME_FORMAT, {
-            zone: hints.timeZone,
-          }).toJSDate();
+        const settledUnseenIds = [...settledSliceIds].filter(
+          (sliceId) => !sliceById.has(sliceId)
+        );
+        if (settledUnseenIds.length > 0) {
+          const settledUnseen = await tx.bookingAsset.findMany({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: scoped to this booking, which the action's `findUniqueOrThrow({ id, organizationId })` already org-checked
+            where: { bookingId: id, id: { in: settledUnseenIds } },
+            select: SLICE_KIT_ATTRIBUTION_SELECT,
+          });
+          const settledUnseenKitIds = await getKitIdsBySlice({
+            slices: settledUnseen.map(sliceKitAttribution),
+            organizationId,
+            client: tx,
+          });
+          for (const kitIds of settledUnseenKitIds.values()) {
+            for (const kitId of kitIds) kitIdsSettledHere.add(kitId);
+          }
         }
 
-        const completedBooking = await tx.booking.update({
+        /**
+         * Slices still out as the transaction sees them.
+         *
+         * The booking was loaded before the transaction opened, several
+         * round-trips earlier, so a check-out that committed in between is
+         * invisible to it: a slice it never saw, or one it calls returned that
+         * has gone out again. Releasing a kit whose gear left in that window is
+         * the failure this gate exists to prevent.
+         *
+         * Read as a VETO only: it runs when a kit is already a candidate, and
+         * every slice it finds can only hold a kit back, never release one. So
+         * a read that comes back short leaves the decision exactly where the
+         * loaded booking put it. Slices settled above are stamped before this
+         * read, so they are not in it.
+         */
+        if (kitIdsSettledHere.size > 0) {
+          const stillOutNow = await tx.bookingAsset.findMany({
+            where: {
+              bookingId: id,
+              checkedOutAt: { not: null },
+              checkedInAt: null,
+            },
+            select: SLICE_KIT_ATTRIBUTION_SELECT,
+          });
+          // A slice the loaded booking knows but calls returned: it went out
+          // again since the load. Its kits are already resolved.
+          for (const slice of stillOutNow) {
+            for (const kitId of kitIdsBySliceId.get(slice.id) ?? []) {
+              kitIdsStillOut.add(kitId);
+            }
+          }
+          const unseenSlices = stillOutNow.filter(
+            (slice) => !sliceById.has(slice.id)
+          );
+          if (unseenSlices.length > 0) {
+            const unseenKitIds = await getKitIdsBySlice({
+              slices: unseenSlices.map(sliceKitAttribution),
+              organizationId,
+              client: tx,
+            });
+            for (const kitIds of unseenKitIds.values()) {
+              for (const kitId of kitIds) kitIdsStillOut.add(kitId);
+            }
+          }
+        }
+
+        const completeKitIds = [...kitIdsSettledHere].filter(
+          (kitId) => !kitIdsStillOut.has(kitId)
+        );
+
+        await releaseCheckedOutKits(tx, {
+          kitIds: completeKitIds,
+          organizationId,
+          excludeBookingIds: [id],
+        });
+
+        // Activity events — one BOOKING_PARTIAL_CHECKIN per asset that had
+        // activity in this session (qty disposition or individual flip).
+        // Inside the tx so audit-trail recording is atomic with the writes
+        // (matches `checkoutBooking` + the project's `use-record-event` rule).
+        // Qty assets with 0/0/0/0 dispositions are filtered out — they
+        // haven't actually been touched.
+        // De-dup assetIds: multiple slices of one asset (Polish-7b) share
+        // a single BOOKING_PARTIAL_CHECKIN event per asset.
+        const assetIdsTouchedInTx = [
+          ...new Set([
+            ...individualAssetIds,
+            ...qtySummaries.map((s) => s.assetId),
+          ]),
+        ];
+        /**
+         * The slices each asset's dispositions named. The asset's one event
+         * covers all of them, so its method is the one they share, or `null`
+         * when a ticked slice met a scanned one in the same batch.
+         */
+        const sliceIdsByAssetId = new Map<string, BatchSliceId[]>();
+        for (const d of dispositions) {
+          const slices = sliceIdsByAssetId.get(d.assetId) ?? [];
+          slices.push(d.bookingAssetId);
+          sliceIdsByAssetId.set(d.assetId, slices);
+        }
+        /**
+         * Units this batch accounts for on each quantity-tracked asset
+         * (returned, used up, lost and damaged together, over every slice the
+         * batch named). The asset's event carries it as `meta.quantity`, the
+         * same meaning the BOOKING_CHECKED_IN event of a full check-in gives
+         * it, so a booking's check-in events add up to the units accounted for.
+         */
+        const checkedInNowByAssetId = new Map<
+          string,
+          { asset: QtyDispositionSummary; quantity: number }
+        >();
+        for (const summary of qtySummaries) {
+          const units =
+            summary.returned +
+            summary.consumed +
+            summary.lost +
+            summary.damaged;
+          const entry = checkedInNowByAssetId.get(summary.assetId);
+          checkedInNowByAssetId.set(summary.assetId, {
+            asset: summary,
+            quantity: (entry?.quantity ?? 0) + units,
+          });
+        }
+        if (assetIdsTouchedInTx.length > 0) {
+          await recordEvents(
+            assetIdsTouchedInTx.map((assetId) => {
+              const checkedInNow = checkedInNowByAssetId.get(assetId);
+              return {
+                organizationId,
+                actorUserId: userId,
+                action: "BOOKING_PARTIAL_CHECKIN" as const,
+                entityType: "BOOKING" as const,
+                entityId: id,
+                bookingId: id,
+                assetId,
+                meta: {
+                  ...(checkedInNow
+                    ? assetQtyMeta(checkedInNow.asset, checkedInNow.quantity)
+                    : {}),
+                  ...bookingMethodMeta(
+                    provenance,
+                    sliceIdsByAssetId.get(assetId) ?? []
+                  ),
+                },
+              };
+            }),
+            tx
+          );
+        }
+
+        // Determine completion uniformly via the shared helper — keeps
+        // individual + qty-tracked semantics in one place.
+        const bookingIsComplete = await isBookingFullyCheckedIn(tx, id);
+
+        /**
+         * Units destroyed out of a kit slice leave the kit too. Runs after the
+         * completion decision above and every other read of this booking's
+         * slices, because emptying a membership can merge its slice into a
+         * standalone sibling.
+         */
+        const destroyedKitUnits =
+          destroyedUnitsByAssetKitId.size > 0
+            ? await removeDestroyedUnitsFromKits(tx, {
+                destroyedUnitsByAssetKitId,
+                organizationId,
+                actorUserId: userId,
+                bookingId: id,
+                finishingBookingIds: bookingIsComplete ? [id] : [],
+                lockedBookingIds: lockedBookings.bookingIds,
+              })
+            : null;
+
+        const updatedBookingSnapshot = await tx.booking.findUniqueOrThrow({
           // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking `id` already org-checked via findUniqueOrThrow({where:{id,organizationId}}) in partialCheckinBooking
           where: { id },
-          data: dataToComplete,
           include: {
             bookingAssets: true,
             custodianUser: true,
@@ -12477,27 +12443,77 @@ export async function partialCheckinBooking({
           },
         });
 
+        if (bookingIsComplete) {
+          const dataToComplete: Prisma.BookingUpdateInput = {
+            status: BookingStatus.COMPLETE,
+          };
+
+          /**
+           * Same end-date rewrite `checkinBooking` performs, so a booking's
+           * period does not depend on which check-in route completed it: `to`
+           * becomes the actual return moment when the booking is being returned
+           * late, or early with the operator's consent. The planned end stays in
+           * `originalTo` (seeded only for rows predating that column).
+           */
+          const shouldAdjustEndDate =
+            updatedBookingSnapshot.status === BookingStatus.OVERDUE ||
+            (!!updatedBookingSnapshot.to &&
+              isBookingEarlyCheckin(updatedBookingSnapshot.to) &&
+              intentChoice === CheckinIntentEnum["with-adjusted-date"]);
+
+          if (shouldAdjustEndDate) {
+            dataToComplete.originalTo = plannedEndToPreserve(
+              updatedBookingSnapshot
+            );
+
+            const toDateStr = DateTime.fromJSDate(new Date(), {
+              zone: hints.timeZone,
+            }).toFormat(DATE_TIME_FORMAT);
+
+            dataToComplete.to = DateTime.fromFormat(
+              toDateStr,
+              DATE_TIME_FORMAT,
+              {
+                zone: hints.timeZone,
+              }
+            ).toJSDate();
+          }
+
+          const completedBooking = await tx.booking.update({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking `id` already org-checked via findUniqueOrThrow({where:{id,organizationId}}) in partialCheckinBooking
+            where: { id },
+            data: dataToComplete,
+            include: {
+              bookingAssets: true,
+              custodianUser: true,
+              custodianTeamMember: true,
+              _count: { select: { bookingAssets: true } },
+            },
+          });
+
+          return {
+            booking: completedBooking,
+            previousStatus: updatedBookingSnapshot.status,
+            isComplete: true as const,
+            qtySummaries,
+            individualAssetIds,
+            completeKitIds,
+            destroyedKitUnits,
+          };
+        }
+
         return {
-          booking: completedBooking,
+          booking: updatedBookingSnapshot,
           previousStatus: updatedBookingSnapshot.status,
-          isComplete: true as const,
+          isComplete: false as const,
           qtySummaries,
           individualAssetIds,
           completeKitIds,
           destroyedKitUnits,
         };
-      }
-
-      return {
-        booking: updatedBookingSnapshot,
-        previousStatus: updatedBookingSnapshot.status,
-        isComplete: false as const,
-        qtySummaries,
-        individualAssetIds,
-        completeKitIds,
-        destroyedKitUnits,
-      };
-    });
+      },
+      { timeout: 15000 }
+    );
 
     await writeReturnMoveNotes({
       organizationId,

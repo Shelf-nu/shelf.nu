@@ -77,6 +77,21 @@ export function returnOriginFor(
 }
 
 /**
+ * The scanner's "Return to" slice for a row. The scanner checks a row in by
+ * bare asset id, which returns no units of a one-way pool (they are used up),
+ * so a one-way row offers no choice there.
+ *
+ * @param asset - A booking row
+ * @returns As {@link returnOriginFor}, or null for a one-way row
+ */
+export function scannerReturnOriginFor(
+  asset: Pick<BookingAsset, "slices" | "consumptionType">
+): (ReturnOrigin & { sliceId: string }) | null {
+  if (asset.consumptionType === "ONE_WAY") return null;
+  return returnOriginFor(asset);
+}
+
+/**
  * Whether a row also holds units through a kit. Those units follow their kit
  * and never move with a "Return to" choice, so the picker says so.
  *
@@ -108,16 +123,17 @@ export function checkinSliceIdFor(
  *
  * @param choices - The choices so far
  * @param key - The row's `bookingAssetId` or `assetId`
- * @param locationId - The picked location, or null for "where they came from"
+ * @param value - The picked location (its id, or an object naming it), or
+ *   null for "where they came from"
  * @returns New choices; null removes the row's entry
  */
-export function setReturnChoice(
-  choices: ReturnChoices,
+export function setReturnChoice<T>(
+  choices: Readonly<Record<string, T>>,
   key: string,
-  locationId: string | null
-): Record<string, string> {
+  value: T | null
+): Record<string, T> {
   const next = { ...choices };
-  if (locationId) next[key] = locationId;
+  if (value) next[key] = value;
   else delete next[key];
   return next;
 }
@@ -145,6 +161,29 @@ export function buildReturnLocations(
     out[key] = locationId;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * The `returnLocations` field of a scanned partial check-in, keyed by asset
+ * id. Only rows in this submit that still offer a choice are sent, so a choice
+ * left over from before the booking was refreshed never travels.
+ *
+ * @param choices - Picked location per asset id
+ * @param assetIds - The asset ids this submit checks in
+ * @param offersChoice - Whether a row still offers a "Return to" choice
+ * @returns As {@link buildReturnLocations}
+ */
+export function scannedReturnLocations(
+  choices: Readonly<Record<string, { id: string }>>,
+  assetIds: readonly string[],
+  offersChoice: (assetId: string) => boolean
+): Record<string, string> | undefined {
+  return buildReturnLocations(
+    Object.fromEntries(
+      Object.entries(choices).map(([assetId, choice]) => [assetId, choice.id])
+    ),
+    new Set(assetIds.filter(offersChoice))
+  );
 }
 
 /** What one partial check-in request carries. */

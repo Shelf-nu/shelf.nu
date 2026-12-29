@@ -79,9 +79,9 @@ type ReturnOriginSlice = {
  * they get no picker.
  *
  * Call it only for a caller who may choose a return location: the origins
- * feed only the picker. Reads nothing when no slice qualifies. Otherwise reads the source summaries
- * (converted slices) and the recorded source names (LEGACY slices) in
- * parallel.
+ * feed only the picker. Reads nothing when no slice qualifies. Otherwise
+ * reads the source summaries (converted slices) and the recorded source names
+ * (LEGACY slices) in parallel.
  *
  * @param args.organizationId - The trusted workspace id
  * @param args.bookingId - The booking

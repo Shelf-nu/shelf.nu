@@ -39,7 +39,8 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
  * an ONGOING/OVERDUE booking the caller is the custodian of.
  *
  * Body: { bookingId: string, assetIds: string[], checkins?: [...],
- *   returnLocations?: Record<string, string>, method?: "scanned" | "selected", timeZone?: string }
+ *   returnLocations?: Record<string, string>,
+ *   method?: "scanned" | "selected", timeZone?: string }
  *
  * `method` says how the app collected the rows. The server cannot tell a scan
  * from a tick on this route, so a bundle that sends nothing is recorded with

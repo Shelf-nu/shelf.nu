@@ -30,9 +30,10 @@ import { markKitChanged } from "@/lib/kit-refresh";
 import { api, getApiBaseUrl } from "@/lib/api";
 import { BOOKING_METHOD } from "@/lib/booking-method";
 import {
-  buildReturnLocations,
   describeReturnOriginOption,
-  returnOriginFor,
+  scannedReturnLocations,
+  scannerReturnOriginFor,
+  setReturnChoice,
 } from "@/lib/checkin-return-location";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
 import {
@@ -2560,11 +2561,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       prev.filter((i) => i.targetId !== targetId)
     );
     // A row scanned again starts back at "where they came from".
-    setReturnChoices((prev) => {
-      if (!(targetId in prev)) return prev;
-      const { [targetId]: _removed, ...rest } = prev;
-      return rest;
-    });
+    setReturnChoices((prev) =>
+      targetId in prev ? setReturnChoice(prev, targetId, null) : prev
+    );
   };
 
   const clearBookingItems = () => {
@@ -3012,15 +3011,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               undefined,
               // Every row here was scanned.
               BOOKING_METHOD.scanned,
-              // Keyed by asset id; only rows still in the list are sent.
-              buildReturnLocations(
-                Object.fromEntries(
-                  Object.entries(returnChoices).map(([assetId, choice]) => [
-                    assetId,
-                    choice.id,
-                  ])
-                ),
-                new Set(assetIds)
+              // Keyed by asset id; only rows in this submit that still offer
+              // a choice are sent.
+              scannedReturnLocations(
+                returnChoices,
+                assetIds,
+                (assetId) => returnOriginOfAsset(assetId) != null
               )
             );
             setIsBookingSubmitting(false);
@@ -3380,15 +3376,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const showBookingDrawer = isBookingMode && bookingCheckinItems.length > 0;
   /**
    * The "Return to" line of a scanned check-in row: shown for a standalone
-   * pool row when the caller may choose, naming the picked location or the
-   * origin.
+   * two-way pool row when the caller may choose, naming the picked location
+   * or the origin. Submit sends a choice only while its row still offers one.
    */
   const returnOriginOfAsset = (assetId: string) => {
     if (!isBookingCheckinMode || !bookingCtx?.canChooseReturnLocation) {
       return null;
     }
     const row = bookingCtx.bookedAssets.find((a) => a.id === assetId);
-    return row ? returnOriginFor(row) : null;
+    return row ? scannerReturnOriginFor(row) : null;
   };
   const returnToFor = (item: ScannedItem) => {
     if (item.type !== "asset") return undefined;
@@ -3969,12 +3965,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               value={returnChoices[returnPickerAssetId] ?? null}
               onChange={(next) => {
                 const assetId = returnPickerAssetId;
-                setReturnChoices((prev) => {
-                  const updated = { ...prev };
-                  if (next) updated[assetId] = next;
-                  else delete updated[assetId];
-                  return updated;
-                });
+                setReturnChoices((prev) =>
+                  setReturnChoice(prev, assetId, next)
+                );
                 setReturnPickerAssetId(null);
               }}
               onClose={() => setReturnPickerAssetId(null)}

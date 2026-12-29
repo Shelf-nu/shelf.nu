@@ -36724,6 +36724,121 @@ describe("check-in return locations", () => {
       expect(createAssetLocationMoveNotes).toHaveBeenCalledTimes(2);
     });
 
+    it("a later partial with no choice moves nothing", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: the group is converted; its 10 units are out from Studio, and 6
+      // once the first batch has returned 4.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              { kind: "LOCATION", locationId: "studio", quantity: 10, out: 10 },
+            ]),
+          ])
+        )
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              {
+                kind: "LOCATION",
+                locationId: "studio",
+                quantity: 10,
+                out: 6,
+                released: 4,
+              },
+            ]),
+          ])
+        );
+
+      await partialCheckinBooking(
+        params(
+          [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }],
+          { returnLocations: new Map([["ba-pens", "warehouse"]]) }
+        )
+      );
+      await partialCheckinBooking(
+        params([{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 2 }])
+      );
+
+      // Only the first batch, which chose Warehouse, moved its units.
+      expect(
+        vitest
+          .mocked(moveLoosePlacementUnitsInTx)
+          .mock.calls.map(([, move]) => [
+            move.fromLocationId,
+            move.toLocationId,
+            move.quantity,
+          ])
+      ).toEqual([["studio", "warehouse", 4]]);
+      expect(createAssetLocationMoveNotes).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs its transaction with the 15 second check-in timeout", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+
+      await partialCheckinBooking(
+        params([{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }])
+      );
+
+      expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        timeout: 15000,
+      });
+    });
+
+    it("reads the web form's returnLocation[<slice>] picks and passes the caller's right", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: a converted group whose 10 units are out from Studio.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              { kind: "LOCATION", locationId: "studio", quantity: 10, out: 10 },
+            ]),
+          ])
+        );
+      const formData = new FormData();
+      formData.append(
+        "checkins",
+        JSON.stringify([
+          { assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 },
+        ])
+      );
+      formData.append("returnLocation[ba-pens]", "warehouse");
+      formData.append("returnJson", "true");
+
+      await checkinAssets({
+        formData,
+        request: new Request("https://example.com/bookings/booking-1"),
+        bookingId: "booking-1",
+        organizationId: ORG,
+        userId: "user-1",
+        authSession: {
+          userId: "user-1",
+          email: "zz-test@example.com",
+          accessToken: "test-access-token",
+          refreshToken: "test-refresh-token",
+          expiresIn: 3600,
+          expiresAt: 0,
+        },
+        provenance: { surface: "web", method: "selected" },
+        canMovePlacements: true,
+      });
+
+      // The pick keyed by slice reached the service, which may move it.
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          fromLocationId: "studio",
+          toLocationId: "warehouse",
+          quantity: 4,
+        }),
+        { capToAvailable: true }
+      );
+    });
+
     it("moves units out from Unplaced and from an unknown source from Unplaced, capped", async () => {
       arrange([poolSlice("ba-pens", 10), fillerSlice]);
       // why: a converted group whose units left from Unplaced and from rows

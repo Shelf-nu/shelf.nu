@@ -147,9 +147,10 @@ test("both check-in paths send their return location choices", () => {
     const calls = callArguments(source, "partialCheckinBooking");
     assert.ok(calls.length > 0, `${name} calls api.partialCheckinBooking`);
     for (const args of calls) {
+      // The scanner's scannedReturnLocations wraps buildReturnLocations.
       assert.match(
         args,
-        /buildReturnLocations\(/,
+        /\b(buildReturnLocations|scannedReturnLocations)\(/,
         `${name} api.partialCheckinBooking sends buildReturnLocations(...)`
       );
     }

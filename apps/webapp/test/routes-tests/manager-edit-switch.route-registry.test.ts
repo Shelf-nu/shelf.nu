@@ -29,6 +29,9 @@ const SCANNED_DIRS = ["routes", "modules"];
 
 /** Files reviewed and allowed to open to a Manager with the switch on. */
 const OPENED_BY_SWITCH = [
+  // Choosing where returned units go at check-in moves placements, which a
+  // Manager with the switch on already does on the asset page.
+  "modules/booking/return-location.server.ts",
   "routes/_layout+/assets.$assetId.overview.duplicate.tsx",
   "routes/_layout+/assets.$assetId.overview.manage-placements.tsx",
   "routes/_layout+/assets.$assetId.overview.tsx",

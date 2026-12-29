@@ -370,12 +370,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     });
 
     /**
-     * Drawer "expected assets" list — one entry per BookingAsset row.
-     * Polish-6 multi-row slices get separate entries so the user can
-     * see "kit-driven slice done" alongside "standalone slice still
-     * pending" instead of an aggregated half-truth.
-     */
-    /**
      * The "Return to" picker's data: each standalone slice's origin (the
      * picker's first option) and the workspace locations. Both feed only the
      * picker, which a caller who may not move units (`asset: update`, the
@@ -402,6 +396,12 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         : Promise.resolve([]),
     ]);
 
+    /**
+     * Drawer "expected assets" list: one entry per BookingAsset row. An
+     * asset on several slices gets one entry per slice, so the user can see
+     * "kit-driven slice done" alongside "standalone slice still pending"
+     * instead of an aggregated half-truth.
+     */
     const expectedAssets: BookingExpectedAsset[] = booking.bookingAssets.map(
       (ba) => {
         const asset = ba.asset;
