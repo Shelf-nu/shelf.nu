@@ -379,6 +379,7 @@ function AuditScannerContent() {
     unexpectedCount,
     setUnexpectedCount,
     expectedTotal,
+    setExpectedTotal,
     scannedItems,
     setScannedItems,
     scannedItemsRef,
@@ -437,6 +438,7 @@ function AuditScannerContent() {
     });
     setSelectedItem((prev) => (prev ? apply(prev) : prev));
     const lines = scannerLineCounts(expectedAssetIdsRef.current, next);
+    setExpectedTotal(lines.expected);
     setFoundCount(lines.located);
     setUnexpectedCount(lines.unexpected);
     animateProgress(lines.located);
@@ -539,6 +541,7 @@ function AuditScannerContent() {
         expectedAssetIdsRef.current,
         remaining
       );
+      setExpectedTotal(linesLeft.expected);
       setFoundCount(linesLeft.located);
       setUnexpectedCount(linesLeft.unexpected);
       animateProgress(linesLeft.located);
@@ -561,6 +564,7 @@ function AuditScannerContent() {
       scanQueueRef,
       failedQueueRef,
       debouncedSaverRef,
+      setExpectedTotal,
       setFoundCount,
       setUnexpectedCount,
       animateProgress,

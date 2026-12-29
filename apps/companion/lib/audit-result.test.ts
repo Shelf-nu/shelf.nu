@@ -949,7 +949,7 @@ describe("screens read the split", () => {
     );
     assert.match(
       scan,
-      /const lines = scannerLineCounts\(expectedAssetIdsRef\.current, next\);\s*setFoundCount\(lines\.located\);\s*setUnexpectedCount\(lines\.unexpected\);/
+      /const lines = scannerLineCounts\(expectedAssetIdsRef\.current, next\);\s*setExpectedTotal\(lines\.expected\);\s*setFoundCount\(lines\.located\);\s*setUnexpectedCount\(lines\.unexpected\);/
     );
     assert.match(scan, /toast\.type === "short" && styles\.toastShortText/);
     assert.match(
@@ -989,7 +989,10 @@ describe("screens read the split", () => {
       init,
       /const resumedLines = scannerLineCounts\(expectedIds, merged\);/
     );
-    assert.match(init, /setFoundCount\(resumedLines\.located\);/);
+    assert.match(
+      init,
+      /setExpectedTotal\(resumedLines\.expected\);\s*setFoundCount\(resumedLines\.located\);/
+    );
     assert.match(init, /setUnexpectedCount\(lines\.unexpected\);/);
     // A queued count of a saved row left out rebuilds it from the draft row,
     // keeping its name and evidence.
@@ -1012,7 +1015,7 @@ describe("screens read the split", () => {
     // The undo: from the rows left, queued and failed scans included.
     assert.match(
       scan,
-      /const linesLeft = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*remaining\s*\);\s*setFoundCount\(linesLeft\.located\);/
+      /const linesLeft = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*remaining\s*\);\s*setExpectedTotal\(linesLeft\.expected\);\s*setFoundCount\(linesLeft\.located\);/
     );
     // A new scan: from the rows with it.
     assert.match(

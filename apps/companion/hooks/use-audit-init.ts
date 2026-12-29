@@ -115,6 +115,8 @@ export type AuditInitResult = {
   unexpectedCount: number;
   setUnexpectedCount: React.Dispatch<React.SetStateAction<number>>;
   expectedTotal: number;
+  /** Sets the expected lines; every count of the scanner's lines sets it. */
+  setExpectedTotal: React.Dispatch<React.SetStateAction<number>>;
   scannedItems: ScannedItem[];
   setScannedItems: React.Dispatch<React.SetStateAction<ScannedItem[]>>;
   scannedItemsRef: React.MutableRefObject<ScannedItem[]>;
@@ -415,6 +417,7 @@ export function useAuditInit({
               // Located again from the one source, now with the resumed rows:
               // a resumed scan whose asset left the audit counts nowhere.
               const resumedLines = scannerLineCounts(expectedIds, merged);
+              setExpectedTotal(resumedLines.expected);
               setFoundCount(resumedLines.located);
               animateProgress(resumedLines.located);
               setUnexpectedCount(resumedLines.unexpected);
@@ -472,6 +475,7 @@ export function useAuditInit({
     unexpectedCount,
     setUnexpectedCount,
     expectedTotal,
+    setExpectedTotal,
     scannedItems,
     setScannedItems,
     scannedItemsRef,
