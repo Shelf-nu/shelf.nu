@@ -12,7 +12,8 @@
  *    {@link ReturnMoveCollector.add}, which checks each destination is in the
  *    workspace;
  * 3. {@link applyReturnMoves} after the settlement is committed, so the
- *    placement re-home reads this booking's returned units as back;
+ *    placement re-home reads this booking's returned units as back; it
+ *    reports any move that took fewer units than were returned;
  * 4. {@link writeReturnMoveNotes} after the transaction commits.
  *
  * Kit slices never move: their units follow the kit's location. Only
@@ -45,8 +46,12 @@ import { assertLocationBelongsToOrg } from "~/utils/org-validation.server";
 import { isManualSourceSlice } from "../checkout-source-location";
 import type { ReturnLocationChoices } from "../return-location";
 import { returnLocationFor } from "../return-location";
-import type { ReturnMove } from "./return-moves";
-import { planLegacyReturnMoves, planReturnMoves } from "./return-moves";
+import type { ReturnMove, ReturnMoveShortfall } from "./return-moves";
+import {
+  describeReturnMoveShortfall,
+  planLegacyReturnMoves,
+  planReturnMoves,
+} from "./return-moves";
 import type { PlannedSettleShare } from "./settlement";
 
 const label: ErrorLabel = "Booking";
@@ -268,6 +273,14 @@ export type AppliedReturnMove = {
   rehome: LoosePlacementMoveResult["rehome"];
 };
 
+/** What {@link applyReturnMoves} did. */
+export type AppliedReturnMoves = {
+  /** The moves that moved units, for {@link writeReturnMoveNotes}. */
+  applied: AppliedReturnMove[];
+  /** Destinations that received fewer units than were returned to them. */
+  shortfalls: ReturnMoveShortfall[];
+};
+
 /**
  * Applies the collected moves inside the check-in transaction, after the
  * settlement is committed: the placement re-home reads the booking's units
@@ -278,11 +291,16 @@ export type AppliedReturnMove = {
  * move and recorded after the last, so the ledger has one MOVE pair per
  * place. The caller holds every asset's lock.
  *
+ * A destination that received fewer of an asset's units than were returned
+ * to it is reported as a shortfall, one per asset and destination, so the
+ * caller can tell the operator.
+ *
  * @param tx - The check-in transaction, holding the asset locks
  * @param args.organizationId - The trusted workspace id
  * @param args.userId - The acting user
  * @param args.pending - The collector's moves
- * @returns The moves that moved units
+ * @returns `applied`: the moves that moved units; `shortfalls`: the
+ *   destinations that received fewer units than were returned to them
  */
 export async function applyReturnMoves(
   tx: LoosePlacementTxClient,
@@ -295,13 +313,23 @@ export async function applyReturnMoves(
     userId: string;
     pending: readonly PendingReturnMove[];
   }
-): Promise<AppliedReturnMove[]> {
-  if (pending.length === 0) return [];
+): Promise<AppliedReturnMoves> {
+  if (pending.length === 0) return { applied: [], shortfalls: [] };
 
   const assetIds = [...new Set(pending.map((move) => move.asset.id))];
   const before = await readStockStates(tx, { assetIds, organizationId });
 
   const applied: AppliedReturnMove[] = [];
+  /** Units asked and moved per asset and destination. */
+  const totals = new Map<
+    string,
+    {
+      asset: ReturnMoveAsset;
+      toLocationId: string;
+      requested: number;
+      moved: number;
+    }
+  >();
   for (const move of pending) {
     const result = await moveLoosePlacementUnitsInTx(
       tx,
@@ -316,6 +344,16 @@ export async function applyReturnMoves(
       },
       { capToAvailable: true }
     );
+    const key = `${move.asset.id}:${move.toLocationId}`;
+    const total = totals.get(key) ?? {
+      asset: move.asset,
+      toLocationId: move.toLocationId,
+      requested: 0,
+      moved: 0,
+    };
+    total.requested += move.units;
+    total.moved += result.moved;
+    totals.set(key, total);
     if (result.moved === 0) continue;
     applied.push({
       asset: move.asset,
@@ -335,7 +373,37 @@ export async function applyReturnMoves(
     })),
   });
 
-  return applied;
+  const short = [...totals.values()].filter((t) => t.moved < t.requested);
+  if (short.length === 0) return { applied, shortfalls: [] };
+
+  const locations = await tx.location.findMany({
+    where: {
+      id: { in: [...new Set(short.map((t) => t.toLocationId))] },
+      organizationId,
+    },
+    select: { id: true, name: true },
+  });
+  const nameById = new Map(locations.map((l) => [l.id, l.name]));
+  const shortfalls = short.map((t): ReturnMoveShortfall => {
+    // The collector checked every destination is in the workspace.
+    const toLocationName = nameById.get(t.toLocationId) ?? "the location";
+    return {
+      assetId: t.asset.id,
+      assetTitle: t.asset.title,
+      toLocationName,
+      requested: t.requested,
+      moved: t.moved,
+      message: describeReturnMoveShortfall({
+        assetTitle: t.asset.title,
+        unitOfMeasure: t.asset.unitOfMeasure,
+        toLocationName,
+        requested: t.requested,
+        moved: t.moved,
+      }),
+    };
+  });
+
+  return { applied, shortfalls };
 }
 
 /**
@@ -349,7 +417,7 @@ export async function applyReturnMoves(
  *
  * @param args.organizationId - The trusted workspace id
  * @param args.userId - The acting user
- * @param args.applied - What {@link applyReturnMoves} returned
+ * @param args.applied - The `applied` moves {@link applyReturnMoves} returned
  */
 export async function writeReturnMoveNotes({
   organizationId,

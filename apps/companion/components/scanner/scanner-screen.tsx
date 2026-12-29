@@ -34,6 +34,7 @@ import {
   scannedReturnLocations,
   scannerReturnOriginFor,
   setReturnChoice,
+  withReturnMoveShortfalls,
 } from "@/lib/checkin-return-location";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
 import {
@@ -3044,12 +3045,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   }
                 : prev
             );
-            const msg = describeBatchResult({
-              direction: "checkin",
-              counts: batch,
-              isComplete: result?.isComplete,
-              bookingName,
-            });
+            // Return locations that received fewer units than were
+            // returned follow the batch summary, one line each.
+            const msg = withReturnMoveShortfalls(
+              describeBatchResult({
+                direction: "checkin",
+                counts: batch,
+                isComplete: result?.isComplete,
+                bookingName,
+              }),
+              result?.returnMoveShortfalls
+            );
             Alert.alert("Checked In", msg, [
               {
                 text: "OK",

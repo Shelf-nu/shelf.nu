@@ -3,7 +3,11 @@
  * destination location chosen at check-in.
  */
 import { describe, expect, it } from "vitest";
-import { planLegacyReturnMoves, planReturnMoves } from "./return-moves";
+import {
+  describeReturnMoveShortfall,
+  planLegacyReturnMoves,
+  planReturnMoves,
+} from "./return-moves";
 
 describe("planReturnMoves", () => {
   it("moves a LOCATION piece to the destination", () => {
@@ -135,5 +139,42 @@ describe("planLegacyReturnMoves", () => {
         units: 0,
       })
     ).toEqual([]);
+  });
+});
+
+describe("describeReturnMoveShortfall", () => {
+  const boards = {
+    assetTitle: "ZZ Boards",
+    unitOfMeasure: "pcs",
+    toLocationName: "ZZ Warehouse",
+  };
+
+  it("names how many of the returned units reached the location", () => {
+    expect(
+      describeReturnMoveShortfall({ ...boards, requested: 10, moved: 2 })
+    ).toBe(
+      'Only 2 of 10 pcs of "ZZ Boards" moved to ZZ Warehouse. The rest stay where they were.'
+    );
+  });
+
+  it("says units when the asset has no unit of measure", () => {
+    expect(
+      describeReturnMoveShortfall({
+        ...boards,
+        unitOfMeasure: null,
+        requested: 4,
+        moved: 1,
+      })
+    ).toBe(
+      'Only 1 of 4 units of "ZZ Boards" moved to ZZ Warehouse. The rest stay where they were.'
+    );
+  });
+
+  it("says none moved when no unit reached the location", () => {
+    expect(
+      describeReturnMoveShortfall({ ...boards, requested: 3, moved: 0 })
+    ).toBe(
+      'None of the 3 pcs of "ZZ Boards" moved to ZZ Warehouse. They stay where they were.'
+    );
   });
 });

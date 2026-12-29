@@ -1621,6 +1621,7 @@ describe("partialCheckinBooking", () => {
       checkedInUnitCount: 2,
       remainingAssetCount: 1, // 3 total - 2 checked in = 1 remaining
       isComplete: false,
+      returnMoveShortfalls: [],
     });
   });
 
@@ -36724,6 +36725,73 @@ describe("check-in return locations", () => {
       expect(createAssetLocationMoveNotes).toHaveBeenCalledTimes(2);
     });
 
+    it("reports a move capped to fewer units than were returned, and still checks in", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: a converted group whose 10 units are out from Studio.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              { kind: "LOCATION", locationId: "studio", quantity: 10, out: 10 },
+            ]),
+          ])
+        );
+      // why: Studio's placement shrank while the units were out, so the move
+      // takes only the 1 unit it still holds.
+      vitest.mocked(moveLoosePlacementUnitsInTx).mockResolvedValueOnce({
+        moved: 1,
+        fromQuantity: 0,
+        toQuantity: 1,
+        sourceRowDeleted: true,
+        rehome: { moves: [], multiSource: false },
+      });
+
+      const result = await partialCheckinBooking(
+        params(
+          [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }],
+          { returnLocations: new Map([["ba-pens", "warehouse"]]) }
+        )
+      );
+
+      expect(result.returnMoveShortfalls).toEqual([
+        {
+          assetId: ASSET_ID,
+          assetTitle: expect.any(String),
+          toLocationName: "warehouse name",
+          requested: 4,
+          moved: 1,
+          message: expect.stringMatching(
+            /^Only 1 of 4 units of ".+" moved to warehouse name\. The rest stay where they were\.$/
+          ),
+        },
+      ]);
+      expect(result.checkedInUnitCount).toBeGreaterThan(0);
+    });
+
+    it("reports no shortfall when every returned unit moved", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: a converted group whose 10 units are out from Studio.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              { kind: "LOCATION", locationId: "studio", quantity: 10, out: 10 },
+            ]),
+          ])
+        );
+
+      const result = await partialCheckinBooking(
+        params(
+          [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }],
+          { returnLocations: new Map([["ba-pens", "warehouse"]]) }
+        )
+      );
+
+      expect(result.returnMoveShortfalls).toEqual([]);
+    });
+
     it("a later partial with no choice moves nothing", async () => {
       arrange([poolSlice("ba-pens", 10), fillerSlice]);
       // why: the group is converted; its 10 units are out from Studio, and 6
@@ -36836,6 +36904,61 @@ describe("check-in return locations", () => {
           quantity: 4,
         }),
         { capToAvailable: true }
+      );
+    });
+
+    it("tells the operator, in the check-in toast, when fewer units moved than were returned", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: a converted group whose 10 units are out from Studio.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              { kind: "LOCATION", locationId: "studio", quantity: 10, out: 10 },
+            ]),
+          ])
+        );
+      // why: Studio holds only 1 unit now, so the move takes just that one.
+      vitest.mocked(moveLoosePlacementUnitsInTx).mockResolvedValueOnce({
+        moved: 1,
+        fromQuantity: 0,
+        toQuantity: 1,
+        sourceRowDeleted: true,
+        rehome: { moves: [], multiSource: false },
+      });
+      const formData = new FormData();
+      formData.append(
+        "checkins",
+        JSON.stringify([
+          { assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 },
+        ])
+      );
+      formData.append("returnLocation[ba-pens]", "warehouse");
+      formData.append("returnJson", "true");
+
+      await checkinAssets({
+        formData,
+        request: new Request("https://example.com/bookings/booking-1"),
+        bookingId: "booking-1",
+        organizationId: ORG,
+        userId: "user-1",
+        authSession: {
+          userId: "user-1",
+          email: "zz-test@example.com",
+          accessToken: "test-access-token",
+          refreshToken: "test-refresh-token",
+          expiresIn: 3600,
+          expiresAt: 0,
+        },
+        provenance: { surface: "web", method: "selected" },
+        canMovePlacements: true,
+      });
+
+      const toast = vitest.mocked(sendNotification).mock.calls.at(-1)?.[0];
+
+      expect(toast?.message).toMatch(
+        /^Successfully checked in .+\. Only 1 of 4 units of "Pens" moved to warehouse name\. The rest stay where they were\.$/
       );
     });
 

@@ -1475,11 +1475,32 @@ export type FulfilAndCheckoutResponse = BookingActionResponse & {
   remainingCount?: number;
 };
 
+/**
+ * A chosen return location that received fewer units than were returned to
+ * it: the place they left from holds fewer now. The check-in still succeeded.
+ */
+export type ReturnMoveShortfall = {
+  assetId: string;
+  assetTitle: string;
+  toLocationName: string;
+  /** Returned units the check-in asked to move there. */
+  requested: number;
+  /** Units that moved there; less than `requested`. */
+  moved: number;
+  /** The sentence to show the operator. */
+  message: string;
+};
+
 export type PartialCheckinResponse = {
   success: boolean;
   checkedInCount: number;
   remainingCount: number;
   isComplete: boolean;
+  /**
+   * Return moves that came up short, one per asset and location. Absent on
+   * an older server.
+   */
+  returnMoveShortfalls?: ReturnMoveShortfall[];
   booking: {
     id: string;
     name: string;

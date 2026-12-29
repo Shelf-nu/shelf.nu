@@ -342,6 +342,42 @@ describe("POST /api/mobile/bookings/partial-checkin", () => {
       );
     });
 
+    it("returns the moves that came up short, each with the sentence the app shows", async () => {
+      const shortfall = {
+        assetId: "asset-1",
+        assetTitle: "ZZ Boards",
+        toLocationName: "ZZ Warehouse",
+        requested: 4,
+        moved: 1,
+        message:
+          'Only 1 of 4 units of "ZZ Boards" moved to ZZ Warehouse. The rest stay where they were.',
+      };
+      vi.mocked(getMobileUserContext).mockResolvedValue(
+        mobileUserContext({ roles: [OrganizationRoles.ADMIN] })
+      );
+      vi.mocked(partialCheckinBooking).mockResolvedValue({
+        ...RESULT,
+        returnMoveShortfalls: [shortfall],
+      } as never);
+
+      const response = (await action(
+        createActionArgs({
+          request: createPartialCheckinRequest({
+            bookingId: "booking-1",
+            checkins: [
+              { assetId: "asset-1", bookingAssetId: "ba-1", returned: 4 },
+            ],
+            returnLocations: { "ba-1": "loc-warehouse" },
+          }),
+        })
+      )) as unknown as Response;
+      const body = await response.json();
+
+      expect(response.status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.returnMoveShortfalls).toEqual([shortfall]);
+    });
+
     it("still accepts an older body without the field and passes no choices", async () => {
       const response = await postChoices([OrganizationRoles.ADMIN]);
 

@@ -103,6 +103,7 @@ import {
   hasKitSlices,
   returnOriginFor,
   setReturnChoice,
+  withReturnMoveShortfalls,
 } from "@/lib/checkin-return-location";
 import {
   bookingScanHref,
@@ -687,12 +688,17 @@ function BookingDetailScreen({ id }: { id: string }) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         // Mutation changed this booking — force the list to refetch.
         markBookingsListDirty();
-        const msg = describeBatchResult({
-          direction: "checkin",
-          counts: batch,
-          isComplete: data?.isComplete,
-          bookingName,
-        });
+        // Return locations that received fewer units than were returned
+        // follow the batch summary, one line each.
+        const msg = withReturnMoveShortfalls(
+          describeBatchResult({
+            direction: "checkin",
+            counts: batch,
+            isComplete: data?.isComplete,
+            bookingName,
+          }),
+          data?.returnMoveShortfalls
+        );
         Alert.alert("Checked In", msg, [
           {
             text: "OK",

@@ -22,6 +22,7 @@ import {
   scannedReturnLocations,
   scannerReturnOriginFor,
   setReturnChoice,
+  withReturnMoveShortfalls,
 } from "./checkin-return-location";
 
 /** A standalone slice; `returnOrigin` only when the test passes one. */
@@ -256,4 +257,27 @@ test("a check-in with no choices sends no returnLocations field at all", () => {
   });
   assert.equal("returnLocations" in body, false);
   assert.equal("checkins" in body, false);
+});
+
+test("the check-in message lists each return move that came up short", () => {
+  const short = (message: string) => ({
+    assetId: "asset-1",
+    assetTitle: "ZZ Boards",
+    toLocationName: "ZZ Warehouse",
+    requested: 4,
+    moved: 1,
+    message,
+  });
+  assert.equal(
+    withReturnMoveShortfalls("2 items checked in.", [
+      short('Only 1 of 4 units of "ZZ Boards" moved to ZZ Warehouse.'),
+      short('None of the 3 units of "ZZ Pens" moved to ZZ Annex.'),
+    ]),
+    '2 items checked in.\n\nOnly 1 of 4 units of "ZZ Boards" moved to ZZ Warehouse.\nNone of the 3 units of "ZZ Pens" moved to ZZ Annex.'
+  );
+});
+
+test("the check-in message is unchanged when every unit moved or the server is older", () => {
+  assert.equal(withReturnMoveShortfalls("Done.", []), "Done.");
+  assert.equal(withReturnMoveShortfalls("Done.", undefined), "Done.");
 });

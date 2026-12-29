@@ -384,7 +384,7 @@ import {
   createReturnMoveCollector,
   planDispositionReturnMoves,
   writeReturnMoveNotes,
-  type AppliedReturnMove,
+  type AppliedReturnMoves,
 } from "./sources/apply-return-moves.server";
 import {
   admitWindowChange,
@@ -8506,7 +8506,8 @@ export async function checkinBooking(
  *
  * @returns The updated booking; the assets this check-in brought back, each
  * once (items, and pools that resolved at least one unit); the individual
- * assets among them; and every pool unit it returned, consumed, lost or damaged.
+ * assets among them; every pool unit it returned, consumed, lost or damaged;
+ * and the return moves that took fewer units than were returned.
  * A slice resolves only the units it sent out, so the pool count can be less
  * than the units booked.
  */
@@ -8945,16 +8946,19 @@ async function checkinBookingAndCountUnits({
         : []
     );
 
-    /** Return moves this check-in applied, for the notes after the commit. */
-    const appliedReturnMovesRef: { value: AppliedReturnMove[] } = {
-      value: [],
+    /**
+     * Return moves this check-in applied, for the notes after the commit,
+     * and the ones that came up short, for the caller to report.
+     */
+    const appliedReturnMovesRef: { value: AppliedReturnMoves } = {
+      value: { applied: [], shortfalls: [] },
     };
 
     const updatedBooking = await lockOrderedTransaction(
       async (tx) => {
         qtySummariesRef.value = [];
         destroyedKitUnitsRef.value = null;
-        appliedReturnMovesRef.value = [];
+        appliedReturnMovesRef.value = { applied: [], shortfalls: [] };
         // The lock order (`out-of-service-guard.server.ts`) before the first
         // write: this booking and the planning bookings that can lose kit
         // slices to units destroyed here, then the booking's kits, then the
@@ -9457,7 +9461,7 @@ async function checkinBookingAndCountUnits({
                 cause: null,
                 status: 400,
                 label,
-                message: `Cannot remove ${poolDecrement} units from "${locked.title}" — ${inCustody} are currently in custody and would be left uncovered.`,
+                message: `Cannot remove ${poolDecrement} units from "${locked.title}": ${inCustody} are currently in custody and would be left uncovered.`,
                 shouldBeCaptured: false,
               });
             }
@@ -9782,7 +9786,7 @@ async function checkinBookingAndCountUnits({
       await writeReturnMoveNotes({
         organizationId,
         userId,
-        applied: appliedReturnMovesRef.value,
+        applied: appliedReturnMovesRef.value.applied,
       });
     }
 
@@ -10149,6 +10153,7 @@ async function checkinBookingAndCountUnits({
         (sum, summary) => sum + sumDisposition(summary),
         0
       ),
+      returnMoveShortfalls: appliedReturnMovesRef.value.shortfalls,
     };
   } catch (cause) {
     throw new ShelfError({
@@ -11028,6 +11033,7 @@ export async function partialCheckinBooking({
           assetsCheckedIn,
           individualAssetsCheckedIn,
           qtyUnitsCheckedIn,
+          returnMoveShortfalls,
         } = await checkinBookingAndCountUnits({
           id,
           organizationId,
@@ -11052,6 +11058,7 @@ export async function partialCheckinBooking({
           checkedInUnitCount: individualAssetsCheckedIn + qtyUnitsCheckedIn,
           remainingAssetCount: 0,
           isComplete: true,
+          returnMoveShortfalls,
         };
       }
     }
@@ -11100,11 +11107,17 @@ export async function partialCheckinBooking({
     };
 
     const submittedDispositions = dispositions;
-    /** Return moves this check-in applied, for the notes after the commit. */
-    let appliedReturnMoves: AppliedReturnMove[] = [];
+    /**
+     * Return moves this check-in applied, for the notes after the commit,
+     * and the ones that came up short, for the caller to report.
+     */
+    let appliedReturnMoves: AppliedReturnMoves = {
+      applied: [],
+      shortfalls: [],
+    };
     const txResult = await lockOrderedTransaction(
       async (tx) => {
-        appliedReturnMoves = [];
+        appliedReturnMoves = { applied: [], shortfalls: [] };
         // A copy per run: the loop below writes the default of a bare quantity
         // scan onto its disposition, and a run that starts again has to work
         // that default out from what is out by then.
@@ -11149,7 +11162,7 @@ export async function partialCheckinBooking({
         const fullyReconciledQtyAssetIds: string[] = [];
 
         // Structured `ASSET_QUANTITY_CHANGED` events for the pool decrements
-        // below — collected across dispositions and flushed once with
+        // below, collected across dispositions and flushed once with
         // `recordEvents` so the loop stays within the interactive-tx budget.
         const quantityChangeEvents: Parameters<typeof recordEvents>[0] = [];
 
@@ -11385,13 +11398,12 @@ export async function partialCheckinBooking({
           const remaining = checkinRemaining.byAsset.get(disp.assetId) ?? 0;
 
           /**
-           * Per-slice cap (Polish-7b): when the drawer targets a specific
-           * BookingAsset slice, bound the claim by BOTH the slice's own
-           * remaining AND the asset-level remaining. The asset-level guard
-           * still backstops the total (and counts legacy NULL-tagged logs),
-           * while the slice guard stops one slice over-claiming into
-           * another. Legacy callers omit `bookingAssetId` → asset-level cap
-           * only, unchanged.
+           * Per-slice cap: when the drawer targets a specific BookingAsset
+           * slice, bound the claim by BOTH the slice's own remaining AND the
+           * asset-level remaining. The asset-level guard backstops the total
+           * (and counts legacy NULL-tagged logs), while the slice guard stops
+           * one slice over-claiming into another. A caller that omits
+           * `bookingAssetId` gets the asset-level cap only.
            */
           /**
            * A converted group gives back what is out from its source rows: on
@@ -11481,7 +11493,7 @@ export async function partialCheckinBooking({
                 cause: null,
                 status: 400,
                 label,
-                message: `Cannot check in "${lockedAsset.title}" — no units remain to check in on this booking.`,
+                message: `Cannot check in "${lockedAsset.title}": no units remain to check in on this booking.`,
                 shouldBeCaptured: false,
               });
             }
@@ -11558,8 +11570,8 @@ export async function partialCheckinBooking({
 
           /**
            * Pool-drain guard: `Asset.quantity` must stay ≥ current custody
-           * sum. Mirrors the invariant from `adjustQuantity` — we never let
-           * the physical pool drop below what team members are holding.
+           * sum. Mirrors the invariant from `adjustQuantity`: the physical
+           * pool never drops below what team members are holding.
            */
           if (poolDecrement > 0) {
             const inCustody = custodyUnitsByAssetId.get(disp.assetId) ?? 0;
@@ -11569,7 +11581,7 @@ export async function partialCheckinBooking({
                 cause: null,
                 status: 400,
                 label,
-                message: `Cannot remove ${poolDecrement} units from "${lockedAsset.title}" — ${inCustody} are currently in custody and would be left uncovered.`,
+                message: `Cannot remove ${poolDecrement} units from "${lockedAsset.title}": ${inCustody} are currently in custody and would be left uncovered.`,
                 shouldBeCaptured: false,
               });
             }
@@ -11731,7 +11743,7 @@ export async function partialCheckinBooking({
           }
 
           // Decrement the pool for CONSUME/LOSS/DAMAGE only. RETURN leaves
-          // the pool alone — the unit is back where it came from.
+          // the pool alone: the unit is back where it came from.
           if (poolDecrement > 0) {
             const beforeQuantity = lockedAsset.quantity ?? 0;
             await tx.asset.update({
@@ -11892,7 +11904,7 @@ export async function partialCheckinBooking({
           pending: returnMoves.pending,
         });
 
-        // ---- Individual asset status updates (unchanged) ----
+        // ---- Individual asset status updates ----
         const individualAssetIds = effectiveAssetIds.filter(
           (id_) => assetTypeById.get(id_) === AssetType.INDIVIDUAL
         );
@@ -11905,11 +11917,11 @@ export async function partialCheckinBooking({
         }
 
         // QUANTITY_TRACKED assets: only reset status to AVAILABLE if they
-        // have no other active bookings and no custody records — pools
+        // have no other active bookings and no custody records: pools
         // shared across bookings must not flicker on a partial check-in.
-        // De-dup: with multiple slices of the same asset in one submit
-        // (Polish-7b) `effectiveAssetIds` can list an asset twice — the
-        // status reset must run once per asset.
+        // De-dup: with multiple slices of the same asset in one submit,
+        // `effectiveAssetIds` can list an asset twice, and the status reset
+        // must run once per asset.
         const qtyCheckinIds = [
           ...new Set(
             effectiveAssetIds.filter(
@@ -11960,7 +11972,7 @@ export async function partialCheckinBooking({
          *   - QUANTITY_TRACKED: only when `remaining` hit zero.
          *
          * Partially-reconciled qty-tracked assets are tracked via
-         * ConsumptionLog instead — that's the source of truth for
+         * ConsumptionLog instead, the source of truth for
          * "how much has flowed back". The "touched" signal for the drawer
          * (so the scanner can mark an asset as already-handled) should key
          * off consumption-log presence, not just this row.
@@ -11982,9 +11994,9 @@ export async function partialCheckinBooking({
          * The slices this session finished, at slice grain.
          *
          * `checkedInAt` means FULLY reconciled, and "fully" is a property of the
-         * SLICE. `sessionReconciledAssetIds` above is asset-level on purpose —
-         * the session row and `isBookingFullyCheckedIn` read it as an asset-level
-         * obligation — and an asset's `remaining` sums across every slice it has
+         * SLICE. `sessionReconciledAssetIds` above is asset-level on purpose (the
+         * session row and `isBookingFullyCheckedIn` read it as an asset-level
+         * obligation), and an asset's `remaining` sums across every slice it has
          * on the booking. Returning one kit's slice in full finishes that slice
          * whatever its siblings still owe, and finishes nothing else, so the
          * marker and the kit gate need their own set.
@@ -12032,20 +12044,20 @@ export async function partialCheckinBooking({
 
         /**
          * A QUANTITY_TRACKED slice is finished when everything that actually LEFT
-         * on it is accounted for — not when its booked quantity is. Progressive
+         * on it is accounted for, not when its booked quantity is. Progressive
          * checkout stamps `checkedOutAt` as soon as any unit goes, so a slice
          * booked at 10 with 3 in the field is ordinary; measuring against 10 would
          * leave it outstanding after all 3 came back, and its kit checked out with
          * nothing of it anywhere.
          *
-         * Read this booking's dispositions back — including the rows written above
-         * — and spread them with
+         * Read this booking's dispositions back, including the rows written above,
+         * and spread them with
          * {@link attributeDispositionsByBookingAsset}, the same function every
          * read site uses: a log tagged with a slice lands on it, an untagged one
          * greedy-fills in `compareSlicesForGreedyFill` order.
          *
          * Resolving an untagged claim any other way would settle a slice the
-         * booking's own screens still report as out — the agreement
+         * booking's own screens still report as out, breaking the agreement
          * `.claude/rules/booking-checkout-is-recorded-per-slice` requires between
          * the marker writer and the quantity attribution.
          *
@@ -12130,7 +12142,7 @@ export async function partialCheckinBooking({
              *
              * Both halves of the decision below measure against this one number.
              * As the CAPACITY it stops a slice that never left from absorbing an
-             * untagged return — the mobile payload names no slice, so its units
+             * untagged return: the mobile payload names no slice, so its units
              * are spread standalone-first, and every unit swallowed by a slice
              * that owes nothing is one the kit-driven slice needs to settle. As
              * the THRESHOLD it settles a slice on what it owes rather than what
@@ -12200,11 +12212,11 @@ export async function partialCheckinBooking({
         /**
          * Mark the slices this session fully reconciled.
          *
-         * Keyed by `BookingAsset.id`. Keyed by `assetId` it stamped a return on
-         * every sibling slice at once — kit B reading as returned because kit A's
-         * units came back — and, in the other direction, refused to stamp kit A's
-         * slice until kit B's units were accounted for too, because an asset's
-         * remaining sums across all of them.
+         * Keyed by `BookingAsset.id`, never by `assetId`: an asset's remaining
+         * sums across all its slices, so an asset key would stamp a return on
+         * every sibling slice at once (kit B reading as returned because kit A's
+         * units came back) and would hold kit A's slice back until kit B's units
+         * were accounted for too.
          *
          * `checkedOutAt: { not: null }` still guards the write: a slice added
          * after checkout never left, and stamping `checkedInAt` beside a NULL
@@ -12231,16 +12243,16 @@ export async function partialCheckinBooking({
          * Kits released by this session: one whose slices this session finished,
          * and which has nothing left out on this booking.
          *
-         * Both halves are per slice. Counted by asset, a kit's own returned slice
-         * read as outstanding because a SIBLING kit's slice of the same asset had
-         * not come back — the kit stayed CHECKED_OUT with nothing of its own out
-         * — and a kit was released because a sibling kit's slice had come back,
-         * sending it AVAILABLE with its units in the field. Over-release is the
+         * Both halves are per slice, never per asset: counted by asset, a kit's
+         * own returned slice reads as outstanding while a SIBLING kit's slice of
+         * the same asset is still out (the kit stays CHECKED_OUT with nothing of
+         * its own out), and a kit is released when a sibling kit's slice comes
+         * back (AVAILABLE with its units in the field). Over-release is the
          * failure that loses equipment, so a kit needs BOTH: something of its own
          * settled here, and nothing of its own still owed.
          *
          * A partially returned QUANTITY_TRACKED slice is outstanding by exactly
-         * this test — `checkedInAt` stays NULL while it still owes units — so its
+         * this test (`checkedInAt` stays NULL while it still owes units), so its
          * kit keeps reading CHECKED_OUT until the last unit is logged.
          */
         const kitIdsSettledHere = new Set<string>();
@@ -12335,13 +12347,13 @@ export async function partialCheckinBooking({
           excludeBookingIds: [id],
         });
 
-        // Activity events — one BOOKING_PARTIAL_CHECKIN per asset that had
+        // Activity events: one BOOKING_PARTIAL_CHECKIN per asset that had
         // activity in this session (qty disposition or individual flip).
         // Inside the tx so audit-trail recording is atomic with the writes
         // (matches `checkoutBooking` + the project's `use-record-event` rule).
-        // Qty assets with 0/0/0/0 dispositions are filtered out — they
+        // Qty assets with 0/0/0/0 dispositions are filtered out: they
         // haven't actually been touched.
-        // De-dup assetIds: multiple slices of one asset (Polish-7b) share
+        // De-dup assetIds: multiple slices of one asset share
         // a single BOOKING_PARTIAL_CHECKIN event per asset.
         const assetIdsTouchedInTx = [
           ...new Set([
@@ -12410,7 +12422,7 @@ export async function partialCheckinBooking({
           );
         }
 
-        // Determine completion uniformly via the shared helper — keeps
+        // Determine completion uniformly via the shared helper, which keeps
         // individual + qty-tracked semantics in one place.
         const bookingIsComplete = await isBookingFullyCheckedIn(tx, id);
 
@@ -12518,7 +12530,7 @@ export async function partialCheckinBooking({
     await writeReturnMoveNotes({
       organizationId,
       userId,
-      applied: appliedReturnMoves,
+      applied: appliedReturnMoves.applied,
     });
 
     if (txResult.destroyedKitUnits) {
@@ -12894,6 +12906,7 @@ export async function partialCheckinBooking({
       checkedInUnitCount,
       remainingAssetCount,
       isComplete: txResult.isComplete,
+      returnMoveShortfalls: appliedReturnMoves.shortfalls,
     };
   } catch (cause) {
     throw new ShelfError({
@@ -26327,9 +26340,19 @@ export async function checkinAssets({
     unitCount: result.checkedInUnitCount,
   });
 
-  const notificationMessage = result.isComplete
-    ? `Successfully checked in ${checkedIn} and completed the booking.`
-    : `Successfully checked in ${checkedIn} from booking.`;
+  /**
+   * One sentence per chosen return location that received fewer units than
+   * were returned to it. The check-in itself is never refused for that.
+   */
+  const shortfallSentences = result.returnMoveShortfalls.map(
+    (shortfall) => shortfall.message
+  );
+  const notificationMessage = [
+    result.isComplete
+      ? `Successfully checked in ${checkedIn} and completed the booking.`
+      : `Successfully checked in ${checkedIn} from booking.`,
+    ...shortfallSentences,
+  ].join(" ");
 
   sendNotification({
     title: result.isComplete ? "Booking completed" : "Assets checked in",
@@ -26342,7 +26365,13 @@ export async function checkinAssets({
   if (returnJson) {
     return payload({
       success: true,
-      message: `Successfully checked in ${checkedIn}`,
+      message:
+        shortfallSentences.length > 0
+          ? [
+              `Successfully checked in ${checkedIn}.`,
+              ...shortfallSentences,
+            ].join(" ")
+          : `Successfully checked in ${checkedIn}`,
     });
   }
 

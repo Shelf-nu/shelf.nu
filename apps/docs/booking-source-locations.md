@@ -91,8 +91,17 @@ nothing.
   the stock ledger as a pure move. The RETURN log keeps recording the origin.
 - **Where they leave from.** Each settled return piece leaves its LOCATION
   row's location. Units out from Unplaced, an UNKNOWN row, or a LEGACY slice
-  with no recorded source leave Unplaced, capped by what is unplaced; anything
-  past the cap stays put and the check-in still succeeds.
+  with no recorded source leave Unplaced, capped by what is unplaced. A
+  location row is capped the same way when its placement shrank while the
+  units were out. Anything past the cap stays put and the check-in still
+  succeeds.
+- **Short moves are reported.** When a chosen location receives fewer units
+  than were returned to it, the operator is told, one sentence per asset and
+  location: `Only 2 of 10 pcs of "ZZ Boards" moved to ZZ Warehouse. The rest
+stay where they were.` The web adds it to the check-in toast; the phone
+  adds it to its "Checked In" alert, from the partial check-in response's
+  `returnMoveShortfalls` (`{ assetId, assetTitle, toLocationName, requested,
+moved, message }`, empty when every unit moved, absent on an older server).
 - **Never moved.** Kit slices (their units follow the kit) and INDIVIDUAL
   assets get no picker, and the server ignores choices for them.
 - **When.** The moves run in the check-in transaction, after the settlement is

@@ -5,7 +5,8 @@
  * destination location. It turns the RETURN shares of a slice (or the legacy
  * single source of a manual slice) into location moves. It has no database or
  * server imports, so it is safe anywhere; the check-in service applies the
- * moves.
+ * moves and words any that came up short with
+ * {@link describeReturnMoveShortfall}.
  *
  * Only pieces that physically sit in a place (a LOCATION row, or Unplaced via
  * UNPLACED and UNKNOWN rows) can move. KIT and UNASSIGNED pieces have no
@@ -14,6 +15,7 @@
  * @see {@link file://./settlement.ts} for the shares this consumes
  */
 import type { SourceRowState } from "@shelf/quantity-control";
+import { sanitizeUnitOfMeasureLabel } from "~/utils/asset-quantity";
 
 /** One returned piece of a slice, taken from a RETURN share. */
 export type ReturnPiece = {
@@ -109,4 +111,54 @@ function originOf(piece: ReturnPiece): string | null | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * A return move that took fewer units than were returned to its destination,
+ * because the place they left from holds fewer than that now (its placement
+ * shrank while the units were out, or Unplaced has fewer). The check-in is
+ * never refused for it; the operator is told instead.
+ */
+export type ReturnMoveShortfall = {
+  assetId: string;
+  assetTitle: string;
+  /** The destination chosen at check-in. */
+  toLocationName: string;
+  /** Returned units the check-in asked to move there. */
+  requested: number;
+  /** Units that moved there; less than `requested`. */
+  moved: number;
+  /** One sentence for the operator, from {@link describeReturnMoveShortfall}. */
+  message: string;
+};
+
+/**
+ * The sentence that tells the operator a return move came up short, in the
+ * asset's unit of measure ("units" when it has none).
+ *
+ * @param args.assetTitle - The asset's name
+ * @param args.unitOfMeasure - The asset's unit label, or null
+ * @param args.toLocationName - The destination's name
+ * @param args.requested - Returned units asked to move
+ * @param args.moved - Units that moved
+ * @returns For example `Only 2 of 10 pcs of "ZZ Boards" moved to ZZ
+ *   Warehouse. The rest stay where they were.`
+ */
+export function describeReturnMoveShortfall({
+  assetTitle,
+  unitOfMeasure,
+  toLocationName,
+  requested,
+  moved,
+}: {
+  assetTitle: string;
+  unitOfMeasure: string | null;
+  toLocationName: string;
+  requested: number;
+  moved: number;
+}): string {
+  const unit = sanitizeUnitOfMeasureLabel(unitOfMeasure) || "units";
+  return moved > 0
+    ? `Only ${moved} of ${requested} ${unit} of "${assetTitle}" moved to ${toLocationName}. The rest stay where they were.`
+    : `None of the ${requested} ${unit} of "${assetTitle}" moved to ${toLocationName}. They stay where they were.`;
 }

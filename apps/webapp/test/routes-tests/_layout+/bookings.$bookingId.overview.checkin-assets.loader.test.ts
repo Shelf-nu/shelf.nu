@@ -365,6 +365,18 @@ describe("checkin-assets loader: return location picker data", () => {
     });
   });
 
+  it("reads no workspace locations when no slice can take a return choice", async () => {
+    // A kit slice has no origin, so no row shows the picker.
+    const booking = bookingWithKitSliceOut();
+    booking.bookingAssets = booking.bookingAssets.filter(
+      (ba) => ba.id === "ba-kit"
+    );
+    const payload = await runLoader(booking);
+
+    expect(payload.returnLocationOptions).toEqual([]);
+    expect(locationFindMany).not.toHaveBeenCalled();
+  });
+
   it("reads no picker data for a member who may not update assets", async () => {
     // The origin labels only the picker, which this member never sees.
     const booking = bookingWithSlice({ checkedOutQuantity: 3 });

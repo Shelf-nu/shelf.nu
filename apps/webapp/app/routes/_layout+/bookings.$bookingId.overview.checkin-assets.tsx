@@ -30,6 +30,7 @@ import {
 } from "~/modules/booking/checkout-attribution";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import type { ReturnOrigin } from "~/modules/booking/return-location";
+import type { ReturnLocationOption } from "~/modules/booking/return-location.server";
 import {
   canChooseReturnLocation,
   loadReturnLocationOptions,
@@ -383,18 +384,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       roles: userOrganizations.find((o) => o.organization.id === organizationId)
         ?.roles,
     });
-    const [returnOrigins, returnLocationOptions] = await Promise.all([
-      canChooseReturn
-        ? loadReturnOrigins({
-            organizationId,
-            bookingId: booking.id,
-            slices: booking.bookingAssets,
-          })
-        : Promise.resolve(new Map<string, ReturnOrigin>()),
-      canChooseReturn
-        ? loadReturnLocationOptions({ organizationId })
-        : Promise.resolve([]),
-    ]);
+    const returnOrigins = canChooseReturn
+      ? await loadReturnOrigins({
+          organizationId,
+          bookingId: booking.id,
+          slices: booking.bookingAssets,
+        })
+      : new Map<string, ReturnOrigin>();
+    // Only a row with an origin shows the picker, so the workspace's
+    // locations are read only when at least one row has one.
+    const returnLocationOptions: ReturnLocationOption[] =
+      returnOrigins.size > 0
+        ? await loadReturnLocationOptions({ organizationId })
+        : [];
 
     /**
      * Drawer "expected assets" list: one entry per BookingAsset row. An

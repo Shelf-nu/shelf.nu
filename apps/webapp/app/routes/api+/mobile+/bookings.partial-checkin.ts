@@ -42,6 +42,12 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
  *   returnLocations?: Record<string, string>,
  *   method?: "scanned" | "selected", timeZone?: string }
  *
+ * Response: { success, checkedInCount, remainingCount, isComplete,
+ *   returnMoveShortfalls: [{ assetId, assetTitle, toLocationName, requested,
+ *   moved, message }], booking }. `returnMoveShortfalls` lists the chosen
+ *   return locations that received fewer units than were returned to them
+ *   (the check-in still succeeds); empty when every unit moved.
+ *
  * `method` says how the app collected the rows. The server cannot tell a scan
  * from a tick on this route, so a bundle that sends nothing is recorded with
  * `method: null` rather than a guess.
@@ -201,6 +207,9 @@ export async function action({ request }: ActionFunctionArgs) {
       checkedInCount: result.checkedInAssetCount,
       remainingCount: result.remainingAssetCount,
       isComplete: result.isComplete,
+      // Chosen return locations that received fewer units than were returned
+      // to them; the app shows each `message` with its success feedback.
+      returnMoveShortfalls: result.returnMoveShortfalls,
       booking: {
         id: result.booking.id,
         name: result.booking.name,

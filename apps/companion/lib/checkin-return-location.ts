@@ -30,6 +30,7 @@ import { withBookingMethod } from "./booking-method";
 import type {
   BookingAsset,
   CheckinDisposition,
+  ReturnMoveShortfall,
   ReturnOrigin,
 } from "./api/types";
 
@@ -227,4 +228,22 @@ export function buildPartialCheckinBody({
     },
     method
   );
+}
+
+/**
+ * The check-in success message with one line per chosen return location that
+ * received fewer units than were returned to it. The server words each line
+ * (`returnMoveShortfalls[].message`); the check-in itself succeeded.
+ *
+ * @param message - The success message the screen already shows
+ * @param shortfalls - The response's `returnMoveShortfalls`; absent on an
+ *   older server
+ * @returns The message, followed by the shortfall lines when there are any
+ */
+export function withReturnMoveShortfalls(
+  message: string,
+  shortfalls: readonly ReturnMoveShortfall[] | undefined
+): string {
+  if (!shortfalls || shortfalls.length === 0) return message;
+  return `${message}\n\n${shortfalls.map((s) => s.message).join("\n")}`;
 }
