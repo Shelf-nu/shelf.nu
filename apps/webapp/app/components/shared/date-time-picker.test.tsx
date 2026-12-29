@@ -407,6 +407,57 @@ describe("DateTimePicker", () => {
       expect(submitted.mock.calls).toEqual([[""]]);
     });
 
+    it.each([
+      ["a letter typed after it", "x"],
+      ["its last characters erased", "{Backspace>3/}"],
+    ])("submits empty after Clear on a date with %s", async (_what, keys) => {
+      const { user, input, save } = renderForm({ clearable: true });
+
+      await user.type(input, keys);
+      await user.click(screen.getByRole("button", { name: "Clear" }));
+
+      expect(input.value).toBe("");
+      expect(screen.queryByText(UNREADABLE_MESSAGE)).toBeNull();
+
+      await user.click(save);
+
+      expect(submitted.mock.calls).toEqual([[""]]);
+    });
+
+    it("submits empty after Clear on a date that Save refused", async () => {
+      const { user, input, save } = renderForm({ clearable: true });
+
+      await user.type(input, "x");
+      await user.click(save);
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Open calendar" }));
+      await user.click(screen.getByRole("button", { name: "Clear" }));
+
+      expect(input.value).toBe("");
+      expect(screen.queryByText(UNREADABLE_MESSAGE)).toBeNull();
+
+      await user.click(save);
+
+      expect(submitted.mock.calls).toEqual([[""]]);
+    });
+
+    it("shows no message while Clear is pressed, which would move the button away", async () => {
+      const { user, input } = renderForm({ clearable: true });
+
+      await user.type(input, "x");
+      await user.pointer({
+        keys: "[MouseLeft>]",
+        target: screen.getByRole("button", { name: "Clear" }),
+      });
+
+      expect(screen.queryByText(UNREADABLE_MESSAGE)).toBeNull();
+
+      await user.pointer("[/MouseLeft]");
+
+      expect(input.value).toBe("");
+    });
+
     it("submits an untouched date", async () => {
       const { user, save } = renderForm();
 

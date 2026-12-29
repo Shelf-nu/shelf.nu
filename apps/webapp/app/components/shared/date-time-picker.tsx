@@ -662,10 +662,17 @@ export function DateTimePicker({
               components={{ Chevron: CalendarChevron }}
             />
 
-            {clearable && selectedDate ? (
+            {/* Also for unreadable text, which has no date once the field is
+                left. */}
+            {clearable && (selectedDate || typedText) ? (
               <div className="mt-3 flex justify-end border-t border-gray-100 pt-3">
                 <button
                   type="button"
+                  // Leaving the field shows the message, which can move this
+                  // button before the click lands. Keep the focus there.
+                  onMouseDown={(e) => {
+                    if (isUnreadable) e.preventDefault();
+                  }}
                   onClick={handleClear}
                   className="flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-gray-700"
                 >
