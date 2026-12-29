@@ -170,7 +170,7 @@ async function readAccessToken(): Promise<
   if (getServerVersion() !== versionAtStart) return { changed: true };
   if (accountGeneration.current() !== generationAtStart) {
     // A read that failed and left no session ended the session itself (a
-    // refresh that fails signs out): an expired session. Any other move is a
+    // refused refresh signs out): an expired session. Any other move is a
     // sign-out or another account landing during the read.
     if (!session && error) return { token: null };
     return { changed: true };

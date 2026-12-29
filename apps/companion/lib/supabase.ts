@@ -26,6 +26,7 @@ import {
   createSessionStorage,
   type SecureKeyValueStore,
 } from "./session-storage";
+import { createTokenRefreshFetch } from "./token-refresh-fetch";
 
 /**
  * Sessions a sign-out could not delete. Reads of their keys answer "nothing
@@ -95,7 +96,9 @@ let clientStorageKey: string | null = null;
 let clientAnonKey: string | null = null;
 
 /**
- * Creates a client for one server, with the shared secure-storage adapter.
+ * Creates a client for one server, with the shared secure-storage adapter and
+ * a fetch that keeps the session when a token refresh hits a server problem
+ * (see `./token-refresh-fetch.ts`).
  *
  * @param supabaseUrl - The server's Supabase project URL.
  * @param supabaseAnonKey - That project's public anon key.
@@ -114,6 +117,7 @@ function createForServer(
       persistSession: true,
       detectSessionInUrl: false,
     },
+    global: { fetch: createTokenRefreshFetch() },
   });
 
   // Recorded only once construction has succeeded. `createClient` validates the
