@@ -3478,14 +3478,16 @@ function detectPoolKeys(filters: Filter[], sortBy: string[]): boolean {
  * `pool` for a Free now / Reserved / Stock status filter or the low stock
  * toggle. Every other predicate reads `a` or carries its own subquery.
  *
- * Each join aggregates per asset, so it is added only when the WHERE reads it.
+ * Each join aggregates per asset, so it is added by the name of the filter and
+ * not always. A custody filter on a person carries its own subquery and gets the
+ * join too: an unread join costs time, a missing one fails the query.
  * A predicate that reads a new alias needs its join here, or the query fails
  * with "missing FROM-clause entry"; `test/db/select-all-filters.db.test.ts`
  * runs every filter the index offers.
  *
  * @param filters - The parsed filters the WHERE was built from.
  * @param options.lowStockOnly - Whether the WHERE carries the low stock toggle.
- * @returns The join fragments, empty when the WHERE reads neither alias.
+ * @returns The join fragments, empty when no such filter is present.
  */
 export function buildFilterJoins(
   filters: Filter[],
