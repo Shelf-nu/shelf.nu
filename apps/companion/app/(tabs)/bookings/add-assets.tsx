@@ -58,6 +58,7 @@ import {
 import { useOrg } from "@/lib/org-context";
 import { markBookingDirty } from "@/lib/booking-refresh";
 import { archivedLeftOutNote } from "@/lib/archived-assets";
+import { modelLateUnitsNote } from "@/lib/model-units-not-returned";
 import { ASSET_CHIP_LABELS, isOutOfService } from "@shelf/labels";
 import { OutOfServiceChip } from "@/components/asset-status-badge";
 import { heldBackInPicker, kitOutOfServiceAssets } from "@/lib/out-of-service";
@@ -765,6 +766,8 @@ export default function AddBookingAssetsScreen() {
       });
       // Nothing free to reserve AND nothing already reserved → can't act.
       const canReserve = max >= 1;
+      // Available units that are not back from a late booking yet.
+      const lateUnits = modelLateUnitsNote(item, existing);
       return (
         <View style={styles.row}>
           <View style={[styles.thumb, styles.thumbPlaceholder]}>
@@ -779,6 +782,16 @@ export default function AddBookingAssetsScreen() {
               {reserved > 0 ? ` · ${reserved} reserved here` : ""}
               {assigned > 0 ? ` · ${assigned} assigned` : ""}
             </Text>
+            {lateUnits ? (
+              <Text
+                style={[
+                  styles.modelMeta,
+                  lateUnits.needed && styles.modelLateUnitsNeeded,
+                ]}
+              >
+                {lateUnits.sentence}
+              </Text>
+            ) : null}
           </View>
           {/* Edit, floored at the assigned count, is the route that works
               once units are on the booking. */}
@@ -822,6 +835,12 @@ export default function AddBookingAssetsScreen() {
     },
     [modelRequestsById, isSubmitting, colors, styles, handleRemoveModel]
   );
+
+  // The reserve sheet repeats the short form for the model it is open on. The
+  // row behind it carries the full sentence.
+  const activeModelLateUnits = activeModel
+    ? modelLateUnitsNote(activeModel, modelRequestsById[activeModel.id])
+    : null;
 
   const screen = (
     <SafeAreaView edges={MODAL_SIDE_EDGES} style={styles.container}>
@@ -982,6 +1001,7 @@ export default function AddBookingAssetsScreen() {
             : "Reserve model"
         }
         subtitle={activeModel?.name}
+        info={activeModelLateUnits ? [activeModelLateUnits.label] : undefined}
         max={activeModel ? reserveBounds(activeModel).max : 1}
         min={activeModel ? reserveBounds(activeModel).min : 1}
         defaultValue={
@@ -1185,6 +1205,11 @@ const useStyles = createStyles((colors, shadows) => ({
   modelMeta: {
     fontSize: fontSize.xs,
     color: colors.muted,
+  },
+  // The late-units line when the reservation depends on those units.
+  modelLateUnitsNeeded: {
+    color: colors.warningText,
+    fontWeight: "600",
   },
   modelReserveButton: {
     paddingHorizontal: spacing.md,
