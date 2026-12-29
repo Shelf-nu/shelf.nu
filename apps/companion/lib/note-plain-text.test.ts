@@ -10,7 +10,11 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { markdocToPlainText, markdocToSegments } from "./note-plain-text";
+import {
+  BOOKING_COMMENT_READING,
+  markdocToPlainText,
+  markdocToSegments,
+} from "./note-plain-text";
 
 const format = {
   date: (iso: string) => `date(${iso})`,
@@ -515,11 +519,10 @@ test("a mention the map cannot name still reads as one in segments", () => {
 });
 
 // A comment read as a person wrote it (the booking comments screen).
-const TYPED = { allowExternalLinks: true, multiline: true };
 
 /** The text a multi-line comment reads as, its runs joined. */
 function typedText(content: string): string {
-  return markdocToSegments(content, format, BASE, TYPED)
+  return markdocToSegments(content, format, BASE, BOOKING_COMMENT_READING)
     .map((segment) => segment.text)
     .join("");
 }
@@ -551,7 +554,12 @@ test("a backslash at a line end reads as a line break", () => {
 
 test("an escape inside a typed URL is gone before the URL links", () => {
   assert.deepEqual(
-    markdocToSegments("See https://example.com/a\\_b now", format, BASE, TYPED),
+    markdocToSegments(
+      "See https://example.com/a\\_b now",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
     [
       { type: "text", text: "See " },
       {
@@ -570,7 +578,7 @@ test("an escape inside a Markdown link's URL and label is gone", () => {
       "[call\\_sheet](https://example.com/call\\_sheet)",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [
       {
@@ -592,7 +600,7 @@ test("escaped brackets never form a Markdown link", () => {
       "\\[label\\](https://example.com)",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ).some((segment) => segment.type === "link" && segment.text === "label")
   );
 });
@@ -611,7 +619,7 @@ test("a mention at the start of a line keeps the line break before it", () => {
       'Ping\n{% mention id="user-2" /%} please',
       format,
       BASE,
-      TYPED,
+      BOOKING_COMMENT_READING,
       { "user-2": "Sam" }
     )
       .map((segment) => segment.text)
@@ -626,7 +634,7 @@ test("a link stored as its bracketed URL reads as the URL and links", () => {
       "Plan: <https://example.com/call_sheet>, thanks",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [
       { type: "text", text: "Plan: " },
@@ -646,7 +654,7 @@ test("a bracketed URL ends at its bracket and keeps what it holds", () => {
       "<https://example.com/a.>b <http://example.com/**x**(y)>",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [
       {
@@ -670,7 +678,7 @@ test("a bracketed e-mail or phone link reads without its brackets", () => {
       "<mailto:sam@example.com> or <tel:+15550100>",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [{ type: "text", text: "mailto:sam@example.com or tel:+15550100" }]
   );
@@ -693,7 +701,7 @@ test("an e-mail or phone link reads as its label, as text", () => {
       "[Write **Sam**](mailto:sam@example.com?subject=Hi) or [call\\_us](tel:+15550100).",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [{ type: "text", text: "Write Sam or call_us." }]
   );
@@ -710,7 +718,7 @@ test("a link inside a Markdown link's label reads as its words", () => {
       "[see <https://a.example>](https://b.example)",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [
       {
@@ -773,7 +781,7 @@ test("escaped brackets inside a Markdown link's label read as brackets", () => {
       "[see \\[1\\]](https://example.com)",
       format,
       BASE,
-      TYPED
+      BOOKING_COMMENT_READING
     ),
     [{ type: "link", text: "see [1]", url: "https://example.com" }]
   );
@@ -781,14 +789,24 @@ test("escaped brackets inside a Markdown link's label read as brackets", () => {
 
 test("escaped parentheses inside a Markdown link's URL stay in the URL", () => {
   assert.deepEqual(
-    markdocToSegments("[x](https://a.com/p\\(y\\))", format, BASE, TYPED),
+    markdocToSegments(
+      "[x](https://a.com/p\\(y\\))",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
     [{ type: "link", text: "x", url: "https://a.com/p(y)" }]
   );
 });
 
 test("escaped parentheses inside a typed URL stay in the linked URL", () => {
   assert.deepEqual(
-    markdocToSegments("Map: https://a.com/p\\(y\\) now", format, BASE, TYPED),
+    markdocToSegments(
+      "Map: https://a.com/p\\(y\\) now",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
     [
       { type: "text", text: "Map: " },
       { type: "link", text: "https://a.com/p(y)", url: "https://a.com/p(y)" },
@@ -813,5 +831,99 @@ test("a stand-in character typed inside a tag's value reads as typed", () => {
     text('{% link to="/bookings/b-1" text="Shoot \uE003" /%}'),
     "Shoot \uE003"
   );
-  assert.equal(text("[see \uE004](https://example.com)", TYPED), "see \uE004");
+  assert.equal(
+    text("[see \uE004](https://example.com)", BOOKING_COMMENT_READING),
+    "see \uE004"
+  );
+});
+
+test("code in a comment reads exactly as typed", () => {
+  for (const code of [
+    "Path `C:\\_share\\.cfg` here",
+    "Two ``C:\\_a`b\\*`` here",
+    'Markup `[x](https://example.com) **b** {% mention id="u-1" /%}` here',
+    "```\nC:\\_share\\.cfg\n  **kept**  [x](https://example.com)\n\n\n\nend\n```",
+    "~~~ini\nC:\\_a\n~~~",
+    "- item\n- ```\n  C:\\_a\n  ```\n- next",
+    "1. ```\n   C:\\_a\n   ```",
+    "> ```\n> C:\\_a\n> ```",
+    "```\nnever closed C:\\_a",
+  ]) {
+    assert.deepEqual(
+      markdocToSegments(code, format, BASE, BOOKING_COMMENT_READING, {
+        "u-1": "ZZ One",
+      }),
+      [{ type: "text", text: code }]
+    );
+  }
+});
+
+test("a comment's text around code still reads its escapes and links", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "a\\_b `c\\_d` e\\_f https://example.com",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
+    [
+      { type: "text", text: "a_b `c\\_d` e_f " },
+      {
+        type: "link",
+        text: "https://example.com",
+        url: "https://example.com",
+      },
+    ]
+  );
+});
+
+test("a backtick that opens no code leaves a comment's escapes read", () => {
+  for (const [typed, shown] of [
+    // Escaped, never closed, or closed only in another block.
+    ["\\`a\\_b\\`", "`a_b`"],
+    ["a ` b\\_c", "a ` b_c"],
+    ["a ` b\\_c\n\nd ` e", "a ` b_c\n\nd ` e"],
+    ["- a ` b\\_c\n- d ` e", "- a ` b_c\n- d ` e"],
+  ] as const) {
+    assert.deepEqual(
+      markdocToSegments(typed, format, BASE, BOOKING_COMMENT_READING),
+      [{ type: "text", text: shown }]
+    );
+  }
+});
+
+test("a mention in a fenced block reads as a name, and a code label as its words", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      '```\nask {% mention id="u-1" /%}\n```',
+      format,
+      BASE,
+      BOOKING_COMMENT_READING,
+      { "u-1": "ZZ One" }
+    ),
+    [{ type: "text", text: "```\nask @ZZ One\n```" }]
+  );
+  assert.deepEqual(
+    markdocToSegments(
+      "[`a\\_b`](https://example.com)",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
+    [{ type: "link", text: "`a\\_b`", url: "https://example.com" }]
+  );
+});
+
+test("a comment full of unmatched backticks and fences is read quickly", () => {
+  const long = [
+    Array.from({ length: 200 }, (_, i) => "`".repeat(i + 1)).join(" "),
+    "~~~\n>".repeat(5000),
+    "`a\n".repeat(5000),
+    "- ".repeat(10000),
+  ];
+  const start = performance.now();
+  for (const content of long) {
+    markdocToSegments(content, format, BASE, BOOKING_COMMENT_READING);
+  }
+  assert.ok(performance.now() - start < 2000);
 });

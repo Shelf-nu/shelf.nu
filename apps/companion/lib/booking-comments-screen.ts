@@ -15,6 +15,7 @@ import {
 } from "./api/booking-activity-payload";
 import type { BookingActivityPage } from "./api/types";
 import { BOOKING_FRESH_MS } from "./booking-refresh";
+import { isBookingDetailRoute } from "./booking-scan-route";
 
 /** What the comments screen shows. */
 export type BookingCommentsState = {
@@ -183,6 +184,21 @@ export function bookingCommentsLoadsMore(state: BookingCommentsState): boolean {
 }
 
 /**
+ * Whether reaching the end of the list asks for the next page. Not after a
+ * failed "load more": its message changes the list's height, which makes the
+ * list report its end again, so the next try is only the reader's tap on that
+ * message.
+ *
+ * @param state - The screen's state
+ * @returns Whether to load the next page
+ */
+export function bookingCommentsLoadsMoreAtEnd(
+  state: BookingCommentsState
+): boolean {
+  return !state.loadMoreFailed;
+}
+
+/**
  * The key the comments screen is mounted under. A new workspace, booking or
  * named comment changes it, so the screen starts afresh: another workspace's
  * comments leave at once, and a second link or push for the same booking
@@ -239,9 +255,7 @@ export function opensBookingByGoingBack(
   previous: { name: string; params?: object } | undefined,
   bookingId: string
 ): boolean {
-  if (previous?.name !== "[id]") return false;
-  const params = previous.params as { id?: unknown } | undefined;
-  return params?.id === bookingId;
+  return isBookingDetailRoute(previous, bookingId);
 }
 
 /**
@@ -270,10 +284,14 @@ export function bookingCommentsScreenId(
  * cannot load without one), otherwise the comments. Null once comments are
  * on screen: a later failure keeps them, with the refresh banner instead.
  *
+ * A failed comments load also offers the booking itself, which may open when
+ * its comments cannot (a server without the comments route). Without a
+ * workspace the booking cannot load either, so it is not offered.
+ *
  * @param args.state - The screen's state
  * @param args.workspaceLoaded - Whether a workspace is selected
  * @param args.workspaceError - The workspace read's error, if it failed
- * @returns The message and what to retry, or null
+ * @returns The message, what to retry and whether to offer the booking, or null
  */
 export function bookingCommentsFirstLoadError({
   state,
@@ -283,10 +301,20 @@ export function bookingCommentsFirstLoadError({
   state: BookingCommentsState;
   workspaceLoaded: boolean;
   workspaceError: string | null;
-}): { message: string; retry: "workspace" | "comments" } | null {
+}): {
+  message: string;
+  retry: "workspace" | "comments";
+  offersBooking: boolean;
+} | null {
   if (state.page) return null;
   if (!workspaceLoaded && workspaceError) {
-    return { message: workspaceError, retry: "workspace" };
+    return {
+      message: workspaceError,
+      retry: "workspace",
+      offersBooking: false,
+    };
   }
-  return state.error ? { message: state.error, retry: "comments" } : null;
+  return state.error
+    ? { message: state.error, retry: "comments", offersBooking: true }
+    : null;
 }

@@ -56,6 +56,16 @@ test("both page samples read back whole", () => {
   });
 });
 
+test("a page keeps the names its mention tags read as", () => {
+  const first = samples().firstPage as Record<string, unknown>;
+  const mentionNames = { "user-1": "ZZ One" };
+
+  assert.deepEqual(
+    readBookingActivityPage({ ...first, mentionNames })?.mentionNames,
+    mentionNames
+  );
+});
+
 test("an answer of another shape is unreadable, never an empty list", () => {
   const first = samples().firstPage as Record<string, unknown>;
   const comment = (first.comments as Record<string, unknown>[])[0];

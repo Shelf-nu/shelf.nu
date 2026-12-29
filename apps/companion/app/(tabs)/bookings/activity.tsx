@@ -49,6 +49,7 @@ import {
 import {
   bookingCommentsFirstLoadError,
   bookingCommentsLoadsMore,
+  bookingCommentsLoadsMoreAtEnd,
   bookingCommentsReducer,
   bookingCommentsRefreshFailed,
   bookingCommentsScreenKey,
@@ -288,6 +289,18 @@ function BookingActivityScreen({
         >
           <Text style={styles.retryText}>Retry</Text>
         </TouchableOpacity>
+        {/* A server without the comments route answers every retry the same
+            way, so the booking itself is always one tap away. */}
+        {firstLoadError.offersBooking ? (
+          <TouchableOpacity
+            style={styles.openBookingButton}
+            onPress={openBooking}
+            accessibilityRole="button"
+            accessibilityLabel="Open booking"
+          >
+            <Text style={styles.openBookingText}>Open booking</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   }
@@ -320,7 +333,9 @@ function BookingActivityScreen({
           accessibilityLabel="Pull to refresh"
         />
       }
-      onEndReached={() => void loadMore()}
+      onEndReached={() => {
+        if (bookingCommentsLoadsMoreAtEnd(state)) void loadMore();
+      }}
       onEndReachedThreshold={0.5}
       // A row not laid out yet cannot be scrolled to by index: move near it
       // by its estimated offset, then try once more, and only once.
@@ -447,6 +462,19 @@ const useStyles = createStyles((colors) => ({
   },
   retryText: {
     color: colors.primaryForeground,
+    fontWeight: "600",
+    fontSize: fontSize.base,
+  },
+  openBookingButton: {
+    paddingHorizontal: spacing.xxl,
+    paddingVertical: 10,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: spacing.sm,
+  },
+  openBookingText: {
+    color: colors.foreground,
     fontWeight: "600",
     fontSize: fontSize.base,
   },

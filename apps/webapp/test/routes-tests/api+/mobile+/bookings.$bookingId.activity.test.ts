@@ -10,6 +10,7 @@
  * @see {@link file://./../../../../app/routes/api+/mobile+/bookings.$bookingId.activity.ts} loader under test
  * @see {@link file://./../../../helpers/mobile-booking-activity-contract.ts}
  */
+import type { Prisma } from "@prisma/client";
 import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoaderArgs } from "@mocks/remix";
@@ -135,8 +136,10 @@ async function get(query = "") {
 }
 
 /** The `findMany` arguments of the last notes read. */
-function lastNotesQuery(): any {
-  return findNotesMock.mock.calls.at(-1)?.[0];
+function lastNotesQuery(): Prisma.BookingNoteFindManyArgs | undefined {
+  return findNotesMock.mock.calls.at(-1)?.[0] as
+    | Prisma.BookingNoteFindManyArgs
+    | undefined;
 }
 
 beforeEach(() => {
@@ -164,11 +167,13 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
 
     expect(answer).toEqual({ status: 200, body: contract.firstPage });
     // The author is named by their display name, so it must be read.
-    expect(lastNotesQuery().select.user.select).toMatchObject({
-      id: true,
-      displayName: true,
-      firstName: true,
-      lastName: true,
+    expect(lastNotesQuery()?.select?.user).toMatchObject({
+      select: {
+        id: true,
+        displayName: true,
+        firstName: true,
+        lastName: true,
+      },
     });
   });
 
@@ -176,14 +181,14 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
     await get();
 
     const query = lastNotesQuery();
-    expect(query.where).toEqual({
+    expect(query?.where).toEqual({
       bookingId: "booking-1",
       booking: { organizationId: "org-1" },
       type: "COMMENT",
     });
-    expect(query.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
+    expect(query?.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
     // One more than a page tells whether another page follows.
-    expect(query.take).toBe(21);
+    expect(query?.take).toBe(21);
   });
 
   it("answers the page after the last comment with exactly the lastPage sample", async () => {
@@ -201,7 +206,7 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
 
     expect(answer.status).toBe(200);
     const after = new Date("2026-12-01T09:00:00.000Z");
-    expect(lastNotesQuery().where.OR).toEqual([
+    expect(lastNotesQuery()?.where?.OR).toEqual([
       { createdAt: { lt: after } },
       { createdAt: after, id: { lt: "note-1" } },
     ]);
@@ -223,7 +228,7 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
   it("caps a page at 50 comments", async () => {
     await get("&limit=500");
 
-    expect(lastNotesQuery().take).toBe(51);
+    expect(lastNotesQuery()?.take).toBe(51);
   });
 
   it.each([

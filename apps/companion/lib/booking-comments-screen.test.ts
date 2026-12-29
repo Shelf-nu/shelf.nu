@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   bookingCommentsFirstLoadError,
   bookingCommentsLoadsMore,
+  bookingCommentsLoadsMoreAtEnd,
   bookingCommentsReducer,
   bookingCommentsRefused,
   bookingCommentsRefreshFailed,
@@ -79,12 +80,45 @@ test("a next page joins the list without repeating a comment", () => {
     type: "load_success",
     page: page(["c3", "c2"], "cur"),
   });
-  const more = bookingCommentsReducer(first, {
+  const loadingMore = bookingCommentsReducer(first, { type: "more_start" });
+  const more = bookingCommentsReducer(loadingMore, {
     type: "more_success",
-    page: page(["c2", "c1"]),
+    page: page(["c2", "c1"], "cur-2"),
   });
 
   assert.deepEqual(more.page?.comments.map((c) => c.id), ["c3", "c2", "c1"]);
+  // The spinner goes, and the page after this one can be asked for.
+  assert.equal(loadingMore.loadingMore, true);
+  assert.equal(more.loadingMore, false);
+  assert.equal(more.page?.nextCursor, "cur-2");
+});
+
+test("a pull to refresh or a retry shows its page alone, without the older pages", () => {
+  const longer = afterFirstPage(
+    { type: "more_start" },
+    { type: "more_success", page: page(["c2"], "cur-2") }
+  );
+  const refreshed = bookingCommentsReducer(
+    bookingCommentsReducer(longer, { type: "load_start" }),
+    { type: "load_success", page: page(["c5", "c4"], "cur-3") }
+  );
+
+  assert.deepEqual(longer.page?.comments.map((c) => c.id), ["c4", "c3", "c2"]);
+  assert.deepEqual(refreshed.page?.comments.map((c) => c.id), ["c5", "c4"]);
+  assert.equal(refreshed.page?.nextCursor, "cur-3");
+});
+
+test("after a failed load more, the end of the list asks for nothing until the retry", () => {
+  const shown = afterFirstPage();
+  const failed = afterFirstPage(
+    { type: "more_start" },
+    { type: "more_error", error: "Network request failed" }
+  );
+  const retrying = bookingCommentsReducer(failed, { type: "more_start" });
+
+  assert.equal(bookingCommentsLoadsMoreAtEnd(shown), true);
+  assert.equal(bookingCommentsLoadsMoreAtEnd(failed), false);
+  assert.equal(bookingCommentsLoadsMoreAtEnd(retrying), true);
 });
 
 test("a failed load more keeps the list and offers a retry", () => {
@@ -370,7 +404,11 @@ test("a failed workspace read is the screen's error, and its retry loads the wor
       workspaceLoaded: false,
       workspaceError: "Network request failed",
     }),
-    { message: "Network request failed", retry: "workspace" }
+    {
+      message: "Network request failed",
+      retry: "workspace",
+      offersBooking: false,
+    }
   );
   // Still loading the workspace: the spinner, no error yet.
   assert.equal(
@@ -388,7 +426,7 @@ test("a failed workspace read is the screen's error, and its retry loads the wor
       workspaceLoaded: true,
       workspaceError: null,
     }),
-    { message: "Booking not found", retry: "comments" }
+    { message: "Booking not found", retry: "comments", offersBooking: true }
   );
   // Comments on screen: never the full error view.
   assert.equal(

@@ -4,7 +4,8 @@
  * refresh for the same account is.
  *
  * Also covers the upload path: `apiUpload` sends its form through
- * XMLHttpRequest and never through the global fetch.
+ * XMLHttpRequest and never through the global fetch. And the address a booking's
+ * comments are asked for at, through the same client.
  *
  * @see {@link file://./client.ts}
  */
@@ -93,12 +94,14 @@ mock.module(pathToFileURL(join(__dirname, "user-agent.ts")).href, {
 
 let client: typeof import("./client");
 let assetMutations: typeof import("./asset-mutations");
+let bookings: typeof import("./bookings");
 let sessionEnd: typeof import("../server/session-end");
 let forbidden: typeof import("./forbidden");
 
 before(async () => {
   client = await import("./client");
   assetMutations = await import("./asset-mutations");
+  bookings = await import("./bookings");
   sessionEnd = await import("../server/session-end");
   forbidden = await import("./forbidden");
 });
@@ -439,6 +442,33 @@ describe("apiFetch and a refused request", () => {
     const { refusedPaths } = await fetchAnswering(404);
 
     assert.deepEqual(refusedPaths, []);
+  });
+});
+
+describe("bookingsApi.bookingActivity", () => {
+  it("asks for the page after the cursor, in the workspace", async () => {
+    const realFetch = globalThis.fetch;
+    const urls: string[] = [];
+    // why: the network is the boundary under test; it records the address.
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response("{}");
+    }) as typeof fetch;
+    try {
+      const request = bookings.bookingsApi.bookingActivity("bk_1", "org_a", {
+        cursor: "abc",
+      });
+      answerRead("token-a");
+      await request;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    assert.equal(urls.length, 1);
+    const url = new URL(urls[0]!);
+    assert.equal(url.pathname, "/api/mobile/bookings/bk_1/activity");
+    assert.equal(url.searchParams.get("cursor"), "abc");
+    assert.equal(url.searchParams.get("orgId"), "org_a");
   });
 });
 

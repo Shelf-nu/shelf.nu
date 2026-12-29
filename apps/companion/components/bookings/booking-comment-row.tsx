@@ -16,7 +16,11 @@ import type { BookingComment } from "@/lib/api";
 import { bookingCommentAuthorName } from "@/lib/api/booking-activity-payload";
 import { borderRadius, fontSize, formatStatus, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
-import { markdocToSegments, type MentionNames } from "@/lib/note-plain-text";
+import {
+  BOOKING_COMMENT_READING,
+  markdocToSegments,
+  type MentionNames,
+} from "@/lib/note-plain-text";
 import { getActiveServer } from "@/lib/server/active-server";
 import { useTheme } from "@/lib/theme-context";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -57,9 +61,7 @@ export const BookingCommentRow = memo(function BookingCommentRow({
           status: formatStatus,
         },
         baseUrl,
-        // A person wrote it, so its Markdown links read as their labels, as
-        // on the web, and its paragraphs and lines stay as they were typed.
-        { allowExternalLinks: true, multiline: true },
+        BOOKING_COMMENT_READING,
         mentionNames
       ),
     [comment.content, prefs, baseUrl, mentionNames]

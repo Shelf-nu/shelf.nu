@@ -282,6 +282,17 @@ const BRACKETED_URL =
   /\\[!-/:-@[-`{-~]|<((?:https?:\/\/|mailto:|tel:)[^\s<>]+)>/gi;
 
 /**
+ * Markdown code. Group 1 is a fenced block, from its opening line (which may
+ * follow a list or quote marker) to its closing line, or to the end of the
+ * note without one. Group 3 is a code span, which closes on as many backticks
+ * as open it and stays inside its paragraph or list item. The first two
+ * alternatives take an escaped character and a Markdoc tag whole, so a
+ * backtick in either never opens code.
+ */
+const MARKDOWN_CODE =
+  /\\[!-/:-@[-`{-~]|{%[\s\S]*?%}|(^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])[ \t]))*[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?:[\s\S]*?\n)??[ \t>]*\2[`~]*[ \t]*$|[\s\S]*))|((?<!`)(`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|>|#|`{3}|~{3}|[-*+][ \t]|\d+[.)][ \t])))*?(?<!`)\4(?!`))/gm;
+
+/**
  * Stand-in for a held run while the rest of the note is flattened: a
  * private-use character pair around the run's index, which no step of
  * `markdocToPlainText` rewrites. The same characters typed into a note are
@@ -333,12 +344,24 @@ export interface NoteLinkOptions {
    * (`\[`, `\~`, a backslash at a line end) read as the web shows them. With
    * `allowExternalLinks`, so do a URL in angle brackets (the URL alone) and a
    * link to an e-mail address or phone number (its label, as text: the app
-   * opens web links only).
+   * opens web links only). Code (a span between backticks, a fenced block)
+   * reads exactly as typed, backticks included: nothing in it is an escape, a
+   * link or emphasis.
    * False (the default) reads the note as one line, as the asset notes list
    * shows it.
    */
   multiline?: boolean;
 }
+
+/**
+ * How a booking comment is read: a person wrote it, so its Markdown links
+ * read as their labels, as on the web, and its paragraphs and lines stay as
+ * they were typed.
+ */
+export const BOOKING_COMMENT_READING: NoteLinkOptions = {
+  allowExternalLinks: true,
+  multiline: true,
+};
 
 /**
  * Reads an activity note as text and link runs, for a note shown with
@@ -393,12 +416,31 @@ export function markdocToSegments(
       return only && (multiline || only.type === "text") ? only.text : token;
     });
 
-  let source = content
-    // The stand-in characters a note types itself are held as text first,
-    // so every stand-in left in the note is one this function made.
-    .replace(/[\uE000-\uE005]/g, (character) =>
-      hold({ type: "text", text: character })
-    )
+  // The stand-in characters a note types itself are held as text first,
+  // so every stand-in left in the note is one this function made.
+  let source = content.replace(/[\uE000-\uE005]/g, (character) =>
+    hold({ type: "text", text: character })
+  );
+  if (multiline) {
+    // Before anything in the note is read: the web shows code as typed. A
+    // mention in a fenced block still reads as a name there; in a code span
+    // the tag is code too.
+    source = source
+      .replace(/\r\n?/g, "\n")
+      .replace(
+        MARKDOWN_CODE,
+        (match, fence?: string, _mark?: string, span?: string) => {
+          const code =
+            fence?.replace(MENTION_TAG, (_tag, attributes: string) =>
+              mentionText(attributes, mentionNames)
+            ) ?? span;
+          return code === undefined
+            ? match
+            : hold({ type: "text", text: typed(code) });
+        }
+      );
+  }
+  source = source
     .replace(LINK_TAG, (tag, attributes: string) => {
       const text = tagAttribute(attributes, "text");
       const to = tagAttribute(attributes, "to");
