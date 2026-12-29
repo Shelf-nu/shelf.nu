@@ -20,7 +20,11 @@
 
 import type { ReactNode } from "react";
 import { KitStatus } from "@prisma/client";
-import { ASSET_CHIP_LABELS, kitDisplayState } from "@shelf/labels";
+import {
+  ASSET_CHIP_LABELS,
+  kitDisplayState,
+  outOfServiceMemberNames,
+} from "@shelf/labels";
 import type { KitOutOfServiceMember } from "~/modules/kit/out-of-service-members";
 import { BADGE_COLORS, type BadgeColorScheme } from "~/utils/badge-colors";
 import type { ExtendedKitStatus } from "~/utils/booking-assets";
@@ -33,9 +37,6 @@ import {
   TooltipTrigger,
 } from "../shared/tooltip";
 import { UnavailableBadge } from "../shared/unavailable-badge";
-
-/** How many members the chip's tooltip names before "and N more". */
-const NAMED_MEMBERS = 5;
 
 /**
  * Maps a kit status, including the booking-derived `PARTIALLY_CHECKED_IN`
@@ -57,18 +58,6 @@ export const kitStatusColorMap = (
       return BADGE_COLORS.green;
   }
 };
-
-/**
- * The members a tooltip names: up to {@link NAMED_MEMBERS} titles, then
- * "and N more".
- *
- * @param members - The out-of-service members, at least one
- */
-function namedMembers(members: KitOutOfServiceMember[]): string {
-  const titles = members.slice(0, NAMED_MEMBERS).map((member) => member.title);
-  const more = members.length - titles.length;
-  return more > 0 ? `${titles.join(", ")} and ${more} more` : titles.join(", ");
-}
 
 /**
  * Wraps a red badge in the tooltip that names the out-of-service members. The
@@ -97,7 +86,10 @@ function OutOfServiceMembersTooltip({
           </span>
         </TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-72">
-          <p>Out of service: {namedMembers(members)}</p>
+          <p>
+            Out of service:{" "}
+            {outOfServiceMemberNames(members.map((member) => member.title))}
+          </p>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
