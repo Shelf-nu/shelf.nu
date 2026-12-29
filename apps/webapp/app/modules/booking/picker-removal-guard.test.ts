@@ -6,9 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   describePickerRemovalBlock,
-  hasPickerQuantityEdits,
-  withOutItemsTicked,
-  withOutQuantitiesShown,
+  withItemsTicked,
 } from "./picker-removal-guard";
 
 const outAt = new Date("2026-12-21T07:27:00Z");
@@ -57,14 +55,14 @@ describe("describePickerRemovalBlock", () => {
   });
 });
 
-describe("withOutItemsTicked", () => {
+describe("withItemsTicked", () => {
   type Item = { id: string };
   const camera: Item = { id: "asset-camera" };
   const lens: Item = { id: "asset-lens" };
   const tripod: Item = { id: "asset-tripod" };
 
   it("ticks again the out items a bulk clear unticked", () => {
-    expect(withOutItemsTicked<Item>([tripod], [camera, lens])).toEqual([
+    expect(withItemsTicked<Item>([tripod], [camera, lens])).toEqual([
       tripod,
       camera,
       lens,
@@ -73,97 +71,10 @@ describe("withOutItemsTicked", () => {
 
   it("returns the same selection when every out item is ticked", () => {
     const selected = [camera, tripod];
-    expect(withOutItemsTicked<Item>(selected, [camera])).toBe(selected);
+    expect(withItemsTicked<Item>(selected, [camera])).toBe(selected);
   });
 
   it("never ticks an out item twice", () => {
-    expect(withOutItemsTicked<Item>([camera], [camera])).toEqual([camera]);
-  });
-});
-
-describe("withOutQuantitiesShown", () => {
-  const gloves = {
-    assetId: "asset-gloves",
-    quantity: 5,
-    checkedOutAt: outAt,
-    checkedInAt: null,
-  };
-
-  it("shows the booked quantity of an out row whose entry was dropped on untick", () => {
-    expect(withOutQuantitiesShown({ "asset-tape": 2 }, [gloves])).toEqual({
-      "asset-tape": 2,
-      "asset-gloves": 5,
-    });
-  });
-
-  it("keeps an unsaved edit on a row that is out", () => {
-    const quantities = { "asset-gloves": 3 };
-    expect(withOutQuantitiesShown(quantities, [gloves])).toBe(quantities);
-  });
-
-  it("leaves an unticked row that is not out without a quantity", () => {
-    const quantities = {};
-    expect(
-      withOutQuantitiesShown(quantities, [
-        { ...gloves, checkedOutAt: null },
-        { ...gloves, assetId: "asset-back", checkedInAt: backAt },
-      ])
-    ).toBe(quantities);
-  });
-});
-
-describe("hasPickerQuantityEdits", () => {
-  it("does not count a filled-in quantity as an edit, even when someone else changed it", () => {
-    // Opened at 1, unticked (entry dropped), then booked at 5 and checked out
-    // by someone else: the row shows the booking's 5.
-    expect(
-      hasPickerQuantityEdits({
-        initial: { "asset-gloves": 1 },
-        quantities: {},
-        shown: { "asset-gloves": 5 },
-      })
-    ).toBe(false);
-  });
-
-  it("does not count an out row added by someone else after the picker opened", () => {
-    expect(
-      hasPickerQuantityEdits({
-        initial: {},
-        quantities: {},
-        shown: { "asset-gloves": 5 },
-      })
-    ).toBe(false);
-  });
-
-  it("counts a quantity the user changed", () => {
-    expect(
-      hasPickerQuantityEdits({
-        initial: { "asset-gloves": 5 },
-        quantities: { "asset-gloves": 3 },
-        shown: { "asset-gloves": 3 },
-      })
-    ).toBe(true);
-  });
-
-  it("counts an unticked row that is not out, whose quantity is gone", () => {
-    // Unticked and swapped for another asset: the selection count is the
-    // same, so the dropped quantity is what reports the change.
-    expect(
-      hasPickerQuantityEdits({
-        initial: { "asset-gloves": 5 },
-        quantities: {},
-        shown: {},
-      })
-    ).toBe(true);
-  });
-
-  it("reports nothing when every row shows what it opened with", () => {
-    expect(
-      hasPickerQuantityEdits({
-        initial: { "asset-gloves": 5 },
-        quantities: { "asset-gloves": 5 },
-        shown: { "asset-gloves": 5 },
-      })
-    ).toBe(false);
+    expect(withItemsTicked<Item>([camera], [camera])).toEqual([camera]);
   });
 });

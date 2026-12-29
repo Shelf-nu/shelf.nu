@@ -20,23 +20,22 @@
  *   render-time guard that also covers content stored before this existed
  */
 
-/** Matches an opening or closing Markdoc tag delimiter. */
-const DELIMITER = /\{%|%\}/g;
-
 /**
  * Removes Markdoc tag delimiters (`{%` and `%}`) from user-supplied text and
  * trims it, so the text can neither open nor close a tag once concatenated
  * into note content.
  *
- * Repeats until the string stops changing. A single pass is NOT enough — it
- * can *create* a delimiter out of the characters left behind:
+ * Removing a pair can bring two characters together that form a NEW delimiter,
+ * so a plain replace is NOT enough:
  *
  * ```
  * "{{% … /%}}".replace(/\{%|%\}/g, "")  ===  "{% … /%}"   // a working tag!
  * ```
  *
- * so doubling the delimiters would slip a live tag past a single-pass strip.
- * Each pass strictly shortens the string, so the loop always terminates.
+ * The text is therefore walked once, and each character is compared with the
+ * last one KEPT. When the two form a delimiter, both are dropped, so the next
+ * character meets whatever stood before the pair. No two neighbours in the
+ * result can form a delimiter, and cleaning it again changes nothing.
  *
  * Nullish input yields `""` rather than throwing. Many call sites splice
  * optional fields, and a sanitizer that can crash the mutation it guards
@@ -46,13 +45,16 @@ const DELIMITER = /\{%|%\}/g;
  * @returns The content with every `{%` / `%}` sequence removed, trimmed
  */
 export function stripMarkdocDelimiters(raw: string | null | undefined): string {
-  let sanitized = raw ?? "";
-  let previous: string;
+  const kept: string[] = [];
 
-  do {
-    previous = sanitized;
-    sanitized = sanitized.replace(DELIMITER, "");
-  } while (sanitized !== previous);
+  for (const char of raw ?? "") {
+    const pair = `${kept.at(-1) ?? ""}${char}`;
+    if (pair === "{%" || pair === "%}") {
+      kept.pop();
+    } else {
+      kept.push(char);
+    }
+  }
 
-  return sanitized.trim();
+  return kept.join("").trim();
 }

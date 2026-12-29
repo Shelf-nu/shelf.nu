@@ -31,6 +31,11 @@ import { config } from "~/config/shelf.config";
 import { sendEmail } from "~/emails/mail.server";
 import { onboardingEmailText } from "~/emails/onboarding-email";
 import {
+  completeSignIn,
+  MFA_CHALLENGE_PATH,
+} from "~/modules/auth/mfa/complete-sign-in.server";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
+import {
   getAuthUserById,
   signInWithEmail,
 } from "~/modules/auth/service.server";
@@ -55,7 +60,11 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { setCookie } from "~/utils/cookies.server";
 import { ENABLE_PREMIUM_FEATURES, SMTP_FROM } from "~/utils/env";
-import { isZodValidationError, makeShelfError } from "~/utils/error";
+import {
+  isZodValidationError,
+  makeShelfError,
+  ShelfError,
+} from "~/utils/error";
 import { isFormProcessing } from "~/utils/form";
 import { getValidationErrors } from "~/utils/http";
 import {
@@ -65,6 +74,7 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
+import { Logger } from "~/utils/logger";
 import { createStripeCustomer } from "~/utils/stripe.server";
 import { tw } from "~/utils/tw";
 import { resolveUserGreetingName } from "~/utils/user";
@@ -137,10 +147,7 @@ function createOnboardingSchema({
       timeline: optionalTrimmedField,
     })
     .superRefine(
-      (
-        { password, confirmPassword, jobTitle, teamSize, companyName },
-        ctx
-      ) => {
+      ({ password, confirmPassword, jobTitle, teamSize, companyName }, ctx) => {
         if (password !== confirmPassword) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -451,6 +458,24 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
     }
 
+    const redirectViaInvite = Boolean(
+      verifiedOrganizationId || user.createdWithInvite
+    );
+
+    /** Where the person goes once onboarding is done and they are signed in. */
+    const destination = resolveOnboardingDestination({
+      redirectViaInvite,
+      signupIntent,
+      premiumFeaturesEnabled: ENABLE_PREMIUM_FEATURES,
+    });
+
+    /**
+     * Set when the re-login below still owes an authenticator code: the rest
+     * of onboarding runs as usual, then the browser goes to the code page,
+     * which sends the person on to `destination` once the code is accepted.
+     */
+    let signInPending = false;
+
     /**
      * When setting password as part of onboarding, the session gets destroyed as part of the normal password reset flow.
      * In this case, we need to create a new session for the user.
@@ -458,13 +483,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
      */
     if (user && !metadata.userSignedUpWithPassword) {
       //making sure new session is created.
-      const authSession = await signInWithEmail(
-        user.email,
-        password as string,
-        { clientIp: getClientIpFromHeaders(request.headers) }
-      );
-      if (authSession) {
-        context.setSession(authSession);
+      const newSession = await signInWithEmail(user.email, password as string, {
+        clientIp: getClientIpFromHeaders(request.headers),
+      });
+      if (newSession) {
+        // A first-factor sign-in like any other: a user with an
+        // authenticator gets a pending sign-in, not a full session.
+        ({ pending: signInPending } = await completeSignIn({
+          context,
+          authSession: newSession,
+          redirectTo: destination,
+        }));
       }
     }
 
@@ -491,10 +520,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
     }
 
-    const redirectViaInvite = Boolean(
-      verifiedOrganizationId || user.createdWithInvite
-    );
-
     const headers = [];
 
     if (verifiedOrganizationId) {
@@ -507,12 +532,35 @@ export async function action({ context, request }: ActionFunctionArgs) {
       headers.push(...(await clearSignupIntentHeaders()));
     }
 
+    // The cookies above go on this response whichever page follows: neither
+    // the code page nor the optional step sets them.
+    if (signInPending) {
+      return redirect(MFA_CHALLENGE_PATH, { headers });
+    }
+
+    // A fully signed-in, non-SSO user without an authenticator is offered the
+    // optional "Protect your account" step, which sends them on to
+    // `destination` when they finish or skip. A failing factor lookup (Supabase
+    // admin API) never blocks onboarding.
+    const offerSecureAccount =
+      !user.sso &&
+      !(await hasVerifiedFactor(user.id).catch((cause) => {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Failed to check two-factor status after onboarding",
+            additionalData: { userId },
+            label: "Auth",
+          })
+        );
+        // Treated as "has one" so the step is skipped.
+        return true;
+      }));
+
     return redirect(
-      resolveOnboardingDestination({
-        redirectViaInvite,
-        signupIntent,
-        premiumFeaturesEnabled: ENABLE_PREMIUM_FEATURES,
-      }),
+      offerSecureAccount
+        ? `/secure-account?next=${encodeURIComponent(destination)}`
+        : destination,
       { headers }
     );
   } catch (cause) {

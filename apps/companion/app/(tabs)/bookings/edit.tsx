@@ -33,13 +33,20 @@ import { useOrg } from "@/lib/org-context";
 import { markBookingDirty } from "@/lib/booking-refresh";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { wallClockWireInZone } from "@shelf/datetime";
+import { countCharacters } from "@/lib/asset-description";
 import { keepEndAfterStart } from "@/lib/booking-dates";
+import {
+  BOOKING_DESCRIPTION_MAX_LENGTH,
+  BOOKING_DESCRIPTION_TOO_LONG_MESSAGE,
+  isBookingDescriptionTooLong,
+} from "@/lib/booking-description";
 import { useDateFormatter } from "@/lib/use-date-formatter";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
-import { labelForRequired } from "@/lib/a11y";
+import { announce, labelForRequired } from "@/lib/a11y";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { DateTimeField } from "@/components/date-time-field";
+import { CharacterCount } from "@/components/shared/character-count";
 import { ErrorBoundary } from "@/components/error-boundary";
 
 export default function EditBookingScreen() {
@@ -97,49 +104,52 @@ function EditBookingContent() {
   } | null>(null);
 
   // ── Load booking + tags ─────────────────────────
+  // Keyed on the workspace id, not the workspace object: a quiet `/me` re-read
+  // replaces the object when a flag of the same workspace changes (an add-on,
+  // say), and reloading then would overwrite the person's unsaved edits.
+  const orgId = currentOrg?.id;
   useEffect(() => {
-    if (!id || !currentOrg) return;
+    if (!id || !orgId) return;
     let active = true;
     setIsLoading(true);
-    Promise.all([
-      api.booking(id, currentOrg.id),
-      api.bookingTags(currentOrg.id),
-    ]).then(([bookingRes, tagsRes]) => {
-      if (!active) return;
-      if (bookingRes.error || !bookingRes.data) {
-        setLoadError(bookingRes.error || "Failed to load booking.");
+    Promise.all([api.booking(id, orgId), api.bookingTags(orgId)]).then(
+      ([bookingRes, tagsRes]) => {
+        if (!active) return;
+        if (bookingRes.error || !bookingRes.data) {
+          setLoadError(bookingRes.error || "Failed to load booking.");
+          setIsLoading(false);
+          return;
+        }
+        const b = bookingRes.data.booking;
+        setName(b.name);
+        setDescription(b.description ?? "");
+        setCustodian(
+          b.custodianTeamMember
+            ? { id: b.custodianTeamMember.id, name: b.custodianTeamMember.name }
+            : null
+        );
+        setFrom(new Date(b.from));
+        setTo(new Date(b.to));
+        setSelectedTagIds(new Set(b.tags.map((t) => t.id)));
+        setIsDraft(b.status === "DRAFT");
+        // Snapshot the loaded values so the discard guard only fires on a REAL
+        // change (and never on the load-error path).
+        initialRef.current = {
+          name: b.name,
+          description: b.description ?? "",
+          custodianId: b.custodianTeamMember?.id ?? null,
+          from: new Date(b.from).getTime(),
+          to: new Date(b.to).getTime(),
+          tagIds: [...b.tags.map((t) => t.id)].sort().join(","),
+        };
+        if (tagsRes.data?.tags) setTags(tagsRes.data.tags);
         setIsLoading(false);
-        return;
       }
-      const b = bookingRes.data.booking;
-      setName(b.name);
-      setDescription(b.description ?? "");
-      setCustodian(
-        b.custodianTeamMember
-          ? { id: b.custodianTeamMember.id, name: b.custodianTeamMember.name }
-          : null
-      );
-      setFrom(new Date(b.from));
-      setTo(new Date(b.to));
-      setSelectedTagIds(new Set(b.tags.map((t) => t.id)));
-      setIsDraft(b.status === "DRAFT");
-      // Snapshot the loaded values so the discard guard only fires on a REAL
-      // change (and never on the load-error path).
-      initialRef.current = {
-        name: b.name,
-        description: b.description ?? "",
-        custodianId: b.custodianTeamMember?.id ?? null,
-        from: new Date(b.from).getTime(),
-        to: new Date(b.to).getTime(),
-        tagIds: [...b.tags.map((t) => t.id)].sort().join(","),
-      };
-      if (tagsRes.data?.tags) setTags(tagsRes.data.tags);
-      setIsLoading(false);
-    });
+    );
     return () => {
       active = false;
     };
-  }, [id, currentOrg]);
+  }, [id, orgId]);
 
   // ── Unsaved-changes guard (only after a REAL edit) ─────
   // Compare the current form against the loaded snapshot so the discard prompt
@@ -188,11 +198,23 @@ function EditBookingContent() {
     });
   }, []);
 
+  const descriptionTooLong = isBookingDescriptionTooLong(
+    description,
+    snap?.description
+  );
+  useEffect(() => {
+    if (descriptionTooLong) announce(BOOKING_DESCRIPTION_TOO_LONG_MESSAGE);
+  }, [descriptionTooLong]);
+
   // ── Submit ──────────────────────────────────────
   const handleSubmit = async () => {
     if (!currentOrg || !id) return;
     if (name.trim().length < 2) {
       Alert.alert("Validation", "Name must be at least 2 characters.");
+      return;
+    }
+    if (descriptionTooLong) {
+      Alert.alert("Validation", BOOKING_DESCRIPTION_TOO_LONG_MESSAGE);
       return;
     }
     if (!custodian) {
@@ -236,7 +258,12 @@ function EditBookingContent() {
   };
 
   const canSubmit =
-    name.trim().length >= 2 && !!custodian && !!from && !!to && !isSubmitting;
+    name.trim().length >= 2 &&
+    !descriptionTooLong &&
+    !!custodian &&
+    !!from &&
+    !!to &&
+    !isSubmitting;
 
   if (isLoading) {
     return (
@@ -313,9 +340,17 @@ function EditBookingContent() {
             placeholderTextColor={colors.placeholderText}
             multiline
             textAlignVertical="top"
-            maxLength={1000}
             accessibilityLabel="Description"
           />
+          <CharacterCount
+            count={countCharacters(description)}
+            max={BOOKING_DESCRIPTION_MAX_LENGTH}
+          />
+          {descriptionTooLong && (
+            <Text style={styles.errorHint} accessibilityRole="alert">
+              {BOOKING_DESCRIPTION_TOO_LONG_MESSAGE}
+            </Text>
+          )}
         </View>
 
         {/* ── Custodian (DRAFT-only) ───────────────── */}

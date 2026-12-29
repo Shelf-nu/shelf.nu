@@ -135,6 +135,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     const modelTabData = await getBookingModelTabData({
       organizationId,
       booking,
+      viewer: { seesAllBookings: access.bookings.seeAll },
       search,
       page,
       perPage,
@@ -157,6 +158,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
         inCustody: m.inCustody,
         reservedConcrete: m.reservedConcrete,
         reservedViaRequest: m.reservedViaRequest,
+        // The part of `available` still out on a booking whose end has
+        // passed. The service has already reduced it for this caller: the
+        // late bookings are named only for a member who sees every booking.
+        notReturned: m.notReturned,
       })),
       // Full workspace model count, regardless of any search.
       totalAssetModels: modelTabData.totalAssetModels,

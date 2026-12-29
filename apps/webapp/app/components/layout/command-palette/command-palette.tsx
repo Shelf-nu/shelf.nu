@@ -1,5 +1,7 @@
 import type { ComponentType, SVGProps } from "react";
 import { useEffect, useMemo, useState } from "react";
+import type { KitStatus } from "@prisma/client";
+import { kitDisplayState } from "@shelf/labels";
 import Fuse from "fuse.js";
 import {
   CalendarIcon,
@@ -92,8 +94,10 @@ export type KitSearchResult = {
   id: string;
   name: string;
   description: string | null;
-  status: string;
+  status: KitStatus;
   assetCount: number;
+  /** Active members that are out of service. */
+  outOfServiceAssetCount: number;
 };
 
 export type BookingSearchResult = {
@@ -298,6 +302,22 @@ export function getAssetCommandValue(asset: AssetSearchResult) {
   ].filter(Boolean);
 
   return [`asset-${asset.id}`, ...searchableFields].join(" ").trim();
+}
+
+/**
+ * The line under a kit result: its state as the kit badge words it, its asset
+ * count and its description.
+ *
+ * @param kit - The kit as the search endpoint returns it
+ */
+export function getKitSubtitle(kit: KitSearchResult): string {
+  const { label } = kitDisplayState({
+    status: kit.status,
+    outOfServiceMemberCount: kit.outOfServiceAssetCount,
+  });
+  return [label, `${kit.assetCount} assets`, kit.description]
+    .filter(Boolean)
+    .join(" • ");
 }
 
 function getAssetSubtitle(asset: AssetSearchResult, query: string): string {
@@ -787,8 +807,7 @@ export function CommandPalette() {
                     {kit.name}
                   </span>
                   <span className="truncate text-xs text-gray-500">
-                    {kit.status} • {kit.assetCount} assets
-                    {kit.description ? ` • ${kit.description}` : ""}
+                    {getKitSubtitle(kit)}
                   </span>
                 </div>
               </CommandItem>

@@ -16,6 +16,7 @@
  *
  * @see {@link file://./context-helpers.server.ts}
  */
+import { OUT_OF_SERVICE_KIT_MEMBER } from "~/modules/kit/out-of-service-members";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import {
@@ -299,11 +300,40 @@ describe("resolveAssetIdsForKitSelection", () => {
     // filter. Post-pivot, the kit predicate is nested under
     // `assetKits.some.kit` (was the direct `kit` relation).
     expect(assetFindMany).toHaveBeenCalledWith(
-      assetQuery({ kit: { organizationId: ORG, status: "AVAILABLE" } })
+      assetQuery({
+        kit: {
+          organizationId: ORG,
+          status: "AVAILABLE",
+          // An available kit with an out-of-service member is listed under
+          // "Out of service", so "Available" leaves it out.
+          assetKits: { none: OUT_OF_SERVICE_KIT_MEMBER },
+        },
+      })
     );
     // select-all is org-scoped by construction — no separate kit lookup and no
     // per-ID guard
     expect(kitFindMany).not.toHaveBeenCalled();
+  });
+
+  it("select all under the Out of service filter: audits the kits with an out-of-service member, whatever their status", async () => {
+    assetFindMany.mockResolvedValueOnce([
+      { id: "a1", assetKits: [{ kitId: "k4" }] },
+    ]);
+
+    await resolveAssetIdsForKitSelection({
+      organizationId: ORG,
+      kitIds: [ALL_SELECTED_KEY],
+      currentSearchParams: "status=OUT_OF_SERVICE",
+    });
+
+    expect(assetFindMany).toHaveBeenCalledWith(
+      assetQuery({
+        kit: {
+          organizationId: ORG,
+          assetKits: { some: OUT_OF_SERVICE_KIT_MEMBER },
+        },
+      })
+    );
   });
 
   it("throws a clear 400 when none of the selected kits contain assets", async () => {

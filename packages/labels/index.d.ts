@@ -385,7 +385,9 @@ export type AssetDisplayState =
  * Small labelled chips drawn beside a status badge: `OUT_OF_SERVICE` beside a
  * held asset that is out of service, `NOT_BOOKABLE` for `availableToBook =
  * false` (not drawn when the asset is out of service), and
- * `KIT_HAS_OUT_OF_SERVICE_ASSET` for a kit with an out-of-service member.
+ * `KIT_HAS_OUT_OF_SERVICE_ASSET` beside a kit with an out-of-service member. A
+ * badge that follows {@link kitDisplayState} draws that one only for a held
+ * kit.
  */
 export declare const ASSET_CHIP_LABELS: {
   readonly OUT_OF_SERVICE: "Out of service";
@@ -434,6 +436,47 @@ export declare function assetDisplayState(asset: {
   archivedAt?: Date | string | null;
   outOfServiceAt?: Date | string | null;
 }): AssetDisplayState;
+
+/** The states a kit's status badge can show. */
+export type KitDisplayStateKey =
+  | "OUT_OF_SERVICE"
+  | keyof typeof KIT_STATUS_LABELS;
+
+/**
+ * What {@link kitDisplayState} returns. The "Has out-of-service asset" chip
+ * can only sit beside a status that says someone holds the kit.
+ */
+export type KitDisplayState =
+  | {
+      state: "OUT_OF_SERVICE";
+      label: (typeof ASSET_DISPLAY_STATE_LABELS)["OUT_OF_SERVICE"];
+      outOfServiceChip: false;
+    }
+  | {
+      state: "AVAILABLE";
+      label: (typeof KIT_STATUS_LABELS)["AVAILABLE"];
+      outOfServiceChip: false;
+    }
+  | {
+      state: "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN";
+      label: string;
+      outOfServiceChip: boolean;
+    };
+
+/**
+ * Which state the website's kit status badge shows. An available kit with an
+ * out-of-service member reads "Out of service"; a kit in custody, checked out
+ * or partly checked in keeps its status and gets `outOfServiceChip: true`;
+ * otherwise the status.
+ *
+ * @param kit.status - the kit's status in the surface's context
+ * @param kit.outOfServiceMemberCount - members out of service, archived ones
+ *   left out
+ */
+export declare function kitDisplayState(kit: {
+  status: keyof typeof KIT_STATUS_LABELS;
+  outOfServiceMemberCount: number;
+}): KitDisplayState;
 
 /**
  * The expected-back date (`Asset.outOfServiceUntil`, a calendar date Prisma
@@ -866,3 +909,64 @@ export declare function describeAuditPhoto(
     };
   }
 ): AuditPhotoDescription;
+
+/**
+ * Heading for the explanation of a model's late units: they count as
+ * available for a later window while they are still out on a booking whose
+ * end has passed.
+ */
+export declare const UNITS_NOT_RETURNED_TITLE: string;
+
+/**
+ * The short form of a model's late units, for a chip or a list row:
+ * "2 not returned yet".
+ *
+ * @param count - Late units among the model's available ones
+ */
+export declare function unitsNotReturnedLabel(count: number): string;
+
+/**
+ * The words around the late bookings' names, split so a surface can put
+ * links between them.
+ *
+ * @returns `lead` (what is late) and `tail` (what that means for the reader)
+ */
+export declare function describeUnitsNotReturned(options: {
+  /** Late units among the available ones. */
+  count: number;
+  /** Bookings named after the lead; 0 when the reader may not see them. */
+  bookingCount: number;
+  /** Whether the reservation cannot be filled without the late units. */
+  needed: boolean;
+}): { lead: string; tail: string };
+
+/**
+ * The whole explanation of a model's late units as plain text, for a surface
+ * that cannot link the bookings.
+ */
+export declare function unitsNotReturnedSentence(options: {
+  /** Late units among the available ones. */
+  count: number;
+  /** The late bookings' names; empty when the reader may not see them. */
+  bookingNames: string[];
+  /** Whether the reservation cannot be filled without the late units. */
+  needed: boolean;
+}): string;
+
+/**
+ * Whether a reservation depends on a model's late units: the units the
+ * booking would hold are more than the free units that are back.
+ */
+export declare function reservationNeedsLateUnits(options: {
+  /** Units free for the booking's window, late ones included. */
+  available: number;
+  /** How many of the available units are not back. */
+  lateUnits: number;
+  /**
+   * Units of the pool the booking already takes: the ones it holds by name
+   * outside custody plus the reservation's unassigned ones.
+   */
+  footprint: number;
+  /** Units being added on top of the footprint. Defaults to 0. */
+  quantity?: number;
+}): boolean;
