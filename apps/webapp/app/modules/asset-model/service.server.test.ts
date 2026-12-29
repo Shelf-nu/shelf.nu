@@ -780,15 +780,15 @@ describe("deleteAssetModel", () => {
     // The model lock does not stop a link: asset-2 joined after the first
     // read, so the second read finds it and it gets its trail before the
     // DELETE unlinks it.
-    // @ts-expect-error mock setup
-    db.asset.findMany
+    vitest
+      .mocked(db.asset.findMany)
       .mockResolvedValueOnce([
         { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
-      ])
+      ] as never)
       .mockResolvedValueOnce([
         { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
         { id: "asset-2", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
-      ]);
+      ] as never);
     // @ts-expect-error mock setup
     db.assetModel.deleteMany.mockResolvedValue({ count: 1 });
 
