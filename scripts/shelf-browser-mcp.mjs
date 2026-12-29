@@ -13,10 +13,11 @@
  *   git worktree.
  * - Converts the accounts JSON into the dotenv secrets file Playwright reads
  *   (`<ROLE>_EMAIL`, `<ROLE>_PASSWORD`). The agent types those names and
- *   Playwright fills in the values and redacts them in its output.
+ *   Playwright replaces exact matches of the values in its output.
  * - Writes `.claude/browser-testing/session.json` in this checkout: base URL,
  *   workspace and role names, never an email or password. The agent reads that
- *   file, and `.claude/settings.json` denies every agent the accounts file.
+ *   file; `.claude/settings.json` blocks Claude's file tools from the accounts
+ *   file (shell commands can still read it).
  * - Locks the browser to the base URL's origin (plus local Supabase) and skips
  *   certificate checks only for a loopback base URL.
  * - Pins the Playwright MCP version and the lean flags (no snapshot after every
@@ -118,7 +119,30 @@ export function parseAccounts(text) {
   if (!data || typeof data.roles !== "object" || data.roles === null) {
     return { accounts: null, error: 'accounts.json needs a "roles" object' };
   }
+  if (data.baseUrl !== undefined && !isHttpUrl(data.baseUrl)) {
+    // The value is not echoed: the file holds passwords.
+    return {
+      accounts: null,
+      error: 'accounts.json "baseUrl" must be an http(s) URL',
+    };
+  }
   return { accounts: data, error: null };
+}
+
+/**
+ * Whether a value is a string that parses as an http or https URL.
+ *
+ * @param {unknown} value - Candidate base URL
+ * @returns {boolean} True for a usable http(s) URL
+ */
+function isHttpUrl(value) {
+  if (typeof value !== "string") return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -313,6 +337,29 @@ export function buildArgs({ headed, secretsPath, baseUrl }) {
 }
 
 /**
+ * Writes the session metadata the agent reads. If the file cannot be written,
+ * any old copy is removed, so the agent finds no session instead of trusting
+ * a previous run's base URL and roles; the launcher still starts.
+ *
+ * @param {string} path - Where session.json goes
+ * @param {object} info - The password-free session info
+ * @returns {boolean} True if the current metadata was written
+ */
+export function writeSessionFile(path, info) {
+  try {
+    writeFileSync(path, `${JSON.stringify(info, null, 2)}\n`);
+    return true;
+  } catch (error) {
+    rmSync(path, { force: true });
+    warn(
+      `cannot write session.json (${error.code}); removed it, so the tester ` +
+        `will report no session`
+    );
+    return false;
+  }
+}
+
+/**
  * Writes the secrets to a temp file only the current user can read. If the
  * write fails after the file was created, the partial file is removed before
  * the error is thrown; a name that already exists is never touched.
@@ -429,22 +476,10 @@ function main() {
       (root) => root && existsSync(join(root, cert))
     ),
   });
-  try {
-    writeFileSync(
-      join(repoRoot, SESSION_PATH),
-      `${JSON.stringify(
-        sessionInfo({
-          accountsFound: Boolean(accountsFile),
-          accounts,
-          baseUrl,
-        }),
-        null,
-        2
-      )}\n`
-    );
-  } catch (error) {
-    warn(`cannot write session.json (${error.code})`);
-  }
+  writeSessionFile(
+    join(repoRoot, SESSION_PATH),
+    sessionInfo({ accountsFound: Boolean(accountsFile), accounts, baseUrl })
+  );
 
   const skipped = accounts ? unusableRoles(accounts.roles) : [];
   if (skipped.length) {

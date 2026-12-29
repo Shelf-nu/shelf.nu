@@ -57,7 +57,7 @@ In your **local** app:
 3. Give every account a password. Do not enable two-factor authentication on
    these accounts: the agent signs in with email and password only.
 4. Use long, unusual passwords (at least 12 characters, not words like `test`
-   or `password`). The browser server hides every occurrence of each password
+   or `password`). The browser server hides every exact match of each password
    and email in what the agent reads, so a password that is also a common word
    would blank that word out all over the page.
 
@@ -90,8 +90,9 @@ cp .claude/browser-testing/accounts.example.json .claude/browser-testing/account
 ::: warning Local development only
 Use throwaway accounts on your local database. Never put real or production
 credentials in this file. It is gitignored, but it is stored in plain text.
-The repository's Claude settings deny every agent reading it, and the browser
-server reads it directly, but any other program you run can still open it.
+The repository's Claude settings block Claude's file tools from reading it,
+and the browser server reads it directly. Shell commands an agent runs (such
+as `grep` or `node`) and any other program you run can still open it.
 :::
 
 - `accounts.json` is gitignored and never committed.
@@ -155,7 +156,11 @@ The agent never types a password itself. It types a name such as
 accounts file. If the value appears in a page, the agent sees
 `<secret>ADMIN_PASSWORD</secret>` instead. That keeps passwords out of what the
 agent types and what it reads back from the browser, and so out of its report
-and anything written from it, such as PR descriptions. The agent never reads
+and anything written from it, such as PR descriptions. The replacement covers
+exact, plain-text matches only: Playwright calls it a convenience, not a
+security feature. A value a page shows encoded, in a different case or split
+across elements is not hidden, so do not point the tester at pages that show
+credentials, and keep these accounts throwaway and local. The agent never reads
 `accounts.json` (it reads the password-free `session.json`), so the values stay
 out of its transcript too.
 
@@ -200,7 +205,7 @@ session. For whether something works, use the browser tester.
 | `.claude/agents/shelf-browser-tester.md`        | The agent: when to use it, how it logs in, runs flows and reports. Defines the browser server inline.                                                                                                                                                                                                                                    |
 | `scripts/shelf-browser-mcp.mjs`                 | Starts a pinned Playwright MCP. Finds your accounts file, turns it into Playwright secrets in a private temp file (deleted on exit, leftovers swept on start), writes the password-free `session.json`, keeps the browser on the base URL, and sets lean output options. A missing or broken accounts file never stops it from starting. |
 | `.claude/browser-testing/accounts.example.json` | The shape of the accounts file.                                                                                                                                                                                                                                                                                                          |
-| `.claude/settings.json`                         | Denies every agent reading or editing `accounts.json` (in any checkout) and the temp secrets file.                                                                                                                                                                                                                                       |
+| `.claude/settings.json`                         | Blocks Claude's Read and Edit tools on `accounts.json` (in any checkout) and the temp secrets file. Shell commands can still read them.                                                                                                                                                                                                  |
 | `scripts/__tests__/shelf-browser-mcp.test.mjs`  | Tests for the launcher (`pnpm test:tooling`).                                                                                                                                                                                                                                                                                            |
 
 The browser runs with an in-memory profile, so every run starts logged out and

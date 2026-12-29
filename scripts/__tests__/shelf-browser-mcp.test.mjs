@@ -41,6 +41,7 @@ import {
   toDotenv,
   unusableRoles,
   writeSecretsFile,
+  writeSessionFile,
 } from "../shelf-browser-mcp.mjs";
 
 /** The launcher under test, copied into a scratch repo for the end-to-end case. */
@@ -103,6 +104,34 @@ test("parseAccounts requires a roles object", () => {
   const result = parseAccounts("{}");
   assert.equal(result.accounts, null);
   assert.match(result.error ?? "", /roles/);
+});
+
+test("parseAccounts rejects a baseUrl that is not an http(s) URL", () => {
+  for (const baseUrl of [3000, "not a url", "file:///etc/passwd"]) {
+    const result = parseAccounts(JSON.stringify({ baseUrl, roles: {} }));
+    assert.equal(result.accounts, null);
+    assert.match(result.error ?? "", /baseUrl/);
+    assert.doesNotMatch(result.error ?? "", /passwd|not a url|3000/);
+  }
+  const ok = parseAccounts(
+    JSON.stringify({ baseUrl: "https://localhost:3000", roles: {} })
+  );
+  assert.equal(ok.error, null);
+});
+
+test("writeSessionFile removes a stale file it cannot replace", () => {
+  const dir = mkdtempSync(join(tmpdir(), "shelf-browser-test-"));
+  const path = join(dir, "session.json");
+  try {
+    writeFileSync(path, '{"baseUrl":"https://old.example"}\n');
+    chmodSync(path, 0o444);
+    assert.equal(writeSessionFile(path, { baseUrl: "https://new" }), false);
+    assert.equal(existsSync(path), false);
+    assert.equal(writeSessionFile(path, { baseUrl: "https://new" }), true);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).baseUrl, "https://new");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("parseAccounts returns the accounts when valid", () => {
