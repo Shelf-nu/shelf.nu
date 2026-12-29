@@ -768,6 +768,7 @@ describe("saving a location's Add kits picker", () => {
       newLocationId: null,
       userId,
     });
+    const before = await locationActivity(vanId);
 
     await savePicker(vanId, [], [cameraKitId]);
 
@@ -775,5 +776,6 @@ describe("saving a location's Add kits picker", () => {
       { asset: "Camera", at: "Van", units: 1, kit: null },
       ...FILTERS_BY_HAND,
     ]);
+    expect(await locationActivity(vanId)).toEqual(before);
   });
 });
