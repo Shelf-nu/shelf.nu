@@ -69,12 +69,15 @@ const CALLER = "user-1";
 /** POSTs a check-in as a caller with `role` (and `workspace` toggles) against a booking shaped by the rest. */
 async function postCheckin({
   role,
+  fields = { "assetIds[0]": "a-1" },
   workspace = {},
   status = "ONGOING",
   creatorId = "someone-else",
   custodianUserId = "someone-else",
 }: {
   role: OrganizationRoles;
+  /** The form fields posted; defaults to one scanned asset. */
+  fields?: Record<string, string>;
   workspace?: Partial<WorkspaceAccessSettings>;
   status?: string;
   creatorId?: string;
@@ -96,7 +99,7 @@ async function postCheckin({
   return (await action({
     request: new Request(
       "https://app.shelf.nu/bookings/booking-1/overview/checkin-assets",
-      { method: "POST", body: new URLSearchParams({ "assetIds[0]": "a-1" }) }
+      { method: "POST", body: new URLSearchParams(fields) }
     ),
     params: { bookingId: "booking-1" },
     context: { getSession: () => ({ userId: CALLER }) },
@@ -176,5 +179,37 @@ describe("checkin-assets action", () => {
     await postCheckin({ role: OrganizationRoles.ADMIN });
 
     expect(checkinAssetsMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe("return location choices", () => {
+    const withChoice = {
+      "assetIds[0]": "a-1",
+      "returnLocation[slice-1]": "warehouse",
+    };
+
+    it("hands the sink the right to move placements when the caller may update assets", async () => {
+      await postCheckin({ role: OrganizationRoles.ADMIN, fields: withChoice });
+
+      expect(checkinAssetsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ canMovePlacements: true })
+      );
+      // The sink reads the choices off the same form it is handed.
+      const { formData } = checkinAssetsMock.mock.calls[0][0] as {
+        formData: FormData;
+      };
+      expect(formData.get("returnLocation[slice-1]")).toBe("warehouse");
+    });
+
+    it("withholds the right from a caller who may not update assets", async () => {
+      await postCheckin({
+        role: OrganizationRoles.SELF_SERVICE,
+        custodianUserId: CALLER,
+        fields: withChoice,
+      });
+
+      expect(checkinAssetsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ canMovePlacements: false })
+      );
+    });
   });
 });

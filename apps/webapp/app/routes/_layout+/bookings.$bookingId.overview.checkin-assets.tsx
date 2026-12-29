@@ -46,6 +46,7 @@ import {
   PermissionAction,
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
+import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { canPartialCheckInOut } from "~/utils/permissions/role-access";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
@@ -526,6 +527,19 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
     const formData = await request.formData();
 
+    // Choosing where returned units go moves their placements, so it takes
+    // the right to update assets on top of the right to check in. The roles
+    // are the membership `requirePermission` already read.
+    const canMovePlacements = await hasPermission({
+      userId,
+      organizationId,
+      roles: userOrganizations.find((o) => o.organization.id === organizationId)
+        ?.roles,
+      workspace: access.workspaceGrants,
+      entity: PermissionEntity.asset,
+      action: PermissionAction.update,
+    });
+
     // Everything on this page went through the scanner, except the slices the
     // drawer names in `selectedBookingAssetIds`: those were checked "without
     // scanning" and are recorded as selected.
@@ -537,6 +551,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       userId,
       authSession,
       provenance: { surface: "web", method: "scanned" },
+      canMovePlacements,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });

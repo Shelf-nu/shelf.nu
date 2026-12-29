@@ -24098,7 +24098,10 @@ describe("checkinBooking — qty-tracked auto-default", () => {
      * Submits the check-in form with the given fields and reads the toast the
      * action sent and the message it returned.
      */
-    async function submit(fields: Record<string, string>) {
+    async function submit(
+      fields: Record<string, string>,
+      options: { canMovePlacements?: boolean } = {}
+    ) {
       const formData = new FormData();
       for (const [key, value] of Object.entries(fields)) {
         formData.append(key, value);
@@ -24113,6 +24116,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         userId: "user-1",
         authSession,
         provenance: { surface: "web", method: "selected" },
+        canMovePlacements: options.canMovePlacements,
       });
 
       const toast = (sendNotification as ReturnType<typeof vitest.fn>).mock
@@ -24142,6 +24146,23 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         "Successfully checked in 2 assets (11 units) and completed the booking."
       );
       expect(returned).toBe("Successfully checked in 2 assets (11 units)");
+    });
+
+    it("refuses return location choices from a caller who may not move placements", async () => {
+      expect.assertions(1);
+
+      setupCameraAndPens();
+
+      // The form carries a choice; the caller's right to move placements is
+      // not granted, so the service refuses before moving anything.
+      await expect(
+        submit({
+          checkins: JSON.stringify([
+            { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+          ]),
+          "returnLocation[ba-camera]": "loc-shelf",
+        })
+      ).rejects.toMatchObject({ status: 403 });
     });
 
     it("counts assets and units when the batch leaves something out", async () => {

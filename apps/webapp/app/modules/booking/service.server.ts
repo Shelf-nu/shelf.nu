@@ -365,7 +365,10 @@ import {
   requestGrowthRefusal,
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
-import type { ReturnLocationChoices } from "./return-location";
+import {
+  parseReturnLocationsFromFormData,
+  type ReturnLocationChoices,
+} from "./return-location";
 import {
   firstCheckinRecordsOfCurrentSlices,
   keepCheckoutRecordsOfCurrentSlices,
@@ -26224,6 +26227,7 @@ export async function checkinAssets({
   userId,
   authSession,
   provenance,
+  canMovePlacements = false,
 }: {
   formData: FormData;
   request: Request;
@@ -26231,6 +26235,13 @@ export async function checkinAssets({
   organizationId: string;
   userId: string;
   authSession: AuthSession;
+  /**
+   * Whether the caller holds `asset:update`, the right to choose where
+   * returned units go. The route computes it from the permission matrix; it
+   * stays `false` unless stated so a caller that forgets it is refused when
+   * the form carries return location choices.
+   */
+  canMovePlacements?: boolean;
   /**
    * How the route knows this batch was made: `"scanned"` from the scan page,
    * `"selected"` from the list dialog. Slices the scan page's form names in
@@ -26289,6 +26300,9 @@ export async function checkinAssets({
       selectedBookingAssetIds,
       (checkins ?? []).map((checkin) => checkin.bookingAssetId)
     ),
+    // The drawer's `returnLocation[<slice>]` picks; empty when it asked nothing.
+    returnLocations: parseReturnLocationsFromFormData(formData),
+    canMovePlacements,
   });
 
   /** What the service actually checked in, not what the form listed. */

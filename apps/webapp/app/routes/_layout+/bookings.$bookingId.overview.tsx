@@ -2257,6 +2257,20 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       }
       case "partial-checkin": {
         // The "Check in selected items" dialog over the booking's list.
+        // Its `returnLocation[<slice>]` picks move placements, which takes
+        // the right to update assets on top of the right to check in.
+        const canMovePlacements = await hasPermission({
+          userId,
+          organizationId,
+          // The membership requirePermission already read: no second lookup.
+          roles: userOrganizations.find(
+            (o) => o.organization.id === organizationId
+          )?.roles,
+          workspace: access.workspaceGrants,
+          entity: PermissionEntity.asset,
+          action: PermissionAction.update,
+        });
+
         return await checkinAssets({
           formData,
           request,
@@ -2265,6 +2279,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           userId,
           authSession,
           provenance: { surface: "web", method: "selected" },
+          canMovePlacements,
         });
       }
       case "partial-checkout": {
