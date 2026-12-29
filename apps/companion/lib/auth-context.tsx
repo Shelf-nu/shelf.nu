@@ -231,9 +231,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange((event, session) => {
-      // An empty first event says no more than the read above, and can arrive
-      // after a sign-in: supabase-js sends it once it stops retrying a refresh.
-      if (event === "INITIAL_SESSION" && !session) return;
       // A forced sign-out stops background token refresh; every sign-in
       // starts it again.
       if (event === "SIGNED_IN") {

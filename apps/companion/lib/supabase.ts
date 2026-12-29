@@ -22,22 +22,21 @@ import { Platform } from "react-native";
 import type { ServerConfig } from "./server/contract";
 import { sessionStorageKey } from "./session-storage-keys";
 import { createSessionBlock } from "./session-block";
-import { createSessionRefreshes } from "./session-refreshes";
 import {
   createSessionStorage,
   type SecureKeyValueStore,
 } from "./session-storage";
 import { onBeforeSessionEnd } from "./server/session-end";
-import { createTokenRefreshFetch } from "./token-refresh-fetch";
+import {
+  createTokenRefreshFetch,
+  type SessionEnding,
+} from "./token-refresh-fetch";
 
 /**
  * Sessions a sign-out could not delete. Reads of their keys answer "nothing
  * stored" and delete them (see `./session-block.ts`).
  */
 const sessionBlock = createSessionBlock(AsyncStorage);
-
-/** Which session each token refresh was made for (`./session-refreshes.ts`). */
-const sessionRefreshes = createSessionRefreshes();
 
 /**
  * The key-value store sessions live in: SecureStore on the phone (a refresh
@@ -69,7 +68,6 @@ const secureKeyValueStore: SecureKeyValueStore =
 const sessionStorage = createSessionStorage({
   store: secureKeyValueStore,
   block: sessionBlock,
-  refreshes: sessionRefreshes,
   chunkSize: Platform.OS === "web" ? Number.POSITIVE_INFINITY : 2000,
   onError: (operation, key, error) => {
     if (__DEV__)
@@ -101,6 +99,17 @@ let clientStorageKey: string | null = null;
 /** The public anon key the live client was built with, beside its URL. */
 let clientAnonKey: string | null = null;
 
+/** Tells token refreshes that the stored session is being ended. */
+const sessionEnding: SessionEnding = {
+  signingOut: false,
+  signingIn: new AbortController(),
+};
+
+// From the start of a sign-out, so an outage does not hold it up.
+onBeforeSessionEnd(async () => {
+  sessionEnding.signingOut = true;
+});
+
 /**
  * Creates a client for one server, with the shared secure-storage adapter and
  * a fetch that keeps the session when a token refresh hits a server problem
@@ -123,7 +132,7 @@ function createForServer(
       persistSession: true,
       detectSessionInUrl: false,
     },
-    global: { fetch: createTokenRefreshFetch(sessionRefreshes) },
+    global: { fetch: createTokenRefreshFetch(sessionEnding) },
   });
 
   // Recorded only once construction has succeeded. `createClient` validates the
@@ -136,12 +145,6 @@ function createForServer(
   clientAnonKey = supabaseAnonKey;
   return created;
 }
-
-// From the start of a sign-out, a refresh that fails is not tried again, so an
-// outage does not hold the sign-out up.
-onBeforeSessionEnd(async () => {
-  if (clientStorageKey) sessionRefreshes.startSignOut(clientStorageKey);
-});
 
 /** The parts of Supabase's answer about a token that callers read. */
 export type AccessTokenCheck = {
@@ -276,11 +279,19 @@ export async function blockStoredSession(storageKey: string): Promise<boolean> {
  * once the removal is verified, so the previous person's session is never
  * readable while the sign-in runs. Never rejects; on failure the block stays.
  *
+ * A session whose refresh keeps failing is still stored. It is ended first,
+ * because a refresh only applies to the session that is still stored.
+ *
  * @returns False when the key is still blocked: the sign-in must not run
  */
 export async function prepareStoredSessionForSignIn(): Promise<boolean> {
-  if (!clientStorageKey) return true;
-  return sessionStorage.prepareSignIn(clientStorageKey);
+  const storageKey = clientStorageKey;
+  if (!client || !storageKey) return true;
+  sessionEnding.signingIn.abort();
+  await client.auth.signOut({ scope: "local" }).catch(() => {});
+  sessionEnding.signingIn = new AbortController();
+  sessionEnding.signingOut = false;
+  return sessionStorage.prepareSignIn(storageKey);
 }
 
 /**

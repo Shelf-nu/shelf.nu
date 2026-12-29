@@ -25,7 +25,6 @@ import {
 } from "./server/end-session";
 import { runBeforeSessionEnd } from "./server/session-end";
 import { userCheckShowsSessionEnded } from "./session-ended";
-import { createSessionRefreshes } from "./session-refreshes";
 import { createTokenRefreshFetch } from "./token-refresh-fetch";
 
 // why: React Native defines `__DEV__`; the storage logs behind it.
@@ -129,6 +128,16 @@ function holdRefreshAnswers(): () => void {
   };
 }
 
+/** Waits for a held answer, or rejects as `fetch` does once it is aborted. */
+async function answeredOrAborted(signal?: AbortSignal | null) {
+  await Promise.race([
+    refreshAnswered,
+    new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    }),
+  ]);
+}
+
 /** The error body Supabase Auth sends. */
 function refusal(status: number, code: string, message: string): Answer {
   return { status, body: { code: status, error_code: code, msg: message } };
@@ -180,6 +189,16 @@ async function pass(seconds: number) {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
+/** Lets the clock run until the work is done, for at most three minutes. */
+async function settled<T>(work: Promise<T>): Promise<T> {
+  let done = false;
+  void work.finally(() => {
+    done = true;
+  });
+  for (let i = 0; i < 900 && !done; i++) await pass(0.2);
+  return work;
+}
+
 let supabase: typeof import("./supabase");
 /** The client {@link startApp} built last in this test, if any. */
 let running: ReturnType<typeof supabase.rebuildSupabase> | null = null;
@@ -200,6 +219,17 @@ function startApp(config = CLOUD) {
   return client;
 }
 
+/** Signs out the way the app does, and how long that took. */
+async function signOut(client: ReturnType<typeof startApp>) {
+  const startedAt = Date.now();
+  const outcome: SessionEndOutcome = await settled(
+    runBeforeSessionEnd().then(() =>
+      endSessionOnDevice(client, supabase.persistedSessionRemover())
+    )
+  );
+  return { outcome, seconds: (Date.now() - startedAt) / 1000 };
+}
+
 before(async () => {
   supabase = await import("./supabase");
 });
@@ -214,6 +244,7 @@ beforeEach(() => {
   mock.method(console, "error", () => {});
   // why: no network in tests; the answers come from `answers`.
   mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    init.signal?.throwIfAborted();
     requests.push({ sent: `${init.method} ${input}`, at: Date.now() });
     const kind = input.includes("grant_type=refresh_token")
       ? "refresh"
@@ -222,7 +253,7 @@ beforeEach(() => {
       : input.includes("/logout")
       ? "logout"
       : "user";
-    if (kind === "refresh") await refreshAnswered;
+    if (kind === "refresh") await answeredOrAborted(init.signal);
     const once = kind === "refresh" ? nextRefreshAnswers.shift() : undefined;
     const answer = once ?? answers[kind];
     if (answer === "offline") throw new TypeError("Network request failed");
@@ -336,7 +367,10 @@ describe("a rate-limited token refresh", () => {
   });
 
   it("stops waiting when the phone's clock is set back", async () => {
-    const refreshFetch = createTokenRefreshFetch(createSessionRefreshes());
+    const refreshFetch = createTokenRefreshFetch({
+      signingOut: false,
+      signingIn: new AbortController(),
+    });
     const refresh = () =>
       refreshFetch(
         `${CLOUD.supabaseUrl}/auth/v1/token?grant_type=refresh_token`,
@@ -375,13 +409,17 @@ describe("a refresh token Supabase Auth refuses", () => {
 });
 
 describe("a refresh and the session it was made for", () => {
-  /** Signs in with another session, and forgets the events so far. */
+  /** Signs in as the app does, and forgets the events so far. */
   async function signInAsNext(client: ReturnType<typeof startApp>) {
     answers.password = { status: 200, body: issuedSession("next") };
-    const { error } = await client.auth.signInWithPassword({
-      email: "next@shelf.test",
-      password: "secret",
-    });
+    const { error } = await settled(
+      supabase.prepareStoredSessionForSignIn().then(() =>
+        client.auth.signInWithPassword({
+          email: "next@shelf.test",
+          password: "secret",
+        })
+      )
+    );
     assert.equal(error, null);
     assert.equal(shownAs, "access-next");
     events = [];
@@ -446,13 +484,28 @@ describe("a refresh and the session it was made for", () => {
     const client = startApp();
     await pass(1);
 
-    await supabase.persistedSessionRemover()();
+    const signedOut = signOut(client);
+    await pass(1);
     answer();
+    await signedOut;
     await pass(60);
 
     assert.deepEqual([...keychain.keys()], []);
     assert.equal(shownAs, null);
     assert.equal((await client.auth.getSession()).data.session, null);
+  });
+
+  it("keeps the next session through a 500 after a sign-out", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored"));
+    const client = startApp();
+    await signOut(client);
+    await signInAsNext(client);
+
+    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+    await pass(3600);
+    assert.ok(refreshesSentTo(CLOUD) > 0);
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+    assert.equal(events.includes("SIGNED_OUT"), false);
   });
 
   it("still applies when nothing else happened to the session", async () => {
@@ -507,21 +560,6 @@ describe("sign-out", () => {
     assert.equal(outcome, "revoked");
     assert.deepEqual([...keychain.keys()], []);
   });
-
-  /** Signs out the way the app does, and how long that took. */
-  async function signOut(client: ReturnType<typeof startApp>) {
-    const startedAt = Date.now();
-    let result: { outcome: SessionEndOutcome; seconds: number } | null = null;
-    void runBeforeSessionEnd()
-      .then(() =>
-        endSessionOnDevice(client, supabase.persistedSessionRemover())
-      )
-      .then((outcome) => {
-        result = { outcome, seconds: (Date.now() - startedAt) / 1000 };
-      });
-    for (let i = 0; i < 900 && !result; i++) await pass(0.2);
-    return result!;
-  }
 
   for (const [name, answer] of [
     ["a 429", refusal(429, "over_request_rate_limit", "Slow down")],
@@ -622,12 +660,14 @@ describe("a server switch", () => {
   it("stores nothing for the server that was left", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored", -60));
     const answer = holdRefreshAnswers();
-    startApp();
+    const client = startApp();
     await pass(1);
 
-    await supabase.persistedSessionRemover()();
-    startApp(DEDICATED);
+    const signedOut = signOut(client);
+    await pass(1);
     answer();
+    await signedOut;
+    startApp(DEDICATED);
     await pass(60);
 
     assert.equal(refreshesSentTo(CLOUD), 1);

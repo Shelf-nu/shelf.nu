@@ -6,9 +6,8 @@
  *
  * - `adapter` is the storage supabase-js reads and writes. Values longer than
  *   `chunkSize` are split across numbered chunk keys. A read of a blocked
- *   session key answers "nothing stored" and retries the delete. Store errors
- *   are swallowed, as supabase-js expects. A refresh is stored only while its
- *   own session is (`./session-refreshes.ts`).
+ *   session key answers "nothing stored" and retries the delete. Errors are
+ *   swallowed, as supabase-js expects.
  * - `removeSession` deletes every key of one session and then reads them back.
  *   It throws when a delete or a read-back fails, or when anything is left, so
  *   a sign-out can tell a verified delete from an unverifiable one.
@@ -17,9 +16,6 @@
  *   and lifts the block only when that succeeded. The old session is never
  *   readable in between.
  *
- * One operation runs at a time: a session is spread over several keys, so two
- * writes, or a write and a delete, must never mix.
- *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
  *
@@ -27,12 +23,7 @@
  * @see {@link file://./supabase.ts} the wiring
  * @see {@link file://./session-block.ts}
  */
-import { AuthRetryableFetchError } from "@supabase/supabase-js";
 import type { SessionBlock } from "./session-block";
-import {
-  createSessionRefreshes,
-  type SessionRefreshes,
-} from "./session-refreshes";
 import { sessionStorageKeys } from "./session-storage-keys";
 
 /** The slice of a secure key-value store this module needs. */
@@ -76,7 +67,6 @@ export type SessionStorage = {
  *
  * @param options.store - The secure key-value store
  * @param options.block - The blocked-session list
- * @param options.refreshes - Knows which sessions have ended
  * @param options.chunkSize - Longest value stored under one key
  * @param options.onError - Called with every swallowed adapter error
  * @returns The adapter and the session helpers
@@ -84,25 +74,14 @@ export type SessionStorage = {
 export function createSessionStorage({
   store,
   block,
-  refreshes = createSessionRefreshes(),
   chunkSize = 2000,
   onError = () => {},
 }: {
   store: SecureKeyValueStore;
   block: SessionBlock;
-  refreshes?: SessionRefreshes;
   chunkSize?: number;
   onError?: (operation: string, key: string, error: unknown) => void;
 }): SessionStorage {
-  /** The last operation queued; the next one waits for it. */
-  let tail: Promise<unknown> = Promise.resolve();
-  /** Runs an operation once every earlier one has finished. */
-  function inTurn<T>(operation: () => Promise<T>): Promise<T> {
-    const run = tail.then(operation);
-    tail = run.catch(() => {});
-    return run;
-  }
-
   /** Reads a value, reassembling chunks. Throws on a store error. */
   async function readStrict(key: string): Promise<string | null> {
     const direct = await store.getItemAsync(key);
@@ -171,52 +150,38 @@ export function createSessionStorage({
         await adapter.removeItem(key);
         return null;
       }
-      return inTurn(async () => {
-        try {
-          const value = await readStrict(key);
-          refreshes.read(key, value);
-          return value;
-        } catch (error) {
-          onError("getItem", key, error);
-          return null;
-        }
-      });
+      try {
+        return await readStrict(key);
+      } catch (error) {
+        onError("getItem", key, error);
+        return null;
+      }
     },
-    setItem: (key, value) =>
-      inTurn(async () => {
-        if (!refreshes.write(key, value)) {
-          // why this error: supabase-js then ends the refresh without an auth
-          // event, and without deleting the session that is stored now.
-          throw new AuthRetryableFetchError("The session has ended", 0);
-        }
-        try {
-          await writeStrict(key, value);
-        } catch (error) {
-          onError("setItem", key, error);
-        }
-      }),
-    removeItem: (key) =>
-      inTurn(async () => {
-        refreshes.remove(key);
-        try {
-          await deleteStrict(key);
-        } catch (error) {
-          onError("removeItem", key, error);
-        }
-      }),
+    async setItem(key, value) {
+      try {
+        await writeStrict(key, value);
+      } catch (error) {
+        onError("setItem", key, error);
+      }
+    },
+    async removeItem(key) {
+      try {
+        await deleteStrict(key);
+      } catch (error) {
+        onError("removeItem", key, error);
+      }
+    },
   };
 
-  const removeSession = (storageKey: string): Promise<void> =>
-    inTurn(async () => {
-      refreshes.remove(storageKey);
-      const keys = sessionStorageKeys(storageKey);
-      for (const key of keys) await deleteStrict(key);
-      for (const key of keys) {
-        if ((await readStrict(key)) !== null) {
-          throw new Error(`session key still stored: ${key}`);
-        }
+  async function removeSession(storageKey: string): Promise<void> {
+    const keys = sessionStorageKeys(storageKey);
+    for (const key of keys) await deleteStrict(key);
+    for (const key of keys) {
+      if ((await readStrict(key)) !== null) {
+        throw new Error(`session key still stored: ${key}`);
       }
-    });
+    }
+  }
 
   async function prepareSignIn(storageKey: string): Promise<boolean> {
     if (!(await block.isBlocked(storageKey))) return true;
