@@ -123,6 +123,29 @@ describe("resolveBookSelectedDisabledReason", () => {
     });
   });
 
+  it("tells the reader of a single out-of-service asset how it gets back", () => {
+    const drill = asset({ title: "Drill", outOfServiceAt: BROKEN_SINCE });
+
+    expect(
+      resolveBookSelectedDisabledReason({
+        selectedAssets: [drill],
+        canPutBack: true,
+      })
+    ).toEqual({
+      reason:
+        '"Drill" is out of service and cannot be added to a booking. Put it back in service first.',
+    });
+    expect(
+      resolveBookSelectedDisabledReason({
+        selectedAssets: [drill],
+        canPutBack: false,
+      })
+    ).toEqual({
+      reason:
+        '"Drill" is out of service and cannot be added to a booking. Ask an admin or manager to put it back in service.',
+    });
+  });
+
   it("refuses an asset marked unavailable", () => {
     expect(
       resolveBookSelectedDisabledReason({

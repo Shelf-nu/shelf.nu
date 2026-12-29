@@ -1,16 +1,19 @@
 import {
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   AUDIT_UNASSIGNED_LABELS,
   auditAssetStatusLabel,
   isAuditCompleted,
 } from "@shelf/labels";
 import { describe, expect, it } from "vitest";
+import { STAT_FILTERS } from "~/components/audit/audit-statistics";
 
 import {
   rolesWhere,
   type OrganizationRole,
 } from "~/utils/permissions/role-access";
 import {
+  auditStatusFilterOptions,
   getAuditFilterMetadata,
   getAuditStatusLabel,
   type AuditFilterType,
@@ -18,6 +21,25 @@ import {
 
 describe("audit filter utils", () => {
   describe("getAuditFilterMetadata", () => {
+    it("empties FULLY_FOUND as plain Found for an audit without quantities", () => {
+      expect(getAuditFilterMetadata("FULLY_FOUND", false, false)).toEqual({
+        label: "Found Assets",
+        emptyState: getAuditFilterMetadata("FOUND", false, false).emptyState,
+      });
+      expect(
+        getAuditFilterMetadata("FULLY_FOUND", false, true).emptyState.title
+      ).toBe("No assets found in full");
+    });
+
+    it("reads FOUND as plain Found Assets for an audit without quantities", () => {
+      expect(getAuditFilterMetadata("FOUND", false, false).label).toBe(
+        "Found Assets"
+      );
+      expect(getAuditFilterMetadata("FOUND", false, true).label).toBe(
+        "Found Assets (any count)"
+      );
+    });
+
     it("returns correct metadata for ALL filter", () => {
       const metadata = getAuditFilterMetadata("ALL");
 
@@ -46,7 +68,7 @@ describe("audit filter utils", () => {
       const metadata = getAuditFilterMetadata("FOUND");
 
       expect(metadata).toEqual({
-        label: "Found Assets",
+        label: "Found Assets (any count)",
         emptyState: {
           title: "No found assets",
           text: "No assets have been scanned yet. Start scanning to see found assets here.",
@@ -120,6 +142,30 @@ describe("audit filter utils", () => {
           auditStatus: "FOUND",
         });
         expect(status).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
+      });
+
+      it("reads a located pool as the statistics split it", () => {
+        const pool = (foundQuantity: number | null) =>
+          getAuditStatusLabel({
+            expected: true,
+            auditStatus: "FOUND",
+            expectedQuantity: 2,
+            foundQuantity,
+          });
+        expect(pool(0)).toBe(AUDIT_RESULT_LABELS.countedShort);
+        expect(pool(1)).toBe(AUDIT_RESULT_LABELS.countedShort);
+        expect(pool(2)).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
+        expect(pool(3)).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
+        expect(pool(null)).toBe(AUDIT_RESULT_LABELS.notCounted);
+        // An individual asset carries no counts: found.
+        expect(
+          getAuditStatusLabel({
+            expected: true,
+            auditStatus: "FOUND",
+            expectedQuantity: null,
+            foundQuantity: null,
+          })
+        ).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
       });
 
       it("returns Missing for expected asset that wasn't scanned", () => {
@@ -327,7 +373,7 @@ describe("getAuditFilterMetadata — MISSING heading follows the audit state", (
   it("leaves the other filters alone in both states", () => {
     for (const completed of [false, true]) {
       expect(getAuditFilterMetadata("FOUND", completed).label).toBe(
-        "Found Assets"
+        "Found Assets (any count)"
       );
       expect(getAuditFilterMetadata("EXPECTED", completed).label).toBe(
         "Expected Assets"
@@ -375,5 +421,91 @@ describe("AUDIT_UNASSIGNED_LABELS (shared with the companion app)", () => {
       AUDIT_UNASSIGNED_LABELS.A11Y.toLowerCase()
     );
     expect(AUDIT_UNASSIGNED_LABELS.DETAIL).toMatch(/\.$/);
+  });
+});
+
+describe("getAuditFilterMetadata, the split of the located lines", () => {
+  it.each([
+    ["FULLY_FOUND", "Found Assets"],
+    ["COUNTED_SHORT", "Counted short Assets"],
+    ["NOT_COUNTED", "Not counted Assets"],
+  ] as const)("heads the %s list as %s", (filter, label) => {
+    expect(getAuditFilterMetadata(filter).label).toBe(label);
+    expect(getAuditFilterMetadata(filter).emptyState.title).toBeTruthy();
+  });
+});
+
+describe("auditStatusFilterOptions", () => {
+  it("offers plain Found and no split for an audit without quantity-tracked assets", () => {
+    expect(auditStatusFilterOptions(false, { hasQuantities: false })).toEqual({
+      EXPECTED: "Expected",
+      FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+  });
+
+  it("shows Found once for a link to the fully found list of an audit without quantities", () => {
+    const options = auditStatusFilterOptions(false, {
+      hasQuantities: false,
+      currentFilter: "FULLY_FOUND",
+    });
+    expect(options).toEqual({
+      EXPECTED: "Expected",
+      FULLY_FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+    expect(
+      Object.values(options).filter((label) => label === "Found")
+    ).toHaveLength(1);
+  });
+
+  it("offers plain Found for a link to it on an audit without quantities", () => {
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "FOUND",
+      })
+    ).toEqual({
+      EXPECTED: "Expected",
+      FOUND: "Found",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+  });
+
+  it("keeps a split filter a link already applies, so the control names the list", () => {
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "COUNTED_SHORT",
+      })
+    ).toMatchObject({ COUNTED_SHORT: "Counted short", FOUND: "Found" });
+    expect(
+      auditStatusFilterOptions(false, {
+        hasQuantities: false,
+        currentFilter: "COUNTED_SHORT",
+      })
+    ).not.toHaveProperty("NOT_COUNTED");
+  });
+
+  it("offers every statistics card's filter, so the control names the list on screen", () => {
+    expect(auditStatusFilterOptions(false)).toEqual({
+      EXPECTED: "Expected",
+      FULLY_FOUND: "Found",
+      COUNTED_SHORT: "Counted short",
+      NOT_COUNTED: "Not counted",
+      FOUND: "Found (any count)",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+    for (const filter of Object.values(STAT_FILTERS)) {
+      expect(Object.keys(auditStatusFilterOptions(false))).toContain(filter);
+    }
+  });
+
+  it("names unlocated lines Missing once the audit is completed", () => {
+    expect(auditStatusFilterOptions(true).MISSING).toBe("Missing");
   });
 });

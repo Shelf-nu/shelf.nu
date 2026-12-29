@@ -77,6 +77,9 @@ const item = (id: string, over: Record<string, unknown> = {}) => ({
   completedAt: "2026-01-02T00:00:00.000Z",
   dueDate: null,
   assetStatus: "FOUND",
+  expected: true,
+  expectedQuantity: null,
+  foundQuantity: null,
   ...over,
 });
 

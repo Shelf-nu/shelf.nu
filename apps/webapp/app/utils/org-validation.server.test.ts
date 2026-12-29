@@ -147,7 +147,7 @@ describe("assertAssetKitsBelongToOrg", () => {
   it("is a no-op for an empty list (no query issued)", async () => {
     const tx = txWith({});
     await expect(
-      assertAssetKitsBelongToOrg({ assetKitIds: [], organizationId: ORG }, tx)
+      assertAssetKitsBelongToOrg({ kitSlices: [], organizationId: ORG }, tx)
     ).resolves.toEqual(new Map());
     expect(tx.assetKit.findMany).not.toHaveBeenCalled();
   });
@@ -156,15 +156,21 @@ describe("assertAssetKitsBelongToOrg", () => {
     const tx = txWith({
       assetKit: {
         findMany: vitest.fn().mockResolvedValue([
-          { id: "ak1", kitId: "kit-1" },
-          { id: "ak2", kitId: "kit-2" },
+          { id: "ak1", kitId: "kit-1", assetId: "a1" },
+          { id: "ak2", kitId: "kit-2", assetId: "a2" },
         ]),
       },
     });
 
     await expect(
       assertAssetKitsBelongToOrg(
-        { assetKitIds: ["ak1", "ak2"], organizationId: ORG },
+        {
+          kitSlices: [
+            { assetId: "a1", assetKitId: "ak1" },
+            { assetId: "a2", assetKitId: "ak2" },
+          ],
+          organizationId: ORG,
+        },
         tx
       )
     ).resolves.toEqual(
@@ -176,7 +182,7 @@ describe("assertAssetKitsBelongToOrg", () => {
 
     expect(tx.assetKit.findMany).toHaveBeenCalledWith({
       where: { id: { in: ["ak1", "ak2"] }, organizationId: ORG },
-      select: { id: true, kitId: true },
+      select: { id: true, kitId: true, assetId: true },
     });
   });
 
@@ -188,14 +194,20 @@ describe("assertAssetKitsBelongToOrg", () => {
     const tx = txWith({
       assetKit: {
         findMany: vitest.fn().mockResolvedValue([
-          { id: "ak1", kitId: "kit-1" },
-          { id: "ak2", kitId: "kit-1" },
+          { id: "ak1", kitId: "kit-1", assetId: "a1" },
+          { id: "ak2", kitId: "kit-1", assetId: "a2" },
         ]),
       },
     });
 
     const map = await assertAssetKitsBelongToOrg(
-      { assetKitIds: ["ak1", "ak2"], organizationId: ORG },
+      {
+        kitSlices: [
+          { assetId: "a1", assetKitId: "ak1" },
+          { assetId: "a2", assetKitId: "ak2" },
+        ],
+        organizationId: ORG,
+      },
       tx
     );
 
@@ -208,20 +220,26 @@ describe("assertAssetKitsBelongToOrg", () => {
       assetKit: {
         findMany: vitest
           .fn()
-          .mockResolvedValue([{ id: "ak1", kitId: "kit-1" }]),
+          .mockResolvedValue([{ id: "ak1", kitId: "kit-1", assetId: "a1" }]),
       },
     });
 
     await expect(
       assertAssetKitsBelongToOrg(
-        { assetKitIds: ["ak1", "ak1"], organizationId: ORG },
+        {
+          kitSlices: [
+            { assetId: "a1", assetKitId: "ak1" },
+            { assetId: "a1", assetKitId: "ak1" },
+          ],
+          organizationId: ORG,
+        },
         tx
       )
     ).resolves.toEqual(new Map([["ak1", "kit-1"]]));
 
     expect(tx.assetKit.findMany).toHaveBeenCalledWith({
       where: { id: { in: ["ak1"] }, organizationId: ORG },
-      select: { id: true, kitId: true },
+      select: { id: true, kitId: true, assetId: true },
     });
   });
 
@@ -231,12 +249,68 @@ describe("assertAssetKitsBelongToOrg", () => {
       assetKit: {
         findMany: vitest
           .fn()
-          .mockResolvedValue([{ id: "ak1", kitId: "kit-1" }]),
+          .mockResolvedValue([{ id: "ak1", kitId: "kit-1", assetId: "a1" }]),
       },
     });
 
     const err = await assertAssetKitsBelongToOrg(
-      { assetKitIds: ["ak1", "ak2"], organizationId: ORG },
+      {
+        kitSlices: [
+          { assetId: "a1", assetKitId: "ak1" },
+          { assetId: "a2", assetKitId: "ak2" },
+        ],
+        organizationId: ORG,
+      },
+      tx
+    ).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ShelfError);
+    expect(err.status).toBe(400);
+  });
+
+  it("rejects with a 400 when a slice names another asset's kit membership", async () => {
+    // ak1 is asset a1's membership; a slice booking a2 must not draw on it.
+    const tx = txWith({
+      assetKit: {
+        findMany: vitest
+          .fn()
+          .mockResolvedValue([{ id: "ak1", kitId: "kit-1", assetId: "a1" }]),
+      },
+    });
+
+    const err = await assertAssetKitsBelongToOrg(
+      {
+        kitSlices: [{ assetId: "a2", assetKitId: "ak1" }],
+        organizationId: ORG,
+      },
+      tx
+    ).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ShelfError);
+    expect(err.status).toBe(400);
+    expect(err.message).toBe(
+      "Some of the selected kit items have changed. Please reload and try again."
+    );
+  });
+
+  it("rejects one membership named for two different assets", async () => {
+    // The membership has one asset, so the slice naming the other is refused.
+    const tx = txWith({
+      assetKit: {
+        findMany: vitest
+          .fn()
+          .mockResolvedValue([{ id: "ak1", kitId: "kit-1", assetId: "a1" }]),
+      },
+    });
+
+    const err = await assertAssetKitsBelongToOrg(
+      {
+        kitSlices: [
+          { assetId: "a1", assetKitId: "ak1" },
+          { assetId: "a2", assetKitId: "ak1" },
+        ],
+        organizationId: ORG,
+      },
       tx
     ).catch((e) => e);
 

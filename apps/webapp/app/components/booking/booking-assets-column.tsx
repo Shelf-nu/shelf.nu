@@ -82,6 +82,7 @@ export function BookingAssetsColumn() {
     checkedOutAssetIds,
     sliceAttribution,
     modelShortfalls,
+    modelUnitsNotReturned,
   } = useLoaderData<BookingPageLoaderData>();
   // const [searchParams] = useSearchParams();
 
@@ -243,6 +244,7 @@ export function BookingAssetsColumn() {
             modelRequests={booking.modelRequests}
             canAssign={canAssignModelUnits(booking.status)}
             shortfalls={modelShortfalls}
+            unitsNotReturned={modelUnitsNotReturned}
             className="-mx-4 mb-2 md:mx-0"
             /* Gives the outstanding work the same weight as "Scan to add" on
                the assets list below. Without it, assigning units meant either

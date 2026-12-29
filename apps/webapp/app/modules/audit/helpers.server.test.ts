@@ -14,7 +14,6 @@ import Markdoc from "@markdoc/markdoc";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import type * as MarkdocWrappersModule from "~/utils/markdoc-wrappers";
-
 import {
   createAssetScanNote,
   createAssigneesChangedNote,
@@ -29,6 +28,21 @@ import {
   createAuditImageEvidenceNote,
   createAuditUpdateNote,
 } from "./helpers.server";
+import { summarizeAudit } from "./quantity";
+
+/** The result of an audit of individual assets with these line counts. */
+function resultOfLines(
+  expected: number,
+  found: number,
+  missing: number,
+  unexpected: number
+) {
+  return summarizeAudit({
+    isAuditCompleted: true,
+    lines: { expected, found, missing, unexpected },
+    rows: [],
+  });
+}
 
 // Mock the markdoc wrappers
 vi.mock("~/utils/markdoc-wrappers", async (importOriginal) => ({
@@ -583,10 +597,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-1",
         userId: "user-1",
-        expectedCount: 50,
-        foundCount: 45,
-        missingCount: 5,
-        unexpectedCount: 3,
+        result: resultOfLines(50, 45, 5, 3),
         tx: mockTx,
       });
 
@@ -620,10 +631,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-2",
         userId: "user-2",
-        expectedCount: 100,
-        foundCount: 90,
-        missingCount: 10,
-        unexpectedCount: 5,
+        result: resultOfLines(100, 90, 10, 5),
         tx: mockTx,
       });
 
@@ -636,6 +644,40 @@ describe("audit helpers", () => {
       expect(createCall.data.content).toContain("**5** unexpected");
     });
 
+    it("does not report a pool counted short as found", async () => {
+      mockTx.user.findUnique.mockResolvedValue({
+        id: "user-2",
+        firstName: "Jane",
+        lastName: "Smith",
+      });
+
+      // One expected 2-unit pool, scanned and counted at 0.
+      await createAuditCompletedNote({
+        auditSessionId: "audit-2",
+        userId: "user-2",
+        result: summarizeAudit({
+          isAuditCompleted: true,
+          lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
+          rows: [
+            {
+              expected: true,
+              status: "FOUND",
+              expectedQuantity: 2,
+              foundQuantity: 0,
+            },
+          ],
+        }),
+        tx: mockTx,
+      });
+
+      const content: string =
+        mockTx.auditNote.create.mock.calls[0][0].data.content;
+      expect(content).toContain(
+        "Found **0/1** expected assets (**0%**), **1** counted short, **0** missing, **0** unexpected. Units: 0 of 2 found, 2 short."
+      );
+      expect(content).not.toContain("100%");
+    });
+
     it("includes user's completion note when provided", async () => {
       mockTx.user.findUnique.mockResolvedValue({
         id: "user-3",
@@ -646,10 +688,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-3",
         userId: "user-3",
-        expectedCount: 50,
-        foundCount: 48,
-        missingCount: 2,
-        unexpectedCount: 1,
+        result: resultOfLines(50, 48, 2, 1),
         completionNote:
           "All critical assets accounted for. Minor items missing.",
         tx: mockTx,
@@ -674,10 +713,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-4",
         userId: "user-4",
-        expectedCount: 25,
-        foundCount: 23,
-        missingCount: 2,
-        unexpectedCount: 0,
+        result: resultOfLines(25, 23, 2, 0),
         completionNote: markdownNote,
         tx: mockTx,
       });
@@ -702,10 +738,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-5",
         userId: "user-5",
-        expectedCount: 30,
-        foundCount: 27,
-        missingCount: 3,
-        unexpectedCount: 2,
+        result: resultOfLines(30, 27, 3, 2),
         tx: mockTx,
       });
 
@@ -723,10 +756,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-6",
         userId: "user-6",
-        expectedCount: 0,
-        foundCount: 0,
-        missingCount: 0,
-        unexpectedCount: 5,
+        result: resultOfLines(0, 0, 0, 5),
         tx: mockTx,
       });
 
@@ -747,10 +777,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-7",
         userId: "user-7",
-        expectedCount: 10,
-        foundCount: 10,
-        missingCount: 0,
-        unexpectedCount: 0,
+        result: resultOfLines(10, 10, 0, 0),
         completionNote: "",
         tx: mockTx,
       });
@@ -769,10 +796,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-8",
         userId: "user-8",
-        expectedCount: 15,
-        foundCount: 14,
-        missingCount: 1,
-        unexpectedCount: 1,
+        result: resultOfLines(15, 14, 1, 1),
         completionNote: "   \n  ",
         tx: mockTx,
       });
@@ -787,10 +811,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-9",
         userId: "nonexistent-user",
-        expectedCount: 20,
-        foundCount: 18,
-        missingCount: 2,
-        unexpectedCount: 0,
+        result: resultOfLines(20, 18, 2, 0),
         tx: mockTx,
       });
 
@@ -815,10 +836,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-10",
         userId: "user-10",
-        expectedCount: 50,
-        foundCount: 48,
-        missingCount: 2,
-        unexpectedCount: 0,
+        result: resultOfLines(50, 48, 2, 0),
         tx: mockTx,
       });
 
@@ -850,10 +868,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-11",
         userId: "user-11",
-        expectedCount: 30,
-        foundCount: 30,
-        missingCount: 0,
-        unexpectedCount: 0,
+        result: resultOfLines(30, 30, 0, 0),
         tx: mockTx,
       });
 
@@ -880,10 +895,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-12",
         userId: "user-12",
-        expectedCount: 100,
-        foundCount: 95,
-        missingCount: 5,
-        unexpectedCount: 3,
+        result: resultOfLines(100, 95, 5, 3),
         tx: mockTx,
       });
 
@@ -907,10 +919,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-13",
         userId: "user-13",
-        expectedCount: 10,
-        foundCount: 10,
-        missingCount: 0,
-        unexpectedCount: 0,
+        result: resultOfLines(10, 10, 0, 0),
         completionNote:
           'All good {% audit_images count=1 ids="other-audits-image" /%}',
         tx: mockTx,
@@ -936,10 +945,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-14",
         userId: "user-14",
-        expectedCount: 1,
-        foundCount: 1,
-        missingCount: 0,
-        unexpectedCount: 0,
+        result: resultOfLines(1, 1, 0, 0),
         completionNote: '{{% audit_images count=1 ids="sneaky" /%}}',
         tx: mockTx,
       });
@@ -965,10 +971,7 @@ describe("audit helpers", () => {
       await createAuditCompletedNote({
         auditSessionId: "audit-15",
         userId: "user-15",
-        expectedCount: 1,
-        foundCount: 1,
-        missingCount: 0,
-        unexpectedCount: 0,
+        result: resultOfLines(1, 1, 0, 0),
         completionNote: '{% audit_images count=1 ids="other-audits-image" /%}',
         tx: mockTx,
       });

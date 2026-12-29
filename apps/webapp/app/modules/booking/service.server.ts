@@ -138,7 +138,11 @@ import {
   lockAssetRowsForQuantityUpdate,
   lockEveryAssetForQuantityUpdate,
 } from "~/modules/consumption-log/quantity-lock.server";
-import { createConsumptionLog } from "~/modules/consumption-log/service.server";
+import {
+  createConsumptionLog,
+  createConsumptionLogs,
+  type ConsumptionLogEntry,
+} from "~/modules/consumption-log/service.server";
 import {
   readStockState,
   recordStockChanges,
@@ -1707,10 +1711,7 @@ export async function createBooking({
             tx
           );
           kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-            {
-              assetKitIds: slices.map((s) => s.assetKitId),
-              organizationId: booking.organizationId,
-            },
+            { kitSlices: slices, organizationId: booking.organizationId },
             tx
           );
         }
@@ -9151,6 +9152,14 @@ async function checkinBookingAndCountUnits({
          * a second time and a kit would keep holding units that are gone.
          */
         const accountedBySliceId = new Map<string, number>();
+        /**
+         * Units this check-in itself accounts for on each quantity slice
+         * (returned, used up, lost and damaged together). It is the number a
+         * slice's BOOKING_CHECKED_IN event carries: units that came back in
+         * earlier batches are on those batches' BOOKING_PARTIAL_CHECKIN
+         * events, so the booked quantity would count them a second time.
+         */
+        const checkedInNowBySliceId = new Map<string, number>();
         if (qtyTrackedAssetIds.length > 0) {
           const loggedRows = await tx.consumptionLog.findMany({
             where: {
@@ -9337,6 +9346,10 @@ async function checkinBookingAndCountUnits({
           // specific slice): honour that; otherwise tag with this slice's
           // id so the auto-default path never writes NULL.
           const dispBookingAssetId = disposition.bookingAssetId ?? slice.id;
+          checkedInNowBySliceId.set(
+            dispBookingAssetId,
+            (checkedInNowBySliceId.get(dispBookingAssetId) ?? 0) + claimed
+          );
 
           // Settled on the source rows before any log is written; LEGACY
           // groups come back `legacy` and keep the slice's recorded source.
@@ -9603,8 +9616,10 @@ async function checkinBookingAndCountUnits({
         }
 
         // Activity events: one BOOKING_CHECKED_IN per slice this check-in
-        // reconciles (see `checkedInBookingAssets`). Per-row `meta.quantity` is
-        // sourced from the pivot row (qty-tracked only via assetQtyMeta).
+        // reconciles (see `checkedInBookingAssets`). Per-row `meta.quantity`
+        // (qty-tracked only via assetQtyMeta) is the units this check-in
+        // accounted for on the slice, not its booked quantity; a slice with
+        // nothing left to account for carries no quantity.
         // Atomic with the booking status update for audit trail consistency.
         if (checkedInBookingAssets.length > 0) {
           await recordEvents(
@@ -9617,7 +9632,7 @@ async function checkinBookingAndCountUnits({
               bookingId: bookingFound.id,
               assetId: ba.asset.id,
               meta: {
-                ...assetQtyMeta(ba.asset, ba.quantity),
+                ...assetQtyMeta(ba.asset, checkedInNowBySliceId.get(ba.id)),
                 ...bookingMethodMeta(provenance, [ba.id]),
               },
             })),
@@ -11221,6 +11236,13 @@ export async function partialCheckinBooking({
         }
       }
 
+      /**
+       * Every RETURN log of the request, written in one insert after the loop.
+       * No step in the loop reads logs from the database: what this request
+       * has already claimed is counted down in memory (`checkinRemaining`,
+       * the settlement, and `sessionLogsByAssetId` for kit-holding assets).
+       */
+      const returnLogs: ConsumptionLogEntry[] = [];
       for (const disp of dispositions) {
         if (assetTypeById.get(disp.assetId) !== AssetType.QUANTITY_TRACKED) {
           continue;
@@ -11533,11 +11555,11 @@ export async function partialCheckinBooking({
           });
         }
 
-        // One RETURN log per share. CONSUME / LOSS / DAMAGE are written with
-        // the stock ledger below.
+        // One RETURN log per share, queued for the single insert after the
+        // loop. CONSUME / LOSS / DAMAGE are written with the stock ledger below.
         for (const share of shares) {
           if (share.returned <= 0) continue;
-          await createConsumptionLog({
+          returnLogs.push({
             assetId: disp.assetId,
             category: "RETURN",
             quantity: share.returned,
@@ -11550,7 +11572,6 @@ export async function partialCheckinBooking({
                 ? convertedShares.get(share.bookingAssetId ?? "")
                     ?.returnLocationId ?? null
                 : share.slice?.sourceLocationId ?? null,
-            tx,
           });
         }
 
@@ -11662,7 +11683,7 @@ export async function partialCheckinBooking({
           remainingInSettlement(settlement, disp.assetId) ??
           remaining - claimed;
         // Count the claim off what is left for the asset: this disposition
-        // just wrote logs for exactly these units. A slice's remaining needs
+        // queued logs for exactly these units. A slice's remaining needs
         // no count-down: a session names each slice at most once (repeated
         // asset and slice pairs collapse above), and an entry that names no
         // slice runs after the named ones and sizes its shares from the logs
@@ -11687,6 +11708,8 @@ export async function partialCheckinBooking({
           pendingAfter,
         });
       }
+
+      await createConsumptionLogs(returnLogs, tx);
 
       /**
        * One reconcile per pool over every disposition's drop, then its ledger
@@ -12188,21 +12211,49 @@ export async function partialCheckinBooking({
         slices.push(d.bookingAssetId);
         sliceIdsByAssetId.set(d.assetId, slices);
       }
+      /**
+       * Units this batch accounts for on each quantity-tracked asset
+       * (returned, used up, lost and damaged together, over every slice the
+       * batch named). The asset's event carries it as `meta.quantity`, the
+       * same meaning the BOOKING_CHECKED_IN event of a full check-in gives
+       * it, so a booking's check-in events add up to the units accounted for.
+       */
+      const checkedInNowByAssetId = new Map<
+        string,
+        { asset: QtyDispositionSummary; quantity: number }
+      >();
+      for (const summary of qtySummaries) {
+        const units =
+          summary.returned + summary.consumed + summary.lost + summary.damaged;
+        const entry = checkedInNowByAssetId.get(summary.assetId);
+        checkedInNowByAssetId.set(summary.assetId, {
+          asset: summary,
+          quantity: (entry?.quantity ?? 0) + units,
+        });
+      }
       if (assetIdsTouchedInTx.length > 0) {
         await recordEvents(
-          assetIdsTouchedInTx.map((assetId) => ({
-            organizationId,
-            actorUserId: userId,
-            action: "BOOKING_PARTIAL_CHECKIN",
-            entityType: "BOOKING",
-            entityId: id,
-            bookingId: id,
-            assetId,
-            meta: bookingMethodMeta(
-              provenance,
-              sliceIdsByAssetId.get(assetId) ?? []
-            ),
-          })),
+          assetIdsTouchedInTx.map((assetId) => {
+            const checkedInNow = checkedInNowByAssetId.get(assetId);
+            return {
+              organizationId,
+              actorUserId: userId,
+              action: "BOOKING_PARTIAL_CHECKIN" as const,
+              entityType: "BOOKING" as const,
+              entityId: id,
+              bookingId: id,
+              assetId,
+              meta: {
+                ...(checkedInNow
+                  ? assetQtyMeta(checkedInNow.asset, checkedInNow.quantity)
+                  : {}),
+                ...bookingMethodMeta(
+                  provenance,
+                  sliceIdsByAssetId.get(assetId) ?? []
+                ),
+              },
+            };
+          }),
           tx
         );
       }
@@ -15637,7 +15688,7 @@ export async function updateBookingAssets({
       // is the ONLY source we accept for `sourceKitId` below: `slice.kitId`
       // is request input and that column's FK accepts any org's kit.
       const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-        { assetKitIds: slices.map((s) => s.assetKitId), organizationId },
+        { kitSlices: slices, organizationId },
         tx
       );
 
@@ -22007,6 +22058,42 @@ function assertSelectAllWithinLimit({
 }
 
 /**
+ * The distinct assets on a selection of bookings, the ones a bulk delete or
+ * cancel writes an asset note for.
+ *
+ * @param bookings - The selected bookings with their slices' assets
+ * @returns Each asset id once
+ */
+function assetIdsOfBookings(
+  bookings: { bookingAssets: { asset: { id: string } }[] }[]
+): string[] {
+  return [
+    ...new Set(
+      bookings.flatMap((booking) =>
+        booking.bookingAssets.map((ba) => ba.asset.id)
+      )
+    ),
+  ];
+}
+
+/**
+ * The row lock a bulk delete or cancel takes on its selection's assets, in its
+ * one sorted asset pass.
+ *
+ * Releasing an asset rewrites it, so any released asset needs `FOR UPDATE`,
+ * and one pass takes one mode for every asset. With nothing released, the only
+ * writes are asset notes, whose foreign key needs no more than `FOR KEY SHARE`.
+ *
+ * @param releasedAssets - The assets the live bookings in the selection hand back
+ * @returns The lock mode for `lockAssetsForArchiveGuard`
+ */
+function assetLockModeFor(
+  releasedAssets: unknown[]
+): "FOR UPDATE" | "FOR KEY SHARE" {
+  return releasedAssets.length > 0 ? "FOR UPDATE" : "FOR KEY SHARE";
+}
+
+/**
  * Deletes a selection of bookings in one request.
  *
  * The selection is the explicit ids, or with select-all every booking the
@@ -22184,10 +22271,15 @@ export async function bulkDeleteBookings({
         kitIds: releasedKitIds,
         organizationId,
       });
+      // Every selected booking's assets, not only the released ones: each gets
+      // an asset note below, whose foreign key takes a key-share lock on the
+      // asset, so all of them join the one sorted asset pass. With nothing
+      // released, the notes are the only writes that point at them.
       await lockAssetsForArchiveGuard(
         tx,
-        releasedAssets.map((asset) => asset.id),
-        organizationId
+        assetIdsOfBookings(bookings),
+        organizationId,
+        assetLockModeFor(releasedAssets)
       );
 
       /** Deleting all selected bookings */
@@ -22764,10 +22856,15 @@ export async function bulkCancelBookings({
         kitIds: releasedKitIds,
         organizationId,
       });
+      // Every selected booking's assets, not only the released ones: each gets
+      // an asset note below, whose foreign key takes a key-share lock on the
+      // asset, so all of them join the one sorted asset pass. With nothing
+      // released, the notes are the only writes that point at them.
       await lockAssetsForArchiveGuard(
         tx,
-        releasedAssets.map((asset) => asset.id),
-        organizationId
+        assetIdsOfBookings(bookings),
+        organizationId,
+        assetLockModeFor(releasedAssets)
       );
 
       /** Updating status of bookings to CANCELLED */
@@ -23331,11 +23428,11 @@ async function addScannedAssetsToBookingWithinTx(
   // The org-proven `assetKitId -> kitId` map names the scanned kits for the
   // out-of-service guard below; the specs' own `kitId` is client-supplied.
   const scannedKitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-    // Falsy ids are filtered: the kit quantity resolution below tolerates
-    // slices with no assetKitId, so the guard must too, or a non-kit slice
-    // would surface a confusing "Invalid kits" 400.
+    // Slices with an empty assetKitId are skipped: the kit quantity
+    // resolution below tolerates them, so the guard must too, or a non-kit
+    // slice would surface a confusing "Invalid asset kits" 400.
     {
-      assetKitIds: kitSlices.map((s) => s.assetKitId).filter(Boolean),
+      kitSlices: kitSlices.filter((s) => Boolean(s.assetKitId)),
       organizationId,
     },
     tx
