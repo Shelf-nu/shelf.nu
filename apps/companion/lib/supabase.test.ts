@@ -19,7 +19,11 @@ import assert from "node:assert/strict";
 import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 
 import type { ServerConfig } from "./server/contract";
-import { endSessionOnDevice } from "./server/end-session";
+import {
+  endSessionOnDevice,
+  type SessionEndOutcome,
+} from "./server/end-session";
+import { runBeforeSessionEnd } from "./server/session-end";
 import { userCheckShowsSessionEnded } from "./session-ended";
 import { createSessionRefreshes } from "./session-refreshes";
 import { createTokenRefreshFetch } from "./token-refresh-fetch";
@@ -80,7 +84,10 @@ function server(ref: string): ServerConfig {
 type Answer = { status: number; body: unknown };
 
 /** What the fake Supabase Auth answers, per kind of request. */
-const answers: Record<"refresh" | "password" | "user" | "logout", Answer> = {
+const answers: Record<
+  "refresh" | "password" | "user" | "logout",
+  Answer | "offline"
+> = {
   refresh: { status: 200, body: {} },
   password: { status: 200, body: {} },
   user: { status: 200, body: {} },
@@ -213,7 +220,9 @@ beforeEach(() => {
       ? "logout"
       : "user";
     if (kind === "refresh") await refreshAnswered;
-    const { status, body } = answers[kind];
+    const answer = answers[kind];
+    if (answer === "offline") throw new TypeError("Network request failed");
+    const { status, body } = answer;
     return new Response(
       typeof body === "string" || body === null ? body : JSON.stringify(body),
       { status }
@@ -494,19 +503,58 @@ describe("sign-out", () => {
     assert.deepEqual([...keychain.keys()], []);
   });
 
-  it("clears an expired session while Supabase Auth is down", async () => {
-    storeSession(CLOUD_KEY, issuedSession("stored", -60));
-    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
-    let finished = false;
-    void endSessionOnDevice(
-      startApp(),
-      supabase.persistedSessionRemover()
-    ).then(() => {
-      finished = true;
-    });
-    await pass(120);
+  /** Signs out the way the app does, and how long that took. */
+  async function signOut(client: ReturnType<typeof startApp>) {
+    const startedAt = Date.now();
+    let result: { outcome: SessionEndOutcome; seconds: number } | null = null;
+    void runBeforeSessionEnd()
+      .then(() =>
+        endSessionOnDevice(client, supabase.persistedSessionRemover())
+      )
+      .then((outcome) => {
+        result = { outcome, seconds: (Date.now() - startedAt) / 1000 };
+      });
+    for (let i = 0; i < 900 && !result; i++) await pass(0.2);
+    return result!;
+  }
 
-    assert.equal(finished, true);
+  for (const [name, answer] of [
+    ["a 429", refusal(429, "over_request_rate_limit", "Slow down")],
+    ["a 500", refusal(500, "unexpected_failure", "Database is down")],
+    ["a 503", refusal(503, "unavailable", "Try later")],
+    ["no network", "offline"],
+  ] as const) {
+    it(`does not wait for a refresh that keeps failing with ${name}`, async () => {
+      storeSession(CLOUD_KEY, issuedSession("stored", 100));
+      answers.refresh = answer;
+      const client = startApp();
+      await pass(60);
+      // Screens that wait for a token while the refresh is retried.
+      for (let i = 0; i < 3; i++) void client.auth.getSession();
+      await pass(3);
+
+      const { outcome, seconds } = await signOut(client);
+      assert.ok(seconds <= 15, `took ${seconds} seconds`);
+      assert.ok(outcome === "revoked" || outcome === "local", outcome);
+      assert.deepEqual([...keychain.keys()], []);
+
+      answers.refresh = { status: 200, body: issuedSession("refreshed") };
+      await pass(60);
+      assert.deepEqual([...keychain.keys()], []);
+      assert.equal(shownAs, null);
+    });
+  }
+
+  it("renews an expired token first, so the server can end the session too", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", 3600));
+    const client = startApp();
+    await pass(1);
+    mock.timers.setTime(Date.now() + 7_200_000);
+    const { outcome } = await signOut(client);
+
+    assert.equal(outcome, "revoked");
+    assert.equal(refreshesSentTo(CLOUD), 1);
+    assert.ok(requests.some(({ sent }) => sent.includes("/logout")));
     assert.deepEqual([...keychain.keys()], []);
   });
 });

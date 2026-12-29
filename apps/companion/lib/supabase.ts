@@ -27,6 +27,7 @@ import {
   createSessionStorage,
   type SecureKeyValueStore,
 } from "./session-storage";
+import { onBeforeSessionEnd } from "./server/session-end";
 import { createTokenRefreshFetch } from "./token-refresh-fetch";
 
 /**
@@ -135,6 +136,12 @@ function createForServer(
   clientAnonKey = supabaseAnonKey;
   return created;
 }
+
+// From the start of a sign-out, a refresh that fails is not tried again, so an
+// outage does not hold the sign-out up.
+onBeforeSessionEnd(async () => {
+  if (clientStorageKey) sessionRefreshes.startSignOut(clientStorageKey);
+});
 
 /** The parts of Supabase's answer about a token that callers read. */
 export type AccessTokenCheck = {

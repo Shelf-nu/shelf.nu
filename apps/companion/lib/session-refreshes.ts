@@ -33,6 +33,10 @@ export type SessionRefreshes = {
   exchanged: (used: string, next: string) => void;
   /** Whether the session this token belongs to was signed out or replaced. */
   hasEnded: (token: string) => boolean;
+  /** A sign-out of the session under `key` started. */
+  startSignOut: (key: string) => void;
+  /** Whether a sign-out of the session this token belongs to started. */
+  isSigningOut: (token: string) => boolean;
 };
 
 /**
@@ -65,6 +69,7 @@ export function createSessionRefreshes(): SessionRefreshes {
   /** The token each refreshed token was exchanged for. */
   const usedFor = new Map<string, string>();
   const ended = new Set<string>();
+  const signingOut = new Set<string>();
 
   return {
     read(key, value) {
@@ -94,5 +99,10 @@ export function createSessionRefreshes(): SessionRefreshes {
     },
     exchanged: (used, next) => void usedFor.set(next, used),
     hasEnded: (token) => ended.has(token),
+    startSignOut(key) {
+      const token = stored.get(key);
+      if (token) signingOut.add(token);
+    },
+    isSigningOut: (token) => signingOut.has(token),
   };
 }

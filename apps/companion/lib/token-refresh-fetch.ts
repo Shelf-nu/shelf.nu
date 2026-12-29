@@ -11,7 +11,8 @@
  * a password sign-in still shows its own error.
  *
  * It also reports to `./session-refreshes.ts` which token was exchanged for
- * which, so a refresh only applies to the session that is still stored.
+ * which, so a refresh only applies to the session that is still stored, and
+ * lets a refresh fail at once when that session is being signed out.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
@@ -45,6 +46,11 @@ function tryAgainLater(): Response {
   return new Response(null, { status: 503 });
 }
 
+/** The answer supabase-js reads as "refused": it deletes the session. */
+function refused(): Response {
+  return new Response("{}", { status: 400 });
+}
+
 /**
  * The answer for a session that has ended meanwhile. The session storage
  * refuses to store it (`./session-refreshes.ts`), which makes supabase-js stop
@@ -65,7 +71,7 @@ function forEndedSession(token: string): Response {
  * Builds the fetch for one Supabase client. The rate-limit pause belongs to
  * that client, so switching servers starts without one.
  *
- * @param refreshes - Knows which sessions have ended
+ * @param refreshes - Knows which sessions have ended or are being signed out
  * @returns A fetch to pass as the client's `global.fetch`
  */
 export function createTokenRefreshFetch(
@@ -78,11 +84,16 @@ export function createTokenRefreshFetch(
 
     if (refreshes.hasEnded(used)) return forEndedSession(used);
 
+    // The session is kept, unless the person is signing out: waiting for the
+    // server would only hold that up.
+    const notJudged = () =>
+      refreshes.isSigningOut(used) ? refused() : tryAgainLater();
+
     // Below zero when the phone's clock was set back: that ends the pause,
     // which would otherwise last as long as the clock moved.
     const sinceRateLimit = Date.now() - rateLimitedAt;
     if (sinceRateLimit >= 0 && sinceRateLimit < RATE_LIMIT_PAUSE_MS) {
-      return tryAgainLater();
+      return notJudged();
     }
 
     const response = await fetch(input, init).catch(() => null);
@@ -93,7 +104,7 @@ export function createTokenRefreshFetch(
       response.status >= 500 ||
       NOT_JUDGED_STATUSES.has(response.status)
     ) {
-      return tryAgainLater();
+      return notJudged();
     }
     if (response.ok) {
       const next = refreshTokenIn(await response.clone().text());
