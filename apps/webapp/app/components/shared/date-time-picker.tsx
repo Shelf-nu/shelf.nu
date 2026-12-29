@@ -48,14 +48,15 @@ import {
 } from "./calendar-styles";
 
 /**
- * A fixed, unambiguous example date used to render the input placeholder in the
- * user's own format (e.g. "e.g. Jul 24, 2026" / "e.g. 24/07/2026"). The day (24)
- * is > 12 so day/month position can never be confused when teaching the format.
+ * A fixed, unambiguous example date, shown in the user's own format by the
+ * input placeholder ("e.g. Jul 24, 2026" / "e.g. 24/07/2026") and by the message
+ * for unreadable text. The day (24) is > 12 so day/month position can never be
+ * confused when teaching the format.
  */
 const PLACEHOLDER_EXAMPLE_DATE = new Date(2026, 6, 24); // Jul 24, 2026
 
-/** Shown, and set as the input's validity message, for text that is no date. */
-const UNREADABLE_DATE_MESSAGE = "Please enter a valid date";
+/** The message for typed text the form cannot use, before any example. */
+const INVALID_DATE_MESSAGE = "Please enter a valid date";
 
 /**
  * Map a workspace `dateFormat` preference to the date-fns token string used both
@@ -104,6 +105,20 @@ function compareDay(a: Date, b: Date): number {
     return a.getDate() < b.getDate() ? -1 : 1;
   }
   return 0;
+}
+
+/**
+ * Read typed text as a date in the user's format. A year of fewer than four
+ * digits is no date: `yyyy` reads "26" as the year 26, which the wire cannot
+ * carry.
+ *
+ * @param text - the raw typed text
+ * @param tokens - the date-fns tokens of the user's format
+ * @returns the date, or `null` when the text names none
+ */
+function readTypedDate(text: string, tokens: string): Date | null {
+  const parsed = parse(text, tokens, new Date());
+  return isValid(parsed) && parsed.getFullYear() >= 1000 ? parsed : null;
 }
 
 /** Props for {@link DateTimePicker}. Frozen by the interfaces contract. */
@@ -293,6 +308,14 @@ export function DateTimePicker({
     setKeptTime("");
   }, [isControlled, value, tokens]);
 
+  // One message for the page and the browser's own bubble. The example shows the
+  // format, and that a year needs four digits. A date outside min/max is in the
+  // right format, so it gets no example.
+  const exampleText = format(PLACEHOLDER_EXAMPLE_DATE, tokens);
+  const unreadableMessage = readTypedDate(typedText, tokens)
+    ? INVALID_DATE_MESSAGE
+    : `${INVALID_DATE_MESSAGE}, like ${exampleText}`;
+
   // Refuse every submit of the form while the text is unreadable. The browser
   // asks the input itself, except in a `noValidate` form: that one submits
   // without asking, so it is asked here, before the form's own handlers.
@@ -300,7 +323,7 @@ export function DateTimePicker({
   useEffect(() => {
     const input = inputRef.current;
     if (!input) return;
-    input.setCustomValidity(isUnreadable ? UNREADABLE_DATE_MESSAGE : "");
+    input.setCustomValidity(isUnreadable ? unreadableMessage : "");
     const { form } = input;
     if (!isUnreadable || !form) return;
     const refuseSubmit = (event: Event) => {
@@ -310,7 +333,7 @@ export function DateTimePicker({
     };
     form.addEventListener("submit", refuseSubmit, true);
     return () => form.removeEventListener("submit", refuseSubmit, true);
-  }, [isUnreadable]);
+  }, [isUnreadable, unreadableMessage]);
 
   const wire = internalWire;
   const { date: selectedDate, time: wireTime } = parseWireToParts(wire);
@@ -347,8 +370,7 @@ export function DateTimePicker({
   /**
    * Parse typed text in the workspace format and return the Date only when it
    * is valid AND within the min/max bounds (day granularity). Returns `null`
-   * for empty, unparseable, or out-of-range input, and for a year of fewer than
-   * four digits: `yyyy` reads "26" as the year 26, which the wire cannot carry.
+   * for empty, unparseable, or out-of-range input.
    * Shared by the change (commit gating) and blur (validity surfacing) handlers
    * so both agree on validity.
    *
@@ -356,9 +378,8 @@ export function DateTimePicker({
    * @returns the parsed in-range Date, or `null` when invalid/out-of-range
    */
   const parseTypedText = (text: string): Date | null => {
-    if (text.trim() === "") return null;
-    const parsed = parse(text, tokens, new Date());
-    if (!isValid(parsed) || parsed.getFullYear() < 1000) return null;
+    const parsed = readTypedDate(text, tokens);
+    if (!parsed) return null;
     if (min && compareDay(parsed, min) < 0) return null;
     if (max && compareDay(parsed, max) > 0) return null;
     return parsed;
@@ -467,8 +488,7 @@ export function DateTimePicker({
   // which speaks of the emptied wire, not of the text the user sees. Drives the
   // red border, aria-invalid, and the error message below the field — one
   // rendering path for both sources.
-  const displayError =
-    textState === "reported" ? UNREADABLE_DATE_MESSAGE : error;
+  const displayError = textState === "reported" ? unreadableMessage : error;
 
   // Placeholder: a caller-supplied override wins. Otherwise — because this is a
   // TYPEABLE input — show a concrete EXAMPLE date in the user's own format
@@ -478,7 +498,7 @@ export function DateTimePicker({
   const placeholderText =
     placeholder && placeholder !== "Select date"
       ? placeholder
-      : `e.g. ${format(PLACEHOLDER_EXAMPLE_DATE, tokens)}`;
+      : `e.g. ${exampleText}`;
 
   // Build react-day-picker disabled matchers from min/max bounds.
   const disabledMatchers: Matcher[] = [];

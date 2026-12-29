@@ -80,7 +80,9 @@ describe("applying a date filter", () => {
     await apply();
 
     expect(applied()).toBe("?createdAt=is:2026-07-20");
-    expect(screen.getByText("Please enter a valid date")).toBeInTheDocument();
+    expect(
+      screen.getByText("Please enter a valid date, like 24/07/2026")
+    ).toBeInTheDocument();
   });
 
   it("applies the date once the text is corrected", async () => {

@@ -47,6 +47,9 @@ vi.mock("~/hooks/use-date-formatter", () => ({
   }),
 }));
 
+/** The message for the default DD_MM_YYYY pref. */
+const UNREADABLE_MESSAGE = "Please enter a valid date, like 24/07/2026";
+
 // Reset to the default DD_MM_YYYY pref between tests so a token override in one
 // test can't leak into the next.
 afterEach(() => {
@@ -210,7 +213,7 @@ describe("DateTimePicker", () => {
     // The invalid text stays visible for the user to correct (not reverted).
     expect(text?.value).toBe("invalid");
     // An internal error is surfaced, rendered like the external `error` prop.
-    expect(screen.getByText("Please enter a valid date")).toBeTruthy();
+    expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
     // The stale prior wire is cleared — the form won't submit the old value.
     expect(hidden()?.value).toBe("");
   });
@@ -247,7 +250,7 @@ describe("DateTimePicker", () => {
     // Invalid text survives the value="" echo (was wiped before the fix).
     expect(text?.value).toBe("invalid");
     // Inline error survives the controlled round-trip.
-    expect(screen.getByText("Please enter a valid date")).toBeTruthy();
+    expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
     // Submitted wire is empty so the form rejects the stale prior value.
     expect(hidden()?.value).toBe("");
   });
@@ -267,8 +270,6 @@ describe("DateTimePicker", () => {
   });
 
   describe("submitting a form that holds typed text", () => {
-    const INVALID_MESSAGE = "Please enter a valid date";
-
     /** The date each accepted submit posted. */
     const submitted = vi.fn();
 
@@ -310,7 +311,7 @@ describe("DateTimePicker", () => {
 
       expect(submitted).not.toHaveBeenCalled();
       expect(input.value).toBe("nonsense");
-      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
     });
 
     it("does not submit unreadable text with Enter, which leaves the field focused", async () => {
@@ -319,7 +320,7 @@ describe("DateTimePicker", () => {
       await user.type(input, "x{Enter}");
 
       expect(submitted).not.toHaveBeenCalled();
-      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
       // The calendar opens below the field on focus, over the message.
       expect(screen.queryByRole("grid")).toBeNull();
       expect(document.activeElement).toBe(input);
@@ -333,7 +334,7 @@ describe("DateTimePicker", () => {
       await user.click(save);
 
       expect(submitted).not.toHaveBeenCalled();
-      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
     });
 
     it("does not submit a year typed with two digits", async () => {
@@ -345,7 +346,32 @@ describe("DateTimePicker", () => {
 
       expect(submitted).not.toHaveBeenCalled();
       expect(input.value).toBe("24/07/26");
-      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
+    });
+
+    it("shows an example in the user's own format, on the page and in the browser's message", async () => {
+      mockPrefs.current.dateFormat = "MMM_DD_YYYY";
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.type(input, "Jul 24, 26");
+      await user.click(save);
+
+      const message = "Please enter a valid date, like Jul 24, 2026";
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(input.validationMessage).toBe(message);
+    });
+
+    it("shows no example for a date outside the allowed range", async () => {
+      const { user, input, save } = renderForm({ min: new Date(2026, 11, 29) });
+
+      await user.clear(input);
+      await user.type(input, "24/07/2026");
+      await user.click(save);
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(screen.getByText("Please enter a valid date")).toBeTruthy();
+      expect(input.validationMessage).toBe("Please enter a valid date");
     });
 
     it("keeps its own message over the form's error for the emptied value", async () => {
@@ -355,7 +381,7 @@ describe("DateTimePicker", () => {
       await user.type(input, "nonsense");
       await user.click(save);
 
-      expect(screen.getByText(INVALID_MESSAGE)).toBeTruthy();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
       expect(screen.queryByText("Date is required")).toBeNull();
     });
 
