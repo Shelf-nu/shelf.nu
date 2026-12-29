@@ -183,6 +183,8 @@ function makeLoaderData(
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     >;
+    /** Whether the caller may move units; defaults to true. */
+    canChooseReturnLocation?: boolean;
   } = {}
 ) {
   // Build bookingAssets mirroring expectedAssets so drawer-internal
@@ -283,8 +285,17 @@ function makeLoaderData(
       ),
     ],
     expectedKits: [],
+    canChooseReturnLocation: overrides.canChooseReturnLocation ?? true,
+    returnLocationOptions:
+      overrides.canChooseReturnLocation === false ? [] : RETURN_LOCATIONS,
   };
 }
+
+/** The workspace locations the loader offers the "Return to" picker. */
+const RETURN_LOCATIONS = [
+  { id: "loc-shelf", name: "ZZ Shelf" },
+  { id: "loc-wh", name: "ZZ Warehouse" },
+];
 
 /** One slice's counts as the loader sends them. */
 type SliceCounts = {
@@ -992,6 +1003,111 @@ function checkinsInput() {
     'input[type="hidden"][name="checkins"]'
   );
 }
+
+describe("PartialCheckinDrawer return location", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useRouteLoaderDataMock.mockReturnValue({ minimizedSidebar: false });
+  });
+
+  /** A standalone slice whose 4 units are out from ZZ Shelf. */
+  const standalone = () =>
+    qty({
+      id: "asset-ret",
+      title: "ZZ Cables",
+      booked: 4,
+      remaining: 4,
+      returnOrigin: {
+        sliceId: "ba-asset-ret",
+        locationId: "loc-shelf",
+        label: "ZZ Shelf",
+      },
+    });
+
+  /** Mounts the drawer and checks the first pending slice in without scanning. */
+  async function checkInWithoutScanning(
+    assets: BookingExpectedAsset[],
+    loaderOverrides: Parameters<typeof makeLoaderData>[1] = {}
+  ) {
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets, loaderOverrides));
+    renderDrawer(seedStore(assets));
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: /check in without scanning/i })
+      );
+    await screen.findByLabelText(/returned quantity/i);
+  }
+
+  /** The form's hidden return location field for a slice, if any. */
+  function returnField(sliceId: string) {
+    return document.body.querySelector<HTMLInputElement>(
+      `input[type="hidden"][name="returnLocation[${sliceId}]"]`
+    );
+  }
+
+  it("offers a standalone row's origin first and posts a picked location with the form", async () => {
+    await checkInWithoutScanning([standalone()]);
+
+    const trigger = screen.getByLabelText("Return to");
+    expect(trigger).toHaveTextContent("Where they came from (ZZ Shelf)");
+    expect(returnField("ba-asset-ret")).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "ZZ Warehouse" }));
+
+    const field = returnField("ba-asset-ret");
+    expect(field?.value).toBe("loc-wh");
+    expect(field?.closest("form")?.id).toBe("partial-checkin-form");
+  });
+
+  it("offers no picker on a kit row", async () => {
+    await checkInWithoutScanning([
+      qty({
+        id: "asset-kit-ret",
+        kitId: "kit-a",
+        kitName: "ZZ Test Kit",
+        booked: 2,
+        remaining: 2,
+      }),
+    ]);
+
+    expect(screen.queryByLabelText("Return to")).toBeNull();
+  });
+
+  it("offers no picker to a caller who may not move units", async () => {
+    await checkInWithoutScanning([standalone()], {
+      canChooseReturnLocation: false,
+    });
+
+    expect(screen.queryByLabelText("Return to")).toBeNull();
+  });
+
+  it("hides the picker at 0 returned and starts again from the origin", async () => {
+    await checkInWithoutScanning([standalone()]);
+    fireEvent.click(screen.getByLabelText("Return to"));
+    fireEvent.click(screen.getByRole("option", { name: "ZZ Warehouse" }));
+
+    const returned = screen.getByLabelText(/returned quantity/i);
+    fireEvent.change(returned, { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText(/lost quantity/i), {
+      target: { value: "4" },
+    });
+
+    // Unmounted, not hidden: no trigger is left in the DOM.
+    expect(screen.queryByLabelText("Return to")).toBeNull();
+    expect(returnField("ba-asset-ret")).toBeNull();
+
+    fireEvent.change(returned, { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText(/lost quantity/i), {
+      target: { value: "2" },
+    });
+    expect(screen.getByLabelText("Return to")).toHaveTextContent(
+      "Where they came from (ZZ Shelf)"
+    );
+    expect(returnField("ba-asset-ret")).toBeNull();
+  });
+});
 
 describe("PartialCheckinDrawer after a save that got no answer", () => {
   beforeEach(() => {

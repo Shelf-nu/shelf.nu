@@ -117,3 +117,86 @@ export function returnLocationFor(
 ): string | null {
   return choices.get(slice.id) ?? choices.get(slice.assetId) ?? null;
 }
+
+/**
+ * The words the check-in picker uses for "back to their origin" when the
+ * origin is not one place it can name (several sources, an unknown source).
+ */
+export const RETURN_ORIGIN_FALLBACK_LABEL = "Where they came from";
+
+/** Label of the unplaced stock, as the booking source display names it. */
+const UNPLACED_LABEL = "Unplaced";
+
+/**
+ * Where a standalone quantity-tracked slice's units go back to when the
+ * operator picks nothing: the check-in picker's first option.
+ */
+export type ReturnOrigin = {
+  /** `BookingAsset.id` */
+  sliceId: string;
+  /** The origin location; null for Unplaced or an origin it cannot name. */
+  locationId: string | null;
+  /** The origin location's name, "Unplaced", or {@link RETURN_ORIGIN_FALLBACK_LABEL}. */
+  label: string;
+};
+
+/** One displayed source of a converted slice (see `describeBookingSources`). */
+type ReturnOriginPart = {
+  kind: "LOCATION" | "UNPLACED" | "UNKNOWN" | "UNASSIGNED";
+  locationId: string | null;
+  label: string;
+  /** Units out from this source right now. */
+  out: number;
+};
+
+/**
+ * Names a slice's origin for the check-in picker.
+ *
+ * A converted slice (AUTO or MANUAL) reads its sources with units out: one
+ * location gives that location, Unplaced gives "Unplaced", anything else
+ * (several sources, Unknown, Needs a location, none) gives the generic words.
+ * A LEGACY slice reads its recorded manual source: none means Unplaced, which
+ * is where the check-in takes its units from.
+ *
+ * @param args.sliceId - `BookingAsset.id`
+ * @param args.mode - The slice's `sourceAllocation` (never KIT: kit slices get
+ *   no picker)
+ * @param args.parts - A converted slice's display parts
+ * @param args.legacySource - A LEGACY slice's recorded source and its name
+ *   (`name` null when the location could not be read)
+ * @returns The origin
+ */
+export function describeReturnOrigin(args: {
+  sliceId: string;
+  mode: "LEGACY" | "AUTO" | "MANUAL";
+  parts?: ReturnOriginPart[];
+  legacySource?: { locationId: string | null; name: string | null };
+}): ReturnOrigin {
+  const { sliceId } = args;
+  const fallback = {
+    sliceId,
+    locationId: null,
+    label: RETURN_ORIGIN_FALLBACK_LABEL,
+  };
+
+  if (args.mode === "LEGACY") {
+    const source = args.legacySource;
+    if (!source?.locationId) {
+      return { sliceId, locationId: null, label: UNPLACED_LABEL };
+    }
+    return source.name
+      ? { sliceId, locationId: source.locationId, label: source.name }
+      : fallback;
+  }
+
+  const out = (args.parts ?? []).filter((part) => part.out > 0);
+  if (out.length !== 1) return fallback;
+  const [only] = out;
+  if (only.kind === "LOCATION" && only.locationId) {
+    return { sliceId, locationId: only.locationId, label: only.label };
+  }
+  if (only.kind === "UNPLACED") {
+    return { sliceId, locationId: null, label: UNPLACED_LABEL };
+  }
+  return fallback;
+}

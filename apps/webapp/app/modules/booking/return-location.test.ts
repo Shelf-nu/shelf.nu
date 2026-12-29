@@ -7,7 +7,9 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  describeReturnOrigin,
   mobileReturnLocationsSchema,
+  RETURN_ORIGIN_FALLBACK_LABEL,
   parseReturnLocationsFromFormData,
   returnLocationChoicesFromRecord,
   returnLocationFieldName,
@@ -113,5 +115,109 @@ describe("mobileReturnLocationsSchema", () => {
     expect(mobileReturnLocationsSchema.safeParse({ ba_1: null }).success).toBe(
       false
     );
+  });
+});
+
+describe("describeReturnOrigin", () => {
+  /** A displayed source part with units out. */
+  const part = (
+    kind: "LOCATION" | "UNPLACED" | "UNKNOWN" | "UNASSIGNED",
+    label: string,
+    locationId: string | null = null,
+    out = 2
+  ) => ({ kind, label, locationId, out });
+
+  it("names the one location a converted slice's units are out from", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "AUTO",
+        parts: [part("LOCATION", "ZZ Warehouse", "loc_w")],
+      })
+    ).toEqual({ sliceId: "ba_1", locationId: "loc_w", label: "ZZ Warehouse" });
+  });
+
+  it("reads Unplaced when the units are out from the unplaced stock", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "MANUAL",
+        parts: [part("UNPLACED", "Unplaced")],
+      })
+    ).toEqual({ sliceId: "ba_1", locationId: null, label: "Unplaced" });
+  });
+
+  it("ignores sources with nothing out, so a part still pending does not count", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "AUTO",
+        parts: [
+          part("LOCATION", "ZZ Shelf", "loc_s", 0),
+          part("LOCATION", "ZZ Warehouse", "loc_w", 3),
+        ],
+      }).label
+    ).toBe("ZZ Warehouse");
+  });
+
+  it("falls back to the generic words when the units came from several sources", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "AUTO",
+        parts: [
+          part("LOCATION", "ZZ Warehouse", "loc_w"),
+          part("UNPLACED", "Unplaced"),
+        ],
+      })
+    ).toEqual({
+      sliceId: "ba_1",
+      locationId: null,
+      label: RETURN_ORIGIN_FALLBACK_LABEL,
+    });
+  });
+
+  it("falls back to the generic words for an unknown source", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "AUTO",
+        parts: [part("UNKNOWN", "Unknown")],
+      }).label
+    ).toBe(RETURN_ORIGIN_FALLBACK_LABEL);
+  });
+
+  it("names a legacy slice's recorded source location", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "LEGACY",
+        legacySource: { locationId: "loc_w", name: "ZZ Warehouse" },
+      })
+    ).toEqual({ sliceId: "ba_1", locationId: "loc_w", label: "ZZ Warehouse" });
+  });
+
+  it("reads Unplaced for a legacy slice with no recorded source", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "LEGACY",
+        legacySource: { locationId: null, name: null },
+      })
+    ).toEqual({ sliceId: "ba_1", locationId: null, label: "Unplaced" });
+  });
+
+  it("falls back to the generic words when a legacy source's name cannot be read", () => {
+    expect(
+      describeReturnOrigin({
+        sliceId: "ba_1",
+        mode: "LEGACY",
+        legacySource: { locationId: "loc_gone", name: null },
+      })
+    ).toEqual({
+      sliceId: "ba_1",
+      locationId: null,
+      label: RETURN_ORIGIN_FALLBACK_LABEL,
+    });
   });
 });

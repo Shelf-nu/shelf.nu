@@ -11,6 +11,10 @@
  * A slice booked but never sent reads no units out beside a sibling kit slice
  * that is out, so the drawer never offers a return the server would refuse.
  *
+ * Pins the "Return to" picker's data: each standalone slice's origin, none for
+ * a kit slice, and both the origins and the workspace locations only for a
+ * caller who may move units (they feed only the picker).
+ *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.checkin-assets.tsx}
  */
 
@@ -37,16 +41,30 @@ vi.mock("~/modules/booking/service.server", async () => ({
   })),
 }));
 
-// why: the loader reads the slice count, the disposition logs and the
-// check-out and check-in sessions directly through Prisma
+// why: the source summaries run a shortness sweep over several tables; the
+// origin rule that reads them is the code under test
+const { getSliceSourceSummariesMock } = vi.hoisted(() => ({
+  getSliceSourceSummariesMock: vi.fn(),
+}));
+vi.mock("~/modules/booking/sources/booking-sources.server", async () => ({
+  ...(await vi.importActual<object>(
+    "~/modules/booking/sources/booking-sources.server"
+  )),
+  getSliceSourceSummaries: getSliceSourceSummariesMock,
+}));
+
+// why: the loader reads the slice count, the disposition logs, the
+// check-out and check-in sessions and the workspace locations through Prisma
 const {
   consumptionLogFindMany,
   partialCheckoutFindMany,
   partialCheckinFindMany,
+  locationFindMany,
 } = vi.hoisted(() => ({
   consumptionLogFindMany: vi.fn(),
   partialCheckoutFindMany: vi.fn(),
   partialCheckinFindMany: vi.fn(),
+  locationFindMany: vi.fn(),
 }));
 vi.mock("~/database/db.server", () => ({
   db: {
@@ -54,6 +72,7 @@ vi.mock("~/database/db.server", () => ({
     consumptionLog: { findMany: consumptionLogFindMany },
     partialBookingCheckout: { findMany: partialCheckoutFindMany },
     partialBookingCheckin: { findMany: partialCheckinFindMany },
+    location: { findMany: locationFindMany },
   },
 }));
 
@@ -75,6 +94,9 @@ function bookingWithSlice(markers: { checkedOutQuantity: number }) {
         assetId: "boards",
         quantity: 3,
         assetKitId: null,
+        sourceKitId: null,
+        sourceLocationId: null,
+        sourceAllocation: "AUTO",
         checkedOutAt: new Date("2026-11-01T09:00:00Z"),
         checkedOutQuantity: markers.checkedOutQuantity,
         asset: {
@@ -123,6 +145,9 @@ function bookingWithKitSliceOut() {
         assetId: "pencils",
         quantity: 4,
         assetKitId: null,
+        sourceKitId: null,
+        sourceLocationId: null,
+        sourceAllocation: "LEGACY",
         checkedOutAt: null,
         checkedOutQuantity: null,
         asset: pencilsAsset,
@@ -132,6 +157,9 @@ function bookingWithKitSliceOut() {
         assetId: "pencils",
         quantity: 3,
         assetKitId: "ak-1",
+        sourceKitId: "kit-a",
+        sourceLocationId: null,
+        sourceAllocation: "LEGACY",
         checkedOutAt: new Date("2026-11-01T09:00:00Z"),
         checkedOutQuantity: 3,
         asset: pencilsAsset,
@@ -146,7 +174,14 @@ type DrawerPayload = {
     bookingAssetId: string;
     logged?: number;
     remaining?: number;
+    returnOrigin?: {
+      sliceId: string;
+      locationId: string | null;
+      label: string;
+    };
   }>;
+  canChooseReturnLocation: boolean;
+  returnLocationOptions: Array<{ id: string; name: string }>;
   qtyRemainingByBookingAssetId: Record<
     string,
     { remaining: number; out: number }
@@ -156,11 +191,10 @@ type DrawerPayload = {
 
 /** Runs the loader against the given booking with no sessions recorded. */
 async function runLoader(
-  booking: ReturnType<typeof bookingWithSlice | typeof bookingWithKitSliceOut>
+  booking: ReturnType<typeof bookingWithSlice | typeof bookingWithKitSliceOut>,
+  role: OrganizationRoles = OrganizationRoles.ADMIN
 ): Promise<DrawerPayload> {
-  requirePermissionMock.mockResolvedValue(
-    permissionContext({ roles: [OrganizationRoles.ADMIN] })
-  );
+  requirePermissionMock.mockResolvedValue(permissionContext({ roles: [role] }));
   getBookingMock.mockResolvedValue(booking);
   partialCheckoutFindMany.mockResolvedValue([]);
   partialCheckinFindMany.mockResolvedValue([]);
@@ -203,6 +237,12 @@ async function slicePassedToDrawer(sent: number, returned: number) {
 }
 
 describe("checkin-assets loader", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getSliceSourceSummariesMock.mockResolvedValue(new Map());
+    locationFindMany.mockResolvedValue([]);
+  });
+
   it("offers a slice that went out again after coming back in full for check-in", async () => {
     // Out 3, back 3, out 3 again.
     expect(await slicePassedToDrawer(6, 3)).toMatchObject({
@@ -249,5 +289,94 @@ describe("checkin-assets loader", () => {
       "ba-own": { remaining: 4, out: 0 },
       "ba-kit": { remaining: 3, out: 3 },
     });
+  });
+});
+
+describe("checkin-assets loader: return location picker data", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    consumptionLogFindMany.mockResolvedValue([]);
+    // The standalone slice's units are out from one location.
+    getSliceSourceSummariesMock.mockResolvedValue(
+      new Map([
+        [
+          "ba-boards",
+          {
+            mode: "AUTO",
+            short: false,
+            parts: [
+              {
+                key: "LOCATION:loc-w",
+                kind: "LOCATION",
+                locationId: "loc-w",
+                label: "ZZ Warehouse",
+                planned: 3,
+                out: 3,
+                short: false,
+              },
+            ],
+          },
+        ],
+      ])
+    );
+    locationFindMany.mockResolvedValue([
+      { id: "loc-a", name: "ZZ Annex" },
+      { id: "loc-w", name: "ZZ Warehouse" },
+    ]);
+  });
+
+  it("names a standalone slice's origin and offers every workspace location", async () => {
+    const payload = await runLoader(
+      bookingWithSlice({ checkedOutQuantity: 3 })
+    );
+
+    expect(
+      payload.expectedAssets.find((a) => a.bookingAssetId === "ba-boards")
+        ?.returnOrigin
+    ).toEqual({
+      sliceId: "ba-boards",
+      locationId: "loc-w",
+      label: "ZZ Warehouse",
+    });
+    expect(payload.canChooseReturnLocation).toBe(true);
+    expect(payload.returnLocationOptions).toEqual([
+      { id: "loc-a", name: "ZZ Annex" },
+      { id: "loc-w", name: "ZZ Warehouse" },
+    ]);
+    expect(locationFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: expect.any(String) },
+        orderBy: { name: "asc" },
+      })
+    );
+  });
+
+  it("gives a kit slice no origin, and a legacy slice with no recorded source Unplaced", async () => {
+    const payload = await runLoader(bookingWithKitSliceOut());
+    const bySlice = new Map(
+      payload.expectedAssets.map((a) => [a.bookingAssetId, a.returnOrigin])
+    );
+
+    expect(bySlice.get("ba-kit")).toBeUndefined();
+    expect(bySlice.get("ba-own")).toEqual({
+      sliceId: "ba-own",
+      locationId: null,
+      label: "Unplaced",
+    });
+  });
+
+  it("reads no picker data for a member who may not update assets", async () => {
+    // The origin labels only the picker, which this member never sees.
+    const booking = bookingWithSlice({ checkedOutQuantity: 3 });
+    const payload = await runLoader(booking, OrganizationRoles.SELF_SERVICE);
+
+    expect(payload.canChooseReturnLocation).toBe(false);
+    expect(payload.returnLocationOptions).toEqual([]);
+    expect(locationFindMany).not.toHaveBeenCalled();
+    expect(getSliceSourceSummariesMock).not.toHaveBeenCalled();
+    expect(
+      payload.expectedAssets.find((a) => a.bookingAssetId === "ba-boards")
+        ?.returnOrigin
+    ).toBeUndefined();
   });
 });

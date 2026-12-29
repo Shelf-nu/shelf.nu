@@ -66,6 +66,24 @@ function unitsEntered(
 }
 
 /**
+ * Units the operator is putting back on the shelf for one slice: Returned
+ * (`primary`) on a two-way slice, the returned-unused field on a one-way one.
+ * Only these units can go to a chosen return location; consumed, lost and
+ * damaged units never move.
+ *
+ * @param state - The slice's typed fields
+ * @param consumptionType - The slice's consumption type
+ * @returns The returned units
+ */
+export function returnedUnitsEntered(
+  state: EnteredDisposition | undefined,
+  consumptionType: SliceConsumption["consumptionType"]
+): number {
+  const parsed = parseDispositionState(state);
+  return consumptionType === "ONE_WAY" ? parsed.returned : parsed.primary;
+}
+
+/**
  * @param args.assetIdsForCheckin - Assets this check-in covers
  * @param args.assetIdsStillOut - Assets the booking still has out, each once
  * @param args.dispositions - Entered units per slice id

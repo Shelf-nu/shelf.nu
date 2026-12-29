@@ -29,6 +29,12 @@ import {
   computeUnitsStillOutByAsset,
 } from "~/modules/booking/checkout-attribution";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import type { ReturnOrigin } from "~/modules/booking/return-location";
+import {
+  canChooseReturnLocation,
+  loadReturnLocationOptions,
+  loadReturnOrigins,
+} from "~/modules/booking/return-location.server";
 import {
   checkinAssets,
   getBooking,
@@ -46,7 +52,6 @@ import {
   PermissionAction,
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
-import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { canPartialCheckInOut } from "~/utils/permissions/role-access";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
@@ -370,6 +375,31 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * see "kit-driven slice done" alongside "standalone slice still
      * pending" instead of an aggregated half-truth.
      */
+    /**
+     * The "Return to" picker's data: each standalone slice's origin (the
+     * picker's first option) and the workspace locations. Both feed only the
+     * picker, which a caller who may not move units (`asset: update`, the
+     * right the action checks) never sees, so neither is read for them.
+     */
+    const canChooseReturn = await canChooseReturnLocation({
+      userId,
+      organizationId,
+      access,
+      userOrganizations,
+    });
+    const [returnOrigins, returnLocationOptions] = await Promise.all([
+      canChooseReturn
+        ? loadReturnOrigins({
+            organizationId,
+            bookingId: booking.id,
+            slices: booking.bookingAssets,
+          })
+        : Promise.resolve(new Map<string, ReturnOrigin>()),
+      canChooseReturn
+        ? loadReturnLocationOptions({ organizationId })
+        : Promise.resolve([]),
+    ]);
+
     const expectedAssets: BookingExpectedAsset[] = booking.bookingAssets.map(
       (ba) => {
         const asset = ba.asset;
@@ -428,6 +458,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
               damaged: 0,
             },
             consumptionType: qty?.consumptionType ?? null,
+            ...(returnOrigins.has(ba.id)
+              ? { returnOrigin: returnOrigins.get(ba.id) }
+              : {}),
           };
         }
 
@@ -491,6 +524,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       assetIdsStillOut,
       expectedAssets,
       expectedKits,
+      canChooseReturnLocation: canChooseReturn,
+      returnLocationOptions,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
@@ -530,14 +565,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     // Choosing where returned units go moves their placements, so it takes
     // the right to update assets on top of the right to check in. The roles
     // are the membership `requirePermission` already read.
-    const canMovePlacements = await hasPermission({
+    const canMovePlacements = await canChooseReturnLocation({
       userId,
       organizationId,
-      roles: userOrganizations.find((o) => o.organization.id === organizationId)
-        ?.roles,
-      workspace: access.workspaceGrants,
-      entity: PermissionEntity.asset,
-      action: PermissionAction.update,
+      access,
+      userOrganizations,
     });
 
     // Everything on this page went through the scanner, except the slices the
