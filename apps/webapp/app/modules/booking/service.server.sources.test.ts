@@ -26,6 +26,7 @@ import {
 import { allocateSources } from "@shelf/quantity-control";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 import { accessFor } from "@helpers/role-access";
+import { withSliceAssetsKitGuard } from "@mocks/kit-membership-guard";
 
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
@@ -151,6 +152,13 @@ function sliceMatches(
   if (or && !or.some((clause) => sliceMatches(slice, clause))) return false;
   return true;
 }
+
+// why: the db mock echoes AssetKit rows by id and cannot know each row's
+// asset; the wrapper runs the real kit membership guard with each row's asset
+// taken from the slices the call sent, unless the test returns one itself.
+vitest.mock("~/utils/org-validation.server", async (importOriginal) =>
+  withSliceAssetsKitGuard(await importOriginal())
+);
 
 // why: the database is the boundary for every writer here. The fake serves
 // the few reads each writer makes from `store`, and `$transaction` hands its
