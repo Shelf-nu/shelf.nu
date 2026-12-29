@@ -27063,6 +27063,14 @@ describe("addScannedAssetsToBooking", () => {
       })
     ).rejects.toThrow(/already booked or checked out/i);
 
+    // The refusal names the assets in the order the conflict read returns them.
+    expect(db.asset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ bookingAssets: expect.anything() }),
+        orderBy: { title: "asc" },
+      })
+    );
+
     // The conflicting asset must never be connected to the booking — the guard
     // runs before the connect transaction.
     expect(db.booking.update).not.toHaveBeenCalled();

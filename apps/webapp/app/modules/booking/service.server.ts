@@ -200,6 +200,7 @@ import {
   rethrowIfClientError,
   ShelfError,
 } from "~/utils/error";
+import { formatNameList } from "~/utils/format-name-list";
 import { getRedirectUrlFromRequest } from "~/utils/http";
 import {
   payload,
@@ -2864,18 +2865,13 @@ function reserveAssetConflictError(
   bookingId: Booking["id"],
   conflicted: Array<{ id: string; title: string }>
 ) {
-  const names = conflicted
-    .slice(0, 3)
-    .map((asset) => asset.title)
-    .join(", ");
-  const more =
-    conflicted.length > 3 ? ` and ${conflicted.length - 3} more` : "";
-
   return new ShelfError({
     cause: null,
     label,
     title: "Booking conflict",
-    message: `Cannot reserve booking. Some assets are already booked or checked out: ${names}${more}. Please remove conflicted assets and try again.`,
+    message: `Cannot reserve booking. Some assets are already booked or checked out: ${formatNameList(
+      conflicted.map((asset) => asset.title)
+    )}. Please remove conflicted assets and try again.`,
     additionalData: { bookingId, assetIds: conflicted.map((a) => a.id) },
     status: 400,
     shouldBeCaptured: false,
