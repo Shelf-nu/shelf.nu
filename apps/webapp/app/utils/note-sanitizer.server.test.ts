@@ -180,13 +180,25 @@ Bold text with link and code const x = 1.`);
       (name: string) =>
         wrapCategoryForNote({ id: "1", name, color: "#AB339F" }),
     ],
-  ])("keeps the punctuation of the name in a %s", (_writer, wrap) => {
-    // Each of these is Markdown syntax in the note around the name.
+  ])("keeps the name in a %s as typed", (_writer, wrap) => {
+    // Markdown syntax in the note around the names, and an entity and a quote
+    // that belong to the name.
     const first = wrap("CAM_01 [spare]");
     const second = wrap("Rack ~2 * A*B");
+    const third = wrap('Tom &amp; Jerry &lt; 12"');
 
-    expect(sanitize(`**Moved** ${first} to _the_ ${second}.`)).toBe(
-      "Moved CAM_01 [spare] to the Rack ~2 * A*B."
+    expect(
+      sanitize(`**Moved** ${first} to _the_ ${second} with ${third}.`)
+    ).toBe(
+      'Moved CAM_01 [spare] to the Rack ~2 * A*B with Tom &amp; Jerry &lt; 12".'
+    );
+  });
+
+  it("never swaps a name into text that looks like its placeholder", () => {
+    const asset = wrapLinkForNote("/assets/1", "Camera");
+
+    expect(sanitize(`${asset} adjusted. "Seen \uE0000\uE000"`)).toBe(
+      'Camera adjusted. "Seen 0"'
     );
   });
 

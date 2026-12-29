@@ -68,10 +68,12 @@ const sanitizeMarkdocTags = (
     MARKDOC_TAG_REGEX,
     (_fullMatch, tagName: string, rawAttributes: string) => {
       const attrs = parseMarkdocAttributes(rawAttributes);
+      // The quote is the only character the note writers escape, so any other
+      // entity in a name was typed.
       const markName = (name = "") =>
         name
           ? `${NAME_MARK}${
-              names.push(decodeHtmlEntities(name)) - 1
+              names.push(name.replace(/&quot;/g, '"')) - 1
             }${NAME_MARK}`
           : "";
       // Typed as the registered tags so a missing case fails typecheck. A
@@ -170,7 +172,12 @@ export const sanitizeNoteContent = (
   if (!content) return "";
 
   const names: string[] = [];
-  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, names);
+  const withoutMarkdoc = sanitizeMarkdocTags(
+    // A mark already in the note would be taken for the place of a name.
+    content.replaceAll(NAME_MARK, ""),
+    prefs,
+    names
+  );
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
   return cleanMarkdownFormatting(decodedEntities, {
