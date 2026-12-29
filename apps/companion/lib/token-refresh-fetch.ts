@@ -28,12 +28,12 @@ const TOKEN_REFRESH = "/auth/v1/token?grant_type=refresh_token";
 const NOT_JUDGED_STATUSES = new Set([408, 409, 429]);
 
 /**
- * How long a rate-limited phone waits before it sends the next refresh.
- * supabase-js sends about nine refreshes every 30 seconds while they fail, and
- * the limit is counted per IP address, so phones on one network would keep
- * each other locked out.
+ * How long a rate-limited phone waits before it sends the next refresh. By
+ * default Supabase Auth allows one more refresh per IP address every two
+ * seconds, so by then there usually is room. supabase-js alone would retry
+ * four times within two seconds, and a person opening the app waits for this.
  */
-const RATE_LIMIT_PAUSE_MS = 30_000;
+const RATE_LIMIT_PAUSE_MS = 5_000;
 
 /** The answer supabase-js reads as "try again later, keep the session". */
 function tryAgainLater(): Response {

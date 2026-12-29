@@ -86,13 +86,18 @@ const answers: Record<"refresh" | "password" | "user" | "logout", Answer> = {
   logout: { status: 204, body: null },
 };
 
-/** Every request that left the phone, as `<method> <url>`. */
-let requests: string[] = [];
+/** Every request that left the phone, as `<method> <url>`, and when. */
+let requests: { sent: string; at: number }[] = [];
 
-/** The refresh requests that left the phone for one server. */
-function refreshesSentTo(config: ServerConfig): number {
+/** When each refresh request left the phone for one server. */
+function refreshTimes(config: ServerConfig): number[] {
   const url = `POST ${config.supabaseUrl}/auth/v1/token?grant_type=refresh_token`;
-  return requests.filter((request) => request === url).length;
+  return requests.filter(({ sent }) => sent === url).map(({ at }) => at);
+}
+
+/** How many refresh requests left the phone for one server. */
+function refreshesSentTo(config: ServerConfig): number {
+  return refreshTimes(config).length;
 }
 
 /** The error body Supabase Auth sends. */
@@ -170,7 +175,7 @@ beforeEach(() => {
   mock.method(console, "error", () => {});
   // why: no network in tests; the answers come from `answers`.
   mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-    requests.push(`${init.method} ${input}`);
+    requests.push({ sent: `${init.method} ${input}`, at: Date.now() });
     const kind = input.includes("grant_type=refresh_token")
       ? "refresh"
       : input.includes("grant_type=password")
@@ -249,17 +254,35 @@ describe("a token refresh Supabase Auth could not answer", () => {
 });
 
 describe("a rate-limited token refresh", () => {
-  it("is sent at most once every 30 seconds until the limit lifts", async () => {
+  it("is sent at most once every five seconds until the limit lifts", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored", -60));
     answers.refresh = refusal(429, "over_request_rate_limit", "Slow down");
     startApp();
     await pass(300);
-    const sent = refreshesSentTo(CLOUD);
-    assert.ok(sent >= 2 && sent <= 10, `${sent} requests in 5 minutes`);
+    const sent = refreshTimes(CLOUD);
+    const gaps = sent.slice(1).map((at, i) => at - sent[i]);
+    assert.ok(sent.length > 1);
+    assert.ok(Math.min(...gaps) >= 5_000, `gaps: ${gaps}`);
 
     answers.refresh = { status: 200, body: issuedSession("refreshed") };
     await pass(60);
     assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-refreshed");
+  });
+
+  it("holds up opening the app for a few seconds only", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    answers.refresh = refusal(429, "over_request_rate_limit", "Slow down");
+    let opened = false;
+    void startApp()
+      .auth.getSession()
+      .then(({ data }) => {
+        opened = data.session !== null;
+      });
+    await pass(1);
+    answers.refresh = { status: 200, body: issuedSession("refreshed") };
+    await pass(6);
+
+    assert.equal(opened, true);
   });
 
   it("stops waiting when the phone's clock is set back", async () => {
