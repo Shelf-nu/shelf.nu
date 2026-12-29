@@ -41,6 +41,8 @@ const dbMocks = vi.hoisted(() => ({
     findMany: vi.fn(),
     // why: org-scope assertion in updateLocationKits calls db.kit.count
     count: vi.fn(),
+    // why: updateLocationKits detaches removed kits with this write
+    updateManyAndReturn: vi.fn(),
   },
   // why: kit-driven AssetLocation cascade in `updateLocationKits`
   // re-creates rows from the matching AssetKit rows; the cascade
@@ -1029,7 +1031,7 @@ describe("location service activity logging", () => {
         })
       ).rejects.toMatchObject({ status: 403 });
 
-      expect(dbMocks.location.update).not.toHaveBeenCalled();
+      expect(dbMocks.kit.updateManyAndReturn).not.toHaveBeenCalled();
     });
 
     it("skips the count query when no kit IDs are submitted", async () => {
