@@ -1568,3 +1568,86 @@ export function describeAuditPhoto(photo, { format, now = new Date() }) {
     detail: sentence.charAt(0).toUpperCase() + sentence.slice(1),
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/*                Model units that are available but not back yet              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Heading for the explanation of a model's late units: they count as
+ * available for a later window while they are still out on a booking whose
+ * end has passed.
+ */
+export const UNITS_NOT_RETURNED_TITLE = "Available, but not back yet";
+
+/**
+ * The short form, for a chip or a list row.
+ *
+ * @param {number} count - Late units among the model's available ones
+ * @returns {string} "2 not returned yet"
+ */
+export function unitsNotReturnedLabel(count) {
+  return `${count} not returned yet`;
+}
+
+/**
+ * The words around the late bookings' names, split so a surface can put
+ * links between them.
+ *
+ * @param {{ count: number; bookingCount: number; needed: boolean }} options
+ *   `count`: late units among the available ones. `bookingCount`: bookings
+ *   named after the lead (0 when the reader may not see them). `needed`:
+ *   whether the reservation cannot be filled without the late units.
+ * @returns {{ lead: string; tail: string }} `lead` says what is late, `tail`
+ *   what that means for the reader
+ */
+export function describeUnitsNotReturned({ count, bookingCount, needed }) {
+  const one = count === 1;
+  const where = bookingCount > 1 ? "bookings" : "a booking";
+  const verb = one ? "is" : "are";
+  const lead = `${count} of the available units ${verb} still out on ${where} that should have ended`;
+  const tail = needed
+    ? `This reservation needs ${one ? "it" : "them"} back before it starts.`
+    : `${one ? "It is" : "They are"} expected back before this booking starts.`;
+  return { lead, tail };
+}
+
+/**
+ * The whole explanation as plain text, for a surface that cannot link the
+ * bookings.
+ *
+ * @param {{ count: number; bookingNames: string[]; needed: boolean }} options
+ *   `bookingNames` is empty when the reader may not see the bookings.
+ * @returns {string} "1 of the available units is still out on a booking that
+ *   should have ended: Booking A. It is expected back before this booking
+ *   starts."
+ */
+export function unitsNotReturnedSentence({ count, bookingNames, needed }) {
+  const { lead, tail } = describeUnitsNotReturned({
+    count,
+    bookingCount: bookingNames.length,
+    needed,
+  });
+  const names = bookingNames.length > 0 ? `: ${bookingNames.join(", ")}` : "";
+  return `${lead}${names}. ${tail}`;
+}
+
+/**
+ * Whether a reservation depends on a model's late units: the units the
+ * booking would hold are more than the free units that are back.
+ *
+ * @param {{ available: number; lateUnits: number; footprint: number; quantity?: number }} options
+ *   `available`: units free for the booking's window, late ones included.
+ *   `lateUnits`: how many of those are not back. `footprint`: units of the
+ *   pool the booking already takes (named ones outside custody plus the
+ *   reservation's unassigned ones). `quantity`: units being added on top.
+ * @returns {boolean}
+ */
+export function reservationNeedsLateUnits({
+  available,
+  lateUnits,
+  footprint,
+  quantity = 0,
+}) {
+  return lateUnits > 0 && footprint + quantity > available - lateUnits;
+}

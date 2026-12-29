@@ -8,13 +8,13 @@
  * on the booking page, is how it leaves; the server refuses the rest.
  *
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-assets.tsx}
- * @see {@link file://./../../modules/booking/picker-removal-guard.ts} `withOutItemsTicked`
+ * @see {@link file://./../../modules/booking/picker-removal-guard.ts} `withItemsTicked`
  */
 import { useEffect, useMemo } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import type { ListItemData } from "~/components/list/list-item";
-import { withOutItemsTicked } from "~/modules/booking/picker-removal-guard";
+import { withItemsTicked } from "~/modules/booking/picker-removal-guard";
 import { isSliceOutByMarker } from "~/modules/booking/slice-return";
 
 /** A booked row as the picker holds it: its markers and the asset it books. */
@@ -46,7 +46,7 @@ export function useKeepOutItemsTicked(bookingRows: PickerBookingRow[]) {
   useEffect(() => {
     // Decided on the atom's current value, not this render's copy: the first
     // render can read the selection before the picker's seed fills it.
-    setSelected((prev) => withOutItemsTicked(prev, outAssets));
+    setSelected((prev) => withItemsTicked(prev, outAssets));
   }, [outAssets, selected, setSelected]);
 
   return {

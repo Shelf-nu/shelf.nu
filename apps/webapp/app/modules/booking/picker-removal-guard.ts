@@ -62,92 +62,21 @@ export function describePickerRemovalBlock(
 }
 
 /**
- * The picker selection with every attached item that is out ticked again.
+ * The picker selection with the given attached items ticked.
  *
- * Manage assets keeps such items ticked whatever clears the selection (the
- * header checkbox, the "N selected" clear): unticking one would take it off
- * the booking while it is out.
+ * Manage assets uses it for items that must show as ticked whatever cleared
+ * the selection: one that is out (unticking it would take it off the booking
+ * while it is out), and one someone else added while the picker was open.
  *
  * @param selected - The selection as it stands
- * @param outItems - Attached items that are out on the booking
+ * @param items - Attached items that must be ticked
  * @returns `selected` itself when nothing is missing, else it plus the missing items
  */
-export function withOutItemsTicked<T extends { id: string }>(
+export function withItemsTicked<T extends { id: string }>(
   selected: T[],
-  outItems: T[]
+  items: T[]
 ): T[] {
   const selectedIds = new Set(selected.map((item) => item.id));
-  const missing = outItems.filter((item) => !selectedIds.has(item.id));
+  const missing = items.filter((item) => !selectedIds.has(item.id));
   return missing.length > 0 ? [...selected, ...missing] : selected;
-}
-
-/** A booked quantity-tracked row: its slice markers and the units it books. */
-export type PickerQuantityRow = SliceMarkerDates & {
-  assetId: string;
-  quantity: number;
-};
-
-/**
- * The picker's quantities, with the booked quantity shown for every row that
- * is out and has no entry of its own.
- *
- * The picker drops a row's quantity when the row is unticked. A row that is
- * out is ticked again (see {@link withOutItemsTicked}), and without its
- * quantity the input would read 1 for a row that books more. An entry the
- * picker already holds always wins, so an unsaved edit is kept.
- *
- * For display only. Submit the picker's own quantities: a row with no entry
- * of its own must send nothing, so it cannot overwrite a quantity someone
- * else changed. Detect edits with {@link hasPickerQuantityEdits}.
- *
- * @param quantities - The picker's quantities, keyed by asset id
- * @param rows - The booking's quantity-tracked rows, as last loaded
- * @returns `quantities` itself when nothing is missing, else a copy with the
- *   missing out rows filled in
- */
-export function withOutQuantitiesShown(
-  quantities: Record<string, number>,
-  rows: PickerQuantityRow[]
-): Record<string, number> {
-  const missing = rows.filter(
-    (row) => isSliceOutByMarker(row) && quantities[row.assetId] === undefined
-  );
-  if (missing.length === 0) return quantities;
-  return {
-    ...quantities,
-    ...Object.fromEntries(missing.map((row) => [row.assetId, row.quantity])),
-  };
-}
-
-/**
- * Whether the picker holds a quantity the user changed.
- *
- * Compares what each row booked when the picker opened with what it shows
- * now, a row with no quantity on either side counting as 1. A quantity shown
- * only because the row is out ({@link withOutQuantitiesShown}) is the
- * booking's own, as last loaded, and is never an edit, whatever the row
- * booked when the picker opened: someone else may have changed it since.
- *
- * @param args.initial - The booked quantities when the picker opened
- * @param args.quantities - The picker's own quantities
- * @param args.shown - `quantities` with the out rows filled in
- * @returns true when a row's quantity differs from the one it opened with
- */
-export function hasPickerQuantityEdits({
-  initial,
-  quantities,
-  shown,
-}: {
-  initial: Record<string, number>;
-  quantities: Record<string, number>;
-  shown: Record<string, number>;
-}): boolean {
-  const assetIds = new Set([...Object.keys(initial), ...Object.keys(shown)]);
-  for (const assetId of assetIds) {
-    const isFilledIn =
-      quantities[assetId] === undefined && shown[assetId] !== undefined;
-    if (isFilledIn) continue;
-    if ((initial[assetId] ?? 1) !== (shown[assetId] ?? 1)) return true;
-  }
-  return false;
 }

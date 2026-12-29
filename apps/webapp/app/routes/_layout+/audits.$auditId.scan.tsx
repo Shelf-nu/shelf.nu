@@ -249,6 +249,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const { session, expectedAssets } = await getAuditSessionDetails({
       // The scan drawer renders the expected-asset photos.
       refreshExpectedAssetImages: true,
+      custodyVisibility: { canSeeAllCustody: access.custody.seeAll, userId },
       id: auditId,
       organizationId,
       userOrganizations,

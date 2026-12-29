@@ -66,6 +66,20 @@ describe("lockAssetsForArchiveGuard", () => {
     expect(tx.calls[0].values[0]).toEqual(["a", "b"]);
   });
 
+  it("takes only a key-share lock, in the same sorted order, when asked", async () => {
+    // A caller that only inserts rows pointing at the assets needs no more
+    // than the lock their foreign-key checks take.
+    const tx = makeTx();
+
+    await lockAssetsForArchiveGuard(tx, ["b", "a"], "org-1", "FOR KEY SHARE");
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.calls[0].sql).toContain("FOR KEY SHARE");
+    expect(tx.calls[0].sql).not.toContain("FOR UPDATE");
+    expect(tx.calls[0].sql).toContain('ORDER BY id COLLATE "C"');
+    expect(tx.calls[0].values).toEqual([["a", "b"], "org-1"]);
+  });
+
   it("takes no lock at all for an empty list", async () => {
     // why: a booking with no assets is legal; emitting `id = ANY('{}')` would
     // be a pointless round-trip on a hot path.

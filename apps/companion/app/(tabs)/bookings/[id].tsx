@@ -217,6 +217,10 @@ function BookingDetailScreen({ id }: { id: string }) {
   // Empty when the server does not send the field — an older one does not — and
   // a kit badge reads that as "no record either way" rather than "nothing left".
   const [checkedOutAssetIds, setCheckedOutAssetIds] = useState<string[]>([]);
+  // Whether the booking has any check-out session (items scanned out). With
+  // one, a kit no member of which is in `checkedOutAssetIds` never left.
+  // False when the server does not send the field.
+  const [hasCheckoutSessions, setHasCheckoutSessions] = useState(false);
   const [canCheckout, setCanCheckout] = useState(false);
   const [canCheckin, setCanCheckin] = useState(false);
   // Whether the quick "Check In All" is offered. Separate from `canCheckin`,
@@ -374,6 +378,7 @@ function BookingDetailScreen({ id }: { id: string }) {
     (data: BookingDetailResponse, currentOrg: Organization) => {
       setCheckedInAssetIds(data.checkedInAssetIds);
       setCheckedOutAssetIds(data.checkedOutAssetIds ?? []);
+      setHasCheckoutSessions(data.hasCheckoutSessions ?? false);
       setCanCheckout(data.canCheckout);
       setCanCheckin(data.canCheckin);
       // An older server gates the quick check-in on `canCheckin` too, so read
@@ -1817,6 +1822,7 @@ function BookingDetailScreen({ id }: { id: string }) {
           bookingStatus: booking?.status ?? "",
           checkedInAssetIds,
           checkedOutAssetIds,
+          hasCheckoutSessions,
         })}
         expanded={expandedKitIds.has(row.kitId)}
         selectionState={
@@ -1837,6 +1843,7 @@ function BookingDetailScreen({ id }: { id: string }) {
       booking?.status,
       checkedInAssetIds,
       checkedOutAssetIds,
+      hasCheckoutSessions,
       expandedKitIds,
       selectMode,
       selectedAssetIds,

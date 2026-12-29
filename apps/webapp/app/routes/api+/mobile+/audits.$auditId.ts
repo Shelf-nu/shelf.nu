@@ -84,6 +84,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           id: auditId,
           organizationId,
           refreshExpectedAssetImages: true,
+          custodyVisibility: {
+            canSeeAllCustody: access.custody.seeAll,
+            userId: user.id,
+          },
         }),
         getAuditScans({ auditSessionId: auditId, organizationId }),
         db.asset.findMany({
@@ -176,7 +180,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         // why: surface where the asset should be, what category it
         // belongs to, and who currently has it so the field worker can
         // resolve the audit row without leaving the audit context. All
-        // nullable: location/category may be unset, custody is sparse.
+        // nullable: location/category may be unset, custody is sparse, and
+        // the custodian is null when the viewer may not see who holds it.
         locationName: a.locationName ?? null,
         categoryName: a.categoryName ?? null,
         custodianName: a.custodianName ?? null,
