@@ -394,6 +394,8 @@ export type ReplayScannedItem = {
 export type ReplayAnswer = {
   data?: { auditAssetId?: string | null; foundQuantity?: number | null } | null;
   error?: string | null;
+  /** The HTTP status of an error answer, when the client had one. */
+  status?: number;
 };
 
 /**
@@ -426,8 +428,12 @@ export type DrainScanQueueArgs<
     storedCount?: number | null,
     countRefused?: boolean
   ) => void;
-  /** A scan exhausted its retries and moved to `failed`. */
-  onFailed?: (entry: E) => void;
+  /**
+   * A scan exhausted its retries and moved to `failed`. `gone` is true when
+   * the last answer was a 404: the asset (or the audit) no longer exists, so
+   * the scan can never land.
+   */
+  onFailed?: (entry: E, info: { gone: boolean }) => void;
   /**
    * Checked before every send; false stops the drain with the rest of the
    * queue left in place (no backoff). The hook uses it to stop once the queue
@@ -542,7 +548,7 @@ export async function drainScanQueue<
       const rows = items.current;
       const index = rows.findIndex((item) => item.assetId === entry.assetId);
       if (index !== -1) rows[index] = { ...rows[index], syncFailed: true };
-      onFailed?.(entry);
+      onFailed?.(entry, { gone: answer?.status === 404 });
       persist(entry);
       continue;
     }

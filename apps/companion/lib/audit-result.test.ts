@@ -26,6 +26,9 @@ import {
   markColor,
   rowsOnAudit,
   scannedRowMark,
+  rowAfterScanAnswer,
+  scanResultFeedback,
+  scannedRowSpokenLabel,
   scannedTabCount,
   scannerLineCounts,
   scanToastKind,
@@ -232,6 +235,172 @@ describe("scannerLineCounts", () => {
   });
 });
 
+describe("scannedRowSpokenLabel", () => {
+  const extras = { countLabel: null, evidenceLabel: null };
+
+  it("reads a pool counted short as counted short, with its count", () => {
+    assert.equal(
+      scannedRowSpokenLabel(
+        {
+          name: "Tripods",
+          isExpected: true,
+          expectedQuantity: 2,
+          foundQuantity: 1,
+        },
+        { countLabel: "1 of 2" }
+      ),
+      "Tripods, counted short, 1 of 2. Tap to add notes or photos."
+    );
+  });
+
+  it("reads a pool without a count as not counted, once", () => {
+    assert.equal(
+      scannedRowSpokenLabel(
+        {
+          name: "Cable ties",
+          isExpected: true,
+          expectedQuantity: 6,
+          foundQuantity: null,
+        },
+        { countLabel: "Not counted" }
+      ),
+      "Cable ties, not counted. Tap to add notes or photos."
+    );
+  });
+
+  it("reads an asset found in full as found, with where it belongs and its evidence", () => {
+    assert.equal(
+      scannedRowSpokenLabel(
+        { name: "Laptop", isExpected: true, locationName: "Shelf A" },
+        { countLabel: null, evidenceLabel: "1 note" }
+      ),
+      "Laptop, found, at Shelf A, 1 note. Tap to add notes or photos."
+    );
+  });
+
+  it("reads an unexpected row as not on this audit, never as found", () => {
+    const label = scannedRowSpokenLabel(
+      { name: "Drill", isExpected: false, syncFailed: true },
+      extras
+    );
+    assert.equal(
+      label,
+      "Drill, unexpected, not on this audit, not synced. Tap to add notes or photos."
+    );
+  });
+
+  it("reads a scan whose asset was deleted as deleted, without a count or a tap", () => {
+    const label = scannedRowSpokenLabel(
+      {
+        name: "Deleted asset (Mug)",
+        isExpected: true,
+        assetDeleted: true,
+        expectedQuantity: 2,
+        foundQuantity: 2,
+      },
+      { countLabel: "2 of 2" }
+    );
+    assert.equal(label, "Deleted asset (Mug), asset deleted, not counted.");
+    assert.doesNotMatch(label, /found/);
+  });
+});
+
+describe("rowAfterScanAnswer", () => {
+  const expectedIds = new Set(["a"]);
+  /** A scanned row as the scanner holds it. */
+  type Row = {
+    assetId: string;
+    isExpected: boolean;
+    syncFailed?: boolean;
+    assetDeleted?: boolean;
+    auditAssetId?: string;
+    foundQuantity?: number | null;
+  };
+  const row = (fields: Row): Row => fields;
+
+  it("takes the server's row id and stored count and clears the failed marker", () => {
+    assert.deepEqual(
+      rowAfterScanAnswer(
+        row({
+          assetId: "a",
+          isExpected: true,
+          syncFailed: true,
+          foundQuantity: 3,
+        }),
+        { kind: "synced", auditAssetId: "row-a", storedCount: 2 },
+        expectedIds
+      ),
+      {
+        assetId: "a",
+        isExpected: true,
+        syncFailed: false,
+        foundQuantity: 2,
+        auditAssetId: "row-a",
+      }
+    );
+  });
+
+  it("makes a saved scan of an asset removed from the audit unexpected, so it counts as one", () => {
+    // Scanned offline while expected; the asset left the audit before Resume.
+    const saved = rowAfterScanAnswer(
+      row({ assetId: "removed", isExpected: true }),
+      { kind: "synced", auditAssetId: "row-r" },
+      expectedIds
+    );
+    assert.equal(saved.isExpected, false);
+    assert.deepEqual(scannerLineCounts(expectedIds, [saved]), {
+      expected: 1,
+      located: 0,
+      unexpected: 1,
+    });
+  });
+
+  it("marks a deleted unexpected asset's refused scan deleted, so it counts nowhere", () => {
+    const refused = rowAfterScanAnswer(
+      row({ assetId: "gone", isExpected: false }),
+      { kind: "failed", gone: true },
+      expectedIds
+    );
+    assert.equal(refused.assetDeleted, true);
+    assert.equal(refused.syncFailed, true);
+    assert.equal(scannerLineCounts(expectedIds, [refused]).unexpected, 0);
+  });
+
+  it("keeps a scan that failed for another reason, marked not synced", () => {
+    const failed = rowAfterScanAnswer(
+      row({ assetId: "a", isExpected: true }),
+      { kind: "failed", gone: false },
+      expectedIds
+    );
+    assert.equal(failed.syncFailed, true);
+    assert.equal(failed.assetDeleted, undefined);
+  });
+});
+
+describe("scanResultFeedback", () => {
+  it("warns for a pool counted short: amber frame, warning vibration and icon", () => {
+    assert.deepEqual(scanResultFeedback("short"), {
+      icon: "alert-circle",
+      haptic: "warning",
+      frameColor: "#FF9800",
+    });
+  });
+
+  it("keeps the success feedback for a line found in full", () => {
+    assert.deepEqual(scanResultFeedback("found"), {
+      icon: "checkmark-circle",
+      haptic: "success",
+      frameColor: "#4CAF50",
+    });
+  });
+
+  it("gives the other results their own feedback", () => {
+    assert.equal(scanResultFeedback("unexpected").haptic, "heavy");
+    assert.equal(scanResultFeedback("duplicate").icon, "copy-outline");
+    assert.equal(scanResultFeedback("error").haptic, "error");
+  });
+});
+
 describe("scannedTabCount", () => {
   it("counts the lines the header counts, leaving out rows that count nowhere", () => {
     const rows = [
@@ -305,6 +474,24 @@ describe("scannedRowMark", () => {
       }),
       { key: "notCounted", icon: "ellipse-outline", tone: "neutral" }
     );
+  });
+
+  it("gives a scan whose asset was deleted the neutral mark, never a tick", () => {
+    for (const row of [
+      { isExpected: true, assetDeleted: true },
+      {
+        isExpected: true,
+        assetDeleted: true,
+        expectedQuantity: 2,
+        foundQuantity: 2,
+      },
+      { isExpected: false, assetDeleted: true },
+    ]) {
+      assert.deepEqual(
+        { icon: scannedRowMark(row).icon, tone: scannedRowMark(row).tone },
+        { icon: "remove-circle-outline", tone: "neutral" }
+      );
+    }
   });
 
   it("gives no tick to a scan the server did not save", () => {
@@ -679,8 +866,39 @@ describe("screens read the split", () => {
       /scannedResult\(\s*foundCount,\s*rowsOnAudit\(expectedAssetIdsRef\.current, scannedItems\)\s*\)/
     );
     assert.match(scan, /scanFeedback\(\s*newFound,\s*newItem,\s*rowsOnAudit\(/);
-    assert.match(scan, /showToast\(\s*scanToastKind\(newItem\),/);
+    assert.match(scan, /showToast\(\s*kind,/);
     assert.match(scan, /toast\.type === "short" && styles\.toastShort,/);
+    // Toast icon, vibration and frame flash come from one helper.
+    assert.match(scan, /name=\{scanResultFeedback\(toast\.type\)\.icon\}/);
+    assert.match(
+      scan,
+      /const kind = scanToastKind\(newItem\);\s*flashFrame\(kind\);\s*playScanHaptic\(scanResultFeedback\(kind\)\.haptic\);/
+    );
+    assert.match(
+      scan,
+      /playScanHaptic\(scanResultFeedback\(recountToast\.type\)\.haptic\);/
+    );
+    assert.match(
+      scan,
+      /frameHighlight\s*\?\s*scanResultFeedback\(frameHighlight\)\.frameColor/
+    );
+    // A save's answer corrects the row and the open sheet, then recounts.
+    assert.match(
+      scan,
+      /applyScanAnswerRef\.current\?\.\(assetId, \{\s*kind: "synced",/
+    );
+    assert.match(
+      scan,
+      /applyScanAnswerRef\.current\?\.\(assetId, \{ kind: "failed", gone \}\);/
+    );
+    assert.match(
+      scan,
+      /setSelectedItem\(\(prev\) => \(prev \? apply\(prev\) : prev\)\);/
+    );
+    assert.match(
+      scan,
+      /const lines = scannerLineCounts\(expectedAssetIdsRef\.current, next\);\s*setFoundCount\(lines\.located\);\s*setUnexpectedCount\(lines\.unexpected\);/
+    );
     assert.match(scan, /toast\.type === "short" && styles\.toastShortText/);
     assert.match(
       scan,
@@ -737,8 +955,10 @@ describe("screens read the split", () => {
       /const newFound = scannerLineCounts\(\s*expectedAssetIdsRef\.current,\s*rowsWithScan\s*\)\.located;/
     );
     // No other write to the located counter in the scanner.
+    // The scan, the undo and the save's answer: every write reads
+    // scannerLineCounts.
     const writes = scan.match(/setFoundCount\(/g) ?? [];
-    assert.equal(writes.length, 2);
+    assert.equal(writes.length, 3);
     assert.doesNotMatch(scan, /data\.foundAssetCount/);
     // Unexpected the same way, after an undo and on a new unexpected scan.
     assert.match(scan, /setUnexpectedCount\(linesLeft\.unexpected\);/);
@@ -746,7 +966,7 @@ describe("screens read the split", () => {
       scan,
       /setUnexpectedCount\(\s*scannerLineCounts\(expectedAssetIdsRef\.current, rowsWithScan\)\s*\.unexpected\s*\);/
     );
-    assert.equal((scan.match(/setUnexpectedCount\(/g) ?? []).length, 2);
+    assert.equal((scan.match(/setUnexpectedCount\(/g) ?? []).length, 3);
     // The Scanned tab counts the rows the header counts.
     assert.match(
       scan,
@@ -790,10 +1010,9 @@ describe("screens read the split", () => {
 
   it("a scanned row speaks its result, and the bars say scanned, not found", () => {
     const list = source("components", "audit", "scanned-items-list.tsx");
-    assert.match(list, /auditRowResultLabel\(resultKey\)/);
     assert.match(
       list,
-      /countLabelBeside\(auditRowResultLabel\(resultKey\), countLabel\)/
+      /accessibilityLabel=\{scannedRowSpokenLabel\(item, \{\s*countLabel,/
     );
     assert.match(list, /const mark = scannedRowMark\(item\);/);
     assert.match(list, /name=\{mark\.icon\}/);

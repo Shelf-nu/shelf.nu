@@ -64,7 +64,9 @@ import {
 } from "@/hooks/use-toast-notification";
 import { ProgressHeader } from "@/components/audit/progress-header";
 import {
+  rowAfterScanAnswer,
   rowsOnAudit,
+  scanResultFeedback,
   scannedTabCount,
   scannerLineCounts,
   scanFeedback,
@@ -72,6 +74,8 @@ import {
   scannedPercent,
   scannedResult,
   scanToastSubtitle,
+  type ScanResultFeedback,
+  type ScanSaveAnswer,
 } from "@/lib/audit-result";
 import { ScannedItemsList } from "@/components/audit/scanned-items-list";
 import {
@@ -119,6 +123,31 @@ type AuditCountRequest = {
  * recorded and must be scanned again once signed in.
  */
 const SCAN_NOT_RECORDED = "Not recorded. Sign in again, then rescan.";
+
+/**
+ * Plays the vibration `scanResultFeedback` chose for a result.
+ *
+ * @param haptic - the vibration to play
+ */
+function playScanHaptic(haptic: ScanResultFeedback["haptic"]) {
+  switch (haptic) {
+    case "success":
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return;
+    case "warning":
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      return;
+    case "error":
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      return;
+    case "heavy":
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+      return;
+    case "light":
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      return;
+  }
+}
 
 export default function AuditScanScreen() {
   return (
@@ -252,6 +281,12 @@ function AuditScannerContent() {
     React.SetStateAction<ScannedItem | null>
   > | null>(null);
 
+  // Applies the server's answer to a queued scan to the list, the open sheet
+  // and the figures; populated after useAuditInit, which owns that state.
+  const applyScanAnswerRef = useRef<
+    ((assetId: string, answer: ScanSaveAnswer) => void) | null
+  >(null);
+
   // Recounts confirmed on this device and not answered yet, by asset. The
   // result toast waits for the server: a finished audit keeps its count.
   const pendingRecountsRef = useRef(new Map<string, PendingRecount>());
@@ -274,28 +309,14 @@ function AuditScannerContent() {
       storedCount?: number | null,
       countRefused?: boolean
     ) => {
-      // Update the scanned items list (clear any prior sync-failed marker).
-      // The count the server stored, when given, replaces the local one.
-      setScannedItemsRef.current?.((prev) =>
-        prev.map((item) =>
-          item.assetId === assetId
-            ? {
-                ...item,
-                ...(auditAssetId ? { auditAssetId } : {}),
-                syncFailed: false,
-                ...(storedCount !== undefined
-                  ? { foundQuantity: storedCount }
-                  : {}),
-              }
-            : item
-        )
-      );
-      // Also update selectedItem if evidence modal is open for this asset
-      setSelectedItemRef.current?.((prev) =>
-        prev?.assetId === assetId && auditAssetId
-          ? { ...prev, auditAssetId }
-          : prev
-      );
+      // The row, and the sheet when it is open on it, take the server's row
+      // id and stored count and lose any failed marker; the figures are
+      // counted again (`rowAfterScanAnswer`).
+      applyScanAnswerRef.current?.(assetId, {
+        kind: "synced",
+        auditAssetId,
+        storedCount,
+      });
       if (!screenOpenRef.current) {
         pendingRecountsRef.current.delete(assetId);
         return;
@@ -307,13 +328,7 @@ function AuditScannerContent() {
         : null;
       if (pending && recountToast) {
         pendingRecountsRef.current.delete(assetId);
-        Haptics.notificationAsync(
-          recountToast.type === "found"
-            ? Haptics.NotificationFeedbackType.Success
-            : recountToast.type === "short"
-            ? Haptics.NotificationFeedbackType.Warning
-            : Haptics.NotificationFeedbackType.Error
-        );
+        playScanHaptic(scanResultFeedback(recountToast.type).haptic);
         showToast(recountToast.type, recountToast.title, recountToast.subtitle);
         return;
       }
@@ -338,12 +353,10 @@ function AuditScannerContent() {
 
   // Callback for when a scan exhausts its retries — surface it in the list so
   // the worker sees it never reached the server (and completion is blocked).
-  const handleScanFailed = useCallback((assetId: string) => {
-    setScannedItemsRef.current?.((prev) =>
-      prev.map((item) =>
-        item.assetId === assetId ? { ...item, syncFailed: true } : item
-      )
-    );
+  // A 404 means the asset is gone: the row is marked deleted and counts
+  // nowhere (`rowAfterScanAnswer`).
+  const handleScanFailed = useCallback((assetId: string, gone: boolean) => {
+    applyScanAnswerRef.current?.(assetId, { kind: "failed", gone });
   }, []);
 
   const {
@@ -422,6 +435,26 @@ function AuditScannerContent() {
   const [hasOpenedEvidence, setHasOpenedEvidence] = useState(false);
   // Wire up setSelectedItem for the scan sync callback
   setSelectedItemRef.current = setSelectedItem;
+  // The server answered a queued scan: correct its row (and the open sheet)
+  // by `rowAfterScanAnswer`, then count the figures again from the rows.
+  applyScanAnswerRef.current = (assetId, answer) => {
+    const apply = <T extends ScannedItem>(row: T): T =>
+      row.assetId === assetId
+        ? rowAfterScanAnswer(row, answer, expectedAssetIdsRef.current)
+        : row;
+    const next = scannedItemsRef.current.map(apply);
+    scannedItemsRef.current = next;
+    setScannedItems((prev) => {
+      const updated = prev.map(apply);
+      scannedItemsRef.current = updated;
+      return updated;
+    });
+    setSelectedItem((prev) => (prev ? apply(prev) : prev));
+    const lines = scannerLineCounts(expectedAssetIdsRef.current, next);
+    setFoundCount(lines.located);
+    setUnexpectedCount(lines.unexpected);
+    animateProgress(lines.located);
+  };
 
   const handleItemPress = useCallback((item: ScannedItem) => {
     setSelectedItem(item);
@@ -439,10 +472,9 @@ function AuditScannerContent() {
    * expected asset means "not scanned yet" and for an unexpected one means
    * leaving the audit entirely.
    *
-   * The server recomputes the session counts inside the same transaction as
-   * the removal, so those are adopted wholesale rather than decremented here
-   * — the two statuses move different counters and only the server knows
-   * which one this scan was.
+   * The screen's figures are then counted again from the rows it holds
+   * (`scannerLineCounts`), queued and failed scans included, as everywhere
+   * else in the scanner.
    *
    * Idempotent, like the endpoint: a scan that was already gone leaves the same
    * screen behind as one removed here, because the person asked for the same
@@ -877,14 +909,15 @@ function AuditScannerContent() {
                     scannedItemsRef.current
                   )
                 );
-                flashFrame("found");
-                Haptics.notificationAsync(
-                  Haptics.NotificationFeedbackType.Success
-                );
+                // Frame, vibration and toast follow the row's mark: a pool
+                // counted short warns instead of passing as found.
+                const kind = scanToastKind(newItem);
+                flashFrame(kind);
+                playScanHaptic(scanResultFeedback(kind).haptic);
                 playScanSound();
                 announce(announcement);
                 showToast(
-                  scanToastKind(newItem),
+                  kind,
                   asset.title,
                   scanToastSubtitle({ count, fullyFound, expectedTotal })
                 );
@@ -895,7 +928,7 @@ function AuditScannerContent() {
                     .unexpected
                 );
                 flashFrame("unexpected");
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+                playScanHaptic(scanResultFeedback("unexpected").haptic);
                 announce("Asset not in audit");
                 showToast("unexpected", asset.title, "Unexpected asset");
               }
@@ -1199,7 +1232,7 @@ function AuditScannerContent() {
 
         if (decision.kind === "duplicate") {
           flashFrame("duplicate");
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          playScanHaptic(scanResultFeedback("duplicate").haptic);
           showToast("duplicate", "Already Scanned", asset.title);
           finalizeScan();
           return;
@@ -1619,16 +1652,9 @@ function AuditScannerContent() {
     outputRange: [0, 200],
   });
 
-  const frameColor =
-    frameHighlight === "found"
-      ? "#4CAF50"
-      : frameHighlight === "unexpected"
-      ? "#FF9800"
-      : frameHighlight === "duplicate"
-      ? "#FFC107"
-      : frameHighlight === "error"
-      ? "#F04438"
-      : "#fff";
+  const frameColor = frameHighlight
+    ? scanResultFeedback(frameHighlight).frameColor
+    : "#fff";
 
   // ── Camera view ──────────────────────────────────────
 
@@ -1818,15 +1844,7 @@ function AuditScannerContent() {
           ]}
         >
           <Ionicons
-            name={
-              toast.type === "found"
-                ? "checkmark-circle"
-                : toast.type === "unexpected" || toast.type === "short"
-                ? "alert-circle"
-                : toast.type === "duplicate"
-                ? "copy-outline"
-                : "close-circle"
-            }
+            name={scanResultFeedback(toast.type).icon}
             size={20}
             color={toast.type === "short" ? "#1C1917" : "#fff"}
           />

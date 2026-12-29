@@ -27,10 +27,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { auditCountLabel } from "@shelf/labels";
 import {
   auditRowResultKey,
-  auditRowResultLabel,
-  countLabelBeside,
   markColor,
   scannedRowMark,
+  scannedRowSpokenLabel,
 } from "@/lib/audit-result";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
@@ -98,11 +97,6 @@ export function ScannedItemsList({
       });
       const isShort = resultKey === "countedShort";
       const mark = scannedRowMark(item);
-      // Not read twice when the count says what the status says ("not
-      // counted" for a pool scanned without a count).
-      const spokenCount = item.isExpected
-        ? countLabelBeside(auditRowResultLabel(resultKey), countLabel)
-        : countLabel;
 
       // A scan whose asset was deleted has nothing left to attach evidence to:
       // the AuditAsset row went with the asset, so the evidence sheet has no
@@ -129,15 +123,10 @@ export function ScannedItemsList({
           // why: the visible "Found" label was removed as redundant, but a
           // screen reader has no tab context and no colour, so the state stays
           // in the spoken label along with the location.
-          accessibilityLabel={`${item.name?.trim() || "Untitled asset"}, ${
-            item.isExpected
-              ? auditRowResultLabel(resultKey).toLowerCase()
-              : "unexpected, not on this audit"
-          }${spokenCount ? `, ${spokenCount}` : ""}${
-            item.locationName ? `, at ${item.locationName}` : ""
-          }${hasEvidence ? `, ${evidenceLabel}` : ""}${
-            syncFailed ? ", not synced" : ""
-          }${isDeleted ? "." : ". Tap to add notes or photos."}`}
+          accessibilityLabel={scannedRowSpokenLabel(item, {
+            countLabel,
+            evidenceLabel: hasEvidence ? evidenceLabel : null,
+          })}
         >
           <Ionicons
             name={mark.icon}

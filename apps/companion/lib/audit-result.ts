@@ -28,31 +28,27 @@ import {
 import {
   locatedLineKind,
   summarizeAudit,
+  type AuditResult,
   type AuditResultRow,
   type AuditRowQuantity,
 } from "@shelf/quantity-control";
 
-/** The split of an audit's located lines. */
-export type AuditResultSplit = {
-  /** Expected lines fully found: individual assets, and pools counted in full. */
-  found: number;
-  /** Pools located and counted below what was expected. */
-  countedShort: number;
-  /** Pools located without a count. */
-  notCounted: number;
-};
+/**
+ * The split of an audit's located lines: fully found, counted short and not
+ * counted. Taken from the shared `AuditResult`, so a renamed field there
+ * fails the phone's typecheck.
+ */
+export type AuditResultSplit = Pick<
+  AuditResult,
+  "found" | "countedShort" | "notCounted"
+>;
 
-/** An audit's summary figures, as the server sends them in `audit.result`. */
-export type AuditSummary = AuditResultSplit & {
-  /** Lines the audit expected. */
-  expected: number;
-  /** Expected lines located at any count: `found + countedShort + notCounted`. */
-  located: number;
-  /** Expected lines not located: not scanned yet, or missing once completed. */
-  missing: number;
-  /** Lines scanned that the audit did not expect. */
-  unexpected: number;
-};
+/**
+ * An audit's summary figures, as the server sends them in `audit.result`:
+ * the shared `AuditResult` without its unit totals and completion flag.
+ */
+export type AuditSummary = AuditResultSplit &
+  Pick<AuditResult, "expected" | "located" | "missing" | "unexpected">;
 
 /**
  * One audit row as the detail payload gives it, for splitting the located
@@ -323,7 +319,11 @@ export function scannedTabCount(
 /** The mark a scanned row carries: its icon and the tone of its colour. */
 export type ScannedRowMark = {
   key: AuditRowResultKey;
-  icon: "checkmark-circle" | "alert-circle" | "ellipse-outline";
+  icon:
+    | "checkmark-circle"
+    | "alert-circle"
+    | "ellipse-outline"
+    | "remove-circle-outline";
   tone: "success" | "warning" | "neutral";
 };
 
@@ -332,7 +332,8 @@ export type ScannedRowMark = {
  * its row opens, the scan toast), by the shared rule: a tick only for a line
  * found in full and saved; a pool counted short, a scan the server did not
  * save and an unexpected row get the warning mark, a pool without a count the
- * neutral one (the tones of their badges).
+ * neutral one (the tones of their badges). A scan whose asset was deleted is
+ * history, counted nowhere: it gets its own neutral mark, whatever its count.
  *
  * @param item - the scanned row
  */
@@ -340,6 +341,7 @@ export function scannedRowMark(
   item: {
     isExpected: boolean;
     syncFailed?: boolean;
+    assetDeleted?: boolean;
   } & Partial<AuditRowQuantity>
 ): ScannedRowMark {
   const key = auditRowResultKey({
@@ -347,6 +349,9 @@ export function scannedRowMark(
     expectedQuantity: item.expectedQuantity,
     foundQuantity: item.foundQuantity,
   });
+  if (item.assetDeleted) {
+    return { key, icon: "remove-circle-outline", tone: "neutral" };
+  }
   if (key === "notCounted") {
     return { key, icon: "ellipse-outline", tone: "neutral" };
   }
@@ -355,7 +360,6 @@ export function scannedRowMark(
   if (key === "FOUND" && !item.syncFailed) {
     return { key, icon: "checkmark-circle", tone: "success" };
   }
-  if (key === "FOUND") return { key, icon: "alert-circle", tone: "warning" };
   return { key, icon: "alert-circle", tone: "warning" };
 }
 
@@ -386,6 +390,158 @@ export function scanToastKind(
   item: { isExpected: boolean } & Partial<AuditRowQuantity>
 ): "found" | "short" {
   return scannedRowMark(item).tone === "success" ? "found" : "short";
+}
+
+/**
+ * What a screen reader says for a scanned row: its name, how it reads, its
+ * count when that adds something, where it belongs, its evidence, whether it
+ * is saved, and what a tap does.
+ *
+ * A row whose asset was deleted is read as deleted and counted nowhere, with
+ * no count and no tap; an unexpected row as not on this audit; an expected
+ * row by the shared rule (found, counted short, not counted).
+ *
+ * @param row - the scanned row
+ * @param extras.countLabel - `auditCountLabel` for the row, or null
+ * @param extras.evidenceLabel - "2 notes, 1 photo", or null when there is none
+ * @returns the spoken label
+ */
+export function scannedRowSpokenLabel(
+  row: {
+    name?: string | null;
+    isExpected: boolean;
+    assetDeleted?: boolean;
+    syncFailed?: boolean;
+    locationName?: string | null;
+  } & Partial<AuditRowQuantity>,
+  extras: { countLabel: string | null; evidenceLabel?: string | null }
+): string {
+  const name = row.name?.trim() || "Untitled asset";
+  let state: string;
+  let count: string | null;
+  if (row.assetDeleted) {
+    state = "asset deleted, not counted";
+    count = null;
+  } else if (row.isExpected) {
+    const word = auditRowResultLabel(
+      auditRowResultKey({
+        status: "FOUND",
+        expectedQuantity: row.expectedQuantity,
+        foundQuantity: row.foundQuantity,
+      })
+    );
+    state = word.toLowerCase();
+    // Not read twice when the count says what the state says.
+    count = countLabelBeside(word, extras.countLabel);
+  } else {
+    state = "unexpected, not on this audit";
+    count = extras.countLabel;
+  }
+  const parts = [
+    name,
+    state,
+    count,
+    row.locationName ? `at ${row.locationName}` : null,
+    extras.evidenceLabel || null,
+    row.syncFailed ? "not synced" : null,
+  ].filter((part): part is string => Boolean(part));
+  return `${parts.join(", ")}${
+    row.assetDeleted ? "." : ". Tap to add notes or photos."
+  }`;
+}
+
+/** The server's answer to one queued scan, as the scanner applies it. */
+export type ScanSaveAnswer =
+  | {
+      kind: "synced";
+      /** The audit row the scan landed on, when the server sent it. */
+      auditAssetId: string | null;
+      /** The count the server stored; undefined when another count will. */
+      storedCount?: number | null;
+    }
+  | {
+      kind: "failed";
+      /** The server refused for good because the asset is gone (404). */
+      gone: boolean;
+    };
+
+/**
+ * A scanned row after the server answered its save.
+ *
+ * Saved: the row takes the server's row id and stored count and loses any
+ * failed marker; a row marked expected whose asset the audit no longer
+ * expects was saved as unexpected, so it reads unexpected. Refused for good:
+ * the row is marked not synced, and deleted when the asset is gone, so it
+ * counts nowhere.
+ *
+ * @param row - the scanned row
+ * @param answer - the server's answer
+ * @param expectedIds - the assets the audit expects
+ */
+export function rowAfterScanAnswer<
+  T extends {
+    assetId: string;
+    isExpected: boolean;
+    syncFailed?: boolean;
+    assetDeleted?: boolean;
+    auditAssetId?: string;
+    foundQuantity?: number | null;
+  },
+>(row: T, answer: ScanSaveAnswer, expectedIds: ReadonlySet<string>): T {
+  if (answer.kind === "failed") {
+    return {
+      ...row,
+      syncFailed: true,
+      ...(answer.gone ? { assetDeleted: true } : {}),
+    };
+  }
+  return {
+    ...row,
+    ...(answer.auditAssetId ? { auditAssetId: answer.auditAssetId } : {}),
+    syncFailed: false,
+    ...(answer.storedCount !== undefined
+      ? { foundQuantity: answer.storedCount }
+      : {}),
+    isExpected: row.isExpected && expectedIds.has(row.assetId),
+  };
+}
+
+/** What the scanner shows and plays for a result. */
+export type ScanResultFeedback = {
+  /** The toast's icon. */
+  icon: "checkmark-circle" | "alert-circle" | "copy-outline" | "close-circle";
+  /** The vibration. */
+  haptic: "success" | "warning" | "error" | "heavy" | "light";
+  /** The camera frame's flash colour. */
+  frameColor: string;
+};
+
+/**
+ * The toast icon, vibration and frame flash for each scan result, so a
+ * counted short scan or recount warns the same way everywhere: an amber
+ * frame, a warning vibration and the warning icon, never the success ones.
+ *
+ * @param kind - the result
+ */
+export function scanResultFeedback(
+  kind: "found" | "short" | "unexpected" | "duplicate" | "error"
+): ScanResultFeedback {
+  switch (kind) {
+    case "found":
+      return {
+        icon: "checkmark-circle",
+        haptic: "success",
+        frameColor: "#4CAF50",
+      };
+    case "short":
+      return { icon: "alert-circle", haptic: "warning", frameColor: "#FF9800" };
+    case "unexpected":
+      return { icon: "alert-circle", haptic: "heavy", frameColor: "#FF9800" };
+    case "duplicate":
+      return { icon: "copy-outline", haptic: "light", frameColor: "#FFC107" };
+    case "error":
+      return { icon: "close-circle", haptic: "error", frameColor: "#F04438" };
+  }
 }
 
 /**
@@ -471,14 +627,7 @@ export function completeSheetLines({
       : countedShort + notCounted > 0
       ? "All expected assets have been scanned."
       : "All expected assets have been found.";
-  const parts = [
-    countedShort > 0
-      ? `${countedShort} ${AUDIT_RESULT_LABELS.countedShort.toLowerCase()}`
-      : null,
-    notCounted > 0
-      ? `${notCounted} ${AUDIT_RESULT_LABELS.notCounted.toLowerCase()}`
-      : null,
-  ].filter(Boolean);
+  const parts = progressExtras(countedShort, notCounted);
   return {
     consequence,
     shortfall: parts.length > 0 ? `${parts.join(", ")}.` : null,

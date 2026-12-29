@@ -495,6 +495,7 @@ describe("drainScanQueue", () => {
     const sent: Entry[] = [];
     const synced: unknown[][] = [];
     const failures: string[] = [];
+    const gone: boolean[] = [];
     let persisted = 0;
     const refs = {
       queue: { current: queue },
@@ -515,9 +516,12 @@ describe("drainScanQueue", () => {
         persisted += 1;
       },
       onSynced: (...args) => synced.push(args),
-      onFailed: (entry) => failures.push(entry.assetId),
+      onFailed: (entry, info) => {
+        failures.push(entry.assetId);
+        gone.push(info.gone);
+      },
     });
-    return { result, refs, sent, synced, failures, persisted };
+    return { result, refs, sent, synced, failures, gone, persisted };
   }
 
   it("sends every scan in order and gives each row its server row and count", async () => {
@@ -657,6 +661,16 @@ describe("drainScanQueue", () => {
     ]);
     assert.equal(run.refs.items.current[0].syncFailed, true);
     assert.deepEqual(run.failures, ["pool-1"]);
+    assert.deepEqual(run.gone, [false]);
+  });
+
+  it("reports a scan refused with a 404 as gone: its asset no longer exists", async () => {
+    const run = await replay({
+      queue: [queued({ foundQuantity: 8, retryCount: 2 })],
+      answers: [{ data: null, error: "Not found", status: 404 }],
+    });
+    assert.deepEqual(run.failures, ["pool-1"]);
+    assert.deepEqual(run.gone, [true]);
   });
 
   it("updates the rows the screen holds now, not the array it held when the request left", async () => {
