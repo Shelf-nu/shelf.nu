@@ -210,8 +210,8 @@ describe("describeStockMovement: one sentence per log category", () => {
     );
   });
 
-  it("CONVERTED", () => {
-    expect(movement(logRow({ category: "CONVERTED" }))?.text).toBe(
+  it("INDIVIDUALIZED", () => {
+    expect(movement(logRow({ category: "INDIVIDUALIZED" }))?.text).toBe(
       `2 Units turned into individual assets by Dana Reyes ${WHEN}`
     );
   });

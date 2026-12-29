@@ -700,7 +700,7 @@ export type CustodySourceNoteVerb =
   | "lost"
   | "added"
   | "removed"
-  | "converted";
+  | "individualized";
 
 /**
  * Writes a note on a location's timeline when units of a pool leave it into
@@ -756,7 +756,7 @@ export async function createCustodySourceLocationNote({
       lost: `${actor} recorded ${units} as lost at ${location}.`,
       added: `${actor} added ${units} at ${location} (adjustment).`,
       removed: `${actor} removed ${units} from ${location} (adjustment).`,
-      converted: `${actor} created individual assets from ${units} at ${location}.`,
+      individualized: `${actor} created individual assets from ${units} at ${location}.`,
     }[verb];
 
     await createSystemLocationNote({ locationId, content, userId });

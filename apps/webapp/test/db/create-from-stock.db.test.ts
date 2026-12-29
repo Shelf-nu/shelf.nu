@@ -346,7 +346,7 @@ describe("create assets from stock (real database)", () => {
     });
     const rows = await expectLedgerMatchesLive(poolId);
     expect(rows.at(-1)).toMatchObject({
-      category: "CONVERTED",
+      category: "INDIVIDUALIZED",
       quantity: 3,
       stockChange: -3,
       locationId: loc.van,
@@ -659,7 +659,7 @@ describe("create assets from stock (real database)", () => {
       placed: { [loc.shelf]: 5 },
     });
     const rows = await expectLedgerMatchesLive(poolId);
-    expect(rows.some((r) => r.category === "CONVERTED")).toBe(false);
+    expect(rows.some((r) => r.category === "INDIVIDUALIZED")).toBe(false);
   }, 60_000);
 
   it("tries again when another writer took a sequential id, and creates every asset", async () => {

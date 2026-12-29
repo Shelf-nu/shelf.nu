@@ -7,7 +7,7 @@
  * 1. The pool goes down by N through `applyQuantityAdjustment`, the locked
  *    path the Adjust dialog uses, so the same holds refuse it: the chosen
  *    source's units left, custody, kits, bookings and manual placements. The
- *    stock ledger records the units as `CONVERTED`.
+ *    stock ledger records the units as `INDIVIDUALIZED`.
  * 2. The N assets are written in the same transaction, each with the pool's
  *    description, category, tags, booking availability, per-unit valuation
  *    and custom field values, plus the chosen model and the source location.
@@ -299,7 +299,7 @@ async function convertInTransaction(
   const adjustment = await applyQuantityAdjustment(tx, {
     assetId: poolId,
     quantity: count,
-    category: "CONVERTED",
+    category: "INDIVIDUALIZED",
     direction: "subtract",
     userId,
     organizationId,
@@ -510,7 +510,7 @@ async function afterCommit({
     result: adjustment,
     userId,
     quantity: count,
-    category: "CONVERTED",
+    category: "INDIVIDUALIZED",
     direction: "subtract",
   });
 

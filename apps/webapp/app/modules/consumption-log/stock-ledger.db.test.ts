@@ -378,7 +378,7 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
       title: "Ledger glove",
     });
     rows = await expectLedgerMatchesLive(id);
-    expect(lastRows(rows, 1)).toEqual([["CONVERTED", loc.studio, -2]]);
+    expect(lastRows(rows, 1)).toEqual([["INDIVIDUALIZED", loc.studio, -2]]);
 
     // Move between locations, then place the unplaced units.
     await asset.moveAssetLocationUnits({

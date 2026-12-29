@@ -1408,7 +1408,7 @@ describe("stock ledger", () => {
         applyQuantityAdjustment(fakeDb as never, {
           assetId: "pool-1",
           quantity,
-          category: "CONVERTED",
+          category: "INDIVIDUALIZED",
           direction: "subtract",
           userId: "user-1",
           organizationId: ORG,
@@ -1419,7 +1419,7 @@ describe("stock ledger", () => {
     expect(tables.consumptionLog).toEqual([]);
   });
 
-  it("records units made into assets as CONVERTED where they left", async () => {
+  it("records units made into assets as INDIVIDUALIZED where they left", async () => {
     seedPool({
       total: 10,
       placements: [
@@ -1432,7 +1432,7 @@ describe("stock ledger", () => {
     await adjustQuantity({
       assetId: "pool-1",
       quantity: 2,
-      category: "CONVERTED",
+      category: "INDIVIDUALIZED",
       direction: "subtract",
       userId: "user-1",
       organizationId: ORG,
@@ -1449,7 +1449,7 @@ describe("stock ledger", () => {
       ["OPENING_BALANCE", null, 1],
       ["OPENING_BALANCE", CAMERA_ROOM, 6],
       ["OPENING_BALANCE", STUDIO, 3],
-      ["CONVERTED", STUDIO, -2],
+      ["INDIVIDUALIZED", STUDIO, -2],
     ]);
     expect(replayStockLedger(tables.consumptionLog as never)).toEqual(
       liveStock()

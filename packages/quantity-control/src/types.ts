@@ -57,7 +57,7 @@ export const QT_CONSUMPTION_CATEGORIES = [
   "MOVE",
   "INITIAL",
   "OPENING_BALANCE",
-  "CONVERTED",
+  "INDIVIDUALIZED",
 ] as const;
 
 /** A consumption-log entry's category. Literals equal the DB `ConsumptionCategory` enum. */

@@ -4,7 +4,7 @@
  * Manages quantity-tracking operations for assets in Shelf.nu.
  * Handles hand-out and return logs (CHECKOUT, RETURN), querying paginated log
  * history, computing available quantities, and adjusting the total quantity
- * of a quantity-tracked asset (RESTOCK, ADJUSTMENT, LOSS, CONVERTED).
+ * of a quantity-tracked asset (RESTOCK, ADJUSTMENT, LOSS, INDIVIDUALIZED).
  *
  * Consumption logs are immutable audit records: they are never updated or deleted.
  * Two kinds of row share the table:
@@ -414,8 +414,8 @@ type AdjustQuantityArgs = {
   quantity: number;
   /**
    * The ledger category: RESTOCK (add), LOSS (subtract) or ADJUSTMENT (either)
-   * from the Adjust routes, or CONVERTED (subtract) from Create assets from
-   * stock.
+   * from the Adjust routes, or INDIVIDUALIZED (subtract) from Create assets
+   * from stock.
    */
   category: ConsumptionCategory;
   /** Whether to add or subtract from the total */
@@ -447,9 +447,9 @@ export type AdjustmentLocationOutcome = {
  * Adjusts the total quantity of a quantity-tracked asset.
  *
  * Used for RESTOCK (add stock), ADJUSTMENT (correction), LOSS (reduce stock)
- * and CONVERTED (units made into individual assets) operations. These change
- * the total pool size, unlike CHECKOUT/RETURN which move units between the
- * available pool and custody.
+ * and INDIVIDUALIZED (units made into individual assets) operations. These
+ * change the total pool size, unlike CHECKOUT/RETURN which move units between
+ * the available pool and custody.
  *
  * With a location, the placement moves with the total: adding raises (or
  * creates) that manual placement, removing lowers it (deleting a row that
@@ -945,7 +945,7 @@ const ADJUSTMENT_NOTE_VERBS: Partial<
 > = {
   RESTOCK: "restocked",
   LOSS: "lost",
-  CONVERTED: "converted",
+  INDIVIDUALIZED: "individualized",
 };
 
 /**
