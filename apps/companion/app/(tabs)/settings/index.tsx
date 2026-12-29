@@ -519,6 +519,44 @@ export default function SettingsScreen() {
             <Ionicons name="open-outline" size={18} color={colors.mutedLight} />
           </TouchableOpacity>
 
+          {/* Authenticators are set up on the web only. SSO users never see
+              two-factor settings: their identity provider owns that step. */}
+          {user?.is_sso_user !== true && (
+            <>
+              <View style={styles.separator} />
+
+              <TouchableOpacity
+                testID="two-factor-row"
+                style={styles.settingRow}
+                onPress={() =>
+                  openShelfWebUrl(`${getApiBaseUrl()}/account-details/security`)
+                }
+                activeOpacity={0.7}
+                accessibilityLabel="Two-factor authentication. Set up on the web."
+                accessibilityRole="link"
+              >
+                <View style={styles.settingLeft}>
+                  <Ionicons
+                    name="key-outline"
+                    size={20}
+                    color={colors.foreground}
+                  />
+                  <Text style={styles.settingLabel}>
+                    Two-factor authentication
+                  </Text>
+                </View>
+                <View style={styles.settingLeft}>
+                  <Text style={styles.settingValue}>Set up on the web</Text>
+                  <Ionicons
+                    name="open-outline"
+                    size={18}
+                    color={colors.mutedLight}
+                  />
+                </View>
+              </TouchableOpacity>
+            </>
+          )}
+
           <View style={styles.separator} />
 
           <TouchableOpacity

@@ -23,6 +23,10 @@
  * @see {@link file://./../../../../modules/booking-model-request/service.server.ts} — the transactional guard the hint anticipates
  */
 import { useId, useState } from "react";
+import {
+  ModelUnitsNotReturnedNote,
+  type ModelUnitsNotReturned,
+} from "~/components/booking/model-units-not-returned";
 import { Button } from "~/components/shared/button";
 import { numberInputWheelGuard } from "~/utils/number-input-wheel-guard";
 
@@ -43,6 +47,17 @@ export type ModelQuantityRow = {
   alreadyReserved?: number;
   /** Units free in the booking's window, when it is known. */
   available?: number;
+  /**
+   * The part of `available` still out on a booking that should have ended,
+   * when the window is known.
+   */
+  notReturned?: ModelUnitsNotReturned;
+  /**
+   * What the chosen booking already takes of this model's pool: the units it
+   * holds by name plus what its reservation is still owed. Decides whether the
+   * late units are needed. Falls back to `alreadyReserved` when absent.
+   */
+  poolFootprint?: number;
 };
 
 /** Props for {@link ModelQuantityRows}. */
@@ -169,11 +184,27 @@ function ModelQuantityRowItem({
   const nameId = `${idPrefix}model-name-${row.assetModelId}`;
   const hintId = `${idPrefix}model-hint-${row.assetModelId}`;
 
+  const lateId = `${idPrefix}model-late-${row.assetModelId}`;
+
   const hint = buildQuantityHint({
     quantity,
     alreadyReserved: row.alreadyReserved,
     available: row.available,
   });
+  const lateUnits = row.notReturned?.count ?? 0;
+  /**
+   * The projected total is more than the free units that are back, so the
+   * reservation depends on the late ones. A hint like the line above it: it
+   * colours the note and disables nothing.
+   */
+  const needsLateUnits =
+    lateUnits > 0 &&
+    row.available !== undefined &&
+    (row.poolFootprint ?? row.alreadyReserved ?? 0) + quantity >
+      row.available - lateUnits;
+  const describedBy = [nameId, hint ? hintId : null, lateUnits ? lateId : null]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <li className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -189,6 +220,11 @@ function ModelQuantityRowItem({
             {hint}
           </p>
         ) : null}
+        <ModelUnitsNotReturnedNote
+          id={lateId}
+          notReturned={row.notReturned}
+          needed={needsLateUnits}
+        />
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
@@ -243,7 +279,7 @@ function ModelQuantityRowItem({
           onBlur={() => setDraft(null)}
           // The label is one word for everyone's sake; the name and the hint
           // carry the context it leaves out.
-          aria-describedby={hint ? `${nameId} ${hintId}` : nameId}
+          aria-describedby={describedBy}
           className="h-[38px] w-20 rounded-md border border-gray-300 bg-white px-2 text-sm tabular-nums focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
         />
         <Button

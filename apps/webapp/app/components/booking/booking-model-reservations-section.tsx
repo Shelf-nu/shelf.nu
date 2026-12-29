@@ -44,6 +44,10 @@ import {
   getOutstandingModelRequests,
 } from "~/utils/booking-model-requests";
 import { tw } from "~/utils/tw";
+import {
+  ModelUnitsNotReturnedBadge,
+  type ModelUnitsNotReturned,
+} from "./model-units-not-returned";
 
 /**
  * Shape of a reservation this section renders. Declared structurally so both
@@ -101,6 +105,14 @@ type BookingModelReservationsSectionProps = {
     available: number;
     short: number;
   }>;
+  /**
+   * Reservations whose free units are partly still out on a booking that
+   * should have ended (see `measureModelRequestsForBooking`). Each is flagged
+   * on its row. Omitted by surfaces that do not measure.
+   */
+  unitsNotReturned?: Array<
+    ModelUnitsNotReturned & { assetModelId: string; needed: boolean }
+  >;
   /** Extra classes for the outer wrapper (surface-specific spacing). */
   className?: string;
 };
@@ -164,6 +176,7 @@ export function BookingModelReservationsSection({
   headerAction,
   canAssign = true,
   shortfalls,
+  unitsNotReturned,
   className,
 }: BookingModelReservationsSectionProps) {
   const [page, setPage] = useState(1);
@@ -178,6 +191,10 @@ export function BookingModelReservationsSection({
   const reserved = countReservedModelUnits(modelRequests);
   const shortfallByModelId = new Map(
     (canAssign ? shortfalls ?? [] : []).map((s) => [s.assetModelId, s])
+  );
+  // Like the shortfalls: late units only matter while units can be assigned.
+  const notReturnedByModelId = new Map(
+    (canAssign ? unitsNotReturned ?? [] : []).map((n) => [n.assetModelId, n])
   );
 
   const totalPages = Math.max(
@@ -257,6 +274,15 @@ export function BookingModelReservationsSection({
                     </span>
                     <ShortfallChip
                       shortfall={shortfallByModelId.get(request.assetModelId)}
+                    />
+                    <ModelUnitsNotReturnedBadge
+                      notReturned={notReturnedByModelId.get(
+                        request.assetModelId
+                      )}
+                      needed={
+                        notReturnedByModelId.get(request.assetModelId)?.needed
+                      }
+                      className="ml-2 mt-1"
                     />
                   </div>
                 </div>

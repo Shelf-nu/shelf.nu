@@ -3,6 +3,10 @@ import { isAuthApiError } from "@supabase/supabase-js";
 import type { AuthSession } from "@server/session";
 import { db } from "~/database/db.server";
 import {
+  readAccessTokenClaims,
+  SSO_SAML_AMR_METHOD,
+} from "~/modules/auth/mfa/assurance.server";
+import {
   deleteAuthAccount,
   getAuthUserById,
   type refreshAccessToken,
@@ -218,58 +222,6 @@ function createEmailAccountExistsError() {
 }
 
 /**
- * The `amr` method GoTrue records for a sign-in completed through a SAML IdP.
- * It is carried by every access token refreshed from that session.
- *
- * Only SAML SSO is supported today. Supporting OIDC SSO means accepting its
- * `amr` method here too, or every OIDC sign-in is refused at the callback.
- */
-const SSO_SAML_AMR_METHOD = "sso/saml";
-
-/**
- * Reads the authentication methods from an access token's `amr` claim. GoTrue
- * writes either `{ method, timestamp }` entries or bare strings (custom access
- * token hooks), so both are accepted.
- *
- * The signature is not checked: the token comes straight from GoTrue in a
- * server-side refresh, never from the client.
- *
- * @param accessToken - a JWT issued by GoTrue
- * @returns the method names, or an empty list when the token cannot be read
- */
-function readAmrMethods(accessToken: string): string[] {
-  const [, payloadSegment] = accessToken.split(".");
-  if (!payloadSegment) return [];
-  try {
-    const payload: unknown = JSON.parse(
-      Buffer.from(payloadSegment, "base64url").toString("utf8")
-    );
-    if (
-      !payload ||
-      typeof payload !== "object" ||
-      !("amr" in payload) ||
-      !Array.isArray(payload.amr)
-    ) {
-      return [];
-    }
-    return payload.amr.flatMap((entry: unknown) => {
-      if (typeof entry === "string") return [entry];
-      if (
-        entry &&
-        typeof entry === "object" &&
-        "method" in entry &&
-        typeof entry.method === "string"
-      ) {
-        return [entry.method];
-      }
-      return [];
-    });
-  } catch {
-    return [];
-  }
-}
-
-/**
  * A session Supabase Auth issued to the server in this request, from
  * `refreshAccessToken` or `exchangeSsoCode`. Structurally the same as
  * `AuthSession`; the name states where `assertSsoAuthenticatedSession` expects
@@ -301,7 +253,11 @@ type ServerIssuedAuthSession = Awaited<ReturnType<typeof refreshAccessToken>>;
 export async function assertSsoAuthenticatedSession(
   authSession: ServerIssuedAuthSession
 ): Promise<void> {
-  if (readAmrMethods(authSession.accessToken).includes(SSO_SAML_AMR_METHOD)) {
+  if (
+    readAccessTokenClaims(authSession.accessToken).methods.includes(
+      SSO_SAML_AMR_METHOD
+    )
+  ) {
     return;
   }
   await revokeSession(authSession.accessToken);

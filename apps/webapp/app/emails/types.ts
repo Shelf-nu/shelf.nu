@@ -52,4 +52,11 @@ export type EmailPayloadType = {
 
   /** Override the default reply to email address */
   replyTo?: string;
+
+  /**
+   * The body itself is a credential (a one-time code). Logs of a failed send
+   * then leave out `text` and `html` entirely, since no pattern can tell a
+   * bare code from the rest of the wording.
+   */
+  secretBody?: boolean;
 };

@@ -115,6 +115,8 @@ describe("api/bookings/:bookingId/model-tab", () => {
     expect(serviceMocks.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org-1",
       booking: BOOKING,
+      // An admin sees every booking, so late bookings may be named.
+      viewer: { seesAllBookings: true },
       search: "dell",
       page: 2,
       showModelsWithoutAssets: true,
@@ -123,6 +125,26 @@ describe("api/bookings/:bookingId/model-tab", () => {
     });
     const body = await response.json();
     expect(body).toMatchObject({ matchedAssetModels: 1, error: null });
+  });
+
+  it("tells the service a member who sees only their own bookings may not have late bookings named", async () => {
+    requirePermissionMock.mockResolvedValue(
+      permissionContext({
+        organizationId: "org-1",
+        roles: [OrganizationRoles.SELF_SERVICE],
+      }) as never
+    );
+    // Their own booking, which is the only kind they can open.
+    dbMocks.bookingFindFirst.mockResolvedValue({
+      ...BOOKING,
+      custodianUserId: "user-current",
+    });
+
+    await loader(buildArgs());
+
+    expect(serviceMocks.getBookingModelTabData).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 
   it("scopes the booking to the caller's workspace and 404s outside it", async () => {
