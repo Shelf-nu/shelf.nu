@@ -404,7 +404,7 @@ function isMemberBackIn(
  * @param args.checkedInAssetIds - assets already checked back in
  * @param args.checkedOutAssetIds - assets this booking sent out, if known
  * @param args.hasCheckoutSessions - whether the booking has any check-out
- *   session; false when the server does not say
+ *   session; pass false when the server does not say
  * @returns the badge to render, or null for no badge
  * @see ../../../apps/webapp/app/components/booking/kit-row.tsx — the web rule
  */
@@ -414,14 +414,16 @@ export function resolveBookingKitBadge({
   bookingStatus,
   checkedInAssetIds,
   checkedOutAssetIds,
-  hasCheckoutSessions = false,
+  hasCheckoutSessions,
 }: {
   kit: BookingKit | null;
   members: BookingAsset[];
   bookingStatus: string;
   checkedInAssetIds: readonly string[];
   checkedOutAssetIds?: readonly string[];
-  hasCheckoutSessions?: boolean;
+  // Required, so a caller that forgets it fails to compile: left out, every
+  // kit with no marked member would read as having gone out all at once.
+  hasCheckoutSessions: boolean;
 }): BookingKitBadge | null {
   if (!kit) return null;
 
@@ -437,8 +439,9 @@ export function resolveBookingKitBadge({
   }
 
   if (FINISHED_BOOKING_STATUSES.includes(bookingStatus)) {
-    // An absent field (older server) and an empty one are the same statement:
-    // this kit has no markers, so it is read the legacy way.
+    // An absent marker field (older server) and an empty one are the same
+    // statement: this kit has no markers. `hasCheckoutSessions` decides what
+    // that means.
     // Set, not `Array.includes`: this runs once per kit row on every render,
     // and the marker list is booking-wide, so a linear scan per member costs
     // members x markers on a booking large enough for grouping to matter.
