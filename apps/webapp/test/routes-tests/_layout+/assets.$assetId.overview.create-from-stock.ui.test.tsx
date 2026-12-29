@@ -1,8 +1,8 @@
 /**
  * The "Create assets from stock" dialog: the warning when bookings plan to
  * take the units from the chosen place, the "Start at" number for several
- * assets, what it says for a stock with no units, and what a refused submit
- * changes on screen.
+ * assets, what it says for a stock with no units or an archived one, and what
+ * a refused submit changes on screen.
  *
  * The warning never blocks: only the free units and what the place has left
  * limit the number, and a booking left with too few there is flagged.
@@ -80,10 +80,12 @@ async function renderDialog(
   numbers: typeof stock,
   {
     unitOfMeasure = "reels",
+    archivedAt = null,
     status = 400,
     afterRefusal = numbers,
   }: {
     unitOfMeasure?: string | null;
+    archivedAt?: Date | null;
     status?: number;
     afterRefusal?: typeof stock | "forbidden";
   } = {}
@@ -117,7 +119,7 @@ async function renderDialog(
             id: "pool-1",
             title: "Reel",
             unitOfMeasure,
-            archivedAt: null,
+            archivedAt,
           },
           assetModels: [],
           totalAssetModels: 0,
@@ -348,5 +350,17 @@ describe("create assets from stock dialog", () => {
     expect(
       screen.getByRole("button", { name: "Create assets" })
     ).toBeDisabled();
+  });
+
+  it("asks to reinstate an archived stock, and offers no submit", async () => {
+    await renderDialog(stock, { archivedAt: new Date("2026-12-01") });
+
+    expect(
+      screen.getByText("This asset is archived. Reinstate it to make changes.")
+    ).toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+    expect(submitButton()).toHaveAccessibleDescription(
+      "This asset is archived. Reinstate it to make changes."
+    );
   });
 });

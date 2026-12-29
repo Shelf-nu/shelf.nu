@@ -1123,6 +1123,59 @@ describe("duplicateAsset", () => {
     expect(getSupabaseAdmin).not.toHaveBeenCalled();
   });
 
+  it("saves on each copy the signed URL of its own image file", async () => {
+    mockAssetCreate
+      .mockResolvedValueOnce({ id: "copy-1" })
+      .mockResolvedValueOnce({ id: "copy-2" });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    // why: no storage here; each upload answers with the path it was given.
+    vi.mocked(getSupabaseAdmin).mockReturnValue({
+      storage: {
+        from: () => ({
+          download: () =>
+            Promise.resolve({
+              data: { arrayBuffer: () => Promise.resolve(png) },
+              error: null,
+            }),
+          upload: (path: string) =>
+            Promise.resolve({ data: { path }, error: null }),
+        }),
+      },
+    } as unknown as ReturnType<typeof getSupabaseAdmin>);
+    vi.mocked(createSignedUrl).mockImplementation(({ filename }) =>
+      Promise.resolve(`https://files.example.com/${filename}?token=new`)
+    );
+
+    await duplicateAsset({
+      asset: makeSource({
+        mainImage:
+          "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-src/main-image-1?token=old",
+      }),
+      userId: "user-1",
+      amountOfDuplicates: 2,
+      organizationId: "org-1",
+    });
+
+    const savedImages = vi
+      .mocked(db.asset.update)
+      .mock.calls.filter(([{ data }]) => "mainImage" in data)
+      .map(([{ where, data }]) => [where.id, data.mainImage]);
+    expect(savedImages).toEqual([
+      [
+        "copy-1",
+        expect.stringMatching(
+          /^https:\/\/files\.example\.com\/user-1\/copy-1\/main-image-copy-\d+\?token=new$/
+        ),
+      ],
+      [
+        "copy-2",
+        expect.stringMatching(
+          /^https:\/\/files\.example\.com\/user-1\/copy-2\/main-image-copy-\d+\?token=new$/
+        ),
+      ],
+    ]);
+  });
+
   it("reports the original failure when deleting a copy also fails", async () => {
     mockAssetCreate
       .mockResolvedValueOnce({ id: "copy-1" })

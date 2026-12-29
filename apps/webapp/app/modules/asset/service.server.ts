@@ -5595,7 +5595,8 @@ export async function uploadAssetMainImage({
  *
  * @param params.assetId - The asset the image was uploaded for
  * @param params.organizationId - The asset's workspace
- * @param params.upload - The image `uploadAssetMainImage` returned
+ * @param params.upload - The image `uploadAssetMainImage` or
+ *   `uploadDuplicateAssetMainImage` returned
  * @returns `true` when the asset shows the image (its files were kept),
  *   `false` otherwise, including when the read or the removal failed
  */

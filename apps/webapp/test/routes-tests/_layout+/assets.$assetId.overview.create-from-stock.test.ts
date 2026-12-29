@@ -1,6 +1,6 @@
 /**
- * The "Create assets from stock" route: its action, and which assets its
- * loader opens for.
+ * The "Create assets from stock" route: its action, and whom and which
+ * assets its loader opens for.
  *
  * Pins the two grants it asks for (asset create, then asset update with the
  * workspace switches), what it forwards to the service, and where it sends
@@ -22,6 +22,7 @@ import {
 import type * as AssetService from "~/modules/asset/service.server";
 import { getAsset } from "~/modules/asset/service.server";
 import type * as AssetModelService from "~/modules/asset-model/service.server";
+import { getAssetModels } from "~/modules/asset-model/service.server";
 import {
   action,
   loader,
@@ -97,6 +98,15 @@ function post(fields: Record<string, string>) {
 
 const form = { count: "3", source: "loc-van", title: "Reel", assetModelId: "" };
 
+/** What `validatePermission` throws when the update grant is missing. */
+const noUpdateGrant = () =>
+  new ShelfError({
+    cause: null,
+    message: "You have no permission to perform this action",
+    status: 403,
+    label: "Permission",
+  });
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(requirePermission).mockResolvedValue({
@@ -134,14 +144,7 @@ describe("create assets from stock action", () => {
   });
 
   it("creates nothing when the update grant is missing", async () => {
-    mockValidate.mockRejectedValue(
-      new ShelfError({
-        cause: null,
-        message: "You have no permission to perform this action",
-        status: 403,
-        label: "Permission",
-      })
-    );
+    mockValidate.mockRejectedValue(noUpdateGrant());
 
     const response = (await action(post(form))) as Response;
 
@@ -246,6 +249,20 @@ describe("create assets from stock loader", () => {
     expect(refusal).toBeInstanceOf(Response);
     expect((refusal as Response).status).toBe(400);
     expect(getAssetsFromStockChoices).not.toHaveBeenCalled();
+  });
+
+  it("refuses a caller without the update grant before reading anything", async () => {
+    mockValidate.mockRejectedValue(noUpdateGrant());
+
+    const refusal = await open("QUANTITY_TRACKED").catch(
+      (cause: Response) => cause
+    );
+
+    expect(refusal).toBeInstanceOf(Response);
+    expect((refusal as Response).status).toBe(403);
+    expect(getAsset).not.toHaveBeenCalled();
+    expect(getAssetsFromStockChoices).not.toHaveBeenCalled();
+    expect(getAssetModels).not.toHaveBeenCalled();
   });
 
   it("opens for a quantity-tracked asset with its numbers", async () => {

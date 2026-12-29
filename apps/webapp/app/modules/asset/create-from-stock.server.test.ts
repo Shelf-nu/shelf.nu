@@ -573,16 +573,55 @@ describe("after createAssetsFromStock commits", () => {
     });
   });
 
+  it("tells the location's timeline that the units became assets, not that they were lost", async () => {
+    mockTransaction.mockResolvedValueOnce(committed as never);
+
+    await createAssetsFromStock(input);
+
+    expect(vi.mocked(writeAdjustmentLocationNotes).mock.calls).toEqual([
+      [
+        {
+          result: committed.adjustment,
+          userId: "user-1",
+          quantity: 2,
+          category: "INDIVIDUALIZED",
+          direction: "subtract",
+        },
+      ],
+    ]);
+  });
+
+  it("answers after 20 seconds when storage never finishes a copy", async () => {
+    vi.useFakeTimers();
+    try {
+      mockTransaction.mockResolvedValueOnce(committedWithPhoto as never);
+      vi.mocked(uploadDuplicateAssetMainImage).mockReturnValue(
+        new Promise(() => {})
+      );
+      const answered = vi.fn();
+      void createAssetsFromStock(input).then(answered);
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(uploadDuplicateAssetMainImage).toHaveBeenCalledTimes(2);
+      expect(answered).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answered).toHaveBeenCalledWith({
+        assets: [
+          { id: "a1", title: "Reel 1" },
+          { id: "a2", title: "Reel 2" },
+        ],
+        locationId: null,
+      });
+      expect(checkAndNotifyLowStock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives each asset its own copy of the image, and still succeeds when one copy fails", async () => {
     const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
-    mockTransaction.mockResolvedValueOnce({
-      ...committed,
-      pool: {
-        id: "pool-1",
-        organizationId: "org-1",
-        mainImage: "https://files.example.com/reel.jpg",
-      },
-    } as never);
+    mockTransaction.mockResolvedValueOnce(committedWithPhoto as never);
     vi.mocked(uploadDuplicateAssetMainImage).mockImplementation(
       (_image, assetId) =>
         assetId === "a1"
@@ -617,14 +656,7 @@ describe("after createAssetsFromStock commits", () => {
 
   it("removes only the copy no asset took, and still succeeds when that fails", async () => {
     const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
-    mockTransaction.mockResolvedValueOnce({
-      ...committed,
-      pool: {
-        id: "pool-1",
-        organizationId: "org-1",
-        mainImage: "https://files.example.com/reel.jpg",
-      },
-    } as never);
+    mockTransaction.mockResolvedValueOnce(committedWithPhoto as never);
     vi.mocked(uploadDuplicateAssetMainImage).mockImplementation(
       (_image, assetId) => Promise.resolve(imageCopy(assetId))
     );
