@@ -68,6 +68,15 @@ model User {
   // recently-active member (join via UserOrganization). Null until first use.
   lastMobileActiveAt DateTime?
 
+  // The "turn on two-factor" prompt shown after sign-in to password users
+  // without an authenticator (see app/modules/auth/mfa/setup-prompt.ts).
+  // "Not now" hides it until mfaPromptSnoozedUntil and counts in
+  // mfaPromptSnoozeCount; "Don't ask again" sets mfaPromptDeclinedAt, after
+  // which it never shows. Null / 0 until the person first answers it.
+  mfaPromptSnoozedUntil DateTime?
+  mfaPromptSnoozeCount  Int       @default(0)
+  mfaPromptDeclinedAt   DateTime?
+
   // User datetime-formatting preferences. Nullable: null = not yet detected, so
   // the resolver falls back to live browser hints (today's behavior) until the
   // user's next authenticated load lazily backfills concrete values. See

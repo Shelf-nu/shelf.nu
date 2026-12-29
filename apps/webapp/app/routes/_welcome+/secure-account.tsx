@@ -5,8 +5,10 @@
  * It reuses the enrollment flow of the Security tab (`EnrollAuthenticator`),
  * which posts to that tab's action, so this route has no action of its own.
  * Skipping, or finishing (including saving the backup codes), continues to
- * `next`, the page onboarding was heading to. SSO users and users who already
- * have an authenticator never see it.
+ * `next`, the page onboarding was heading to. Skipping also counts as "Not
+ * now" for the two-factor prompt the app layout shows, so the person is not
+ * asked again straight away. SSO users and users who already have an
+ * authenticator never see it.
  *
  * @see {@link file://./onboarding.tsx} the redirect that sends people here
  * @see {@link file://./../_layout+/account-details.security.tsx} the action the enrollment posts to
@@ -18,7 +20,14 @@ import type {
   MetaFunction,
   ShouldRevalidateFunctionArgs,
 } from "react-router";
-import { data, redirect, useLoaderData } from "react-router";
+import {
+  data,
+  redirect,
+  useFetcher,
+  useLoaderData,
+  useNavigate,
+} from "react-router";
+import { MFA_SETUP_PROMPT_ACTION } from "~/components/layout/mfa-setup-prompt";
 import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
 import { Button } from "~/components/shared/button";
 import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
@@ -110,13 +119,39 @@ export default function SecureAccount() {
           onDone={() => setDone(true)}
           wayOut={
             <div className="mt-6">
-              <Button to={next} variant="secondary">
-                Skip for now
-              </Button>
+              <SkipButton next={next} />
             </div>
           }
         />
       )}
     </div>
+  );
+}
+
+/**
+ * "Skip for now": stores the skip as a "Not now" answer to the two-factor
+ * prompt, then continues to `next`. Without it, the app would ask again the
+ * moment the person arrives. The save does not hold up the navigation.
+ *
+ * @param props.next - Where onboarding was heading, already made safe
+ */
+function SkipButton({ next }: { next: string }) {
+  const fetcher = useFetcher();
+  const navigate = useNavigate();
+
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      onClick={() => {
+        void fetcher.submit(
+          { answer: "snooze" },
+          { method: "post", action: MFA_SETUP_PROMPT_ACTION }
+        );
+        void navigate(next);
+      }}
+    >
+      Skip for now
+    </Button>
   );
 }

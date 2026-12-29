@@ -28,6 +28,7 @@ import {
   CommandPaletteRoot,
 } from "~/components/layout/command-palette";
 import { FlashNoticeToast } from "~/components/layout/flash-notice";
+import { MfaSetupPrompt } from "~/components/layout/mfa-setup-prompt";
 import { NewVersionPrompt } from "~/components/layout/new-version-prompt";
 import AppSidebar from "~/components/layout/sidebar/app-sidebar";
 import {
@@ -55,6 +56,7 @@ import {
   isFullImportPayload,
   shapeActiveImportForViewer,
 } from "~/modules/asset-import/viewer-payload";
+import { getMfaSetupPrompt } from "~/modules/auth/mfa/setup-prompt.server";
 import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { getPendingApprovalCount } from "~/modules/booking/service.server";
@@ -97,6 +99,7 @@ import {
 } from "~/utils/stripe.server";
 import { canUseAudits, canUseBookings } from "~/utils/subscription.server";
 import { tw } from "~/utils/tw";
+import { resolveUserGreetingName } from "~/utils/user";
 
 export const links: LinksFunction = () => [{ rel: "stylesheet", href: styles }];
 
@@ -164,6 +167,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           tierId: true,
           hasUnpaidInvoice: true,
           warnForNoPaymentMethod: true,
+          mfaPromptSnoozedUntil: true,
+          mfaPromptSnoozeCount: true,
+          mfaPromptDeclinedAt: true,
           roles: { select: { id: true, name: true } },
           userOrganizations: {
             where: {
@@ -348,9 +354,27 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       ),
     ]);
 
+    // The "turn on two-factor" ask. Not stacked on top of the sequential-id
+    // migration dialog, which needs the screen to itself.
+    const mfaSetupPrompt = needsSequentialIdMigration
+      ? ({ show: false } as const)
+      : getMfaSetupPrompt({
+          accessToken: authSession.accessToken,
+          user,
+          now: new Date(),
+        });
+    // The stored answers stay on the server; the page gets only the decision.
+    const {
+      mfaPromptSnoozedUntil: _snoozedUntil,
+      mfaPromptSnoozeCount: _snoozeCount,
+      mfaPromptDeclinedAt: _declinedAt,
+      ...userForPage
+    } = user;
+
     return data(
       payload({
-        user,
+        user: userForPage,
+        mfaSetupPrompt,
         organizations,
         currentOrganizationId: organizationId,
         bookingSettings,
@@ -435,6 +459,7 @@ export default function App() {
     currentOrganizationId,
     activeAssetImport,
     user,
+    mfaSetupPrompt,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
@@ -520,6 +545,14 @@ export default function App() {
             <SequentialIdMigrationModal
               key={currentOrganizationId}
               organizationId={currentOrganizationId}
+            />
+          ) : null}
+
+          {/* After the workspace hydrates, so it never sits on the spinner. */}
+          {mfaSetupPrompt.show && !workspaceSwitching ? (
+            <MfaSetupPrompt
+              greetingName={resolveUserGreetingName(user)}
+              canDecline={mfaSetupPrompt.canDecline}
             />
           ) : null}
 

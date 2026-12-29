@@ -25,6 +25,24 @@ sign-in step, so a stolen or guessed password is not enough to get in.
 
 Shelf also offers this setup once, right after onboarding, with a clear skip.
 
+### The reminder after sign-in
+
+People who never open the Security tab would not learn two-factor exists, so
+the app asks them. A dialog ("Protect your account with two-factor") shows on
+the first page after sign-in to password users who have no authenticator. SSO
+users are never asked, and it never shows on the Security tab itself.
+
+| Answer                  | What happens                                                      |
+| ----------------------- | ----------------------------------------------------------------- |
+| **Set up two-factor**   | Opens the Security tab. Asked again after a day if not finished.  |
+| **Not now** (or Escape) | Hidden for 30 days.                                               |
+| **Don't ask again**     | Never shown again. Offered from the second time the dialog shows. |
+
+Skipping the onboarding step counts as **Not now**. The answers are stored on
+the user (`mfaPromptSnoozedUntil`, `mfaPromptSnoozeCount`,
+`mfaPromptDeclinedAt`), so they apply on every browser. See
+`app/modules/auth/mfa/setup-prompt.server.ts`.
+
 The emailed code is asked for only when the user has no authenticator yet. It
 proves that the person adding the first authenticator can read the account's
 mailbox, so an unattended or copied browser session is not enough to take over
@@ -208,8 +226,9 @@ signs in once after the upgrade.
 
 Two database migrations ship with the release: `MfaBackupCode` and
 `MfaCodeLock`, then `AccountConfirmationCode` (with its enum
-`AccountConfirmationPurpose`). The normal startup migration step applies them,
-so there is nothing to run by hand.
+`AccountConfirmationPurpose`). A later release adds three columns to `User`
+for [the reminder after sign-in](#the-reminder-after-sign-in). The normal
+startup migration step applies them, so there is nothing to run by hand.
 
 <!-- prettier-ignore -->
 > [!WARNING]
