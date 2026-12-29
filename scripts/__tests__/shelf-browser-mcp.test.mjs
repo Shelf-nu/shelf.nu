@@ -20,6 +20,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -148,6 +149,18 @@ test("toDotenv skips values that dotenv cannot hold", () => {
   assert.equal(env.NEWLINE_PASSWORD, undefined);
   assert.equal(env.ALLQUOTES_PASSWORD, undefined);
   assert.equal(env.OWNER_PASSWORD, "ok");
+});
+
+test("toDotenv skips a backslash-n value that needs double quotes", () => {
+  // Inside double quotes the parser turns a literal \n or \r into a real one.
+  const roles = {
+    ESCAPED: { email: "e@example.com", password: "it's`a\\nb" },
+    SINGLE: { email: "s@example.com", password: "a\\nb`" },
+  };
+  const env = parseEnv(toDotenv(roles));
+  assert.equal(env.ESCAPED_PASSWORD, undefined);
+  assert.equal(env.SINGLE_PASSWORD, "a\\nb`");
+  assert.deepEqual(unusableRoles(roles), ["ESCAPED"]);
 });
 
 test("unusableRoles names the roles left out of the secrets", () => {
@@ -376,5 +389,24 @@ test("writeSecretsFile writes a file only the owner can read", () => {
     assert.equal(readFileSync(path, "utf8"), "A=1\n");
   } finally {
     rmSync(path, { force: true });
+  }
+});
+
+test("writeSecretsFile removes its own file when the write fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "shelf-browser-test-"));
+  try {
+    assert.throws(
+      () =>
+        writeSecretsFile("A=1\n", {
+          dir,
+          write: () => {
+            throw new Error("EFBIG");
+          },
+        }),
+      /EFBIG/
+    );
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

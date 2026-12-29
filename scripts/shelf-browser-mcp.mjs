@@ -33,8 +33,10 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   lstatSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -122,8 +124,9 @@ export function parseAccounts(text) {
 /**
  * Quotes a value for the dotenv parser Playwright uses. That parser has no
  * escape for quote characters, so the value is wrapped in a quote character it
- * does not contain. Values with a newline, or with all three quote characters,
- * cannot be written and return null.
+ * does not contain. Values with a newline, with all three quote characters, or
+ * with a literal `\n` or `\r` that would need double quotes (where the parser
+ * expands it) cannot be written and return null.
  *
  * @param {string} value - Raw value
  * @returns {string | null} Quoted value, or null if it cannot be represented
@@ -131,7 +134,10 @@ export function parseAccounts(text) {
 function quoteDotenv(value) {
   if (value.includes("\n") || value.includes("\r")) return null;
   const quote = ["'", "`", '"'].find((q) => !value.includes(q));
-  return quote ? `${quote}${value}${quote}` : null;
+  if (!quote) return null;
+  // Inside double quotes the parser turns a literal \n or \r into a real one.
+  if (quote === '"' && /\\[nr]/.test(value)) return null;
+  return `${quote}${value}${quote}`;
 }
 
 /**
@@ -307,17 +313,33 @@ export function buildArgs({ headed, secretsPath, baseUrl }) {
 }
 
 /**
- * Writes the secrets to a temp file only the current user can read.
+ * Writes the secrets to a temp file only the current user can read. If the
+ * write fails after the file was created, the partial file is removed before
+ * the error is thrown; a name that already exists is never touched.
  *
  * @param {string} content - Dotenv contents
+ * @param {object} [options]
+ * @param {string} [options.dir] - Folder for the file (default: the OS temp dir)
+ * @param {(fd: number, content: string) => void} [options.write] - Writes the
+ *   content to the open file; replaceable in tests
  * @returns {string} Path of the new file
+ * @throws The open or write error
  */
-export function writeSecretsFile(content) {
-  const path = join(
-    tmpdir(),
-    `shelf-browser-${randomBytes(8).toString("hex")}.env`
-  );
-  writeFileSync(path, content, { mode: 0o600, flag: "wx" });
+export function writeSecretsFile(
+  content,
+  { dir = tmpdir(), write = writeFileSync } = {}
+) {
+  const path = join(dir, `shelf-browser-${randomBytes(8).toString("hex")}.env`);
+  // Exclusive create: throws if the name exists, before this call owns a file.
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    write(fd, content);
+  } catch (error) {
+    closeSync(fd);
+    rmSync(path, { force: true });
+    throw error;
+  }
+  closeSync(fd);
   return path;
 }
 
@@ -427,8 +449,9 @@ function main() {
   const skipped = accounts ? unusableRoles(accounts.roles) : [];
   if (skipped.length) {
     warn(
-      `roles left out (missing email or password, or a value with a newline ` +
-        `or all three quote characters): ${skipped.join(", ")}`
+      `roles left out (missing email or password, or a value with a newline, ` +
+        `all three quote characters, or both quote kinds plus a literal \\n): ` +
+        skipped.join(", ")
     );
   }
   const dotenv = accounts ? toDotenv(accounts.roles) : "";

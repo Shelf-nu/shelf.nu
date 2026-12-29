@@ -117,7 +117,8 @@ server reads it directly, but any other program you run can still open it.
 - When the browser server starts, it writes
   `.claude/browser-testing/session.json` (gitignored): the base URL, workspace
   and role names, with no emails or passwords. That is what the agent reads.
-  Roles it left out (missing email or password, or a value with a newline) are
+  Roles it left out (missing email or password, or a password it cannot pass on
+  unchanged, such as one with a newline) are
   listed there and in its log.
 
 ## Using it
