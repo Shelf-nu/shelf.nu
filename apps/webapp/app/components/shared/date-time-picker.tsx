@@ -486,7 +486,7 @@ export function DateTimePicker({
 
   // The typed-validity error wins over the external (server/validation) one,
   // which speaks of the emptied wire, not of the text the user sees. Drives the
-  // red border, aria-invalid, and the error message below the field — one
+  // red border, aria-invalid, and the error message below the field: one
   // rendering path for both sources.
   const displayError = textState === "reported" ? unreadableMessage : error;
 
