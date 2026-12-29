@@ -2562,7 +2562,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     );
     // A row scanned again starts back at "where they came from".
     setReturnChoices((prev) =>
-      targetId in prev ? setReturnChoice(prev, targetId, null) : prev
+      targetId in prev
+        ? setReturnChoice<ReturnLocationChoice>(prev, targetId, null)
+        : prev
     );
   };
 
