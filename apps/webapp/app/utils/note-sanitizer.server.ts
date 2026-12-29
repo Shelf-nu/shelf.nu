@@ -1,4 +1,6 @@
+import { checkExhaustiveSwitch } from "./check-exhaustive-switch";
 import { formatDate, type ResolvedFormatPrefs } from "./date-format";
+import type { MarkdocTagName } from "./markdoc.config";
 import { cleanMarkdownFormatting } from "./markdown-cleaner";
 
 const decodeHtmlEntities = (text: string): string =>
@@ -34,6 +36,13 @@ const parseMarkdocAttributes = (rawAttributes: string) => {
   return attributes;
 };
 
+/**
+ * A tag that can stand in a note on its own. `raw` is left out: it wraps text
+ * between an opening and a closing tag, which `MARKDOC_TAG_REGEX` never
+ * matches.
+ */
+type NoteTagName = Exclude<MarkdocTagName, "raw">;
+
 const sanitizeMarkdocTags = (
   text: string,
   prefs: ResolvedFormatPrefs
@@ -42,7 +51,10 @@ const sanitizeMarkdocTags = (
     MARKDOC_TAG_REGEX,
     (_fullMatch, tagName: string, rawAttributes: string) => {
       const attrs = parseMarkdocAttributes(rawAttributes);
-      switch (tagName) {
+      // Typed as the registered tags so a missing case fails typecheck. A
+      // stored note can still hold any other tag, which `default` reads.
+      const noteTag = tagName as NoteTagName;
+      switch (noteTag) {
         case "link": {
           const textAttr = attrs.text ?? attrs.to ?? "";
           return decodeHtmlEntities(textAttr);
@@ -100,7 +112,19 @@ const sanitizeMarkdocTags = (
           }
           return newText || oldText;
         }
+        case "name": {
+          return decodeHtmlEntities(attrs.text ?? "");
+        }
+        case "tag":
+        case "category_badge": {
+          return decodeHtmlEntities(attrs.name ?? "");
+        }
+        // Thumbnails have no words; the text around the tag stands on its own.
+        case "audit_images": {
+          return "";
+        }
         default: {
+          checkExhaustiveSwitch(noteTag);
           const textAttr = attrs.text ?? "";
           return textAttr ? decodeHtmlEntities(textAttr) : "";
         }
