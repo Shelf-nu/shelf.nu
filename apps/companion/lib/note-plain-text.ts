@@ -212,21 +212,23 @@ export function markdocToPlainText(
 const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~]|\n)/g;
 
 /**
- * A one-character stand-in for each escaped bracket and parenthesis, so an
- * escaped one never starts or ends a Markdown link. Private-use characters
+ * A one-character stand-in for each escaped bracket, parenthesis and
+ * asterisk, so an escaped one never starts or ends a Markdown link and is
+ * never taken for part of a bold marker. Private-use characters
  * no step of `markdocToPlainText` rewrites; the same characters typed into a
  * note are held as text first, so every stand-in is a generated one.
  */
-const LINK_PUNCTUATION_STAND_IN: Readonly<Record<string, string>> = {
+const ESCAPED_STAND_IN: Readonly<Record<string, string>> = {
   "[": "\uE002",
   "]": "\uE003",
   "(": "\uE004",
   ")": "\uE005",
+  "*": "\uE006",
 };
 
 /** The character each stand-in stands for. */
 const STOOD_IN = Object.fromEntries(
-  Object.entries(LINK_PUNCTUATION_STAND_IN).map(([character, standIn]) => [
+  Object.entries(ESCAPED_STAND_IN).map(([character, standIn]) => [
     standIn,
     character,
   ])
@@ -235,13 +237,13 @@ const STOOD_IN = Object.fromEntries(
 /**
  * Removes Markdown backslash escapes, as a Markdown reader shows them: the
  * escaped character stays, the backslash goes, and an escaped line break is
- * a line break. Escaped brackets and parentheses already replaced by their
- * stand-ins read as the characters again.
+ * a line break. Escaped characters already replaced by their stand-ins
+ * ({@link ESCAPED_STAND_IN}) read as the characters again.
  */
 function unescapeMarkdown(text: string): string {
   return text
     .replace(MARKDOWN_ESCAPE, (_escape, character: string) => character)
-    .replace(/[\uE002-\uE005]/g, (standIn) => STOOD_IN[standIn] ?? standIn);
+    .replace(/[\uE002-\uE006]/g, (standIn) => STOOD_IN[standIn] ?? standIn);
 }
 
 /** A Markdoc `link` tag, with its attributes in group 1. */
@@ -422,7 +424,7 @@ export function markdocToSegments(
 
   // The stand-in characters a note types itself are held as text first,
   // so every stand-in left in the note is one this function made.
-  let source = content.replace(/[\uE000-\uE005]/g, (character) =>
+  let source = content.replace(/[\uE000-\uE006]/g, (character) =>
     hold({ type: "text", text: character })
   );
   if (multiline) {
@@ -502,15 +504,14 @@ export function markdocToSegments(
     });
   }
   if (multiline) {
-    // An escaped bracket or parenthesis is a literal character: its
-    // stand-in never starts or ends a Markdown link, and reads as the
-    // character again in a link's label, its URL and the text. Every escape
+    // An escaped bracket, parenthesis or asterisk is a literal character: its
+    // stand-in never starts or ends a Markdown link or a bold marker, and
+    // reads as the character again in a link's label, its URL and the text. Every escape
     // is read before anything is linked, so an escape inside a typed URL is
     // gone from the URL.
     source = source.replace(
       MARKDOWN_ESCAPE,
-      (escape, character: string) =>
-        LINK_PUNCTUATION_STAND_IN[character] ?? escape
+      (escape, character: string) => ESCAPED_STAND_IN[character] ?? escape
     );
   }
   const unescape = multiline ? unescapeMarkdown : (text: string) => text;

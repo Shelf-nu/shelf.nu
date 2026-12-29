@@ -970,6 +970,29 @@ test("escaped asterisks in a link's label stay, and bold markers go", () => {
   }
 });
 
+test("a typed asterisk next to emphasis stays, in the text and in a label", () => {
+  // As the web editor stores "5*" before "new" in italics or in bold. Italic
+  // markers show as typed; bold markers go.
+  for (const [stored, shown] of [
+    ["5\\**new*", "5**new*"],
+    ["5\\***new**", "5*new"],
+  ] as const) {
+    assert.deepEqual(
+      markdocToSegments(stored, format, BASE, BOOKING_COMMENT_READING),
+      [{ type: "text", text: shown }]
+    );
+    assert.deepEqual(
+      markdocToSegments(
+        `[${stored}](https://example.com)`,
+        format,
+        BASE,
+        BOOKING_COMMENT_READING
+      ),
+      [{ type: "link", text: shown, url: "https://example.com" }]
+    );
+  }
+});
+
 test("a comment full of unmatched backticks and fences is read quickly", () => {
   const long = [
     Array.from({ length: 200 }, (_, i) => "`".repeat(i + 1)).join(" "),
