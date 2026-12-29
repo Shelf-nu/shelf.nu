@@ -1533,11 +1533,43 @@ describe("manage-kits loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       // Models without assets are hidden unless the URL turns them on.
       showModelsWithoutAssets: false,
       clampPageToResults: true,
       pinReservedModels: true,
     });
+  });
+
+  it("tells the Models tab a member who sees only their own bookings may not have late bookings named", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+      ...permissionContext({
+        organizationId: "org123",
+        roles: [OrganizationRoles.SELF_SERVICE],
+      }),
+      userOrganizations: [],
+      organizations: [],
+      currentOrganization: {} as any,
+      canUseBarcodes: false,
+      canUseAudits: false,
+    });
+    vi.mocked(modelRequestService.getBookingModelTabData).mockResolvedValue({
+      showModelsTab: true,
+      assetModels: [],
+      modelsPage: 1,
+      modelsPerPage: 50,
+      totalAssetModels: 1,
+      matchedAssetModels: 1,
+      modelRequests: [],
+    });
+
+    await loader(
+      createLoaderArgs({ context: mockContext, params: mockParams })
+    );
+
+    expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith(
+      expect.objectContaining({ viewer: { seesAllBookings: false } })
+    );
   });
 
   it("forwards the Models tab search and page from the URL", async () => {
@@ -1564,6 +1596,7 @@ describe("manage-kits loader — Models tab payload", () => {
     expect(modelRequestService.getBookingModelTabData).toHaveBeenCalledWith({
       organizationId: "org123",
       booking: mockLoaderBooking,
+      viewer: { seesAllBookings: true },
       search: "dell",
       page: 2,
       showModelsWithoutAssets: true,

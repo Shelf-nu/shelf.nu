@@ -21,6 +21,8 @@
  * @see {@link file://./../../../app/routes/api+/asset-models.availability.ts}
  * @see {@link file://./../../../app/routes/api+/bookings.$bookingId.model-availability.ts} The same question, for a booking that exists
  */
+import { permissionContext } from "@helpers/role-access";
+import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 import { loader } from "~/routes/api+/asset-models.availability";
 
@@ -67,9 +69,19 @@ vitest.mock("~/database/db.server", () => ({
 
 // why: the availability maths runs several aggregates against Postgres and has
 // its own tests. Here it is the seam whose CALLS are under assertion.
-vitest.mock("~/modules/booking-model-request/service.server", () => ({
-  getAssetModelAvailability: vitest.fn(),
-}));
+// `unitsNotReturnedForViewer` stays real: it is the pure rule deciding whether a
+// late booking is named, and the route's use of it is under test here.
+vitest.mock(
+  "~/modules/booking-model-request/service.server",
+  async (importOriginal) => ({
+    unitsNotReturnedForViewer: (
+      await importOriginal<
+        typeof import("~/modules/booking-model-request/service.server")
+      >()
+    ).unitsNotReturnedForViewer,
+    getAssetModelAvailability: vitest.fn(),
+  })
+);
 
 import { db } from "~/database/db.server";
 import { getAssetModelAvailability } from "~/modules/booking-model-request/service.server";
@@ -137,6 +149,10 @@ type Body = {
     assetModelId: string;
     alreadyReserved: number;
     available: number;
+    notReturned: {
+      count: number;
+      bookings: { id: string; name: string; units: number }[];
+    };
   }[];
 };
 
@@ -162,10 +178,11 @@ describe("asset-model window availability endpoint", () => {
     // `.mock.calls`, which without this carry the previous test's calls.
     vitest.clearAllMocks();
 
-    vitest.mocked(requirePermission).mockResolvedValue({
-      organizationId: "org-1",
-      role: "ADMIN",
-    } as never);
+    vitest
+      .mocked(requirePermission)
+      .mockResolvedValue(
+        permissionContext({ organizationId: "org-1" }) as never
+      );
 
     vitest.mocked(resolveUserFormatPrefsById).mockResolvedValue({
       timeZone: "Asia/Tokyo",
@@ -182,9 +199,10 @@ describe("asset-model window availability endpoint", () => {
       )
     );
 
-    vitest
-      .mocked(getAssetModelAvailability)
-      .mockResolvedValue({ available: 7 } as never);
+    vitest.mocked(getAssetModelAvailability).mockResolvedValue({
+      available: 7,
+      notReturned: { count: 0, bookings: [] },
+    } as never);
   });
 
   it("answers with no rows and measures nothing when both dates are missing", async () => {
@@ -275,9 +293,56 @@ describe("asset-model window availability endpoint", () => {
     expect(body.from).toBe("2026-10-01T09:00");
     expect(body.to).toBe("2026-10-02T17:00");
     expect(body.models).toEqual([
-      { assetModelId: "model-1", alreadyReserved: 0, available: 7 },
-      { assetModelId: "model-2", alreadyReserved: 0, available: 7 },
+      {
+        assetModelId: "model-1",
+        alreadyReserved: 0,
+        available: 7,
+        notReturned: { count: 0, bookings: [] },
+      },
+      {
+        assetModelId: "model-2",
+        alreadyReserved: 0,
+        available: 7,
+        notReturned: { count: 0, bookings: [] },
+      },
     ]);
+  });
+
+  describe("available units still out on a booking that should have ended", () => {
+    const LATE = {
+      count: 1,
+      bookings: [{ id: "late", name: "Late shoot", units: 1 }],
+    };
+    const window = {
+      from: "2026-10-01T09:00",
+      to: "2026-10-02T17:00",
+      assetModelIds: ["model-1"],
+    };
+
+    beforeEach(() => {
+      vitest
+        .mocked(getAssetModelAvailability)
+        .mockResolvedValue({ available: 7, notReturned: LATE } as never);
+    });
+
+    it("names the late booking for a member who sees every booking", async () => {
+      const body = await load(window);
+
+      expect(body.models?.[0].notReturned).toEqual(LATE);
+    });
+
+    it("sends the count alone to a member who sees only their own bookings", async () => {
+      vitest.mocked(requirePermission).mockResolvedValue(
+        permissionContext({
+          organizationId: "org-1",
+          roles: [OrganizationRoles.SELF_SERVICE],
+        }) as never
+      );
+
+      const body = await load(window);
+
+      expect(body.models?.[0].notReturned).toEqual({ count: 1, bookings: [] });
+    });
   });
 
   it("reads the wall-clock dates in the acting user's preference zone", async () => {

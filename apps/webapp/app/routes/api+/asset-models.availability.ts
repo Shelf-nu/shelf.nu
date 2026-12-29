@@ -28,7 +28,10 @@ import { DateTime } from "luxon";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
-import { getAssetModelAvailability } from "~/modules/booking-model-request/service.server";
+import {
+  getAssetModelAvailability,
+  unitsNotReturnedForViewer,
+} from "~/modules/booking-model-request/service.server";
 import type { BookingModelAvailabilityRow } from "~/routes/api+/bookings.$bookingId.model-availability";
 import { getClientHint } from "~/utils/client-hints";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
@@ -109,7 +112,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   try {
     // `booking:create` rather than `booking:read`: this endpoint exists for the
     // create flow, so the gate is the one the create itself applies.
-    const { organizationId } = await requirePermission({
+    const { organizationId, access } = await requirePermission({
       userId,
       request,
       entity: PermissionEntity.booking,
@@ -200,6 +203,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         // total a row shows is exactly what the user is typing.
         alreadyReserved: 0,
         available: availability.available,
+        notReturned: unitsNotReturnedForViewer(availability.notReturned, {
+          seesAllBookings: access.bookings.seeAll,
+        }),
       });
     }
 

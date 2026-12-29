@@ -135,6 +135,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     const modelTabData = await getBookingModelTabData({
       organizationId,
       booking,
+      viewer: { seesAllBookings: access.bookings.seeAll },
       search,
       page,
       perPage,
