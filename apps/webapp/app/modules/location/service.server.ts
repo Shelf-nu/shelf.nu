@@ -153,10 +153,10 @@ async function assertAssetsInOrganization({
  * SECURITY: Asserts that every supplied kit ID belongs to `organizationId`.
  *
  * Service-layer defense-in-depth guard for the location ↔ kit mutation
- * helpers (`updateLocationKits`). Without this check, Prisma's 1:N
- * `connect`/`disconnect` on `Location.kits` happily accepts cross-org
- * `kitId`s supplied via the form payload — silently reparenting a victim's
- * kit (and its cascading assets) out of their workspace (CWE-862 / IDOR).
+ * helpers (`updateLocationKits`). Without this check, Prisma's 1:N `connect`
+ * on `Location.kits` happily accepts cross-org `kitId`s supplied via the form
+ * payload, silently reparenting a victim's kit (and its cascading assets) out
+ * of their workspace (CWE-862 / IDOR).
  *
  * @throws {ShelfError} 403 if any of `ids` does not belong to `organizationId`
  */
@@ -2946,24 +2946,23 @@ export async function updateLocationKits({
         },
       });
 
-      const locationKits = location.kits.map((kit) => kit.id);
       /**
        * New kits that needs to be added are
        * - Previously added kits
        * - All kits with applied filters
+       * without the ones the user unticked. An unticked kit can have moved to
+       * another location since the page loaded: adding it here only to remove
+       * it again would leave it without a location.
        */
       kitIds = [
-        ...new Set([
-          ...allKits.map((kit) => kit.id),
-          ...locationKits.filter((kit) => !removedKitIds.includes(kit)),
-        ]),
-      ];
+        ...new Set([...allKits, ...location.kits].map((kit) => kit.id)),
+      ].filter((kitId) => !removedKitIds.includes(kitId));
     }
 
     /**
      * SECURITY: every submitted kit ID (add or remove) must belong to the
-     * caller's organization. Without this guard, Prisma's `connect`/`disconnect`
-     * on `Location.kits` accepts cross-org IDs, silently reparenting another
+     * caller's organization. Without this guard, Prisma's `connect` on
+     * `Location.kits` accepts cross-org IDs, silently reparenting another
      * workspace's kit (and its cascading assets) to the caller's location
      * (CWE-862).
      */

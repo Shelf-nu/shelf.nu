@@ -22,6 +22,7 @@ import {
   updateKitLocation,
 } from "~/modules/kit/service.server";
 import { updateLocationKits } from "~/modules/location/service.server";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 
 import { disconnectTestDb, getTestDb } from "./client";
 import { seedOrgWithPool } from "./fixtures";
@@ -536,6 +537,31 @@ describe("saving a location's Add kits picker", () => {
       },
       { asset: "Pool asset", kit: "Lens kit", from: null, to: "Van", units: 4 },
     ]);
+    expect(
+      await getTestDb().activityEvent.count({
+        where: { organizationId, locationId: vanId },
+      })
+    ).toBe(4);
+  });
+
+  it("leaves an unticked kit where another save moved it when all kits are selected", async () => {
+    // The page still lists the Camera kit at Van, so it submits it as removed.
+    await bulkMove([cameraKitId], warehouseId);
+
+    await savePicker(vanId, [ALL_SELECTED_KEY], [cameraKitId]);
+
+    expect(await kitLocations()).toEqual({
+      "Camera kit": "Warehouse",
+      "Lens kit": "Van",
+    });
+    expect(await placements()).toEqual([
+      { asset: "Camera", at: "Warehouse", units: 1, kit: null },
+      { asset: "Lens", at: "Van", units: 1, kit: null },
+      { asset: "Pool asset", at: "Van", units: 4, kit: "Lens kit" },
+      { asset: "Pool asset", at: "Van", units: 2, kit: null },
+      { asset: "Pool asset", at: "Warehouse", units: 3, kit: "Camera kit" },
+      { asset: "Pool asset", at: "Warehouse", units: 6, kit: null },
+    ]);
   });
 
   it("records a member's departure on the location it leaves", async () => {
@@ -623,6 +649,14 @@ describe("saving a location's Add kits picker", () => {
           units: 4,
         },
       ]);
+      const left =
+        "Db removed the asset from location Van via parent kit removal.";
+      expect(await assetHistory(cameraId)).toEqual([left]);
+      expect(await assetHistory(lensId)).toEqual([left]);
+      expect(await assetHistory(filtersId)).toEqual([
+        "Db removed 3 units from Van via parent kit removal.",
+        "Db removed 4 units from Van via parent kit removal.",
+      ]);
     }
   );
 
@@ -664,12 +698,23 @@ describe("saving a location's Add kits picker", () => {
     "leaves everything in place when $change a kit cannot be recorded",
     async ({ save }) => {
       await bulkMove([cameraKitId], vanId);
-      const before = [await kitLocations(), await placements()];
-      vi.mocked(recordEvents).mockRejectedValueOnce(new Error("not recorded"));
+      const state = async () => [
+        await kitLocations(),
+        await placements(),
+        await moveEvents(),
+      ];
+      const before = await state();
+      const { recordEvents: write } = await vi.importActual<
+        typeof import("~/modules/activity-event/service.server")
+      >("~/modules/activity-event/service.server");
+      vi.mocked(recordEvents).mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw new Error("not recorded");
+      });
 
       await expect(save()).rejects.toThrow();
 
-      expect([await kitLocations(), await placements()]).toEqual(before);
+      expect(await state()).toEqual(before);
     }
   );
 
