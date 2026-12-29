@@ -10,7 +10,7 @@
  * @see {@link file://./model-units-not-returned.tsx}
  */
 import type { ReactElement } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
 import { describe, expect, it } from "vitest";
 import {
@@ -82,6 +82,28 @@ describe("ModelUnitsNotReturnedBadge", () => {
     expect(screen.getByText("1 not returned yet")).toHaveClass("text-gray-700");
     expect(screen.getByText("1 not returned yet")).not.toHaveClass(
       "text-warning-700"
+    );
+  });
+
+  it("opens a popover with the booking links when bookings are named", async () => {
+    renderInRouter(<ModelUnitsNotReturnedBadge notReturned={oneLateUnit} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "1 not returned yet" }));
+
+    expect(
+      await screen.findByRole("link", { name: "Booking A" })
+    ).toHaveAttribute("href", "/bookings/booking-a");
+  });
+
+  it("is a plain tab-stop chip when no booking is named", () => {
+    renderInRouter(
+      <ModelUnitsNotReturnedBadge notReturned={{ count: 2, bookings: [] }} />
+    );
+
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("2 not returned yet")).toHaveAttribute(
+      "tabindex",
+      "0"
     );
   });
 

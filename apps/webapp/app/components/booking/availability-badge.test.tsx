@@ -4,10 +4,18 @@
  * Pinned here: the chip is a tab stop, an explanation that holds links opens
  * in a popover whose links are in the document for the keyboard to reach,
  * Escape closes it, and opening it never clicks the row around the chip.
+ * Focus moves into the popover only for the keyboard: a pointer that opens
+ * and closes it leaves focus where it was.
  *
  * @see {@link file://./availability-label.tsx}
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AvailabilityBadge } from "./availability-label";
@@ -113,6 +121,97 @@ describe("AvailabilityBadge", () => {
       await waitFor(() =>
         expect(screen.queryByRole("link", { name: "Late shoot" })).toBeNull()
       );
+    });
+
+    it("moves focus into the popover when the keyboard opens it, and back on Escape", async () => {
+      renderLinked();
+      const chip = screen.getByRole("button", { name: "Already booked" });
+      chip.focus();
+
+      // A click with no pointer detail is how Enter and Space arrive.
+      fireEvent.click(chip, { detail: 0 });
+      const link = await screen.findByRole("link", { name: "Late shoot" });
+
+      await waitFor(() =>
+        expect(screen.getByRole("dialog")).toContainElement(
+          document.activeElement as HTMLElement
+        )
+      );
+
+      fireEvent.keyDown(link, { key: "Escape" });
+
+      await waitFor(() => expect(chip).toHaveFocus());
+    });
+
+    it("moves focus in when the keyboard activates a chip the pointer already opened", async () => {
+      renderLinked();
+      const chip = screen.getByRole("button", { name: "Already booked" });
+
+      fireEvent.mouseEnter(chip);
+      await screen.findByRole("link", { name: "Late shoot" });
+      chip.focus();
+      fireEvent.click(chip, { detail: 0 });
+
+      await waitFor(() =>
+        expect(screen.getByRole("dialog")).toContainElement(
+          document.activeElement as HTMLElement
+        )
+      );
+    });
+
+    it("leaves focus where it was when the pointer opens and closes it", async () => {
+      render(
+        <div>
+          <input aria-label="Search" />
+          <AvailabilityBadge
+            badgeText="Already booked"
+            tooltipTitle="Asset is already part of a booking"
+            tooltipContent={<a href="/bookings/b-1">Late shoot</a>}
+            hasLinks
+          />
+        </div>
+      );
+      const search = screen.getByLabelText("Search");
+      search.focus();
+      const chip = screen.getByRole("button", { name: "Already booked" });
+
+      fireEvent.mouseEnter(chip);
+      await screen.findByRole("link", { name: "Late shoot" });
+      expect(search).toHaveFocus();
+
+      fireEvent.mouseLeave(chip);
+      await waitFor(() =>
+        expect(screen.queryByRole("link", { name: "Late shoot" })).toBeNull()
+      );
+      // Radix moves focus a tick after the popover unmounts.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+      expect(search).toHaveFocus();
+    });
+
+    it("stays open when the pointer leaves while a link inside holds focus", async () => {
+      renderLinked();
+      const chip = screen.getByRole("button", { name: "Already booked" });
+      fireEvent.click(chip, { detail: 0 });
+      const link = await screen.findByRole("link", { name: "Late shoot" });
+      link.focus();
+
+      fireEvent.mouseLeave(screen.getByRole("dialog"));
+      // Longer than the hover close delay.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+
+      expect(screen.getByRole("link", { name: "Late shoot" })).toHaveFocus();
+    });
+
+    it("names the popover after its heading", async () => {
+      renderLinked();
+      fireEvent.click(screen.getByRole("button", { name: "Already booked" }));
+
+      expect(
+        await screen.findByRole("dialog", {
+          name: "Asset is already part of a booking",
+        })
+      ).toBeInTheDocument();
     });
 
     it("does not click the row when the chip or its link is clicked", async () => {

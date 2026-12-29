@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Booking } from "@prisma/client";
 import { BookingStatus, KitStatus } from "@prisma/client";
@@ -367,9 +367,12 @@ export function AvailabilityBadge({
     className
   );
 
+  // Names the popover: Radix renders it as a dialog, which needs a name.
+  const headingId = useId();
+
   const explanation = (
     <div className="max-w-[260px] text-left sm:max-w-[320px]">
-      <h6 className="mb-1 text-xs font-semibold text-gray-700">
+      <h6 id={headingId} className="mb-1 text-xs font-semibold text-gray-700">
         {tooltipTitle}
       </h6>
       <div className="whitespace-normal text-xs font-medium text-gray-500">
@@ -383,6 +386,7 @@ export function AvailabilityBadge({
       <AvailabilityBadgePopover
         badgeText={badgeText}
         shellClasses={shellClasses}
+        labelledBy={headingId}
       >
         {explanation}
       </AvailabilityBadgePopover>
@@ -396,9 +400,15 @@ export function AvailabilityBadge({
           {/* why: a tooltip trigger has to take focus for a keyboard user to
               read the explanation, and Radix opens the tooltip on focus. It
               stays a span because the chip sits inside rows and links that
-              are themselves clickable, where a nested button is invalid. */}
+              are themselves clickable, where a nested button is invalid.
+              The note role tells a screen reader this is more than loose
+              text, so the explanation Radix attaches is announced with it. */}
           {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-          <span tabIndex={focusable ? 0 : undefined} className={shellClasses}>
+          <span
+            role={focusable ? "note" : undefined}
+            tabIndex={focusable ? 0 : undefined}
+            className={shellClasses}
+          >
             {badgeText}
           </span>
         </TooltipTrigger>
@@ -420,7 +430,8 @@ const POPOVER_CLOSE_DELAY_MS = 150;
  * It opens on hover like the tooltip it stands in for, and on Enter, Space or
  * a click. Opened from the keyboard, focus moves into the popover so the
  * links are the next tab stops; Escape closes it and returns focus to the
- * chip. Opened by the pointer, focus stays where it was.
+ * chip. Opened by the pointer, focus stays where it was, on open and on
+ * close, and the pointer leaving does not close a popover that holds focus.
  *
  * Clicks on the chip and inside the popover do not reach the row around
  * them: the rows that carry these chips select themselves on click.
@@ -428,16 +439,24 @@ const POPOVER_CLOSE_DELAY_MS = 150;
 function AvailabilityBadgePopover({
   badgeText,
   shellClasses,
+  labelledBy,
   children,
 }: {
   badgeText: string;
   shellClasses: string;
+  /** Id of the explanation's heading, which names the popover. */
+  labelledBy: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Whether the popover was last opened from the keyboard. */
-  const openedByKeyboard = useRef(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+  /**
+   * Whether the keyboard put focus into the popover. Focus goes back to the
+   * chip on close only then: a popover the pointer opened never held focus,
+   * so closing it must leave focus where the reader has it.
+   */
+  const focusWentInside = useRef(false);
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
@@ -446,23 +465,29 @@ function AvailabilityBadgePopover({
 
   const openFromPointer = useCallback(() => {
     cancelClose();
-    openedByKeyboard.current = false;
     setOpen(true);
   }, [cancelClose]);
 
   const closeSoon = useCallback(() => {
     cancelClose();
-    closeTimer.current = setTimeout(
-      () => setOpen(false),
-      POPOVER_CLOSE_DELAY_MS
-    );
+    closeTimer.current = setTimeout(() => {
+      // The pointer leaving does not close a popover the keyboard is in.
+      if (contentRef.current?.contains(document.activeElement)) return;
+      setOpen(false);
+    }, POPOVER_CLOSE_DELAY_MS);
   }, [cancelClose]);
 
   // A pending close must not fire after the chip is gone.
   useEffect(() => cancelClose, [cancelClose]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) cancelClose();
+        setOpen(next);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -476,7 +501,13 @@ function AvailabilityBadgePopover({
             event.preventDefault();
             cancelClose();
             // A click with no pointer detail comes from Enter or Space.
-            openedByKeyboard.current = event.detail === 0;
+            const fromKeyboard = event.detail === 0;
+            if (fromKeyboard) {
+              focusWentInside.current = true;
+              // Already open (the pointer is resting on the chip): Radix
+              // moves focus only as a popover opens, so move it here.
+              if (open) contentRef.current?.focus();
+            }
             setOpen(true);
           }}
         >
@@ -485,16 +516,31 @@ function AvailabilityBadgePopover({
       </PopoverTrigger>
       <PopoverPortal>
         <PopoverContent
+          ref={contentRef}
           side="bottom"
           align="end"
           sideOffset={6}
-          className="z-50 rounded-md border bg-white p-3 text-sm font-medium shadow-lg"
+          aria-labelledby={labelledBy}
+          // z-[999999]: the layer the shared hover card uses, above the
+          // dialogs and drawers these chips can sit in.
+          className="z-[999999] rounded-md border bg-white p-3 text-sm font-medium shadow-lg"
           onMouseEnter={cancelClose}
           onMouseLeave={closeSoon}
           onClick={(event) => event.stopPropagation()}
+          // Focus can also arrive after a pointer open, by clicking a link.
+          onFocusCapture={() => {
+            focusWentInside.current = true;
+          }}
           onOpenAutoFocus={(event) => {
             // Only a keyboard open moves focus into the popover.
-            if (!openedByKeyboard.current) event.preventDefault();
+            if (!focusWentInside.current) event.preventDefault();
+          }}
+          onCloseAutoFocus={(event) => {
+            // Radix returns focus to the chip on every close. That is right
+            // after the keyboard was inside, and wrong after a hover, where
+            // it would take focus from whatever the reader is typing in.
+            if (!focusWentInside.current) event.preventDefault();
+            focusWentInside.current = false;
           }}
         >
           {children}
