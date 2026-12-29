@@ -102,7 +102,7 @@ describe("NextReservationBadge", () => {
     const link = screen.getByRole("link");
     expect(link).toHaveAttribute("href", "/bookings/b-2");
     expect(link).toHaveAccessibleName(
-      `Needed from ${LATER} by Shoot, open that booking`
+      `Needed from ${LATER} by Shoot. It has to be checked in before then. Open that booking`
     );
     expect(screen.getByText(`Needed ${LATER}`)).toBeInTheDocument();
   });
@@ -152,5 +152,8 @@ describe("NextReservationBadge", () => {
     render(<NextReservationBadge kind="asset" id="cam-1" />);
 
     expect(screen.getByText(`Needed since ${EARLIER}`)).toBeInTheDocument();
+    expect(screen.getByRole("link")).toHaveAccessibleName(
+      `Needed since ${EARLIER} by Shoot. Check it in as soon as possible. Open that booking`
+    );
   });
 });
