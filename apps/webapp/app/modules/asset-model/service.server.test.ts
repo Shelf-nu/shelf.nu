@@ -750,6 +750,34 @@ describe("deleteAssetModel", () => {
     expectModelsLockedBeforeTheTrail(["model-1"]);
   });
 
+  it("reads the assets that hold the model under its lock, just before the delete", async () => {
+    // why: the model lock lets another asset be linked to the model, so a
+    // list read before the lock could miss it and lose its unlink from the
+    // history. Read under the lock and right before the DELETE, it is the set
+    // ON DELETE SET NULL unlinks.
+    // @ts-expect-error mock setup
+    db.asset.findMany.mockResolvedValue([
+      { id: "asset-1", assetModel: { id: "model-1", name: "Sony PXW-Z190" } },
+    ]);
+    // @ts-expect-error mock setup
+    db.assetModel.deleteMany.mockResolvedValue({ count: 1 });
+
+    await deleteAssetModel({
+      id: "model-1",
+      organizationId: "org-123",
+      userId: "user-1",
+    });
+
+    const order = (fn: unknown) =>
+      (fn as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[0];
+    expect(order(db.$transaction)).toBeLessThan(order(db.asset.findMany));
+    expect(order(db.$queryRaw)).toBeLessThan(order(db.asset.findMany));
+    expect(order(db.asset.findMany)).toBeLessThan(
+      order(db.assetModel.deleteMany)
+    );
+    expect(order(db.assetModel.deleteMany)).toBeLessThan(order(recordEvents));
+  });
+
   it("records the unlink on every asset the deleted model held", async () => {
     // Deleting a model is `ON DELETE SET NULL` on every asset that held it, so
     // the field changes with no other write to hang the history off. Without
