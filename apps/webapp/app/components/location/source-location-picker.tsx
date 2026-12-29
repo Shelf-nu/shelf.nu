@@ -79,6 +79,18 @@ export type SourceLocationPickerProps = {
 };
 
 /**
+ * True while an input method (Japanese, Chinese, Korean) composes text: Enter
+ * and the arrows then pick its candidates and must not move or pick an option.
+ * Safari reports those keys as keyCode 229 instead of `isComposing`.
+ *
+ * @param event - The key event from the search box or the list
+ * @returns Whether the key belongs to the input method
+ */
+function isComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
+}
+
+/**
  * A single-choice popover list of a pool's locations.
  *
  * @param props - See {@link SourceLocationPickerProps}
@@ -128,6 +140,7 @@ export function SourceLocationPicker({
    * one choice.
    */
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(event)) return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     if (event.target === searchRef.current) {
@@ -228,7 +241,7 @@ export function SourceLocationPicker({
                   setHighlightedIndex(0);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key !== "Enter") return;
+                  if (isComposing(event) || event.key !== "Enter") return;
                   event.preventDefault();
                   const first = visible.find((option) => !option.disabled);
                   if (first) choose(first);

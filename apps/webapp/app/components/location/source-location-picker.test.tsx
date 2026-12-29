@@ -169,6 +169,21 @@ describe("SourceLocationPicker search", () => {
     expect(onChange).toHaveBeenCalledWith("loc-a");
   });
 
+  it("leaves Enter and the arrows to an input method that is composing", () => {
+    const onChange = openSearchable();
+    const search = screen.getByRole("searchbox", { name: "Search locations" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "ware" } });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(search, { key: "ArrowDown", isComposing: true });
+    // Safari reports composition keys as keyCode 229 instead.
+    fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(search).toHaveFocus();
+    expect(screen.getByRole("option", { name: "ZZ Warehouse" })).toBeVisible();
+  });
+
   it("shows no search box when the caller asks for none", () => {
     render(
       <SourceLocationPicker
