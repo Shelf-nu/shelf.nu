@@ -849,6 +849,11 @@ test("code in a comment reads exactly as typed", () => {
     "- item\n\n  ```\n  C:\\_a\n  ```\n- next",
     "> ```\n> C:\\_a\n> ```",
     "```\nnever closed C:\\_a",
+    // Lines that do not close the block: another mark after the backticks, a
+    // shorter fence, and a quoted fence when the block is not in a quote.
+    "```\nstart\n```~\n**keep** \\_\n```",
+    "````\n```\n**keep** \\_\n````",
+    "```\nstart\n> ```\n**keep** \\_\n```",
   ]) {
     assert.deepEqual(
       markdocToSegments(code, format, BASE, BOOKING_COMMENT_READING, {

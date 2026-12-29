@@ -284,14 +284,16 @@ const BRACKETED_URL =
 /**
  * Markdown code. Group 1 is a fenced block, from its opening line (which may
  * follow a list or quote marker) to its closing line, or to the end of the
- * note without one. Group 3 is a code span, which closes on as many backticks
+ * note without one. A closing line holds at least as many of the opener's own
+ * character and nothing after them, behind a quote marker only when the
+ * opener is. Group 5 is a code span, which closes on as many backticks
  * as open it and stays inside its paragraph or list item. The first two
  * alternatives take an escaped character and a Markdoc tag whole, so a
  * backtick in either never opens code; the last takes backticks that open
  * none.
  */
 const MARKDOWN_CODE =
-  /\\[!-/:-@[-`{-~]|{%[\s\S]*?%}|(^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])[ \t]))*[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?:[\s\S]*?\n)??[ \t>]*\2[`~]*[ \t]*$|[\s\S]*))|((`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|>|#|`{3}|~{3}|[-*+][ \t]|\d+[.)][ \t])))*?(?<!`)\4(?!`))|`+/gm;
+  /\\[!-/:-@[-`{-~]|{%[\s\S]*?%}|(^(?=(?:[ \t]|(?:[-*+]|\d+[.)])[ \t])*(>)?)(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])[ \t]))*[ \t]*(([`~])\4{2,})(?!\4)(?:(?<=~)|(?=[^`\n]*$))[^\n]*(?:\n(?:[\s\S]*?\n)??(?:[ \t]|\2)*\3\4*[ \t]*$|[\s\S]*))|((`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|>|#|`{3}|~{3}|[-*+][ \t]|\d+[.)][ \t])))*?(?<!`)\6(?!`))|`+/gm;
 
 /**
  * Stand-in for a held run while the rest of the note is flattened: a
@@ -431,7 +433,14 @@ export function markdocToSegments(
       .replace(/\r\n?/g, "\n")
       .replace(
         MARKDOWN_CODE,
-        (match, fence?: string, _mark?: string, span?: string) => {
+        (
+          match,
+          fence?: string,
+          _quote?: string,
+          _run?: string,
+          _mark?: string,
+          span?: string
+        ) => {
           const typedCode =
             fence?.replace(MENTION_TAG, (_tag, attributes: string) =>
               mentionText(attributes, mentionNames)
