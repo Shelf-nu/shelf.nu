@@ -357,6 +357,7 @@ export default function CreateBookingForModelsDialog() {
           // reserves nothing, so the projected total is what the user typed.
           alreadyReserved: availability?.alreadyReserved,
           available: availability?.available,
+          notReturned: availability?.notReturned,
         };
       }),
     [visibleRows, availabilityByModel]

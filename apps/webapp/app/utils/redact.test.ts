@@ -40,6 +40,30 @@ describe("redactSensitive", () => {
     });
   });
 
+  it("redacts the codes of a two-factor form, but not a barcode or a QR code", () => {
+    expect(
+      redactSensitive({
+        intent: "start-enrollment",
+        emailCode: "482913",
+        currentCode: "123456",
+        backupCode: "ABCDE-23456",
+        otp: "654321",
+        friendlyName: "Phone",
+        barcode: "4006381333931",
+        qrCode: "qr-1",
+      })
+    ).toEqual({
+      intent: "start-enrollment",
+      emailCode: REDACTED,
+      currentCode: REDACTED,
+      backupCode: REDACTED,
+      otp: REDACTED,
+      friendlyName: "Phone",
+      barcode: "4006381333931",
+      qrCode: "qr-1",
+    });
+  });
+
   it("keeps non-sensitive fields, which are the point of logging at all", () => {
     expect(redactSensitive({ email: "a@b.c", name: "Ada", count: 3 })).toEqual({
       email: "a@b.c",

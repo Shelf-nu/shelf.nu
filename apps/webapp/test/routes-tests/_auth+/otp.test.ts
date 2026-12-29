@@ -1,6 +1,13 @@
-import type { ActionFunctionArgs } from "react-router";
+import type { ActionFunctionArgs, AppLoadContext } from "react-router";
 
+import {
+  PASSWORD_ACCESS_TOKEN,
+  sessionContext,
+} from "@helpers/session-context";
 import { USER_EMAIL, USER_ID, ORGANIZATION_ID } from "@mocks/user";
+import { authSessionKey, pendingAuthSessionKey } from "@server/session";
+
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 
 import { verifyOtpAndSignin } from "~/modules/auth/service.server";
 import {
@@ -20,6 +27,11 @@ import { action } from "~/routes/_auth+/otp";
 // assert the format-pref detection is wired into the createUser call.
 vitest.mock("~/modules/auth/service.server", () => ({
   verifyOtpAndSignin: vitest.fn(),
+}));
+// why: the factor lookup calls the Supabase admin API; each test sets whether
+// the user has an authenticator (none unless a test says otherwise).
+vitest.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vitest.fn(),
 }));
 vitest.mock("~/modules/user/service.server", () => ({
   createUser: vitest.fn(),
@@ -53,19 +65,14 @@ const DETECTED = {
 } as const;
 
 /**
- * Builds the otp action's args for a request. `context` is a minimal stub: the
- * signup path only reads `context.isAuthenticated` (false → proceeds) and calls
- * `context.setSession` after creating the session.
+ * Builds the otp action's args for a request, over an in-memory cookie
+ * session so a test can read which slot the sign-in wrote.
  */
-function actionArgs(request: Request): ActionFunctionArgs {
-  return {
-    request,
-    // why: the action calls context.setSession(authSession) after signup, so the
-    // stub must provide it. These tests assert on createUser (the detection
-    // wiring), not on setSession, so its calls are intentionally not asserted.
-    context: { isAuthenticated: false, setSession: vitest.fn() },
-    params: {},
-  } as ActionFunctionArgs;
+function actionArgs(
+  request: Request,
+  context: AppLoadContext = sessionContext().context
+): ActionFunctionArgs {
+  return { request, context, params: {} } as ActionFunctionArgs;
 }
 
 describe("otp action — format pref detection", () => {
@@ -75,7 +82,9 @@ describe("otp action — format pref detection", () => {
     verifyOtpAndSignin.mockResolvedValue({
       userId: USER_ID,
       email: USER_EMAIL,
+      accessToken: PASSWORD_ACCESS_TOKEN,
     });
+    vitest.mocked(hasVerifiedFactor).mockResolvedValue(false);
     // @ts-expect-error missing vitest type — user does not exist yet → signup branch
     findUserById.mockResolvedValue(null);
     // @ts-expect-error missing vitest type
@@ -158,7 +167,9 @@ describe("otp action — account resolution", () => {
     verifyOtpAndSignin.mockResolvedValue({
       userId: USER_ID,
       email: USER_EMAIL,
+      accessToken: PASSWORD_ACCESS_TOKEN,
     });
+    vitest.mocked(hasVerifiedFactor).mockResolvedValue(false);
     // @ts-expect-error missing vitest type
     generateUniqueUsername.mockResolvedValue(username);
     // @ts-expect-error missing vitest type
@@ -250,5 +261,78 @@ describe("otp action — account resolution", () => {
 
     expect(response).not.toBeInstanceOf(Response);
     expect(findUserById).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("otp action: two-factor authentication", () => {
+  /** A login with the email code, carrying an earlier visit's list cookie. */
+  function loginRequest() {
+    const formData = new FormData();
+    formData.append("email", USER_EMAIL);
+    formData.append("otp", "123456");
+    return new Request("http://localhost/otp?mode=login", {
+      method: "POST",
+      headers: { Cookie: "org-9_bookingFilter_v2=cz1aWg%3D%3D" },
+      body: formData,
+    });
+  }
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // @ts-expect-error missing vitest type
+    verifyOtpAndSignin.mockResolvedValue({
+      userId: USER_ID,
+      email: USER_EMAIL,
+      accessToken: PASSWORD_ACCESS_TOKEN,
+    });
+    // @ts-expect-error missing vitest type
+    findUserById.mockResolvedValue({ id: USER_ID, onboarded: true });
+    // @ts-expect-error missing vitest type
+    getSelectedOrganization.mockResolvedValue({
+      organizationId: ORGANIZATION_ID,
+    });
+    // @ts-expect-error missing vitest type
+    setSelectedOrganizationIdCookie.mockResolvedValue("org-cookie");
+  });
+
+  /** The cookies a sign-in sends whether or not a code is still owed. */
+  function expectSignInCookies(response: Response) {
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toContain("org-cookie");
+    expect(cookies).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^org-9_bookingFilter_v2=;.*Max-Age=0/),
+      ])
+    );
+  }
+
+  it("signs a user without an authenticator straight in", async () => {
+    vitest.mocked(hasVerifiedFactor).mockResolvedValue(false);
+    const { store, context } = sessionContext();
+
+    const response = (await action(
+      actionArgs(loginRequest(), context)
+    )) as Response;
+
+    expect(response.headers.get("Location")).toBe("/");
+    expect(store.get(authSessionKey)).toMatchObject({ userId: USER_ID });
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expectSignInCookies(response);
+  });
+
+  it("sends a user with an authenticator to the code page without a session", async () => {
+    vitest.mocked(hasVerifiedFactor).mockResolvedValue(true);
+    const { store, context } = sessionContext();
+
+    const response = (await action(
+      actionArgs(loginRequest(), context)
+    )) as Response;
+
+    expect(response.headers.get("Location")).toBe("/mfa-challenge");
+    expect(store.has(authSessionKey)).toBe(false);
+    const pending = context.getPendingSession();
+    expect(pending?.auth.userId).toBe(USER_ID);
+    expect(pending?.redirectTo).toBe("/");
+    expectSignInCookies(response);
   });
 });

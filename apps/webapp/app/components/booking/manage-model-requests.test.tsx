@@ -14,7 +14,11 @@ import type {
   ManageModelRequestsRequest,
   ModelTabPage,
 } from "./manage-model-requests";
-import { buildModelTabUrl, ManageModelRequests } from "./manage-model-requests";
+import {
+  buildModelTabUrl,
+  ManageModelRequests,
+  reservationNeedsLateUnits,
+} from "./manage-model-requests";
 
 /** A model with a free pool of 5 and nothing held by this booking. */
 function model(
@@ -33,6 +37,7 @@ function model(
     reservedConcrete: 0,
     reservedViaRequest: 0,
     inCustody: 0,
+    notReturned: { count: 0, bookings: [] },
     ...overrides,
   };
 }
@@ -177,6 +182,55 @@ describe("ManageModelRequests rows", () => {
     expect(
       within(rowOf("Dell")).getByText("Over-reserved")
     ).toBeInTheDocument();
+  });
+
+  it("says how many of the available units are not back yet", () => {
+    renderTab(
+      page([
+        model("Dell", { notReturned: { count: 2, bookings: [] } }),
+        model("HP"),
+      ])
+    );
+
+    expect(
+      within(rowOf("Dell")).getByText("2 not returned yet")
+    ).toBeInTheDocument();
+    expect(
+      within(rowOf("HP")).queryByText(/not returned yet/)
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("reservationNeedsLateUnits", () => {
+  const pool = {
+    available: 3,
+    namedNotInCustody: 0,
+    notReturned: { count: 1, bookings: [] },
+  };
+
+  it("is true when the reservation is larger than the units on the shelf", () => {
+    expect(
+      reservationNeedsLateUnits(pool, request("Dell", { quantity: 3 }))
+    ).toBe(true);
+  });
+
+  it("is false when the units on the shelf cover the reservation", () => {
+    expect(
+      reservationNeedsLateUnits(pool, request("Dell", { quantity: 2 }))
+    ).toBe(false);
+  });
+
+  it("counts the units the booking already holds by name", () => {
+    expect(
+      reservationNeedsLateUnits(
+        { ...pool, namedNotInCustody: 1 },
+        request("Dell", { quantity: 3, fulfilledQuantity: 1 })
+      )
+    ).toBe(true);
+  });
+
+  it("is false for a model the booking does not reserve", () => {
+    expect(reservationNeedsLateUnits(pool)).toBe(false);
   });
 });
 

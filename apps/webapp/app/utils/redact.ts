@@ -33,7 +33,7 @@
  * the answer.
  */
 const SENSITIVE_KEY =
-  /(?:^|[._-]|[a-z0-9])(otp|passwd|password|pwd|secret|token|api[._-]?key|credential|authorization|cookie|session[._-]?id|private[._-]?key)(?:$|[._-]|(?=[A-Z]))/i;
+  /(?:^|[._-]|[a-z0-9])(otp|passwd|password|pwd|secret|token|api[._-]?key|credential|authorization|cookie|session[._-]?id|private[._-]?key|(?:backup|email|current)[._-]?code)(?:$|[._-]|(?=[A-Z]))/i;
 
 /** Replacement written in place of a redacted value. */
 export const REDACTED = "[REDACTED]";
