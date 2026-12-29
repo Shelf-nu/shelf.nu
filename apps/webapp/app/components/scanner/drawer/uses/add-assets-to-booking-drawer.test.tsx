@@ -39,6 +39,12 @@ import type {
 
 import AddAssetsToBookingDrawer from "./add-assets-to-booking-drawer";
 
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
+
 // why: react-router hooks run outside a data router here. `Form` is reduced
 // to a native equivalent so `ConfigurableDrawer`'s default form renders
 // standalone, and `useLoaderData` is stubbed since the drawer (and its
@@ -48,12 +54,6 @@ import AddAssetsToBookingDrawer from "./add-assets-to-booking-drawer";
 // `useAssetIndexViewState`, which calls `useIsAssetIndexPage`, which calls
 // `useLocation` to compare the current path against `/assets` - a scanned
 // row never renders without it. Mirrors `fulfil-reservations-drawer.test.tsx`.
-// why: the drawer reads the sidebar's state to sit beside it, and the real hook
-// throws without the app shell's provider.
-vi.mock("~/components/layout/sidebar/sidebar", () => ({
-  useSidebar: () => ({ state: "expanded" }),
-}));
-
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-router");
   return {

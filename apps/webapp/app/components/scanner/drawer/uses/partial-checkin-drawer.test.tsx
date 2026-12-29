@@ -49,16 +49,16 @@ import { partialCheckinAssetsSchema } from "./partial-checkin-drawer";
 
 import PartialCheckinDrawer from "./partial-checkin-drawer";
 
-// why: react-router's `useLoaderData` runs outside a real Remix route
-// context here — we stub it with deterministic data for each test.
-// `Link` is reduced to an anchor so transitive components don't require
-// a router.
 // why: the drawer reads the sidebar's state to sit beside it, and the real hook
 // throws without the app shell's provider.
 vi.mock("~/components/layout/sidebar/sidebar", () => ({
   useSidebar: () => ({ state: "expanded" }),
 }));
 
+// why: react-router's `useLoaderData` runs outside a real Remix route
+// context here — we stub it with deterministic data for each test.
+// `Link` is reduced to an anchor so transitive components don't require
+// a router.
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-router");
   return {

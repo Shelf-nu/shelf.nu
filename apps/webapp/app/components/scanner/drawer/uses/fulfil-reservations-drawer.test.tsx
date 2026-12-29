@@ -40,15 +40,15 @@ import type {
 
 import FulfilReservationsDrawer from "./fulfil-reservations-drawer";
 
-// why: react-router hooks run outside a data router here. `Link`/`Form` are
-// reduced to native equivalents so transitive components render standalone.
-// Mirrors `partial-checkout-drawer.test.tsx`.
 // why: the drawer reads the sidebar's state to sit beside it, and the real hook
 // throws without the app shell's provider.
 vi.mock("~/components/layout/sidebar/sidebar", () => ({
   useSidebar: () => ({ state: "expanded" }),
 }));
 
+// why: react-router hooks run outside a data router here. `Link`/`Form` are
+// reduced to native equivalents so transitive components render standalone.
+// Mirrors `partial-checkout-drawer.test.tsx`.
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-router");
   return {
