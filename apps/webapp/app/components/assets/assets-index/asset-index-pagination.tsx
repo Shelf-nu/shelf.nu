@@ -44,10 +44,11 @@ export function AssetIndexPagination() {
 
   return (
     <>
-      {/* An open sidebar leaves a tablet too little width for one row, so the
-          fixed bar wraps onto two. This keeps the last asset above both. */}
+      {/* Below `xl` an open sidebar can leave too little width for one row, and
+          longer page numbers need more of it. The fixed bar then wraps onto
+          two rows, and this keeps the last asset above both. */}
       <When truthy={state === "expanded"}>
-        <div aria-hidden="true" className="hidden h-[46px] md:max-lg:block" />
+        <div aria-hidden="true" className="hidden h-[46px] md:max-xl:block" />
       </When>
       <div
         className={tw(

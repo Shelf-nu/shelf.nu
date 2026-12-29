@@ -63,4 +63,20 @@ describe("AssetIndexPagination next to the sidebar", () => {
 
     expect(await renderBar()).toHaveClass("md:left-[256px]", "md:flex-wrap");
   });
+
+  it("keeps room below the list for a second row while the open sidebar can make the bar wrap", async () => {
+    sidebar.state = "expanded";
+
+    const room = (await renderBar())?.previousElementSibling;
+
+    // From 768px, where the bar becomes fixed, up to 1280px, where one row
+    // always fits.
+    expect(room).toHaveClass("hidden", "h-[46px]", "md:max-xl:block");
+  });
+
+  it("keeps no extra room beside the collapsed sidebar", async () => {
+    sidebar.state = "collapsed";
+
+    expect((await renderBar())?.previousElementSibling).toBeNull();
+  });
 });
