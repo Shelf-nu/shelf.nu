@@ -35,6 +35,8 @@ import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server"
 import { sendEmail } from "~/emails/mail.server";
 import * as activityEventService from "~/modules/activity-event/service.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
+import { createCustodyRehomeNote } from "~/modules/asset/custody-source.server";
+import { moveLoosePlacementUnitsInTx } from "~/modules/asset/move-units-core.server";
 import {
   assertKitsCheckoutable,
   assertKitsCustodyAssignable,
@@ -68,12 +70,15 @@ import {
 } from "~/modules/consumption-log/stock-ledger";
 import {
   readStockState,
+  readStockStates,
   recordStockChanges,
 } from "~/modules/consumption-log/stock-ledger.server";
 import {
   emitAssetKitDetachmentNotes,
   removeDestroyedUnitsFromKits,
 } from "~/modules/kit/service.server";
+import { createLocationChangeNote } from "~/modules/location/service.server";
+import { createAssetLocationMoveNotes } from "~/modules/location-note/service.server";
 import * as noteService from "~/modules/note/service.server";
 import { sendPush } from "~/modules/push/service.server";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
@@ -453,8 +458,54 @@ vitest.mock("~/database/db.server", () => ({
       // why: a placement lowered to zero is deleted rather than kept empty.
       delete: vitest.fn().mockResolvedValue({}),
     },
+    // why: a check-in that moves returned units checks each destination is
+    // in the workspace and names the locations in its notes. No location
+    // exists unless a test says so.
+    location: {
+      findFirst: vitest.fn().mockResolvedValue(null),
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
   },
 }));
+
+// why: the placement move itself (rows, events, custody re-home) is covered
+// by asset/move-units-core.server.test.ts; here only the moves a check-in
+// hands it are asserted. Moves everything it is asked to.
+vitest.mock("~/modules/asset/move-units-core.server", () => ({
+  moveLoosePlacementUnitsInTx: vitest.fn(
+    (_tx: unknown, move: { quantity: number }) =>
+      Promise.resolve({
+        moved: move.quantity,
+        fromQuantity: 0,
+        toQuantity: move.quantity,
+        sourceRowDeleted: true,
+        rehome: { moves: [], multiSource: false },
+      })
+  ),
+}));
+
+// why: the note writers render markdoc through the global db, covered by
+// their own suites; here only that a check-in move calls them is asserted.
+vitest.mock("~/modules/location/service.server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createLocationChangeNote: vitest.fn().mockResolvedValue(undefined),
+}));
+// why: same as above, for the location activity lines.
+vitest.mock(
+  "~/modules/location-note/service.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    createAssetLocationMoveNotes: vitest.fn().mockResolvedValue(undefined),
+  })
+);
+// why: same as above, for the custody re-home note.
+vitest.mock(
+  "~/modules/asset/custody-source.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    createCustodyRehomeNote: vitest.fn().mockResolvedValue(undefined),
+  })
+);
 
 // why: the kit-axis writes a check-in triggers are covered by
 // kit/service.server.test.ts. Here the tests assert what each check-in path
@@ -36131,5 +36182,524 @@ describe("scheduleNextBookingJob with an expected state", () => {
       })
     );
     warned.mockRestore();
+  });
+});
+
+/**
+ * The operator chooses, per standalone quantity-tracked row, where its
+ * returned units go. A location other than their origin moves the manual
+ * placement there inside the check-in transaction, and its notes are written
+ * once the check-in commits.
+ */
+describe("check-in return locations", () => {
+  const ORG = "org-1";
+  const OUT = new Date("2026-01-01T10:00:00.000Z");
+  const ASSET_ID = "asset-pens";
+
+  /** Locations of the workspace under test; anything else is foreign. */
+  const WORKSPACE_LOCATIONS = new Set(["studio", "warehouse"]);
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue([]);
+    (db.bookingAsset.findUnique as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue(null);
+    (db.consumptionLog.aggregate as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue({ _sum: { quantity: 0 } });
+    (db.consumptionLog.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue([]);
+    (db.partialBookingCheckin.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue([]);
+    (db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue([]);
+    (db.asset.update as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue({});
+    (db.custody.aggregate as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue({ _sum: { quantity: 0 } });
+    (db.assetLocation.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue([]);
+    // why: earlier suites leave recipients queued; no booking email here.
+    vitest
+      .mocked(getBookingNotificationRecipients)
+      .mockReset()
+      .mockResolvedValue([]);
+    // why: the destination check and the note names read locations; only the
+    // workspace's own are found.
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args: { where: { id: string; organizationId: string } }) =>
+        Promise.resolve(
+          args.where.organizationId === ORG &&
+            WORKSPACE_LOCATIONS.has(args.where.id)
+            ? { id: args.where.id }
+            : null
+        )
+    );
+    (db.location.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args: { where: { id: { in: string[] } } }) =>
+        Promise.resolve(
+          args.where.id.in
+            .filter((id) => WORKSPACE_LOCATIONS.has(id))
+            .map((id) => ({ id, name: `${id} name` }))
+        )
+    );
+    // why: the asset the check-in locks: a returnable pool of 10.
+    (
+      quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: ASSET_ID,
+      title: "Pens",
+      quantity: 10,
+      type: AssetType.QUANTITY_TRACKED,
+      unitOfMeasure: null,
+      consumptionType: ConsumptionType.TWO_WAY,
+    });
+  });
+
+  describe("full check-in", () => {
+    const BOOKING_ID = "booking-1";
+
+    /**
+     * A booking holding `quantity` pens on one slice that went out from
+     * `sourceLocationId` (a manual placement, or null for none recorded),
+     * drawn from a kit when `assetKitId` is set.
+     */
+    function arrangeBooking({
+      quantity = 5,
+      sourceLocationId = "studio" as string | null,
+      assetKitId = null as string | null,
+    } = {}) {
+      const booking = {
+        id: BOOKING_ID,
+        name: "Field day",
+        status: BookingStatus.ONGOING,
+        organizationId: ORG,
+        creatorId: "user-1",
+        custodianUserId: "user-1",
+        custodianTeamMemberId: null,
+        from: futureFromDate,
+        to: futureToDate,
+        bookingAssets: [
+          {
+            id: "ba-pens",
+            checkedOutAt: OUT,
+            checkedOutQuantity: 0,
+            checkedInAt: null,
+            assetId: ASSET_ID,
+            assetKitId,
+            sourceKitId: assetKitId ? "kit-pens" : null,
+            sourceLocationId,
+            quantity,
+            asset: {
+              id: ASSET_ID,
+              type: AssetType.QUANTITY_TRACKED,
+              consumptionType: ConsumptionType.TWO_WAY,
+              title: "Pens",
+              assetKits: assetKitId ? [{ kitId: "kit-pens" }] : [],
+              status: AssetStatus.CHECKED_OUT,
+              bookingAssets: [
+                { booking: { id: BOOKING_ID, status: BookingStatus.ONGOING } },
+              ],
+            },
+          },
+        ],
+        partialCheckins: [],
+      };
+      // why: earlier suites leave queued answers on these; this booking is
+      // the one every read and the final write return.
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockReset()
+        .mockResolvedValue(booking);
+      (db.booking.update as ReturnType<typeof vitest.fn>)
+        .mockReset()
+        .mockResolvedValue({ ...booking, status: BookingStatus.COMPLETE });
+      // why: the batched check-in read takes the booking's slices and finds
+      // nothing logged yet.
+      mockCheckinSlices(booking.bookingAssets);
+      mockCheckinLogged([]);
+    }
+
+    const params = (extra: Partial<Parameters<typeof checkinBooking>[0]>) => ({
+      id: BOOKING_ID,
+      organizationId: ORG,
+      userId: "user-1",
+      hints: mockClientHints,
+      canMovePlacements: true,
+      ...extra,
+    });
+
+    it("moves the 5 units returned from Studio to Warehouse", async () => {
+      arrangeBooking();
+
+      await checkinBooking(
+        params({ returnLocations: new Map([["ba-pens", "warehouse"]]) })
+      );
+
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          assetId: ASSET_ID,
+          organizationId: ORG,
+          userId: "user-1",
+          fromLocationId: "studio",
+          toLocationId: "warehouse",
+          quantity: 5,
+          moveCorrelationId: expect.any(String),
+        }),
+        { capToAvailable: true }
+      );
+    });
+
+    it("moves after the settlement is committed and records the move on the ledger", async () => {
+      arrangeBooking();
+      const before = { total: 10, placed: new Map(), ledgerStartedAt: null };
+      // why: the pool's stock before the move, handed back to the ledger.
+      vitest
+        .mocked(readStockStates)
+        .mockResolvedValueOnce(new Map([[ASSET_ID, before]]));
+
+      await checkinBooking(
+        params({ returnLocations: new Map([["ba-pens", "warehouse"]]) })
+      );
+
+      const [moveOrder] = vitest.mocked(moveLoosePlacementUnitsInTx).mock
+        .invocationCallOrder;
+      const [commitOrder] = vitest.mocked(bookingSources.commitSettlement).mock
+        .invocationCallOrder;
+      expect(commitOrder).toBeLessThan(moveOrder);
+      expect(recordStockChanges).toHaveBeenLastCalledWith(db, {
+        organizationId: ORG,
+        userId: "user-1",
+        changes: [{ assetId: ASSET_ID, before }],
+      });
+    });
+
+    it("moves nothing when the destination is where the units came from", async () => {
+      arrangeBooking();
+
+      await checkinBooking(
+        params({ returnLocations: new Map([["ba-pens", "studio"]]) })
+      );
+
+      expect(moveLoosePlacementUnitsInTx).not.toHaveBeenCalled();
+    });
+
+    it("moves only the returned units when some were used up", async () => {
+      arrangeBooking();
+
+      await checkinBooking(
+        params({
+          checkins: [
+            {
+              assetId: ASSET_ID,
+              bookingAssetId: "ba-pens",
+              consumed: 2,
+              returned: 3,
+            },
+          ],
+          returnLocations: new Map([["ba-pens", "warehouse"]]),
+        })
+      );
+
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          fromLocationId: "studio",
+          toLocationId: "warehouse",
+          quantity: 3,
+        }),
+        { capToAvailable: true }
+      );
+    });
+
+    it("never moves the units of a kit slice", async () => {
+      arrangeBooking({ assetKitId: "ak-pens", sourceLocationId: null });
+
+      await checkinBooking(
+        params({ returnLocations: new Map([["ba-pens", "warehouse"]]) })
+      );
+
+      expect(moveLoosePlacementUnitsInTx).not.toHaveBeenCalled();
+    });
+
+    it("moves units with no recorded source from Unplaced, capped to what is there", async () => {
+      arrangeBooking({ sourceLocationId: null });
+
+      await checkinBooking(
+        params({ returnLocations: new Map([[ASSET_ID, "warehouse"]]) })
+      );
+
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          fromLocationId: null,
+          toLocationId: "warehouse",
+          quantity: 5,
+        }),
+        { capToAvailable: true }
+      );
+    });
+
+    it("refuses a choice from a caller who may not move placements, before writing", async () => {
+      arrangeBooking();
+
+      await expect(
+        checkinBooking(
+          params({
+            canMovePlacements: false,
+            returnLocations: new Map([["ba-pens", "warehouse"]]),
+          })
+        )
+      ).rejects.toMatchObject({
+        status: 403,
+        message: "You don't have permission to choose where returned units go.",
+      });
+      expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses a destination from another workspace, naming the asset", async () => {
+      arrangeBooking();
+
+      await expect(
+        checkinBooking(
+          params({ returnLocations: new Map([["ba-pens", "foreign-loc"]]) })
+        )
+      ).rejects.toMatchObject({
+        status: 400,
+        message: 'Pick another location for "Pens".',
+      });
+      expect(moveLoosePlacementUnitsInTx).not.toHaveBeenCalled();
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("writes the asset note and both location lines after the transaction", async () => {
+      arrangeBooking();
+
+      await checkinBooking(
+        params({ returnLocations: new Map([["ba-pens", "warehouse"]]) })
+      );
+
+      const studio = { id: "studio", name: "studio name" };
+      const warehouse = { id: "warehouse", name: "warehouse name" };
+      expect(createLocationChangeNote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          currentLocation: studio,
+          newLocation: warehouse,
+          assetId: ASSET_ID,
+          organizationId: ORG,
+          quantity: 5,
+        })
+      );
+      // No transaction argument: written best-effort after the commit.
+      expect(createAssetLocationMoveNotes).toHaveBeenCalledWith({
+        moves: [
+          {
+            asset: expect.objectContaining({ id: ASSET_ID, title: "Pens" }),
+            from: studio,
+            to: warehouse,
+            quantity: 5,
+          },
+        ],
+        actor: expect.objectContaining({ id: "user-1" }),
+      });
+      expect(createCustodyRehomeNote).toHaveBeenCalledTimes(1);
+      // The booking write is the transaction's last statement.
+      const [bookingWrite] = vitest.mocked(db.booking.update).mock
+        .invocationCallOrder;
+      const [moveNote] = vitest.mocked(createAssetLocationMoveNotes).mock
+        .invocationCallOrder;
+      expect(bookingWrite).toBeLessThan(moveNote);
+    });
+  });
+
+  describe("partial check-in", () => {
+    /** A slice of the pool on the booking, out since `OUT`. */
+    const poolSlice = (id: string, quantity: number) => ({
+      id,
+      assetId: ASSET_ID,
+      quantity,
+      assetKitId: null,
+      sourceKitId: null,
+      sourceLocationId: null,
+      checkedOutAt: OUT,
+      checkedInAt: null,
+      asset: { id: ASSET_ID, type: AssetType.QUANTITY_TRACKED, assetKits: [] },
+    });
+
+    /** A loose INDIVIDUAL slice left out, so the booking stays open. */
+    const fillerSlice = {
+      id: "ba-filler",
+      assetId: "asset-filler",
+      quantity: 1,
+      assetKitId: null,
+      sourceKitId: null,
+      sourceLocationId: null,
+      checkedOutAt: OUT,
+      checkedInAt: null,
+      asset: { id: "asset-filler", type: AssetType.INDIVIDUAL, assetKits: [] },
+    };
+
+    /** Loads the booking with `slices` and answers its slice reads. */
+    function arrange(
+      slices: Array<ReturnType<typeof poolSlice> | typeof fillerSlice>
+    ) {
+      // why: nothing logged on the booking yet.
+      (db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>)
+        .mockReset()
+        .mockResolvedValue([]);
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue({
+        ...mockBookingData,
+        status: BookingStatus.ONGOING,
+        bookingAssets: slices,
+      });
+      (db.booking.update as ReturnType<typeof vitest.fn>)
+        .mockReset()
+        .mockResolvedValue({ ...mockBookingData, bookingAssets: [] });
+      // why: the slice read under the locks sees the slices the booking had.
+      (
+        db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+      ).mockImplementation(sliceReadUnderLocksFromLoadedBooking);
+      // why: the activity note names the checked-in assets; echo the ids.
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        (args?: { where?: { id?: { in?: string[] } } }) =>
+          Promise.resolve(
+            (args?.where?.id?.in ?? []).map((assetId) => ({
+              id: assetId,
+              title: assetId,
+              status: AssetStatus.CHECKED_OUT,
+              assetKits: [],
+            }))
+          )
+      );
+    }
+
+    const params = (
+      checkins: CheckinDispositionInput[],
+      extra: Partial<Parameters<typeof partialCheckinBooking>[0]> = {}
+    ) => ({
+      id: "booking-1",
+      organizationId: ORG,
+      userId: "user-1",
+      hints: mockClientHints,
+      checkins,
+      canMovePlacements: true,
+      ...extra,
+    });
+
+    it("moves the 4 units returned of 10, and nothing on a later batch with no choice", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: the group is converted; its 10 units are out from Studio, then 6.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              { kind: "LOCATION", locationId: "studio", quantity: 10, out: 10 },
+            ]),
+          ])
+        )
+        .mockResolvedValueOnce(
+          convertedSettlement(ASSET_ID, [
+            settlementSlice("ba-pens", null, [
+              {
+                kind: "LOCATION",
+                locationId: "studio",
+                quantity: 10,
+                out: 6,
+                released: 4,
+              },
+            ]),
+          ])
+        );
+
+      await partialCheckinBooking(
+        params(
+          [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }],
+          { returnLocations: new Map([["ba-pens", "warehouse"]]) }
+        )
+      );
+
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          fromLocationId: "studio",
+          toLocationId: "warehouse",
+          quantity: 4,
+        }),
+        { capToAvailable: true }
+      );
+      expect(createAssetLocationMoveNotes).toHaveBeenCalledTimes(1);
+
+      await partialCheckinBooking(
+        params([{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 2 }])
+      );
+
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("moves units out from Unplaced and from an unknown source from Unplaced, capped", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+      // why: a converted group whose units left from Unplaced and from rows
+      // whose source was never recorded.
+      vitest.mocked(bookingSources.openSettlement).mockResolvedValueOnce(
+        convertedSettlement(ASSET_ID, [
+          settlementSlice("ba-pens", null, [
+            { kind: "UNPLACED", locationId: null, quantity: 4, out: 4 },
+            { kind: "UNKNOWN", locationId: null, quantity: 6, out: 6 },
+          ]),
+        ])
+      );
+
+      await partialCheckinBooking(
+        params(
+          [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 7 }],
+          { returnLocations: new Map([["ba-pens", "warehouse"]]) }
+        )
+      );
+
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledTimes(1);
+      expect(moveLoosePlacementUnitsInTx).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          fromLocationId: null,
+          toLocationId: "warehouse",
+          quantity: 7,
+        }),
+        { capToAvailable: true }
+      );
+    });
+
+    it("refuses a choice from a caller who may not move placements, before writing", async () => {
+      arrange([poolSlice("ba-pens", 10), fillerSlice]);
+
+      await expect(
+        partialCheckinBooking(
+          params(
+            [{ assetId: ASSET_ID, bookingAssetId: "ba-pens", returned: 4 }],
+            {
+              canMovePlacements: false,
+              returnLocations: new Map([["ba-pens", "warehouse"]]),
+            }
+          )
+        )
+      ).rejects.toMatchObject({ status: 403 });
+      expect(
+        consumptionLogService.createConsumptionLogs
+      ).not.toHaveBeenCalled();
+    });
   });
 });

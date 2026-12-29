@@ -565,6 +565,42 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
     await expectLedgerMatchesLive(id);
   }, 120_000);
 
+  it("moves units returned to another location at check-in, one MOVE pair per place", async () => {
+    const pool = await createPool({
+      title: "Tripod legs",
+      quantity: 20,
+      locationId: loc.studio,
+      consumptionType: "TWO_WAY",
+    });
+    const { bookingId, sliceId } = await bookingWithSlice({
+      assetId: pool.id,
+      quantity: 5,
+      sourceLocationId: loc.studio,
+    });
+
+    // The 5 units out from Studio come back to Camera, their new home.
+    await booking.checkinBooking({
+      id: bookingId,
+      organizationId,
+      userId,
+      hints,
+      returnLocations: new Map([[sliceId, loc.camera]]),
+      canMovePlacements: true,
+    });
+
+    const rows = await expectLedgerMatchesLive(pool.id);
+    expect(lastRows(rows, 2)).toEqual(
+      sortTuples([
+        ["MOVE", loc.studio, -5],
+        ["MOVE", loc.camera, 5],
+      ])
+    );
+    const live = await liveStock(pool.id);
+    expect(live.total).toBe(20);
+    expect(live.byPlace.get(loc.studio)).toBe(15);
+    expect(live.byPlace.get(loc.camera)).toBe(5);
+  }, 60_000);
+
   it("takes an opening balance before the first change of a pool from before the ledger", async () => {
     // Written straight to the tables, as a pool created before the ledger.
     const legacy = await db.asset.create({

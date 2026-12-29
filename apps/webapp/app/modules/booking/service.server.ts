@@ -365,6 +365,7 @@ import {
   requestGrowthRefusal,
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
+import type { ReturnLocationChoices } from "./return-location";
 import {
   firstCheckinRecordsOfCurrentSlices,
   keepCheckoutRecordsOfCurrentSlices,
@@ -374,6 +375,14 @@ import {
   isSliceOutByMarker,
   makeIsIndividualSliceOutstanding,
 } from "./slice-return";
+import {
+  applyReturnMoves,
+  assertMayChooseReturnLocations,
+  createReturnMoveCollector,
+  planDispositionReturnMoves,
+  writeReturnMoveNotes,
+  type AppliedReturnMove,
+} from "./sources/apply-return-moves.server";
 import {
   admitWindowChange,
   allocateNewSlices,
@@ -8508,6 +8517,8 @@ async function checkinBookingAndCountUnits({
   checkins,
   provenance,
   completesPartialCheckin = false,
+  returnLocations,
+  canMovePlacements = false,
 }: Pick<Booking, "id" | "organizationId"> & {
   hints: ClientHint;
   intentChoice?: CheckinIntentEnum;
@@ -8536,8 +8547,22 @@ async function checkinBookingAndCountUnits({
    * big Check-in button without opening the scanner drawer.
    */
   checkins?: CheckinDispositionInput[];
+  /**
+   * Where returned units go, per slice (or per asset for a request that names
+   * no slice). A choice other than the units' origin moves their manual
+   * placement there in this transaction. Absent means every unit returns to
+   * where it left from.
+   */
+  returnLocations?: ReturnLocationChoices;
+  /**
+   * Whether the caller may move placements (`booking: checkin` plus
+   * `asset: update`), resolved by the caller. Choices without it are refused.
+   */
+  canMovePlacements?: boolean;
 }) {
   try {
+    assertMayChooseReturnLocations({ returnLocations, canMovePlacements });
+
     const bookingFound = await db.booking
       .findUniqueOrThrow({
         where: { id, organizationId },
@@ -8913,10 +8938,16 @@ async function checkinBookingAndCountUnits({
         : []
     );
 
+    /** Return moves this check-in applied, for the notes after the commit. */
+    const appliedReturnMovesRef: { value: AppliedReturnMove[] } = {
+      value: [],
+    };
+
     const updatedBooking = await lockOrderedTransaction(
       async (tx) => {
         qtySummariesRef.value = [];
         destroyedKitUnitsRef.value = null;
+        appliedReturnMovesRef.value = [];
         // The lock order (`out-of-service-guard.server.ts`) before the first
         // write: this booking and the planning bookings that can lose kit
         // slices to units destroyed here, then the booking's kits, then the
@@ -9047,6 +9078,12 @@ async function checkinBookingAndCountUnits({
          * The closing `checkedInAt` stamp is scoped to them.
          */
         const reconciledSliceIds = [...readSliceIds];
+
+        /** Return moves of the slices settled below, applied after the commit. */
+        const returnMoves = createReturnMoveCollector(tx, organizationId);
+        const checkinSliceById = new Map(
+          checkinSlices.map((slice) => [slice.id, slice])
+        );
 
         /**
          * A check-out that committed between the pre-lock read and the
@@ -9366,6 +9403,25 @@ async function checkinBookingAndCountUnits({
             ? slice
             : settledPlacementSlice(settled);
 
+          // The returned units' new home, when the operator chose one.
+          if ((disposition.returned ?? 0) > 0) {
+            await returnMoves.add(
+              {
+                id: slice.assetId,
+                title: locked.title,
+                type: locked.type,
+                unitOfMeasure: locked.unitOfMeasure,
+              },
+              planDispositionReturnMoves({
+                choices: returnLocations,
+                legacy: settled.legacy,
+                planned: settlement.planned.slice(plannedBefore),
+                legacyReturns: [{ slice, returned: disposition.returned ?? 0 }],
+                sliceById: checkinSliceById,
+              })
+            );
+          }
+
           const poolDecrement =
             (disposition.consumed ?? 0) +
             (disposition.lost ?? 0) +
@@ -9565,6 +9621,16 @@ async function checkinBookingAndCountUnits({
         // a kit slice into its standalone sibling.
         await commitSettlement(tx, settlement);
 
+        // After the commit: the placement re-home reads the units out on
+        // bookings, and this check-in's returned units are no longer out.
+        if (userId) {
+          appliedReturnMovesRef.value = await applyReturnMoves(tx, {
+            organizationId,
+            userId,
+            pending: returnMoves.pending,
+          });
+        }
+
         qtySummariesRef.value.push(...summaryByAssetId.values());
 
         if (assetsToCheckin.length > 0) {
@@ -9704,6 +9770,14 @@ async function checkinBookingAndCountUnits({
       },
       { timeout: 15000 }
     );
+
+    if (userId) {
+      await writeReturnMoveNotes({
+        organizationId,
+        userId,
+        applied: appliedReturnMovesRef.value,
+      });
+    }
 
     /** The acting user wrapped for a note, read once for every note below. */
     let actor: string | undefined;
@@ -10455,6 +10529,8 @@ export async function partialCheckinBooking({
   hints,
   intentChoice,
   provenance,
+  returnLocations,
+  canMovePlacements = false,
 }: Pick<Booking, "id" | "organizationId"> & {
   /** Legacy payload — asset IDs only, no per-asset quantities. */
   assetIds?: Asset["id"][];
@@ -10472,8 +10548,22 @@ export async function partialCheckinBooking({
    * nothing.
    */
   provenance?: BookingMethodProvenance;
+  /**
+   * Where returned units go, per slice (or per asset for a request that names
+   * no slice). A choice other than the units' origin moves their manual
+   * placement there in this transaction. Absent means every unit returns to
+   * where it left from.
+   */
+  returnLocations?: ReturnLocationChoices;
+  /**
+   * Whether the caller may move placements (`booking: checkin` plus
+   * `asset: update`), resolved by the caller. Choices without it are refused.
+   */
+  canMovePlacements?: boolean;
 }) {
   try {
+    assertMayChooseReturnLocations({ returnLocations, canMovePlacements });
+
     // Dedupe once up front so counts, the PartialBookingCheckin record, and the
     // per-asset events are idempotent — the mobile endpoint's body schema does
     // not enforce unique assetIds, so a client could submit duplicates.
@@ -10939,6 +11029,8 @@ export async function partialCheckinBooking({
           provenance,
           // The asset lines say this batch completed the booking.
           completesPartialCheckin: true,
+          returnLocations,
+          canMovePlacements,
         });
 
         // Both counts come from what the full check-in brought back: an item
@@ -10997,7 +11089,10 @@ export async function partialCheckinBooking({
     };
 
     const submittedDispositions = dispositions;
+    /** Return moves this check-in applied, for the notes after the commit. */
+    let appliedReturnMoves: AppliedReturnMove[] = [];
     const txResult = await lockOrderedTransaction(async (tx) => {
+      appliedReturnMoves = [];
       // A copy per run: the loop below writes the default of a bare quantity
       // scan onto its disposition, and a run that starts again has to work
       // that default out from what is out by then.
@@ -11170,6 +11265,12 @@ export async function partialCheckinBooking({
         ...slice,
         ...dispatchBySliceId.get(slice.id),
       }));
+
+      /** Return moves of the dispositions below, applied after the commit. */
+      const returnMoves = createReturnMoveCollector(tx, organizationId);
+      const lockedSliceById = new Map(
+        lockedSlices.map((slice) => [slice.id, slice])
+      );
 
       /**
        * Units still to check in, read once under the locks. The asset's
@@ -11555,6 +11656,28 @@ export async function partialCheckinBooking({
           });
         }
 
+        // The returned units' new home, when the operator chose one.
+        if ((disp.returned ?? 0) > 0) {
+          await returnMoves.add(
+            {
+              id: disp.assetId,
+              title: lockedAsset.title,
+              type: lockedAsset.type,
+              unitOfMeasure: lockedAsset.unitOfMeasure,
+            },
+            planDispositionReturnMoves({
+              choices: returnLocations,
+              legacy: settled.legacy,
+              planned: settlement.planned.slice(plannedBefore),
+              legacyReturns: shares.map((share) => ({
+                slice: share.slice,
+                returned: share.returned,
+              })),
+              sliceById: lockedSliceById,
+            })
+          );
+        }
+
         // One RETURN log per share, queued for the single insert after the
         // loop. CONSUME / LOSS / DAMAGE are written with the stock ledger below.
         for (const share of shares) {
@@ -11745,6 +11868,14 @@ export async function partialCheckinBooking({
       // Every disposition log of the session is written: shares, settled
       // rows and any conversion go in one write.
       await commitSettlement(tx, settlement);
+
+      // After the commit: the placement re-home reads the units out on
+      // bookings, and this session's returned units are no longer out.
+      appliedReturnMoves = await applyReturnMoves(tx, {
+        organizationId,
+        userId,
+        pending: returnMoves.pending,
+      });
 
       // ---- Individual asset status updates (unchanged) ----
       const individualAssetIds = effectiveAssetIds.filter(
@@ -12355,6 +12486,12 @@ export async function partialCheckinBooking({
         completeKitIds,
         destroyedKitUnits,
       };
+    });
+
+    await writeReturnMoveNotes({
+      organizationId,
+      userId,
+      applied: appliedReturnMoves,
     });
 
     if (txResult.destroyedKitUnits) {
