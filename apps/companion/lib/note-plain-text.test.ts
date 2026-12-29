@@ -846,6 +846,7 @@ test("code in a comment reads exactly as typed", () => {
     "~~~ini\nC:\\_a\n~~~",
     "- item\n- ```\n  C:\\_a\n  ```\n- next",
     "1. ```\n   C:\\_a\n   ```",
+    "- item\n\n  ```\n  C:\\_a\n  ```\n- next",
     "> ```\n> C:\\_a\n> ```",
     "```\nnever closed C:\\_a",
   ]) {
@@ -874,6 +875,18 @@ test("a comment's text around code still reads its escapes and links", () => {
         url: "https://example.com",
       },
     ]
+  );
+});
+
+test("code right after an escaped backtick reads exactly as typed", () => {
+  assert.deepEqual(
+    markdocToSegments(
+      "It's \\``C:\\_share\\.cfg` \\_",
+      format,
+      BASE,
+      BOOKING_COMMENT_READING
+    ),
+    [{ type: "text", text: "It's ``C:\\_share\\.cfg` _" }]
   );
 });
 

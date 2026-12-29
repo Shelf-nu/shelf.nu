@@ -287,10 +287,11 @@ const BRACKETED_URL =
  * note without one. Group 3 is a code span, which closes on as many backticks
  * as open it and stays inside its paragraph or list item. The first two
  * alternatives take an escaped character and a Markdoc tag whole, so a
- * backtick in either never opens code.
+ * backtick in either never opens code; the last takes backticks that open
+ * none.
  */
 const MARKDOWN_CODE =
-  /\\[!-/:-@[-`{-~]|{%[\s\S]*?%}|(^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])[ \t]))*[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?:[\s\S]*?\n)??[ \t>]*\2[`~]*[ \t]*$|[\s\S]*))|((?<!`)(`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|>|#|`{3}|~{3}|[-*+][ \t]|\d+[.)][ \t])))*?(?<!`)\4(?!`))/gm;
+  /\\[!-/:-@[-`{-~]|{%[\s\S]*?%}|(^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])[ \t]))*[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?:[\s\S]*?\n)??[ \t>]*\2[`~]*[ \t]*$|[\s\S]*))|((`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|>|#|`{3}|~{3}|[-*+][ \t]|\d+[.)][ \t])))*?(?<!`)\4(?!`))|`+/gm;
 
 /**
  * Stand-in for a held run while the rest of the note is flattened: a
@@ -399,6 +400,7 @@ export function markdocToSegments(
   mentionNames?: MentionNames
 ): readonly TextSegment[] {
   const multiline = options.multiline === true;
+  const code = new Set<TextSegment>();
   const held: (readonly TextSegment[])[] = [];
   const hold = (...runs: readonly TextSegment[]) =>
     `\uE000${held.push(runs) - 1}\uE001`;
@@ -430,13 +432,14 @@ export function markdocToSegments(
       .replace(
         MARKDOWN_CODE,
         (match, fence?: string, _mark?: string, span?: string) => {
-          const code =
+          const typedCode =
             fence?.replace(MENTION_TAG, (_tag, attributes: string) =>
               mentionText(attributes, mentionNames)
             ) ?? span;
-          return code === undefined
-            ? match
-            : hold({ type: "text", text: typed(code) });
+          if (typedCode === undefined) return match;
+          const run: TextSegment = { type: "text", text: typed(typedCode) };
+          code.add(run);
+          return hold(run);
         }
       );
   }
@@ -542,7 +545,7 @@ export function markdocToSegments(
   if (cursor < plain.length) {
     segments.push(...linkPlainText(plain.slice(cursor)));
   }
-  return collapseBoundaries(segments);
+  return collapseBoundaries(segments, code);
 }
 
 /**
@@ -568,16 +571,25 @@ function linkPlainText(text: string): TextSegment[] {
  * Collapses the whitespace where runs meet, the way `markdocToPlainText`
  * collapses it inside one string: no space at the start or end of the note
  * and never two in a row across a run boundary. A run's own text is left
- * alone otherwise, so "Sam" next to " Lee" still reads "Sam Lee".
+ * alone otherwise, so "Sam" next to " Lee" still reads "Sam Lee". Code keeps
+ * the spaces it starts with: they are its first line's indentation.
+ *
+ * @param segments - The runs, in order
+ * @param code - The runs that are Markdown code
+ * @returns The runs with the whitespace between them collapsed
  */
-function collapseBoundaries(segments: readonly TextSegment[]): TextSegment[] {
+function collapseBoundaries(
+  segments: readonly TextSegment[],
+  code: ReadonlySet<TextSegment>
+): TextSegment[] {
   const out: TextSegment[] = [];
   let endsWithSpace = true;
   for (const segment of segments) {
     let text = segment.text;
     // Only spaces are dropped where runs meet: a line break a multi-line
     // note keeps stays.
-    if (endsWithSpace) text = text.replace(/^[^\S\n]+/, "");
+    if (endsWithSpace && !code.has(segment))
+      text = text.replace(/^[^\S\n]+/, "");
     if (text === "") continue;
     const previous = out[out.length - 1];
     // Neighbouring text runs read as one run, so a held name and the words
