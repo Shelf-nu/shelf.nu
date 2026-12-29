@@ -330,7 +330,7 @@ export function outOfServiceActionFor({
 
 /** One entry of the asset screen's "More" menu. */
 export type AssetMoreMenuItem = {
-  key: OutOfServiceAction | "delete";
+  key: OutOfServiceAction | "archive" | "delete";
   label: string;
   destructive: boolean;
 };
@@ -338,17 +338,21 @@ export type AssetMoreMenuItem = {
 /**
  * The asset screen's "More" menu, in order. The screen shows "More" only when
  * the list is not empty, so a manager, who may not delete, still reaches the
- * out-of-service action there.
+ * out-of-service action there. Archive sits before Delete, as on the web, so
+ * the permanent action comes last.
  *
  * @param args.serviceAction - From {@link outOfServiceActionFor}
+ * @param args.offerArchive - From `canOfferArchive` in `./asset-archive.ts`
  * @param args.canDelete - Whether the member holds `asset: delete`
  * @returns The entries, empty when the member has none
  */
 export function assetMoreMenu({
   serviceAction,
+  offerArchive,
   canDelete,
 }: {
   serviceAction: OutOfServiceAction | null;
+  offerArchive: boolean;
   canDelete: boolean;
 }): AssetMoreMenuItem[] {
   const items: AssetMoreMenuItem[] = [];
@@ -364,6 +368,9 @@ export function assetMoreMenu({
       label: OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK,
       destructive: false,
     });
+  }
+  if (offerArchive) {
+    items.push({ key: "archive", label: "Archive Asset", destructive: false });
   }
   if (canDelete) {
     items.push({ key: "delete", label: "Delete Asset", destructive: true });
