@@ -3487,7 +3487,8 @@ function detectPoolKeys(filters: Filter[], sortBy: string[]): boolean {
  *
  * @param filters - The parsed filters the WHERE was built from.
  * @param options.lowStockOnly - Whether the WHERE carries the low stock toggle.
- * @returns The join fragments, empty when no such filter is present.
+ * @returns The join fragments, empty when no such filter is present and the low
+ *   stock toggle is off.
  */
 export function buildFilterJoins(
   filters: Filter[],
