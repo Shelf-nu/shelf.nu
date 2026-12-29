@@ -1,13 +1,13 @@
 /**
  * Tests for the wiring of `OrgProvider`: that it lands through
- * `pickLandingOrg` (an inactive workspace is passed over) and that a refused
- * request re-reads `/api/mobile/me` through the 403 listener, at most once
- * per gap.
+ * `pickLandingOrg` (an inactive workspace is passed over), and that a refused
+ * request or the app coming back to the foreground re-reads `/api/mobile/me`,
+ * at most once per gap.
  *
  * Runs under `node --test`; the provider renders in a plain React test tree.
  * The helpers it uses (`pickLandingOrg`, the read tracker, the throttle, the
- * 403 listeners) run for real; only the network, auth, Sentry and device
- * storage are faked.
+ * 403 listeners) run for real; only the network, auth, Sentry, device storage
+ * and the app-state events are faked.
  *
  * @see {@link file://./org-context.tsx}
  */
@@ -96,6 +96,26 @@ mock.module("@react-native-async-storage/async-storage", {
   },
 });
 
+/** The app-state listeners the provider registered, so a test can fire one. */
+const appStateListeners = new Set<(state: string) => void>();
+
+/** Tells the provider the app moved to `state`, as React Native does. */
+function changeAppState(state: string) {
+  for (const listener of appStateListeners) listener(state);
+}
+
+// why: AppState is a native module; the test fires its "change" events.
+mock.module("react-native", {
+  namedExports: {
+    AppState: {
+      addEventListener: (_event: string, listener: (state: string) => void) => {
+        appStateListeners.add(listener);
+        return { remove: () => appStateListeners.delete(listener) };
+      },
+    },
+  },
+});
+
 /** A refused request other than `/me`. */
 const REFUSED_PATH = "/api/mobile/dashboard?orgId=active-team";
 
@@ -180,6 +200,59 @@ describe("OrgProvider", () => {
     await act(async () => forbidden.notifyForbidden("/api/mobile/me"));
 
     assert.equal(meReads, 1);
+  });
+
+  it("re-reads /me quietly when the app comes back to the foreground", async () => {
+    meAnswer = {
+      organizations: [org("active-team", false)],
+      lastSelectedOrganizationId: null,
+    };
+    heldReads = [];
+    const reads = heldReads;
+    mounted = await renderProvider();
+    await act(async () => reads[0](meSuccess()));
+    assert.equal(meReads, 1, "the first load");
+    assert.equal(mounted.org().isLoading, false);
+
+    // An add-on switched on from the web shows up on the next /me answer.
+    meAnswer = {
+      organizations: [{ ...org("active-team", false), barcodesEnabled: true }],
+      lastSelectedOrganizationId: null,
+    };
+    await act(async () => changeAppState("background"));
+    assert.equal(meReads, 1, "going to the background reads nothing");
+
+    await act(async () => changeAppState("active"));
+    assert.equal(reads.length, 2, "the quiet re-read started");
+    assert.equal(
+      mounted.org().isLoading,
+      false,
+      "no spinner while the quiet read waits"
+    );
+
+    await act(async () => reads[1](meSuccess()));
+
+    assert.equal(mounted.org().currentOrg?.barcodesEnabled, true);
+    assert.equal(mounted.org().isLoading, false);
+  });
+
+  it("re-reads /me once for several returns to the foreground inside the gap", async () => {
+    meAnswer = {
+      organizations: [org("active-team", false)],
+      lastSelectedOrganizationId: null,
+    };
+    mounted = await renderProvider();
+
+    await act(async () => {
+      changeAppState("active");
+      changeAppState("active");
+      changeAppState("active");
+      forbidden.notifyForbidden(REFUSED_PATH);
+    });
+
+    // One re-read now; the rest wait as the one trailing re-read, which
+    // unmounting cancels.
+    assert.equal(meReads, 2);
   });
 
   it("shows the failure when a quiet re-read overtakes the first load and fails", async () => {
