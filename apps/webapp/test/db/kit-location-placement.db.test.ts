@@ -102,13 +102,34 @@ async function assetHistory(assetId: string): Promise<string[]> {
   return notes.map((note) => readable(note.content)).sort();
 }
 
-/** A location's activity, sorted by text: lines of one save share a moment. */
+/**
+ * A location's activity, sorted by text: lines of one save share a moment.
+ * Several assets on one line read as the page's list of them,
+ * "2 assets (Camera, Lens)".
+ */
 async function locationActivity(locationId: string): Promise<string[]> {
   const notes = await getTestDb().locationNote.findMany({
     where: { locationId },
     select: { content: true },
   });
-  return notes.map((note) => readable(note.content)).sort();
+  const assets = await getTestDb().asset.findMany({
+    where: { organizationId },
+    select: { id: true, title: true },
+  });
+  const titles = new Map(assets.map((asset) => [asset.id, asset.title]));
+  return notes
+    .map((note) =>
+      readable(note.content).replace(
+        /\{% assets_list count=(\d+) ids="([^"]*)"[^%]*%\}/g,
+        (_tag, count: string, ids: string) =>
+          `${count} assets (${ids
+            .split(",")
+            .map((assetId) => titles.get(assetId))
+            .sort()
+            .join(", ")})`
+      )
+    )
+    .sort();
 }
 
 /** One `ASSET_LOCATION_CHANGED` event, with names in place of ids. */
@@ -559,6 +580,10 @@ describe("saving a location's Add kits picker", () => {
     expect(await assetHistory(filtersId)).toEqual([
       "Db removed 3 units from Van via parent kit removal.",
     ]);
+    expect(await locationActivity(vanId)).toEqual([
+      "Db removed 3 units of Pool asset from Van.",
+      "Db removed Camera kit from Van.",
+    ]);
     expect(await moveEvents()).toEqual([
       {
         asset: "Pool asset",
@@ -600,6 +625,31 @@ describe("saving a location's Add kits picker", () => {
       ]);
     }
   );
+
+  it("lists a kit's assets leaving the location as it listed them arriving", async () => {
+    await savePicker(vanId, [cameraKitId]);
+
+    await savePicker(vanId, [], [cameraKitId]);
+
+    expect(await locationActivity(vanId)).toEqual([
+      "Db added 2 assets (Camera, Pool asset) to Van.",
+      "Db added Camera kit to Van.",
+      "Db removed 2 assets (Camera, Pool asset) from Van.",
+      "Db removed Camera kit from Van.",
+    ]);
+  });
+
+  it("names a removed kit that holds no assets", async () => {
+    const emptyKitId = await createKitWith("Empty kit", []);
+    await savePicker(vanId, [emptyKitId]);
+
+    await savePicker(vanId, [], [emptyKitId]);
+
+    expect(await locationActivity(vanId)).toEqual([
+      "Db added Empty kit to Van.",
+      "Db removed Empty kit from Van.",
+    ]);
+  });
 
   it.each([
     {
@@ -682,8 +732,9 @@ describe("saving a location's Add kits picker", () => {
     ]);
   });
 
-  it("keeps the placements of a kit that loses its location during the removal", async () => {
-    await bulkMove([cameraKitId], vanId);
+  it("skips a kit that loses its location during the removal", async () => {
+    await bulkMove([cameraKitId, lensKitId], vanId);
+    await clearHistory();
 
     // Another save has cleared the kit's location and is about to commit.
     let removal: Promise<void> | undefined;
@@ -692,7 +743,7 @@ describe("saving a location's Add kits picker", () => {
         where: { id: cameraKitId, organizationId },
         data: { locationId: null },
       });
-      removal = savePicker(vanId, [], [cameraKitId]);
+      removal = savePicker(vanId, [], [cameraKitId, lensKitId]);
       await waitForBlockedSave();
     });
     await removal;
@@ -701,6 +752,10 @@ describe("saving a location's Add kits picker", () => {
       { asset: "Camera", at: "Van", units: 1, kit: null },
       { asset: "Pool asset", at: "Van", units: 3, kit: "Camera kit" },
       ...FILTERS_BY_HAND,
+    ]);
+    expect(await locationActivity(vanId)).toEqual([
+      "Db removed 2 assets (Lens, Pool asset) from Van.",
+      "Db removed Lens kit from Van.",
     ]);
   });
 
