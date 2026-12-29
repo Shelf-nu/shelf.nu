@@ -948,6 +948,23 @@ test("code in a link's label keeps its asterisks and spaces", () => {
   );
 });
 
+test("escaped asterisks in a link's label stay, and bold markers go", () => {
+  for (const [target, run] of [
+    ["https://example.com", { type: "link", url: "https://example.com" }],
+    ["mailto:zz@example.com", { type: "text" }],
+  ] as const) {
+    assert.deepEqual(
+      markdocToSegments(
+        `[2\\*\\*3 **b**](${target})`,
+        format,
+        BASE,
+        BOOKING_COMMENT_READING
+      ),
+      [{ ...run, text: "2**3 b" }]
+    );
+  }
+});
+
 test("a comment full of unmatched backticks and fences is read quickly", () => {
   const long = [
     Array.from({ length: 200 }, (_, i) => "`".repeat(i + 1)).join(" "),

@@ -511,13 +511,13 @@ export function markdocToSegments(
       (match, text: string, typedUrl: string) => {
         // Escapes first: a typed stand-in is still a held run here, so
         // reading the escapes never turns it into a bracket.
-        // The label is cleaned before its held runs come back, so code in it
-        // stays as typed.
+        // The label is cleaned before its escapes are read and its held runs
+        // come back, so escaped asterisks and code in it stay as typed.
         const url = typed(unescape(typedUrl));
         return parseWebUrl(url) !== null
           ? hold({
               type: "link",
-              text: typed(cleanRunText(unescape(text))),
+              text: typed(unescape(cleanRunText(text))),
               url,
             })
           : match;
@@ -525,7 +525,7 @@ export function markdocToSegments(
     );
     if (multiline) {
       source = source.replace(MARKDOWN_CONTACT_LINK, (_match, text: string) =>
-        hold({ type: "text", text: typed(cleanRunText(unescape(text))) })
+        hold({ type: "text", text: typed(unescape(cleanRunText(text))) })
       );
     }
   }
