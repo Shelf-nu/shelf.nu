@@ -160,6 +160,12 @@ const prismaError = (code: string, meta?: Record<string, unknown>) =>
     meta,
   });
 
+/** A deadlock in a model call: no code, the SQLSTATE only in the message. */
+const modelCallDeadlock = new Prisma.PrismaClientUnknownRequestError(
+  'PostgresError { code: "40P01", message: "deadlock detected" }',
+  { clientVersion: "test" }
+);
+
 beforeEach(() => {
   vi.clearAllMocks();
   // Also drops results a failing test queued and never used.
@@ -196,12 +202,13 @@ describe("createAssetsFromStock", () => {
   });
 
   it.each([
-    { from: "a model call", deadlock: prismaError("P2034") },
+    { from: "a model call", deadlock: modelCallDeadlock },
     { from: "a raw query", deadlock: prismaError("P2010", { code: "40P01" }) },
+    { from: "Prisma's write conflict code", deadlock: prismaError("P2034") },
     {
       from: "a service that wraps it",
       deadlock: new ShelfError({
-        cause: prismaError("P2034"),
+        cause: modelCallDeadlock,
         message: "Something went wrong while creating notes",
         label: "Note",
       }),
@@ -230,7 +237,7 @@ describe("createAssetsFromStock", () => {
   );
 
   it("gives up after three deadlocks, with nothing written after a commit", async () => {
-    mockTransaction.mockRejectedValue(prismaError("P2034"));
+    mockTransaction.mockRejectedValue(modelCallDeadlock);
 
     await expect(createAssetsFromStock(input)).rejects.toMatchObject({
       status: 500,

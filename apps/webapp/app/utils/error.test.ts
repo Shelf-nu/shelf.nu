@@ -650,17 +650,17 @@ describe(isDeadlockError.name, () => {
   it.each([
     [
       "a model call",
-      thrown("Transaction failed due to a write conflict or a deadlock.", {
-        code: "P2034",
-      }),
+      thrown('PostgresError { code: "40P01", message: "deadlock detected" }'),
     ],
     [
       "a raw query",
       thrown("Raw query failed.", { code: "P2010", meta: { code: "40P01" } }),
     ],
     [
-      "a commit",
-      thrown('PostgresError { code: "40P01", message: "deadlock detected" }'),
+      "Prisma's write conflict code",
+      thrown("Transaction failed due to a write conflict or a deadlock.", {
+        code: "P2034",
+      }),
     ],
   ])("recognises a deadlock from %s, also inside a ShelfError", (_, cause) => {
     expect(isDeadlockError(cause)).toBe(true);

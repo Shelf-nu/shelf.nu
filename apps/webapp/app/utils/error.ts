@@ -463,9 +463,10 @@ const POSTGRES_DEADLOCK_CODE = "40P01";
  * conflict, anywhere in an error's `cause` chain. The transaction is rolled
  * back by then, so running it again is safe.
  *
- * Prisma reports it as `P2034` from a model call, as `P2010` with the SQLSTATE
- * in `meta.code` from a raw query, and as an unknown request error with the
- * SQLSTATE in its message from a commit. Services often wrap it in a
+ * On Postgres, Prisma reports a deadlock in a model call as an unknown request
+ * error, which has no code: the SQLSTATE is only in its message. A raw query
+ * gives `P2010` with the SQLSTATE in `meta.code`. `P2034` is Prisma's own code
+ * for a write conflict or a deadlock. Services often wrap the error in a
  * `ShelfError`, so the whole chain is read.
  *
  * @param cause - Any thrown value (error, wrapper, or unknown).
