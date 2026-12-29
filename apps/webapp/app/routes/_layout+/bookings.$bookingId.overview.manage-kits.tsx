@@ -55,6 +55,7 @@ import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import {
   assertPickerRemovalKeepsOutSlices,
   refusalAfterSavedChanges,
@@ -880,7 +881,11 @@ export default function AddKitsToBooking() {
   const totalAssetsSelected = booking.bookingAssets.filter(
     (ba) => ba.asset.assetKits.length === 0
   ).length;
-  const hasUnsavedChanges = selectedBulkItems.length !== bookingKitIds.length;
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedKitIds.length,
+    selectedCount: selectedBulkItems.length,
+    attachedCount: bookingKitIds.length,
+  });
 
   /**
    * Total quantity reserved via model-level requests — shown as a count

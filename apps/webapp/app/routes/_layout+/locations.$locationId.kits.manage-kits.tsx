@@ -54,6 +54,7 @@ import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useSeedFormSelection } from "~/hooks/use-seed-form-selection";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import {
   KIT_MEMBER_OUT_OF_SERVICE_SELECT,
   outOfServiceKitMembers,
@@ -244,7 +245,6 @@ export default function ManageLocationKits() {
 
   const totalAssetsSelected = location.assetLocations.length;
   const locationKitsCount = location.kits.length;
-  const hasUnsavedChanges = selectedBulkItemsCount !== locationKitsCount;
 
   const manageAssetsUrl = `/locations/${location.id}/assets/manage-assets`;
 
@@ -256,6 +256,12 @@ export default function ManageLocationKits() {
       ),
     [location.kits, selectedBulkItems]
   );
+
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedKits.length,
+    selectedCount: selectedBulkItemsCount,
+    attachedCount: locationKitsCount,
+  });
 
   /**
    * Pre-tick the kits already at this location, once per location. The loader
