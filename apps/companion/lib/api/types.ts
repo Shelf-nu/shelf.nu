@@ -1364,6 +1364,13 @@ export type BookingDetailResponse = {
    * quick check-out (no per-slice records) means anyway.
    */
   checkedOutAssetIds?: string[];
+  /**
+   * Whether the booking has any progressive check-out session (items scanned
+   * out). With one, an asset absent from `checkedOutAssetIds` never left;
+   * with none, the booking went out all at once. Absent on an older server,
+   * which is read as false.
+   */
+  hasCheckoutSessions?: boolean;
   canCheckout: boolean;
   /**
    * Whether the EXPLICIT check-in paths — scan and select — are offered. They

@@ -377,6 +377,58 @@ test("a kit that never fully left a finished booking is not returned", () => {
   );
 });
 
+test("on a booking checked out by scan, a kit with no marked member never left", () => {
+  // With check-out sessions on the booking, a kit that went out was scanned
+  // and carries markers. One without any stayed behind.
+  for (const checkedOutAssetIds of [[], ["added-later"]]) {
+    assert.deepEqual(
+      resolveBookingKitBadge({
+        kit: cameraKit,
+        members: [
+          inKit("m1", "kit-1", "Camera Kit"),
+          inKit("m2", "kit-1", "Camera Kit"),
+        ],
+        bookingStatus: "COMPLETE",
+        checkedInAssetIds: [],
+        checkedOutAssetIds,
+        hasCheckoutSessions: true,
+      }),
+      { tone: "AVAILABLE", label: "Available" }
+    );
+  }
+});
+
+test("on a booking checked out by scan, a kit whose members all went out is returned", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [
+        inKit("m1", "kit-1", "Camera Kit"),
+        inKit("m2", "kit-1", "Camera Kit"),
+      ],
+      bookingStatus: "COMPLETE",
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["m1", "m2"],
+      hasCheckoutSessions: true,
+    }),
+    { tone: "returned", label: "Returned" }
+  );
+});
+
+test("with no check-out sessions, a kit with no marked member went out all at once", () => {
+  assert.deepEqual(
+    resolveBookingKitBadge({
+      kit: cameraKit,
+      members: [inKit("m1", "kit-1", "Camera Kit")],
+      bookingStatus: "COMPLETE",
+      checkedInAssetIds: [],
+      checkedOutAssetIds: [],
+      hasCheckoutSessions: false,
+    }),
+    { tone: "returned", label: "Returned" }
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Selection
 // ---------------------------------------------------------------------------

@@ -431,6 +431,41 @@ describe("GET /api/mobile/bookings/:bookingId — which assets went out", () => 
       { id: "a2", checkedOutOnBooking: false },
     ]);
   });
+
+  it("says whether the booking has any check-out session", async () => {
+    // The phone's kit badge reads this (`resolveBookingKitBadge` in
+    // apps/companion/lib/booking-kit-rows.ts): with a session, a kit with no
+    // marked member never left.
+    findFirstMock.mockResolvedValue(
+      bookingRow([
+        slice({ id: "ba1", assetId: "a1", membership: null, kit: null }),
+      ])
+    );
+    // No slice of the booking carries a check-out marker.
+    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
+
+    const withoutSessions = await get();
+    assertIsDataWithResponseInit(withoutSessions);
+    expect(
+      (withoutSessions.data as { hasCheckoutSessions: boolean })
+        .hasCheckoutSessions
+    ).toBe(false);
+
+    // A session whose item has since left the booking: no slice carries a
+    // marker, and the session still counts.
+    vi.mocked(db.partialBookingCheckout.findMany).mockResolvedValueOnce([
+      { assetIds: ["removed"], quantities: [], bookingAssetIds: [] },
+    ] as never);
+
+    const withSession = await get();
+    assertIsDataWithResponseInit(withSession);
+    const body = withSession.data as {
+      hasCheckoutSessions: boolean;
+      checkedOutAssetIds: string[];
+    };
+    expect(body.hasCheckoutSessions).toBe(true);
+    expect(body.checkedOutAssetIds).toEqual([]);
+  });
 });
 
 describe("GET /api/mobile/bookings/:bookingId: check-out of a kit with an out-of-service member", () => {
