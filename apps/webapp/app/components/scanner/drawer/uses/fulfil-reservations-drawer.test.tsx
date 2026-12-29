@@ -510,9 +510,8 @@ describe("FulfilReservationsDrawer already-on-booking scans", () => {
   }
 
   it("counts a unit already on the booking whose row answered nothing", () => {
-    // The customer-reported case: the unit is in the booking's asset list, its
-    // model is reserved, and scanning it used to report only that it was
-    // already there.
+    // The unit is in the booking's asset list and its model is reserved, so a
+    // scan of it has to fill the reservation, not only say it is already there.
     renderDrawer(1, {
       alreadyIncluded: [CLAIMABLE_ON_BOOKING],
       scannedAssets: { "qr-claimable": scanOf("asset-claimable", "model-0") },

@@ -2,13 +2,12 @@
  * Reservation-progress tests for {@link AddAssetsToBookingDrawer}, the "Scan
  * to Assign" drawer.
  *
- * The drawer already had its own blockers, submit payload and row renderers
- * before this suite existed; those are exercised elsewhere. What is new here
- * is the reservation context the route seeds into `expectedModelRequestsAtom`
- * and `assignAlreadyIncludedAtom`: the per-model progress strips and the pull
- * list of units still to scan, both built from the same
- * `matchScansToModelRequests` matcher the Check Out drawer uses so the two
- * screens can never disagree about what a scan is worth.
+ * Most cases cover the reservation context the route seeds into
+ * `expectedModelRequestsAtom` and `assignAlreadyIncludedAtom`: the per-model
+ * progress strips and the pull list of units still to scan, both built from
+ * the same `matchScansToModelRequests` matcher the Check Out drawer uses so the
+ * two screens can never disagree about what a scan is worth. The rest cover the
+ * notice after a save that got no answer and the details on a scanned row.
  *
  * @see {@link file://./add-assets-to-booking-drawer.tsx}
  * @see {@link file://./fulfil-reservations-drawer.test.tsx}, whose render
