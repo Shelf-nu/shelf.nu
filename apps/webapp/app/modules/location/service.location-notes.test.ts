@@ -835,6 +835,52 @@ describe("location service activity logging", () => {
       expect(dbMocks.assetLocation.createMany).not.toHaveBeenCalled();
     });
 
+    it("writes a quantity equal to a kit's slice here when the row placed by hand differs", async () => {
+      // Pens at loc-1 twice: 30 placed by hand, 20 through a kit. The save
+      // writes the row placed by hand, so a submitted 20 is a change.
+      dbMocks.location.findUniqueOrThrow.mockResolvedValueOnce({
+        id: "loc-1",
+        organizationId: "org-1",
+        address: null,
+        latitude: null,
+        longitude: null,
+        assetLocations: [
+          { assetId: "pens", quantity: 30, assetKitId: null },
+          { assetId: "pens", quantity: 20, assetKitId: "ak-1" },
+        ],
+        kits: [],
+      });
+      dbMocks.asset.findMany.mockResolvedValueOnce([
+        modifiedAssetRow({
+          id: "pens",
+          type: "QUANTITY_TRACKED",
+          quantity: 80,
+          assetLocations: [
+            {
+              locationId: "loc-1",
+              quantity: 30,
+              location: { id: "loc-1", name: "Office" },
+            },
+          ],
+        }),
+      ]);
+
+      await updateLocationAssets({
+        assetIds: ["pens"],
+        organizationId: "org-1",
+        locationId: "loc-1",
+        userId: "user-1",
+        request: new Request("https://example.com"),
+        removedAssetIds: [],
+        assetQuantities: { pens: 20 },
+      });
+
+      expect(dbMocks.assetLocation.updateMany).toHaveBeenCalledWith({
+        where: { assetId: "pens", locationId: "loc-1", assetKitId: null },
+        data: { quantity: 20 },
+      });
+    });
+
     it("leaves an INDIVIDUAL asset's row at 1 when a higher quantity is submitted for it", async () => {
       // A camera already at loc-1. The request carries a quantity of 50
       // for it; one item is one unit, so the row is not rewritten.

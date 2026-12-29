@@ -74,6 +74,7 @@ import {
 import {
   formatLocationLink,
   buildKitListMarkup,
+  editableQuantityByAsset,
   getUnitsAtLocation,
   LOCATION_SORTING_OPTIONS,
 } from "./utils";
@@ -2262,7 +2263,7 @@ export async function updateLocationAssets({
         },
         include: {
           assetLocations: {
-            select: { assetId: true, quantity: true },
+            select: { assetId: true, quantity: true, assetKitId: true },
           },
         },
       })
@@ -2349,8 +2350,10 @@ export async function updateLocationAssets({
      * since no actual change is happening for them. Existing placements
      * come from the pivot rows we loaded above (`location.assetLocations`).
      */
-    const existingAssetIdQtyMap = new Map(
-      location.assetLocations.map((al) => [al.assetId, al.quantity])
+    // The quantity of the row the save writes (the one placed by hand), which
+    // is also the number the picker's input showed.
+    const existingAssetIdQtyMap = editableQuantityByAsset(
+      location.assetLocations
     );
     const existingAssetIds = new Set(existingAssetIdQtyMap.keys());
     const actuallyNewAssetIds = assetIds.filter(
