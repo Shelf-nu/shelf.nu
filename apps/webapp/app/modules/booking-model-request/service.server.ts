@@ -2231,9 +2231,11 @@ export const MODEL_SHORTFALL_BOOKING_STATUSES = [
  * no longer fits is refused when it is reserved, so its owner should hear
  * about it now, not then.
  *
- * Advisory: the archive goes ahead once the user confirms, so this takes no
- * model lock. A reservation written concurrently is measured by its own
- * guards.
+ * The caller holds the models' locks ({@link lockAssetModelsForReservation}),
+ * the lock a reservation measures the pool under. So a reservation either
+ * committed before this read, and is measured here, or waits and then
+ * measures the pool without the archived units. The archive still goes ahead
+ * once the user confirms.
  *
  * @param args.assetModelIds - Models of the assets being archived
  * @param args.organizationId - The caller's workspace

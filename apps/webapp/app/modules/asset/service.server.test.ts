@@ -34,6 +34,7 @@ import {
 } from "~/modules/asset-model/defaults.server";
 import {
   findModelReservationsShortAfterArchive,
+  lockAssetModelsForReservation,
   MODEL_SHORTFALL_BOOKING_STATUSES,
 } from "~/modules/booking-model-request/service.server";
 import { createSystemBookingNotes } from "~/modules/booking-note/service.server";
@@ -341,6 +342,9 @@ vitest.mock(
   async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     findModelReservationsShortAfterArchive: vitest.fn().mockResolvedValue([]),
+    // why: the model lock is a raw SELECT ... FOR UPDATE that a mocked tx
+    // cannot execute; the archive tests assert when it is taken.
+    lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
   })
 );
 
@@ -8654,6 +8658,10 @@ describe("archiveAsset", () => {
       assetModelId: "model-1",
     });
     mockUpdateMany.mockResolvedValue({ count: 1 });
+    // The asset's model, read before the model lock.
+    vitest
+      .mocked(db.asset.findMany)
+      .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
     // why: the shortfall check reports one booking left short.
     vitest
       .mocked(findModelReservationsShortAfterArchive)
@@ -8850,12 +8858,81 @@ describe("archiveAsset", () => {
         assetModelId: "model-1",
       });
       mockUpdateMany.mockResolvedValue({ count: 1 });
+      // The asset's model, read before the model lock.
+      vitest
+        .mocked(db.asset.findMany)
+        .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
 
       await archiveAsset({ id: "a1", organizationId: "org-1" });
 
       expect(db.bookingModelRequest.findMany).not.toHaveBeenCalled();
       expect(rawStatements().some((sql) => sql.includes('"Booking"'))).toBe(
         false
+      );
+    });
+
+    it("locks the asset's model after the bookings and before the asset", async () => {
+      // why: a model reservation measures the pool under the model lock, so
+      // holding it while the shortfall is measured keeps a reservation from
+      // measuring the pool the archive is shrinking. Bookings, then models,
+      // then assets is the lock order every booking start takes.
+      arrangeConfirmedShortfall();
+      vitest
+        .mocked(db.bookingModelRequest.findMany)
+        .mockResolvedValue([
+          { bookingId: "b1", quantity: 1, fulfilledQuantity: 0 },
+        ] as never);
+      vitest
+        .mocked(db.$queryRaw)
+        .mockResolvedValue([{ id: "b1", status: "RESERVED" }] as never);
+
+      await archiveAsset({
+        id: "a1",
+        organizationId: "org-1",
+        actorUserId: "u1",
+        confirmModelShortfall: true,
+      });
+
+      const modelLock = vitest.mocked(lockAssetModelsForReservation);
+      expect(modelLock).toHaveBeenCalledWith(
+        expect.anything(),
+        ["model-1"],
+        "org-1"
+      );
+      const bookingLock = rawStatements().findIndex((sql) =>
+        sql.includes('FROM "Booking"')
+      );
+      expect(
+        vitest.mocked(db.$queryRaw).mock.invocationCallOrder[bookingLock]
+      ).toBeLessThan(modelLock.mock.invocationCallOrder[0]);
+      expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("locks the asset's model for an unconfirmed archive too, which measures the shortfall it warns about", async () => {
+      mockFindFirst.mockResolvedValue({
+        id: "a1",
+        type: "INDIVIDUAL",
+        status: "AVAILABLE",
+        archivedAt: null,
+        assetModelId: "model-1",
+      });
+      mockUpdateMany.mockResolvedValue({ count: 1 });
+      vitest
+        .mocked(db.asset.findMany)
+        .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
+
+      await archiveAsset({ id: "a1", organizationId: "org-1" });
+
+      const modelLock = vitest.mocked(lockAssetModelsForReservation);
+      expect(modelLock).toHaveBeenCalledWith(
+        expect.anything(),
+        ["model-1"],
+        "org-1"
+      );
+      expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
       );
     });
 
@@ -9518,16 +9595,48 @@ describe("bulkArchiveAssets", () => {
     vitest
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ id: "b1", status: "RESERVED" }] as never);
-    shootShortOn(2);
+    // Run 1 stops at the model check, before any shortfall is measured.
+    shootShortOn(1);
 
     await bulkArchiveAnyway();
 
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(db.bookingModelRequest.findMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ assetModelId: { in: ["model-1"] } }),
       })
     );
     expect(createSystemBookingNotes).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks the assets' models before the asset rows", async () => {
+    // why: same as the single archive: the shortfall is measured under the
+    // model locks a model reservation measures the pool under.
+    mockFindMany.mockResolvedValue([
+      { id: "a1", title: "Camera", assetModelId: "model-b" },
+      { id: "a2", title: "Lens", assetModelId: "model-a" },
+      { id: "a3", title: "Tripod", assetModelId: null },
+    ]);
+    mockUpdateMany.mockResolvedValue({ count: 3 });
+
+    await bulkArchiveAssets({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      organizationId: "org-1",
+      assetIds: ["a1", "a2", "a3"],
+      settings: {} as never,
+      actorUserId: "u1",
+    });
+
+    const modelLock = vitest.mocked(lockAssetModelsForReservation);
+    expect(modelLock).toHaveBeenCalledTimes(1);
+    expect([...(modelLock.mock.calls[0][1] as string[])].sort()).toEqual([
+      "model-a",
+      "model-b",
+    ]);
+    expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+    );
   });
 
   it("locks no booking for an unconfirmed bulk archive", async () => {
@@ -9590,8 +9699,9 @@ describe("bulkArchiveAssets", () => {
     // why: every eligible row was raced away. No event, and the whole
     // selection is reported as skipped.
     mockFindMany
-      .mockResolvedValueOnce([{ id: "a1" }])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce([{ id: "a1" }]) // eligibility
+      .mockResolvedValueOnce([{ assetModelId: null }]) // models, before the locks
+      .mockResolvedValueOnce([]); // rows the write stamped
     mockUpdateMany.mockResolvedValue({ count: 0 });
 
     const result = await bulkArchiveAssets({
