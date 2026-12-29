@@ -903,9 +903,7 @@ describe("location service activity logging", () => {
         },
       ];
 
-      dbMocks.kit.findMany
-        .mockResolvedValueOnce(kitRecords)
-        .mockResolvedValueOnce(kitRecords);
+      dbMocks.kit.findMany.mockResolvedValueOnce(kitRecords);
 
       await updateLocationKits({
         locationId: "loc-1",
