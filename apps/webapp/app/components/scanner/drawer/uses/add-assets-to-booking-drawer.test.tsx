@@ -20,7 +20,7 @@ import { AssetStatus, AssetType, KitStatus } from "@prisma/client";
 import { render, screen, within } from "@testing-library/react";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useActionData, useLoaderData, useRouteLoaderData } from "react-router";
+import { useActionData, useLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
@@ -48,6 +48,12 @@ import AddAssetsToBookingDrawer from "./add-assets-to-booking-drawer";
 // `useAssetIndexViewState`, which calls `useIsAssetIndexPage`, which calls
 // `useLocation` to compare the current path against `/assets` - a scanned
 // row never renders without it. Mirrors `fulfil-reservations-drawer.test.tsx`.
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
+
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-router");
   return {
@@ -95,7 +101,6 @@ vi.mock("~/components/list/list-header", () => ({
 }));
 
 const useLoaderDataMock = vi.mocked(useLoaderData);
-const useRouteLoaderDataMock = vi.mocked(useRouteLoaderData);
 
 /**
  * A resolved asset scan, defaulted so a test only has to state the fields it
@@ -219,9 +224,6 @@ function renderDrawer(
       status: "RESERVED",
       bookingAssets: options.bookingAssets ?? [],
     },
-  } as never);
-  useRouteLoaderDataMock.mockReturnValue({
-    minimizedSidebar: false,
   } as never);
 
   return render(
