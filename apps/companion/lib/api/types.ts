@@ -1022,6 +1022,22 @@ export type BookingAssetSlice = {
    * {@link AdjustBookingSourcesInput}. Absent on older servers.
    */
   sourceAllocation?: "LEGACY" | "KIT" | "AUTO" | "MANUAL";
+  /**
+   * Where this slice's returned units go when the operator picks nothing at
+   * check-in: the "Return to" picker's first option. Sent only for a
+   * standalone pool slice, only to a caller who may choose
+   * (`canChooseReturnLocation`), and only while the booking can be checked
+   * in. Absent otherwise and on older servers.
+   */
+  returnOrigin?: ReturnOrigin;
+};
+
+/** A standalone pool slice's check-in origin, as the booking payload sends it. */
+export type ReturnOrigin = {
+  /** The origin location; null for Unplaced or an origin with no single name. */
+  locationId: string | null;
+  /** The origin's name, "Unplaced", or "Where they came from". */
+  label: string;
 };
 
 /**
@@ -1378,6 +1394,12 @@ export type BookingDetailResponse = {
    * web, which never offers quick check-in under that policy.
    */
   canQuickCheckin: boolean;
+  /**
+   * Whether a check-in may send `returnLocations` (the caller may move
+   * placements). The "Return to" picker shows only when true; the server
+   * refuses choices without the right. Absent on an older server: no picker.
+   */
+  canChooseReturnLocation?: boolean;
   /**
    * Whether the quick "Check In All" is offered: an active booking, the
    * permission, and a workspace that allows quick check-in. It completes the

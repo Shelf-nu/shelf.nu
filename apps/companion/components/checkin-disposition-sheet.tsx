@@ -22,6 +22,13 @@
  * Mirrors {@link file://./quantity-input-sheet.tsx}'s modal contract
  * (`<Modal presentationStyle="pageSheet">` + SafeAreaView + header-with-close).
  *
+ * "Return to": when the caller may choose (`canChooseReturnLocation`) and the
+ * row has a standalone origin (`returnOrigin`), a row under the steppers says
+ * where the returned units go and opens the location picker, with the origin
+ * first as "Where they came from (<label>)". It shows only while some units
+ * are returned (used-up, lost and damaged units never move), the same rule as
+ * the web check-in drawer. The choice is handed back with the counts.
+ *
  * The last asset's confirm sends the check-in without closing the sheet. The
  * caller passes `isSubmitting` while the request runs; the steppers lock, the
  * confirm button shows a spinner, and the sheet cannot be dismissed until the
@@ -39,12 +46,17 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import type { ConsumptionType } from "@/lib/api";
+import type { ConsumptionType, ReturnOrigin } from "@/lib/api";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { formatQuantity } from "@/lib/quantity-format";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
+import {
+  ReturnLocationPicker,
+  ReturnToRow,
+  type ReturnLocationChoice,
+} from "./return-location-picker";
 
 /** How the checked-out units were reconciled. Sum must be in [1, remaining]. */
 export type CheckinDispositionValue = {
@@ -88,12 +100,27 @@ type Props = {
    * on the confirm button, and blocks dismissal until the request settles.
    */
   isSubmitting?: boolean;
+  /** The workspace, for the "Return to" location picker. */
+  orgId?: string;
   /**
-   * Called with this asset's disposition on confirm. On the last asset the
-   * caller sends the check-in with the sheet still open and closes it only
+   * Where the row's returned units go when nothing is picked; the row's one
+   * standalone slice's `returnOrigin`. Null or absent: no "Return to" row.
+   */
+  returnOrigin?: ReturnOrigin | null;
+  /** The booking payload's `canChooseReturnLocation`. False: no "Return to" row. */
+  canChooseReturnLocation?: boolean;
+  /** The row also holds units through a kit, which never move. */
+  hasKitUnits?: boolean;
+  /**
+   * Called with this asset's disposition on confirm, and the location its
+   * returned units go to (null: back where they came from). On the last asset
+   * the caller sends the check-in with the sheet still open and closes it only
    * once the server accepts.
    */
-  onSubmit: (value: CheckinDispositionValue) => void;
+  onSubmit: (
+    value: CheckinDispositionValue,
+    returnLocationId: string | null
+  ) => void;
   /**
    * Called when the user dismisses the sheet without confirming. Never called
    * while `isSubmitting`.
@@ -122,6 +149,10 @@ export function CheckinDispositionSheet({
   unitOfMeasure,
   isLast,
   isSubmitting = false,
+  orgId,
+  returnOrigin,
+  canChooseReturnLocation = false,
+  hasKitUnits = false,
   onSubmit,
   onClose,
 }: Props) {
@@ -135,6 +166,8 @@ export function CheckinDispositionSheet({
   const primaryLabel = isConsumable ? "Consumed" : "Returned";
 
   const [counts, setCounts] = useState<CheckinDispositionValue>(ZERO);
+  const [returnTo, setReturnTo] = useState<ReturnLocationChoice | null>(null);
+  const [showReturnPicker, setShowReturnPicker] = useState(false);
 
   // Re-seed each open: default the primary bucket to all remaining so "checked
   // everything back in" is one tap. Each open targets a fresh asset.
@@ -151,6 +184,12 @@ export function CheckinDispositionSheet({
   const remainder = Math.max(remaining - total, 0);
   const isValid = total >= 1 && total <= remaining;
   const canConfirm = isValid && !isSubmitting;
+  // Only returned units move, so the row shows while some are returned.
+  const showReturnTo =
+    canChooseReturnLocation &&
+    returnOrigin != null &&
+    orgId != null &&
+    counts.returned > 0;
 
   /** Set one bucket, clamped so the running total can never exceed `remaining`. */
   const setField = (key: FieldKey, next: number) => {
@@ -308,6 +347,16 @@ export function CheckinDispositionSheet({
             {renderStepperRow("damaged", "Damaged")}
           </View>
 
+          {showReturnTo ? (
+            <ReturnToRow
+              origin={returnOrigin}
+              value={returnTo}
+              hasKitUnits={hasKitUnits}
+              disabled={isSubmitting}
+              onPress={() => setShowReturnPicker(true)}
+            />
+          ) : null}
+
           {/* Live status — the operator always knows what confirm will do. */}
           <View
             style={[
@@ -348,7 +397,9 @@ export function CheckinDispositionSheet({
               !canConfirm && styles.confirmDisabled,
             ]}
             onPress={() => {
-              if (canConfirm) onSubmit(counts);
+              if (canConfirm) {
+                onSubmit(counts, showReturnTo ? returnTo?.id ?? null : null);
+              }
             }}
             disabled={!canConfirm}
             activeOpacity={0.7}
@@ -366,6 +417,21 @@ export function CheckinDispositionSheet({
             )}
           </TouchableOpacity>
         </View>
+
+        {/* "Return to" picker, presented above this sheet */}
+        {showReturnTo ? (
+          <ReturnLocationPicker
+            visible={showReturnPicker}
+            orgId={orgId}
+            origin={returnOrigin}
+            value={returnTo}
+            onChange={(next) => {
+              setReturnTo(next);
+              setShowReturnPicker(false);
+            }}
+            onClose={() => setShowReturnPicker(false)}
+          />
+        ) : null}
       </SafeAreaView>
     </Modal>
   );

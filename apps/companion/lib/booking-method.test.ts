@@ -119,3 +119,43 @@ test("the one-tap actions declare no method; the server knows they are quick", (
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Return locations on the partial check-in
+// ---------------------------------------------------------------------------
+
+const bookingsApiSource = readFileSync(
+  path.resolve(__dirname, "./api/bookings.ts"),
+  "utf8"
+);
+
+test("the partial check-in request builds its body with the return-location body builder", () => {
+  const start = bookingsApiSource.indexOf("partialCheckinBooking:");
+  const end = bookingsApiSource.indexOf("partialCheckoutBooking:");
+  assert.ok(start >= 0 && end > start, "bookings.ts defines both requests");
+  assert.match(
+    bookingsApiSource.slice(start, end),
+    /buildPartialCheckinBody\(\{[\s\S]*returnLocations[\s\S]*\}\)/
+  );
+});
+
+test("both check-in paths send their return location choices", () => {
+  for (const [name, source] of [
+    ["scanner-screen.tsx", scannerSource],
+    ["[id].tsx", bookingScreenSource],
+  ] as const) {
+    const calls = callArguments(source, "partialCheckinBooking");
+    assert.ok(calls.length > 0, `${name} calls api.partialCheckinBooking`);
+    for (const args of calls) {
+      assert.match(
+        args,
+        /buildReturnLocations\(/,
+        `${name} api.partialCheckinBooking sends buildReturnLocations(...)`
+      );
+    }
+  }
+});
+
+test("the booking screen tags each check-in disposition with its slice", () => {
+  assert.match(bookingScreenSource, /bookingAssetId:\s*checkinSliceIdFor\(/);
+});

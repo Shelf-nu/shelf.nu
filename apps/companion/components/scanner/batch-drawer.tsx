@@ -4,7 +4,9 @@
  *
  * A row can carry a quantity (quantity-tracked assets in the custody modes):
  * it then shows a "n / max" chip that opens the caller's quantity sheet. A row
- * the last submit refused shows the server's reason under its title.
+ * the last submit refused shows the server's reason under its title. A booking
+ * check-in row whose returned units can go somewhere else shows a "Return to"
+ * line that opens the caller's location picker.
  *
  * Tapping the header collapses the list so the camera is free again during a
  * long run; blockers and the submit button stay. While collapsed, a newly
@@ -69,6 +71,12 @@ type ScannedItem = {
    * the row shows a chip that calls `onEditQuantity`.
    */
   quantity?: { value: number; max: number; unitOfMeasure: string | null };
+  /**
+   * Booking check-in rows only: where the returned units go, in words, and
+   * whether that is somewhere new. When set, the row shows a "Return to" line
+   * that calls `onEditReturnTo`.
+   */
+  returnTo?: { label: string; moved: boolean };
   /** Why the last submit did not move this row, shown under its title. */
   error?: string;
 };
@@ -98,6 +106,8 @@ type BatchDrawerProps = {
   onResolveAllBlockers?: () => void;
   /** Opens the quantity sheet for a row, by its key field. */
   onEditQuantity?: (id: string) => void;
+  /** Opens the "Return to" picker for a row, by its key field. */
+  onEditReturnTo?: (id: string) => void;
 };
 
 /**
@@ -119,6 +129,7 @@ export function BatchDrawer({
   onResolveBlocker,
   onResolveAllBlockers,
   onEditQuantity,
+  onEditReturnTo,
 }: BatchDrawerProps) {
   const styles = useStyles();
   const { colors } = useTheme();
@@ -230,6 +241,35 @@ export function BatchDrawer({
                       : label;
                   })()}
                 </Text>
+                {item.returnTo && onEditReturnTo ? (
+                  <TouchableOpacity
+                    testID={`batch-return-to-${item[keyField]}`}
+                    style={styles.returnToLine}
+                    onPress={() => onEditReturnTo(item[keyField])}
+                    hitSlop={hitSlop.sm}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Return ${item.title} to: ${item.returnTo.label}`}
+                    accessibilityHint="Choose where the returned units go"
+                  >
+                    <Ionicons
+                      name="return-down-back"
+                      size={12}
+                      color={
+                        item.returnTo.moved ? colors.foreground : colors.muted
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.returnToText,
+                        item.returnTo.moved && styles.returnToTextMoved,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {`Return to: ${item.returnTo.label}`}
+                    </Text>
+                    <Ionicons name="pencil" size={11} color={colors.muted} />
+                  </TouchableOpacity>
+                ) : null}
                 {item.error ? (
                   <Text
                     style={styles.drawerItemError}
@@ -465,6 +505,23 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.xs,
     color: colors.errorText,
     marginTop: 2,
+  },
+  returnToLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 3,
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
+  returnToText: {
+    flexShrink: 1,
+    fontSize: fontSize.xs,
+    color: colors.muted,
+  },
+  returnToTextMoved: {
+    color: colors.foreground,
+    fontWeight: "600",
   },
   quantityChip: {
     flexDirection: "row",

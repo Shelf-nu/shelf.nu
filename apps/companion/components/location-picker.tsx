@@ -18,12 +18,29 @@ import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
 
+/**
+ * A choice pinned above the location list that is not itself a location,
+ * such as check-in's "Where they came from (ZZ Shelf)".
+ */
+export type LocationPickerLeadingOption = {
+  label: string;
+  /** Marks the option as the current answer. */
+  selected: boolean;
+  onPress: () => void;
+};
+
 type Props = {
   visible: boolean;
   orgId: string;
   currentLocationId?: string;
   onSelect: (location: Location) => void;
   onClose: () => void;
+  /** Header title. Defaults to "Select Location". */
+  title?: string;
+  /** Badge on the `currentLocationId` row. Defaults to "Current". */
+  currentLabel?: string;
+  /** A non-location choice listed first, above the search box. */
+  leadingOption?: LocationPickerLeadingOption;
 };
 
 const locationKeyExtractor = (item: LocationNode) => item.id;
@@ -138,6 +155,9 @@ const useStyles = createStyles((colors, shadows) => ({
     borderBottomColor: colors.borderLight,
     gap: spacing.md,
   },
+  leadingRow: {
+    borderBottomColor: colors.border,
+  },
   locationRowCurrent: {
     backgroundColor: colors.primaryBg,
     borderBottomColor: colors.primaryBg,
@@ -241,6 +261,9 @@ export function LocationPicker({
   currentLocationId,
   onSelect,
   onClose,
+  title = "Select Location",
+  currentLabel = "Current",
+  leadingOption,
 }: Props) {
   const [locations, setLocations] = useState<Location[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -366,7 +389,7 @@ export function LocationPicker({
         activeOpacity={0.7}
         accessibilityLabel={`${item.name}${
           item.depth > 0 ? `, sub-location level ${item.depth}` : ""
-        }${isCurrent ? ", current location" : ""}`}
+        }${isCurrent ? `, ${currentLabel.toLowerCase()}` : ""}`}
         accessibilityRole="button"
       >
         {/* Depth connector line for nested items */}
@@ -408,7 +431,7 @@ export function LocationPicker({
         </View>
         {isCurrent ? (
           <View style={styles.currentBadge}>
-            <Text style={styles.currentBadgeText}>Current</Text>
+            <Text style={styles.currentBadgeText}>{currentLabel}</Text>
           </View>
         ) : (
           <Ionicons
@@ -434,7 +457,7 @@ export function LocationPicker({
       >
         {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Select Location</Text>
+          <Text style={styles.headerTitle}>{title}</Text>
           <TouchableOpacity
             onPress={onClose}
             style={styles.closeButton}
@@ -444,6 +467,44 @@ export function LocationPicker({
             <Ionicons name="close" size={24} color={colors.foreground} />
           </TouchableOpacity>
         </View>
+
+        {leadingOption ? (
+          <TouchableOpacity
+            style={[
+              styles.locationRow,
+              styles.leadingRow,
+              leadingOption.selected && styles.locationRowCurrent,
+            ]}
+            onPress={leadingOption.onPress}
+            activeOpacity={0.7}
+            accessibilityLabel={`${leadingOption.label}${
+              leadingOption.selected ? `, ${currentLabel.toLowerCase()}` : ""
+            }`}
+            accessibilityRole="button"
+            accessibilityState={{ selected: leadingOption.selected }}
+          >
+            <View
+              style={[
+                styles.iconCircle,
+                leadingOption.selected && styles.iconCircleCurrent,
+              ]}
+            >
+              <Ionicons
+                name="return-down-back"
+                size={18}
+                color={leadingOption.selected ? "#fff" : colors.muted}
+              />
+            </View>
+            <View style={styles.locationInfo}>
+              <Text style={styles.locationName}>{leadingOption.label}</Text>
+            </View>
+            {leadingOption.selected ? (
+              <View style={styles.currentBadge}>
+                <Text style={styles.currentBadgeText}>{currentLabel}</Text>
+              </View>
+            ) : null}
+          </TouchableOpacity>
+        ) : null}
 
         {/* Search */}
         <View style={styles.searchContainer}>
