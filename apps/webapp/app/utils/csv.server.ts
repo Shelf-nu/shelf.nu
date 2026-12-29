@@ -1251,7 +1251,7 @@ type ActivityNote = Pick<Note, "content" | "createdAt" | "type"> & {
 };
 
 const sanitizeCsvValue = (value: string | null | undefined) =>
-  formatValueForCsv((value ?? "").replace(/\r?\n/g, " "));
+  formatValueForCsv((value ?? "").replace(/\r\n?|\n/g, " "));
 
 const notesToCsv = (notes: ActivityNote[], prefs: ResolvedFormatPrefs) => {
   const rows = notes.map((note) => {
