@@ -223,6 +223,11 @@ describe("GET /api/mobile/bookings/available-models", () => {
           inCustody: 1,
           reservedConcrete: 2,
           reservedViaRequest: 1,
+          // Not part of the mobile shape: the app does not show late units.
+          notReturned: {
+            count: 1,
+            bookings: [{ id: "late", name: "Late shoot", units: 1 }],
+          },
         },
       ],
       totalAssetModels: 1,

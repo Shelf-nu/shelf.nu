@@ -12,6 +12,7 @@ import { Button } from "~/components/shared/button";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useDisabled } from "~/hooks/use-disabled";
+import { completeSignIn } from "~/modules/auth/mfa/complete-sign-in.server";
 import { signInWithEmail } from "~/modules/auth/service.server";
 import {
   createSsoRequiredError,
@@ -233,24 +234,27 @@ export async function action({ context, params, request }: LoaderFunctionArgs) {
       return redirect("/login?acceptedInvite=yes");
     }
 
-    // Commit the session
-    context.setSession(authSession);
-
-    return redirect(
-      safeRedirect(
+    // A full session, or a pending sign-in when the account still owes its
+    // authenticator code. Either way the cookies below go on this response:
+    // the code page does not set them.
+    const { destination } = await completeSignIn({
+      context,
+      authSession,
+      redirectTo: safeRedirect(
         `/onboarding?organizationId=${updatedInvite.organizationId}`
       ),
-      {
-        headers: [
-          // A new session: whatever lists this browser remembers belong to
-          // whoever used it last.
-          ...(await expireListPreferenceCookies(request, { event: "sign-in" })),
-          setCookie(
-            await setSelectedOrganizationIdCookie(updatedInvite.organizationId)
-          ),
-        ],
-      }
-    );
+    });
+
+    return redirect(destination, {
+      headers: [
+        // A new session: whatever lists this browser remembers belong to
+        // whoever used it last.
+        ...(await expireListPreferenceCookies(request, { event: "sign-in" })),
+        setCookie(
+          await setSelectedOrganizationIdCookie(updatedInvite.organizationId)
+        ),
+      ],
+    });
   } catch (cause) {
     const reason = makeShelfError(cause);
     let titleOverride = null;

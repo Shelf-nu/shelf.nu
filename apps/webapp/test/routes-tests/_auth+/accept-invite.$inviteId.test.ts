@@ -88,6 +88,18 @@ vi.mock("~/modules/organization/context.server", () => ({
   setSelectedOrganizationIdCookie: vi.fn().mockResolvedValue("org-cookie"),
 }));
 
+// why: the factor lookup calls the Supabase admin API; each test sets whether
+// the invitee has an authenticator (none unless a test says otherwise).
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn(),
+}));
+
+import {
+  PASSWORD_ACCESS_TOKEN,
+  sessionContext,
+} from "@helpers/session-context";
+import { authSessionKey, pendingAuthSessionKey } from "@server/session";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import { signInWithEmail } from "~/modules/auth/service.server";
 import { updateInviteStatus } from "~/modules/invite/service.server";
 import { action } from "~/routes/_auth+/accept-invite.$inviteId";
@@ -138,6 +150,7 @@ describe("accept-invite action", () => {
       inviteeEmail: "invitee@example.com",
     });
     mockGetLegacyLoginDecision.mockResolvedValue({ allowed: true });
+    vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
     (updateInviteStatus as any).mockResolvedValue({
       status: "ACCEPTED",
       organizationId: "org-1",
@@ -236,6 +249,7 @@ describe("accept-invite action", () => {
   it("forgets the list settings the browser kept when it signs the invitee in", async () => {
     vi.mocked(signInWithEmail).mockResolvedValueOnce({
       userId: "user-1",
+      accessToken: PASSWORD_ACCESS_TOKEN,
     } as never);
 
     const response = (await action({
@@ -289,5 +303,69 @@ describe("accept-invite action", () => {
     await accept({ inviteId: "real-invite", token: tokenFor("real-invite") });
 
     expect(updateInviteStatus).toHaveBeenCalledTimes(1);
+  });
+
+  describe("two-factor authentication", () => {
+    const invitee = {
+      accessToken: PASSWORD_ACCESS_TOKEN,
+      refreshToken: "refresh-1",
+      userId: "user-1",
+      email: "invitee@example.com",
+      expiresIn: 3600,
+      expiresAt: 9999999999,
+    };
+
+    /** Accepts the invite over an in-memory cookie session. */
+    async function acceptSignedOut() {
+      vi.mocked(signInWithEmail).mockResolvedValueOnce(invitee);
+      const { store, context } = sessionContext({
+        extra: { getSession: () => ({ userId: "user-1" }) },
+      });
+      const response = (await action({
+        request: new Request("https://app.shelf.nu/accept-invite/real-invite", {
+          method: "POST",
+          headers: { Cookie: "org-9_bookingFilter_v2=cz1aWg%3D%3D" },
+          body: new URLSearchParams({ token: tokenFor("real-invite") }),
+        }),
+        params: { inviteId: "real-invite" },
+        context,
+      } as unknown as Parameters<typeof action>[0])) as unknown as Response;
+      return { store, context, response };
+    }
+
+    /** The cookies acceptance sends whether or not a code is still owed. */
+    function expectAcceptCookies(response: Response) {
+      const cookies = response.headers.getSetCookie();
+      expect(cookies).toContain("org-cookie");
+      expect(cookies).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^org-9_bookingFilter_v2=;.*Max-Age=0/),
+        ])
+      );
+    }
+
+    it("signs an invitee without an authenticator straight in", async () => {
+      const { store, response } = await acceptSignedOut();
+
+      expect(response.headers.get("Location")).toBe(
+        "/onboarding?organizationId=org-1"
+      );
+      expect(store.get(authSessionKey)).toEqual(invitee);
+      expect(store.has(pendingAuthSessionKey)).toBe(false);
+      expectAcceptCookies(response);
+    });
+
+    it("sends an invitee with an authenticator to the code page without a session", async () => {
+      vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+
+      const { store, context, response } = await acceptSignedOut();
+
+      expect(response.headers.get("Location")).toBe("/mfa-challenge");
+      expect(store.has(authSessionKey)).toBe(false);
+      const pending = context.getPendingSession();
+      expect(pending?.auth).toEqual(invitee);
+      expect(pending?.redirectTo).toBe("/onboarding?organizationId=org-1");
+      expectAcceptCookies(response);
+    });
   });
 });
