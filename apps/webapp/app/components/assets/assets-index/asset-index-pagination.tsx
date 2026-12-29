@@ -43,77 +43,84 @@ export function AssetIndexPagination() {
   }
 
   return (
-    <div
-      className={tw(
-        "asset-index-pagination flex flex-col items-center justify-between border-t border-gray-200 bg-white transition-all delay-75 ease-in-out md:flex-row",
-        isMd ? "fixed bottom-0 right-0 z-[12]" : "",
-        state === "collapsed" ? "lg:left-[48px]" : "lg:left-[256px]"
-      )}
-    >
-      <Pagination className="px-4 py-[6px]" />
-
-      {/* /** On render mode switcher on md+ */}
-      <When truthy={isMd}>
-        <div className="flex items-stretch gap-2 px-4 py-[6px]">
-          <Button
-            type="button"
-            onClick={handleScrollToTop}
-            variant="secondary"
-            title="Scroll to top"
-            aria-label="Scroll to top"
-            className="h-[34px]"
-          >
-            <ChevronRight className="chev -rotate-90" />
-          </Button>
-
-          <When
-            truthy={userHasPermission({
-              roles,
-              entity: PermissionEntity.assetIndexSettings,
-              action: PermissionAction.update,
-            })}
-          >
-            <fetcher.Form
-              method="post"
-              action="/api/asset-index-settings"
-              onSubmit={() => {
-                handleScrollToTop();
-              }}
-            >
-              <input type="hidden" name="intent" value="changeMode" />
-
-              <ButtonGroup>
-                <Button
-                  type="submit"
-                  variant="secondary"
-                  className={tw(
-                    "h-[34px]",
-                    modeIsSimple ? disabledButtonStyles : ""
-                  )}
-                  name="mode"
-                  value="SIMPLE"
-                  aria-label="Switch to simple mode"
-                >
-                  Simple
-                </Button>
-                <Button
-                  type="submit"
-                  variant="secondary"
-                  className={tw(
-                    "h-[34px]",
-                    modeIsAdvanced ? disabledButtonStyles : ""
-                  )}
-                  name="mode"
-                  value="ADVANCED"
-                  aria-label="Switch to advanced mode"
-                >
-                  Advanced
-                </Button>
-              </ButtonGroup>
-            </fetcher.Form>
-          </When>
-        </div>
+    <>
+      {/* An open sidebar leaves a tablet too little width for one row, so the
+          fixed bar wraps onto two. This keeps the last asset above both. */}
+      <When truthy={state === "expanded"}>
+        <div aria-hidden="true" className="hidden h-[46px] md:max-lg:block" />
       </When>
-    </div>
+      <div
+        className={tw(
+          "asset-index-pagination flex flex-col items-center justify-between border-t border-gray-200 bg-white transition-all delay-75 ease-in-out md:flex-row md:flex-wrap",
+          isMd ? "fixed bottom-0 right-0 z-[12]" : "",
+          state === "collapsed" ? "md:left-[48px]" : "md:left-[256px]"
+        )}
+      >
+        <Pagination className="px-4 py-[6px]" />
+
+        {/* /** On render mode switcher on md+ */}
+        <When truthy={isMd}>
+          <div className="flex items-stretch gap-2 px-4 py-[6px]">
+            <Button
+              type="button"
+              onClick={handleScrollToTop}
+              variant="secondary"
+              title="Scroll to top"
+              aria-label="Scroll to top"
+              className="h-[34px]"
+            >
+              <ChevronRight className="chev -rotate-90" />
+            </Button>
+
+            <When
+              truthy={userHasPermission({
+                roles,
+                entity: PermissionEntity.assetIndexSettings,
+                action: PermissionAction.update,
+              })}
+            >
+              <fetcher.Form
+                method="post"
+                action="/api/asset-index-settings"
+                onSubmit={() => {
+                  handleScrollToTop();
+                }}
+              >
+                <input type="hidden" name="intent" value="changeMode" />
+
+                <ButtonGroup>
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    className={tw(
+                      "h-[34px]",
+                      modeIsSimple ? disabledButtonStyles : ""
+                    )}
+                    name="mode"
+                    value="SIMPLE"
+                    aria-label="Switch to simple mode"
+                  >
+                    Simple
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    className={tw(
+                      "h-[34px]",
+                      modeIsAdvanced ? disabledButtonStyles : ""
+                    )}
+                    name="mode"
+                    value="ADVANCED"
+                    aria-label="Switch to advanced mode"
+                  >
+                    Advanced
+                  </Button>
+                </ButtonGroup>
+              </fetcher.Form>
+            </When>
+          </div>
+        </When>
+      </div>
+    </>
   );
 }
