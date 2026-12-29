@@ -76,6 +76,24 @@ test("known tags keep their own reading", () => {
   );
 });
 
+// The webapp writes these: `apps/webapp/app/modules/asset/create-from-stock.server.ts`.
+test("a stock item's note about assets made from it reads as one sentence", () => {
+  assert.equal(
+    markdocToPlainText(
+      `${SAM} turned **3** units of this stock into individual assets: {% assets_list count=3 ids="a,b,c" action="created" /%}. The stock went down by **3**.`,
+      format
+    ),
+    "Sam Lee turned 3 units of this stock into individual assets: 3 assets created. The stock went down by 3."
+  );
+  assert.equal(
+    markdocToPlainText(
+      `${SAM} turned **1** unit of this stock into an individual asset: {% link to="/assets/a" text="Reel" /%}. The stock went down by **1**.`,
+      format
+    ),
+    "Sam Lee turned 1 unit of this stock into an individual asset: Reel. The stock went down by 1."
+  );
+});
+
 const BASE = "https://app.shelf.nu";
 const COMMENT = { allowExternalLinks: true };
 const SYSTEM = { allowExternalLinks: false };

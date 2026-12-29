@@ -249,6 +249,29 @@ type Pool = Prisma.AssetGetPayload<{ select: typeof POOL_SELECT }>;
 
 type Created = Pick<Asset, "id" | "title" | "type" | "unitOfMeasure">;
 
+/**
+ * The stock item's activity note. The list of new assets ends its sentence,
+ * because it reads "3 assets" on the web and "3 assets created" in the phone
+ * app, which prints the tag's action word too.
+ */
+function poolNoteContent({
+  actorLink,
+  created,
+}: {
+  actorLink: string;
+  created: Created[];
+}) {
+  const count = created.length;
+  const what =
+    count === 1
+      ? "unit of this stock into an individual asset"
+      : "units of this stock into individual assets";
+  return `${actorLink} turned **${count}** ${what}: ${wrapAssetsWithDataForNote(
+    created,
+    "created"
+  )}. The stock went down by **${count}**.`;
+}
+
 async function convertInTransaction(
   tx: QuantityAdjustmentTxClient,
   {
@@ -472,10 +495,7 @@ async function convertInTransaction(
       notes: [
         {
           assetId: pool.id,
-          content: `${actorLink} created ${wrapAssetsWithDataForNote(
-            created,
-            "created"
-          )} from this stock. The stock went down by **${count}**.`,
+          content: poolNoteContent({ actorLink, created }),
         },
         ...assetIds.map((assetId) => ({
           assetId,

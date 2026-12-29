@@ -360,7 +360,8 @@ const modelRow = {
  * @param pool - What differs from {@link poolRow}
  * @param over - What differs from the usual request
  * @param newest - When the workspace's newest asset was made
- * @returns The rows written for the new assets, in the order they were given
+ * @returns The rows written for the new assets and the notes, in the order
+ *   they were given
  */
 async function convert(
   pool: Partial<typeof poolRow> = {},
@@ -371,6 +372,7 @@ async function convert(
   const written = {
     assets: [] as Prisma.AssetCreateManyInput[],
     fields: [] as Prisma.AssetCustomFieldValueCreateManyInput[],
+    notes: [] as Prisma.NoteCreateManyInput[],
   };
   const ignore = () => Promise.resolve({ count: 0 });
   const tx = {
@@ -418,7 +420,12 @@ async function convert(
       },
     },
     user: { findUniqueOrThrow: () => Promise.resolve(committed.actor) },
-    note: { createMany: ignore },
+    note: {
+      createMany: ({ data }: { data: Prisma.NoteCreateManyInput[] }) => {
+        written.notes = data;
+        return ignore();
+      },
+    },
   };
   mockTransaction.mockImplementationOnce(((
     run: (client: typeof tx) => Promise<unknown>
@@ -513,6 +520,24 @@ describe("what createAssetsFromStock writes", () => {
         value: { raw: "blue" },
       }))
     );
+  });
+
+  // The phone app reads the same text: `apps/companion/lib/note-plain-text.test.ts`.
+  it("says in the stock item's note how many units became which assets", async () => {
+    const ana = `{% link to="/settings/team/users/user-1" text="Ana" /%}`;
+
+    const several = await convert();
+    const ids = several.assets.map((asset) => asset.id).join(",");
+    expect(several.notes[0]).toMatchObject({
+      assetId: "pool-1",
+      content: `${ana} turned **3** units of this stock into individual assets: {% assets_list count=3 ids="${ids}" action="created" /%}. The stock went down by **3**.`,
+    });
+
+    const one = await convert({}, { count: 1 });
+    expect(one.notes[0]).toMatchObject({
+      assetId: "pool-1",
+      content: `${ana} turned **1** unit of this stock into an individual asset: {% link to="/assets/${one.assets[0].id}" text="Reel" /%}. The stock went down by **1**.`,
+    });
   });
 
   it.each([
