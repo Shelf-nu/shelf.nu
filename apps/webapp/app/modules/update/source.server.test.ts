@@ -104,6 +104,9 @@ function readRows(...feedItemIds: string[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The config picks the source unless a test sets the override itself, so an
+  // UPDATES_SOURCE inherited from the shell never changes these results.
+  vi.stubEnv("UPDATES_SOURCE", undefined);
   vi.mocked(getFeedUpdates).mockResolvedValue([older, newer, adminsOnly]);
   readRows();
 });
