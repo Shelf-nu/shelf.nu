@@ -1,6 +1,9 @@
 import { AuditStatus } from "@prisma/client";
 import type { Prisma } from "@prisma/client";
-import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
+import {
+  AUDIT_CLOSED_TO_SCANS_MESSAGE,
+  AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+} from "@shelf/labels";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
@@ -3454,48 +3457,37 @@ describe("audit service", () => {
       expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
     });
 
-    it("still records a scan when the locked row reads COMPLETED", async () => {
-      // Only archived audits refuse scans. A completed audit still takes them
-      // (a product decision, not this guard's).
-      mockDb.asset.findUnique.mockResolvedValue({
-        id: "asset-1",
-        title: "Valid camera",
-        organizationId: "org-1",
-      });
-      mockDb.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
-        Promise.resolve(
-          strings.join("").includes('FROM "AuditSession"')
-            ? [{ id: "audit-1", status: AuditStatus.COMPLETED }]
-            : []
-        )
-      );
-      mockDb.auditScan.create.mockResolvedValue({ id: "scan-1" });
-      mockDb.auditAsset.findUnique.mockResolvedValue({
-        id: "audit-asset-1",
-        expected: true,
-        status: "MISSING",
-      });
-      mockDb.auditAsset.updateMany.mockResolvedValue({ count: 1 });
-      mockDb.auditSession.update.mockResolvedValue({
-        foundAssetCount: 1,
-        unexpectedAssetCount: 0,
-      });
+    it.each([AuditStatus.COMPLETED, AuditStatus.CANCELLED])(
+      "refuses a scan that waited on the audit becoming %s, writing nothing",
+      async (closedStatus) => {
+        // why: the completion note, email and event report the figures as
+        // they stood; a scan that reached the server late must not move them.
+        mockDb.asset.findUnique.mockResolvedValue({
+          id: "asset-1",
+          title: "Valid camera",
+          organizationId: "org-1",
+        });
+        // The pre-transaction read saw ACTIVE (beforeEach); the session row
+        // lock returns the status committed since.
+        mockDb.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+          Promise.resolve(
+            strings.join("").includes('FROM "AuditSession"')
+              ? [{ id: "audit-1", status: closedStatus }]
+              : []
+          )
+        );
 
-      const result = await recordAuditScan(scanInput);
-
-      expect(result).toMatchObject({ status: "recorded" });
-      expect(mockDb.auditScan.create).toHaveBeenCalled();
-      // The completed audit's counters move with it: they are the lines its
-      // result reports once completed (`auditResultLines`).
-      expect(mockDb.auditSession.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            foundAssetCount: { increment: 1 },
-            missingAssetCount: { increment: -1 },
-          }),
-        })
-      );
-    });
+        await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+          // The phone reads this exact text as a final refusal.
+          message: AUDIT_CLOSED_TO_SCANS_MESSAGE,
+          status: 400,
+          shouldBeCaptured: false,
+        });
+        expect(mockDb.auditScan.create).not.toHaveBeenCalled();
+        expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
+        expect(mockDb.auditSession.update).not.toHaveBeenCalled();
+      }
+    );
 
     it("refuses the scan when the audit is gone by the time the lock is granted", async () => {
       mockDb.asset.findUnique.mockResolvedValue({
@@ -3934,6 +3926,72 @@ describe("audit service", () => {
       expect(mockDb.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
         mockDb.auditScan.findFirst.mock.invocationCallOrder[1]
       );
+    });
+
+    it.each([AuditStatus.COMPLETED, AuditStatus.CANCELLED])(
+      "answers a scan recorded while it waited as recorded, even once the audit is %s",
+      async (closedStatus) => {
+        // why: the audit holds this asset's scan, so the client is told so; a
+        // closed-audit refusal would mark a counted asset as not synced.
+        mockDb.auditScan.findFirst
+          .mockReset()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({
+            id: "scan-first",
+            auditAssetId: "audit-asset-1",
+            auditAsset: { expectedQuantity: null, foundQuantity: null },
+          });
+        // The session row lock returns the status committed since the early
+        // read saw ACTIVE.
+        mockDb.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+          Promise.resolve(
+            strings.join("").includes('FROM "AuditSession"')
+              ? [{ id: "audit-1", status: closedStatus }]
+              : []
+          )
+        );
+        mockDb.auditSession.findFirstOrThrow.mockResolvedValue({
+          foundAssetCount: 5,
+          unexpectedAssetCount: 3,
+        });
+
+        const result = await recordAuditScan(scanInput);
+
+        expect(result).toMatchObject({
+          status: "recorded",
+          scanId: "scan-first",
+          foundAssetCount: 5,
+        });
+        expect(mockDb.auditScan.create).not.toHaveBeenCalled();
+        expect(mockDb.auditSession.update).not.toHaveBeenCalled();
+      }
+    );
+
+    it("refuses a new scan of a closed audit before asking for a count", async () => {
+      // why: a count prompt on an audit that is already closed only ends in
+      // the refusal once the operator has typed the count.
+      mockDb.auditSession.findFirst.mockResolvedValue({
+        id: "audit-1",
+        organizationId: "org-1",
+        status: AuditStatus.COMPLETED,
+        startedAt: new Date("2026-06-15T09:19:00.000Z"),
+        expectedAssetCount: 10,
+        foundAssetCount: 4,
+        missingAssetCount: 6,
+        unexpectedAssetCount: 3,
+      });
+      mockDb.asset.findUnique.mockResolvedValue({
+        id: "asset-1",
+        title: "Pool",
+        organizationId: "org-1",
+        type: "QUANTITY_TRACKED",
+      });
+
+      await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        message: AUDIT_CLOSED_TO_SCANS_MESSAGE,
+        status: 400,
+      });
+      expect(mockDb.$transaction).not.toHaveBeenCalled();
     });
 
     it("treats an asset with no audit row as unexpected, whatever the client believed", async () => {

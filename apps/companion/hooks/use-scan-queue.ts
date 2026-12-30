@@ -66,10 +66,12 @@ type UseScanQueueParams = {
     countRefused?: boolean
   ) => void;
   /**
-   * Called when a scan exhausts its retries. The scan is moved to `failedQueueRef`
-   * (never silently dropped) so the UI can surface it and completion can be blocked.
+   * Called when a scan exhausts its retries, or is refused for good. A scan
+   * that may still land is moved to `failedQueueRef` (never silently dropped)
+   * so the UI can surface it and completion can be blocked. `gone`: its asset
+   * no longer exists. `closed`: the audit is completed or cancelled.
    */
-  onScanFailed?: (assetId: string, gone: boolean) => void;
+  onScanFailed?: (assetId: string, gone: boolean, closed: boolean) => void;
 };
 
 export type ScanQueueResult = {
@@ -194,8 +196,11 @@ export function useScanQueue({
           !auditId ||
           newestScreenFor.get(auditId) === screenRef.current),
       onSynced: onScanSynced,
-      onFailed: (entry, { gone }) => {
-        onScanFailed?.(entry.assetId, gone);
+      onFailed: (entry, { gone, closed }) => {
+        onScanFailed?.(entry.assetId, gone, closed === true);
+        // A completed or cancelled audit refusing a late scan is expected,
+        // not a lost scan: nothing to report.
+        if (closed) return;
         // Surface to Sentry: a scan the worker saw as Found has not reached
         // the server after all retries. This is the field signal we'd
         // otherwise only learn about from a "my audit is wrong" report.
