@@ -30,6 +30,7 @@ import {
   premiumIsEnabled,
   transferSubscriptionToCustomer,
 } from "~/utils/stripe.server";
+import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 import { newOwnerEmailText, previousOwnerEmailText } from "./email";
 import { recordEvent } from "../activity-event/service.server";
@@ -170,7 +171,7 @@ export async function getOrganizationsBySsoDomain(emailDomain: string) {
  * @returns The bytes to persist and the content type to persist them under
  * @throws {ShelfError} 400 when the bytes are not a supported image format
  */
-async function readValidatedLogo(image: File, userId: User["id"]) {
+export async function readValidatedLogo(image: File, userId: User["id"]) {
   const blob = new Uint8Array(await image.arrayBuffer());
 
   return {
@@ -182,6 +183,33 @@ async function readValidatedLogo(image: File, userId: User["id"]) {
   };
 }
 
+/**
+ * Names the owner's team member row in a workspace they create, so the owner
+ * is listed among its members.
+ *
+ * @param owner - The owner's name fields
+ * @returns The owner's display name followed by "(Owner)"
+ */
+export function ownerTeamMemberName(owner: UserNameFields) {
+  return `${resolveUserDisplayName(owner)} (Owner)`;
+}
+
+/**
+ * Creates a new, empty Team workspace owned by the user, with the rows a Team
+ * workspace starts with (default categories, the owner's membership and team
+ * member, working hours, booking settings and the built-in PDF templates).
+ *
+ * To turn the user's Personal workspace into their Team workspace instead,
+ * see `upgradePersonalWorkspaceToTeam` in `./workspace-upgrade.server`.
+ *
+ * @param args.name - The workspace name
+ * @param args.userId - The owner
+ * @param args.image - Optional logo, validated before anything is written
+ * @param args.currency - The workspace currency
+ * @returns The created workspace
+ * @throws {ShelfError} 400 when the logo is not a supported image format, 500
+ *   when the write fails
+ */
 export async function createOrganization({
   name,
   userId,
@@ -237,7 +265,7 @@ export async function createOrganization({
        */
       members: {
         create: {
-          name: `${resolveUserDisplayName(owner)} (Owner)`,
+          name: ownerTeamMemberName(owner),
           user: { connect: { id: owner.id } },
         },
       },
