@@ -1,3 +1,4 @@
+import type { AuditSummary } from "../audit-result";
 import type {
   DateFormatPreference,
   TimeFormatPreference,
@@ -439,7 +440,8 @@ export type AssetDetail = {
     custodianName: string | null;
     canOpen: boolean;
   } | null;
-  kit: { id: string; name: string; status: string } | null;
+  /** `status` is absent on servers that do not send it. */
+  kit: { id: string; name: string; status?: string } | null;
   tags: { id: string; name: string }[];
   qrCodes: { id: string }[];
   /**
@@ -727,15 +729,21 @@ export type KitListItem = {
   location: { id: string; name: string } | null;
   custody: { custodian: { id: string; name: string } } | null;
   /**
-   * Active members that are out of service; the row then shows a "Has
-   * out-of-service asset" chip. Absent from a server that does not send it,
-   * and then read as none.
+   * Active members that are out of service. An available kit with one reads
+   * "Out of service"; a held kit keeps its status beside a "Has out-of-service
+   * asset" chip. Absent from a server that does not send it, and then read as
+   * none.
    */
   outOfServiceAssets?: OutOfServiceKitMember[];
 };
 
 export type KitsResponse = {
   kits: KitListItem[];
+  /**
+   * The `status` values this list accepts. Absent from a server that cannot
+   * filter by `OUT_OF_SERVICE`, and the "Out of service" chip then stays away.
+   */
+  statusFilters?: string[];
   page: number;
   perPage: number;
   totalCount: number;
@@ -1352,6 +1360,34 @@ export type BookingDetail = {
   } | null;
 };
 
+/** One comment on a booking, as `GET /api/mobile/bookings/:id/activity` sends it. */
+export type BookingComment = {
+  id: string;
+  /** The stored Markdoc source; render it with `markdocToSegments`. */
+  content: string;
+  /** ISO timestamp. */
+  createdAt: string;
+  /** Null when the author's account was deleted. */
+  author: { id: string; name: string } | null;
+};
+
+/**
+ * One page of a booking's comments, newest first. Read through
+ * `readBookingActivityPage` (`./booking-activity-payload.ts`), never cast.
+ */
+export type BookingActivityPage = {
+  /**
+   * The booking the comments belong to. Null from a server that does not
+   * name it, which the screen still reads.
+   */
+  booking: { id: string; name: string } | null;
+  comments: BookingComment[];
+  /** Send back as `cursor` for the next page; null on the last page. */
+  nextCursor: string | null;
+  /** The name to show for each user id named in a mention tag. */
+  mentionNames: Record<string, string>;
+};
+
 export type BookingDetailResponse = {
   booking: BookingDetail;
   checkedInAssetIds: string[];
@@ -1893,6 +1929,15 @@ export type AuditDetailResponse = {
     foundAssetCount: number;
     missingAssetCount: number;
     unexpectedAssetCount: number;
+    /**
+     * The summary's figures as the web overview shows them (an open audit's
+     * from its rows, a completed audit's lines from its stored counters),
+     * with the located lines split into fully found, counted short and not
+     * counted. Absent on a server that does not send it: the phone then reads
+     * the lines from the counters above and splits the located ones with the
+     * payload's rows (`auditSummaryFigures`).
+     */
+    result?: AuditSummary;
     dueDate: string | null;
     startedAt: string | null;
     completedAt: string | null;
@@ -2231,6 +2276,15 @@ export type UpdateAssetResponse = {
 
 export type DeleteAssetResponse = {
   success: boolean;
+};
+
+/** Response of `POST /api/mobile/asset/archive`. */
+export type ArchiveAssetResponse = {
+  asset: { id: string; archivedAt: string };
+  /** How many draft bookings still hold the asset; `message` says the rest. */
+  draftBookingCount: number;
+  /** The web's "Asset archived" message, with the note on those drafts. */
+  message: string;
 };
 
 /** Response of `POST /api/mobile/asset/reinstate`. */

@@ -13,7 +13,6 @@ import {
   REPORT_SERVER_NEEDS_UPDATE,
   mayCloseReportSheet,
   problemReportTextError,
-  isUnconfirmedReport,
   reportFailureMessage,
   reportFormReducer,
   reportProblemEntry,
@@ -21,6 +20,7 @@ import {
   startReportSend,
   type ReportFormState,
 } from "./problem-report";
+import { isUnconfirmedRequest } from "./request-outcome";
 
 const editing = (text: string, error: string | null = null) =>
   ({ phase: "editing", text, error }) satisfies ReportFormState;
@@ -255,12 +255,12 @@ test("a refusal shows the server's message, or the fallback when it is blank", (
 });
 
 test("only a send with no answer or a 5xx may have saved a report", () => {
-  assert.equal(isUnconfirmedReport({}), true);
-  assert.equal(isUnconfirmedReport({ status: 500 }), true);
-  assert.equal(isUnconfirmedReport({ status: 504 }), true);
-  assert.equal(isUnconfirmedReport({ status: 400 }), false);
-  assert.equal(isUnconfirmedReport({ status: 403 }), false);
-  assert.equal(isUnconfirmedReport({ status: 429 }), false);
+  assert.equal(isUnconfirmedRequest({}), true);
+  assert.equal(isUnconfirmedRequest({ status: 500 }), true);
+  assert.equal(isUnconfirmedRequest({ status: 504 }), true);
+  assert.equal(isUnconfirmedRequest({ status: 400 }), false);
+  assert.equal(isUnconfirmedRequest({ status: 403 }), false);
+  assert.equal(isUnconfirmedRequest({ status: 429 }), false);
 });
 
 test("a send that never left the phone shows its own reason, not unconfirmed", () => {
@@ -272,7 +272,7 @@ test("a send that never left the phone shows its own reason, not unconfirmed", (
     notSent: true,
   });
 
-  assert.equal(isUnconfirmedReport(preflight), false);
+  assert.equal(isUnconfirmedRequest(preflight), false);
   assert.equal(
     reportFailureMessage({ ...preflight, canReadActivity: true }),
     "Session expired. Please sign in again."
@@ -288,7 +288,7 @@ test("a timeout, offline, an unreadable 2xx and a 5xx stay unconfirmed", () => {
   ];
 
   for (const answer of answers) {
-    assert.equal(isUnconfirmedReport(reportProblemResult(answer)), true);
+    assert.equal(isUnconfirmedRequest(reportProblemResult(answer)), true);
   }
 });
 

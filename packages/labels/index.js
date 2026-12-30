@@ -421,6 +421,54 @@ function quotedNameList(names, limit = NAMED_IN_REFUSAL) {
 }
 
 /**
+ * Why an active asset cannot be archived yet, or `null` when it can. Both apps
+ * say it before the tap (the web as the disabled Archive item's tooltip, the
+ * phone when the Archive item is tapped). The server (`archiveAsset`) refuses
+ * the first two itself; the kit reason is checked only in the apps. Checked in
+ * this order, so one reason shows.
+ *
+ * @param {{ isQuantityTracked: boolean; isInUse: boolean; isInUnavailableKit: boolean }} state -
+ *   `isInUse` is checked out or held in custody; `isInUnavailableKit` is a
+ *   member of a kit that is not available
+ * @returns {string | null}
+ */
+export function archiveAssetBlockedReason({
+  isQuantityTracked,
+  isInUse,
+  isInUnavailableKit,
+}) {
+  if (isQuantityTracked)
+    return "Quantity-tracked assets can't be archived yet.";
+  if (isInUse) {
+    return "Check the asset in and release any custody before archiving it.";
+  }
+  if (isInUnavailableKit) {
+    return "This asset is part of a kit that's currently in use.";
+  }
+  return null;
+}
+
+/**
+ * The machine-readable `reason` the mobile API sends, beside its `message`,
+ * when archiving would leave a model reservation short: the archive was
+ * refused and rolled back, and may be resent as confirmed.
+ */
+export const MODEL_SHORTFALL_REASON = "model_shortfall";
+
+/**
+ * What archiving does, after "They " (web) or the asset's title (phone) in the
+ * text both apps show before archiving.
+ */
+export const ARCHIVE_EFFECT =
+  "will be hidden from your lists and can't be booked or assigned custody.";
+
+/** Words of the prompt both apps show for a model-reservation shortfall. */
+export const ARCHIVE_SHORTFALL_LABELS = Object.freeze({
+  TITLE: "Model reservations affected",
+  CONFIRM: "Archive anyway",
+});
+
+/**
  * The reason an action on an archived asset is disabled.
  *
  * @param {{ canReinstate: boolean; action?: "change" | "book" }} options -
@@ -631,8 +679,8 @@ export const ASSET_DISPLAY_STATE_LABELS = Object.freeze({
  *   whose state already says it cannot be used.
  * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: beside a kit's status when at least one
  *   member is out of service. A kit has no out-of-service column of its own. A
- *   badge that follows {@link kitDisplayState}, as the website's does, draws
- *   it only for a held kit (`outOfServiceChip: true`).
+ *   badge that follows {@link kitDisplayState}, as both apps' kit badges do,
+ *   draws it only for a held kit (`outOfServiceChip: true`).
  */
 export const ASSET_CHIP_LABELS = Object.freeze({
   OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
@@ -726,9 +774,9 @@ export function assetDisplayState(asset) {
 
 /**
  * Which state a kit's status badge shows, and whether the "Has out-of-service
- * asset" chip sits beside it, for the website's kit badge. The kit form of
- * {@link assetDisplayState}: a kit has no out-of-service column, so the state
- * comes from its members.
+ * asset" chip sits beside it, for the kit badges of the website and the phone
+ * app. The kit form of {@link assetDisplayState}: a kit has no out-of-service
+ * column, so the state comes from its members.
  *
  * - An available kit with an out-of-service member reads "Out of service": it
  *   cannot be booked, checked out or given custody, so the badge never calls it
@@ -765,6 +813,23 @@ export function kitDisplayState({ status, outOfServiceMemberCount }) {
     label: KIT_STATUS_LABELS[status],
     outOfServiceChip: outOfService,
   };
+}
+
+/** How many members {@link outOfServiceMemberNames} names before the count. */
+const OUT_OF_SERVICE_MEMBERS_NAMED = 5;
+
+/**
+ * Names a kit's out-of-service members where the kit's state is shown: the
+ * website's badge tooltip and the phone app's booking picker. Up to five
+ * titles, then "and N more".
+ *
+ * @param {readonly string[]} titles - the members' titles
+ * @returns {string}
+ */
+export function outOfServiceMemberNames(titles) {
+  const named = titles.slice(0, OUT_OF_SERVICE_MEMBERS_NAMED).join(", ");
+  const more = titles.length - OUT_OF_SERVICE_MEMBERS_NAMED;
+  return more > 0 ? `${named} and ${more} more` : named;
 }
 
 /** A calendar date with no time: `YYYY-MM-DD`. */
@@ -1001,6 +1066,28 @@ export function reinstatedOutOfServiceSentence({ availableToBook }) {
 }
 
 /**
+ * The out-of-service card's line for the asset's stored "Available for
+ * bookings" switch, which putting it back leaves as it is. With the switch off
+ * it warns that the asset returns not bookable. With it on the line says how
+ * the asset can be booked: an individually tracked kit member only through its
+ * kit, any other asset on its own.
+ *
+ * Not for an archived asset, which cannot be booked whatever its switch says.
+ *
+ * @param {{ availableToBook: boolean, isKitMember: boolean }} args - the
+ *   stored switch, and whether the asset is booked through a kit
+ * @returns {string}
+ */
+export function outOfServiceBookableLine({ availableToBook, isKitMember }) {
+  if (!availableToBook) {
+    return 'Comes back not bookable: "Available for bookings" is off.';
+  }
+  return isKitMember
+    ? "Comes back available for bookings as part of its kit."
+    : "Comes back available for bookings.";
+}
+
+/**
  * Fewest characters a problem report ("Report an issue") may have, counted
  * after the text is trimmed. The server's `problemReportContentSchema`
  * enforces it; both apps check it before sending.
@@ -1123,6 +1210,26 @@ export const AUDIT_ASSET_STATUS_TONES = Object.freeze({
   FOUND: "success",
   MISSING: "danger",
   UNEXPECTED: "warning",
+});
+
+/**
+ * The message a scan save answers with (404) when the scanned asset is gone
+ * from the workspace: deleted, or never in it. The phone tells this refusal
+ * apart from the other 404s of the save (the audit itself not found) by this
+ * text, so the server sends it and the phone compares with it.
+ */
+export const AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE =
+  "The scanned asset could not be found in this workspace. It may have been deleted or belong to a different organization.";
+
+/**
+ * Tone for each way an expected, located pool can read
+ * ({@link AUDIT_RESULT_LABELS}). A pool counted short is located with units
+ * short, so it warns like the statistic that counts it; a pool without a
+ * count has nothing to judge yet, so it stays neutral like a row not scanned.
+ */
+export const AUDIT_RESULT_TONES = Object.freeze({
+  countedShort: "warning",
+  notCounted: "neutral",
 });
 
 /**

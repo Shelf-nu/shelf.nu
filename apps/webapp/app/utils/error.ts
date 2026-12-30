@@ -414,6 +414,31 @@ export function isAssetQuantityOverAllocationError(cause: unknown): boolean {
  * @returns `true` when `marker` is present on any node of the cause chain.
  */
 function causeChainIncludesMessage(cause: unknown, marker: string): boolean {
+  return causeChainSome(
+    cause,
+    ({ message }) => typeof message === "string" && message.includes(marker)
+  );
+}
+
+/** The fields of a caught error the cause-chain checks look at. */
+type CauseChainNode = {
+  message?: unknown;
+  code?: unknown;
+  meta?: unknown;
+  cause?: unknown;
+};
+
+/**
+ * Whether any error in a `cause` chain passes `matches`. Cycle-safe: a chain
+ * that loops back on itself ends the walk with `false`.
+ *
+ * @param cause - Any thrown value (error, wrapper, or unknown).
+ * @param matches - The check for one error of the chain.
+ */
+function causeChainSome(
+  cause: unknown,
+  matches: (error: CauseChainNode) => boolean
+): boolean {
   const visited = new Set<object>();
   let current = cause;
   while (typeof current === "object" && current !== null) {
@@ -421,13 +446,43 @@ function causeChainIncludesMessage(cause: unknown, marker: string): boolean {
       return false;
     }
     visited.add(current);
-    const error = current as { message?: unknown; cause?: unknown };
-    if (typeof error.message === "string" && error.message.includes(marker)) {
+    const error = current as CauseChainNode;
+    if (matches(error)) {
       return true;
     }
     current = error.cause;
   }
   return false;
+}
+
+/** Postgres' SQLSTATE for a transaction it aborted to break a deadlock. */
+const POSTGRES_DEADLOCK_CODE = "40P01";
+
+/**
+ * Whether the database aborted a transaction because of a deadlock or a write
+ * conflict, anywhere in an error's `cause` chain. The transaction is rolled
+ * back by then, so running it again is safe.
+ *
+ * On Postgres, Prisma reports a deadlock in a model call as an unknown request
+ * error, which has no code: the SQLSTATE is only in its message. A raw query
+ * gives `P2010` with the SQLSTATE in `meta.code`. `P2034` is Prisma's own code
+ * for a write conflict or a deadlock. Services often wrap the error in a
+ * `ShelfError`, so the whole chain is read.
+ *
+ * @param cause - Any thrown value (error, wrapper, or unknown).
+ */
+export function isDeadlockError(cause: unknown): boolean {
+  return causeChainSome(cause, ({ code, meta, message }) => {
+    if (code === "P2034") return true;
+    const sqlState =
+      typeof meta === "object" && meta !== null && "code" in meta
+        ? meta.code
+        : null;
+    return (
+      sqlState === POSTGRES_DEADLOCK_CODE ||
+      (typeof message === "string" && message.includes(POSTGRES_DEADLOCK_CODE))
+    );
+  });
 }
 
 /**

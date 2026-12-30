@@ -29,6 +29,7 @@ import {
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_RESULT_LABELS,
   AUDIT_ASSET_STATUS_TONES,
+  AUDIT_RESULT_TONES,
   AUDIT_DELETED_ASSET_LABELS,
   AUDIT_STATUS_LABELS,
   AUDIT_STATUS_TONES,
@@ -56,6 +57,7 @@ import {
   kitMemberCustodyBlockedReason,
   kitMemberCustodyRefusal,
   kitMembersCustodyRefusal,
+  archiveAssetBlockedReason,
   archivedAssetBlockedReason,
   archivedAssetsLeftOut,
   archivedAssetsRefusal,
@@ -82,7 +84,9 @@ import {
   kitDisplayState,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
+  outOfServiceBookableLine,
   outOfServiceIsOverdue,
+  outOfServiceMemberNames,
   outOfServiceQuantityTrackedRefusal,
   reinstatedOutOfServiceSentence,
   toOutOfServiceDateString,
@@ -180,12 +184,22 @@ test("every tone is one both apps can resolve", () => {
   for (const [status, tone] of [
     ...Object.entries(AUDIT_STATUS_TONES),
     ...Object.entries(AUDIT_ASSET_STATUS_TONES),
+    ...Object.entries(AUDIT_RESULT_TONES),
   ]) {
     assert.ok(
       STATUS_TONES.includes(tone),
       `${status} has tone "${tone}", which no app maps to a colour`
     );
   }
+});
+
+test("every audit result label has a tone", () => {
+  assertSameKeys(AUDIT_RESULT_TONES, Object.keys(AUDIT_RESULT_LABELS));
+});
+
+test("a pool counted short warns and one without a count stays neutral", () => {
+  assert.equal(AUDIT_RESULT_TONES.countedShort, "warning");
+  assert.equal(AUDIT_RESULT_TONES.notCounted, "neutral");
 });
 
 test("a missing asset outranks an unexpected one", () => {
@@ -927,6 +941,35 @@ test("auditCountLabel: a surplus says how many more than expected", () => {
   );
 });
 
+test("archiveAssetBlockedReason names the first thing that stops an archive", () => {
+  const state = {
+    isQuantityTracked: false,
+    isInUse: false,
+    isInUnavailableKit: false,
+  };
+  assert.equal(archiveAssetBlockedReason(state), null);
+  assert.equal(
+    archiveAssetBlockedReason({ ...state, isInUnavailableKit: true }),
+    "This asset is part of a kit that's currently in use."
+  );
+  assert.equal(
+    archiveAssetBlockedReason({
+      ...state,
+      isInUse: true,
+      isInUnavailableKit: true,
+    }),
+    "Check the asset in and release any custody before archiving it."
+  );
+  assert.equal(
+    archiveAssetBlockedReason({
+      isQuantityTracked: true,
+      isInUse: true,
+      isInUnavailableKit: true,
+    }),
+    "Quantity-tracked assets can't be archived yet."
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Out of service
 // ---------------------------------------------------------------------------
@@ -1270,6 +1313,24 @@ test("a reinstated asset that is still out of service is told what still holds i
   );
 });
 
+test("the out-of-service card says whether the asset comes back bookable, and how", () => {
+  assert.equal(
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: false }),
+    "Comes back available for bookings."
+  );
+  assert.equal(
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: true }),
+    "Comes back available for bookings as part of its kit."
+  );
+  // The switch is off: being in a kit does not change that.
+  for (const isKitMember of [true, false]) {
+    assert.equal(
+      outOfServiceBookableLine({ availableToBook: false, isKitMember }),
+      'Comes back not bookable: "Available for bookings" is off.'
+    );
+  }
+});
+
 test("out-of-service wording carries no dashes", () => {
   const sentences = [
     ...Object.values(ASSET_CHIP_LABELS),
@@ -1281,6 +1342,9 @@ test("out-of-service wording carries no dashes", () => {
     alreadyInServiceRefusal("A"),
     reinstatedOutOfServiceSentence({ availableToBook: true }),
     reinstatedOutOfServiceSentence({ availableToBook: false }),
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: false }),
+    outOfServiceBookableLine({ availableToBook: true, isKitMember: true }),
+    outOfServiceBookableLine({ availableToBook: false, isKitMember: false }),
   ];
   for (const action of ["custody", "booking", "reserve", "checkout"]) {
     for (const canPutBack of [true, false]) {
@@ -1307,7 +1371,7 @@ test("out-of-service wording carries no dashes", () => {
       );
     }
   }
-  assert.equal(sentences.length, 45);
+  assert.equal(sentences.length, 48);
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }
@@ -1357,6 +1421,22 @@ test("a kit and an asset that are out of service read the same", () => {
   assert.equal(
     kitDisplayState({ status: "AVAILABLE", outOfServiceMemberCount: 1 }).label,
     assetDisplayState({ status: "AVAILABLE", outOfServiceAt: new Date() }).label
+  );
+});
+
+test("a kit's out-of-service members are named up to five, then counted", () => {
+  assert.equal(outOfServiceMemberNames(["A"]), "A");
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E"]),
+    "A, B, C, D, E"
+  );
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E", "F"]),
+    "A, B, C, D, E and 1 more"
+  );
+  assert.equal(
+    outOfServiceMemberNames(["A", "B", "C", "D", "E", "F", "G"]),
+    "A, B, C, D, E and 2 more"
   );
 });
 

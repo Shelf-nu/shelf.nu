@@ -23,6 +23,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   ASSET_DISPLAY_STATE_LABELS,
   OUT_OF_SERVICE_ACTION_LABELS,
+  outOfServiceBookableLine,
 } from "@shelf/labels";
 import { WrenchIcon } from "lucide-react";
 import { useOutletContext } from "react-router";
@@ -44,27 +45,6 @@ export type OutOfServiceCardAsset = OutOfServiceColumns & {
   /** Who took it out; null once that member has been removed. */
   outOfServiceBy: UserNameFields | null;
 };
-
-/**
- * The card's read-only line for the stored "Available for bookings" switch.
- * With the switch off it warns that the asset returns not bookable. With it on
- * the line says how the asset can be booked: a kit member is booked only
- * through its kit (`isIndividualKitMember`), any other asset on its own.
- *
- * @param availableToBook - The stored switch
- * @param isKitMember - Whether the asset belongs to a kit
- */
-function outOfServiceBookableLine(
-  availableToBook: boolean,
-  isKitMember: boolean
-): string {
-  if (!availableToBook) {
-    return 'Comes back not bookable: "Available for bookings" is off.';
-  }
-  return isKitMember
-    ? "Comes back available for bookings as part of its kit."
-    : "Comes back available for bookings.";
-}
 
 /** Props for {@link OutOfServiceCard}. */
 type OutOfServiceCardProps = {
@@ -187,7 +167,7 @@ function OutOfServiceCardShown({
             )}
           </p>
           <p className="text-xs text-gray-500">
-            {outOfServiceBookableLine(availableToBook, isKitMember)}
+            {outOfServiceBookableLine({ availableToBook, isKitMember })}
           </p>
           {canPutBack ? (
             <Button

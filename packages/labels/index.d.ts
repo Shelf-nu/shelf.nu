@@ -262,6 +262,40 @@ export declare const KIT_MEMBERS_CUSTODY_BLOCKED_REASON: "Some of the selected a
 export declare const KIT_IN_USE_REINSTATE_REASON: "This asset belongs to a kit that is in custody or checked out. Release or check in the kit first, then reinstate the asset.";
 
 /**
+ * Why an active asset cannot be archived yet, or `null` when it can: it is
+ * quantity-tracked, checked out or in custody, or in a kit that is in use.
+ * Both apps say it before the tap. The server refuses the first two itself;
+ * the kit reason is checked only in the apps.
+ *
+ * @param state.isQuantityTracked - the asset tracks units, not one item
+ * @param state.isInUse - checked out, or held in custody
+ * @param state.isInUnavailableKit - a member of a kit that is not available
+ */
+export declare function archiveAssetBlockedReason(state: {
+  isQuantityTracked: boolean;
+  isInUse: boolean;
+  isInUnavailableKit: boolean;
+}): string | null;
+
+/**
+ * The `reason` the mobile API sends when archiving would leave a model
+ * reservation short; the archive may be resent as confirmed.
+ */
+export declare const MODEL_SHORTFALL_REASON: "model_shortfall";
+
+/**
+ * What archiving does, after "They " (web) or the asset's title (phone) in the
+ * text both apps show before archiving.
+ */
+export declare const ARCHIVE_EFFECT: "will be hidden from your lists and can't be booked or assigned custody.";
+
+/** Words of the prompt both apps show for a model-reservation shortfall. */
+export declare const ARCHIVE_SHORTFALL_LABELS: {
+  readonly TITLE: "Model reservations affected";
+  readonly CONFIRM: "Archive anyway";
+};
+
+/**
  * The reason an action on an archived asset is disabled. A reader who cannot
  * reinstate (no asset `archive` permission) is told to ask an admin.
  *
@@ -464,10 +498,10 @@ export type KitDisplayState =
     };
 
 /**
- * Which state the website's kit status badge shows. An available kit with an
- * out-of-service member reads "Out of service"; a kit in custody, checked out
- * or partly checked in keeps its status and gets `outOfServiceChip: true`;
- * otherwise the status.
+ * Which state a kit's status badge shows, on the website and in the phone app.
+ * An available kit with an out-of-service member reads "Out of service"; a kit
+ * in custody, checked out or partly checked in keeps its status and gets
+ * `outOfServiceChip: true`; otherwise the status.
  *
  * @param kit.status - the kit's status in the surface's context
  * @param kit.outOfServiceMemberCount - members out of service, archived ones
@@ -477,6 +511,16 @@ export declare function kitDisplayState(kit: {
   status: keyof typeof KIT_STATUS_LABELS;
   outOfServiceMemberCount: number;
 }): KitDisplayState;
+
+/**
+ * Names a kit's out-of-service members where the kit's state is shown: up to
+ * five titles, then "and N more".
+ *
+ * @param titles - the members' titles
+ */
+export declare function outOfServiceMemberNames(
+  titles: readonly string[]
+): string;
 
 /**
  * The expected-back date (`Asset.outOfServiceUntil`, a calendar date Prisma
@@ -596,6 +640,21 @@ export declare function reinstatedOutOfServiceSentence(args: {
 }): string;
 
 /**
+ * The out-of-service card's line for the asset's stored "Available for
+ * bookings" switch, which putting it back leaves as it is: whether the asset
+ * comes back bookable, and through its kit or on its own. Not for an archived
+ * asset, which cannot be booked whatever its switch says.
+ *
+ * @param args.availableToBook - the stored switch
+ * @param args.isKitMember - whether the asset is an individually tracked
+ *   member of a kit, which is booked only through that kit
+ */
+export declare function outOfServiceBookableLine(args: {
+  availableToBook: boolean;
+  isKitMember: boolean;
+}): string;
+
+/**
  * Fewest characters a problem report ("Report an issue") may have, counted
  * after the text is trimmed.
  */
@@ -667,6 +726,14 @@ export declare const AUDIT_STATUS_TONES: Readonly<
 /** Tone for each per-asset audit outcome, escalating neutral → danger. */
 export declare const AUDIT_ASSET_STATUS_TONES: Readonly<
   Record<AuditAssetStatusKey, StatusTone>
+>;
+
+/** The message a scan save answers with (404) when the scanned asset is gone. */
+export declare const AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE: string;
+
+/** Tone for each way an expected, located pool can read. */
+export declare const AUDIT_RESULT_TONES: Readonly<
+  Record<keyof typeof AUDIT_RESULT_LABELS, StatusTone>
 >;
 
 export declare const ASSET_TYPE_LABELS: {

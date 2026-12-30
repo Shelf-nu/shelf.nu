@@ -140,18 +140,16 @@ export default {
             text: "Booking source locations",
             link: "/booking-source-locations",
           },
-          {
-            text: "Security Review Agent",
-            link: "/security-review-agent",
-          },
-          {
-            text: "Watchdog",
-            link: "/watchdog",
-          },
-          {
-            text: "PR Review",
-            link: "/pr-review",
-          },
+        ],
+      },
+      {
+        text: "🤖 Coding with Claude",
+        collapsed: true,
+        items: [
+          { text: "Browser Testing", link: "/browser-testing" },
+          { text: "Security Review Agent", link: "/security-review-agent" },
+          { text: "Watchdog", link: "/watchdog" },
+          { text: "PR Review", link: "/pr-review" },
         ],
       },
       {
