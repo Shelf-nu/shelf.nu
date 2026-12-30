@@ -266,8 +266,9 @@ export function FreePlanQuestion({
         afterFirstAsset: String(hasAsset),
       });
     };
+    // The first look comes from the timer: a dialog that mounts together with
+    // the card isn't on the page yet.
     const timer = setInterval(check, CHECK_EVERY_MS);
-    check();
     return () => clearInterval(timer);
     // `pathname` restarts the wait, so the card never greets a new page.
   }, [canShow, hasAsset, pathname, step, userId]);
@@ -358,18 +359,22 @@ function QuestionCard({
   )?.detail?.message;
 
   // Focus follows the step, because the pressed button disappears or is
-  // disabled. After a failed save it returns to what was pressed.
+  // disabled. After a failed save it returns to what was pressed. Until they
+  // press something, a card that comes back leaves the focus alone.
   const [pressed, setPressed] = useState<string | null>(null);
   const inputRef = useAutoFocus<HTMLTextAreaElement>({
-    when: step === "other" && !disabled,
+    when: step === "other" && !disabled && pressed !== null,
   });
   const answerRef = useAutoFocus<HTMLButtonElement>({
     when: step === "answers" && !disabled && pressed !== null,
   });
-  const thanksRef = useAutoFocus<HTMLDivElement>({ when: answered });
+  const thanksRef = useAutoFocus<HTMLDivElement>({
+    when: answered && pressed !== null,
+  });
 
   const submitOther = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setPressed(OTHER_REASON);
     void submitAnswer(OTHER_REASON, draft);
   };
 
@@ -394,7 +399,7 @@ function QuestionCard({
       <section
         ref={cardRef}
         aria-label="One quick question"
-        className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom))] z-40 max-h-[calc(100dvh-50px)] overflow-y-auto rounded border border-gray-100 bg-white p-4 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
+        className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom)+var(--bottom-bar-height,0px))] z-40 max-h-[calc(100dvh-50px-var(--bottom-bar-height,0px))] overflow-y-auto rounded border border-gray-100 bg-white p-4 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
       >
         <div className="flex items-start justify-between gap-2">
           {answered ? (

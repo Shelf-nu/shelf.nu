@@ -12,7 +12,8 @@
  * card renders the same without storage.
  *
  * Looks like a toast (`Toaster`): white card with a status icon (spinner, check or alert). Placement:
- * bottom-right with the toast viewport's 25px inset. While shown, it publishes
+ * bottom-right with the toast viewport's 25px inset, above the asset list's
+ * fixed bar (`--bottom-bar-height`, see `useBottomBar`). While shown, it publishes
  * its height as the `--asset-import-card-offset` CSS variable, which the toast
  * viewport adds to its bottom padding, so toasts stack above the card instead
  * of covering it. Hidden on `/assets/import`
@@ -235,7 +236,7 @@ function ImportCardBody({
           setFocusWithin(false);
         }
       }}
-      className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom))] z-40 flex gap-3 rounded border border-gray-100 bg-white p-3 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
+      className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom)+var(--bottom-bar-height,0px))] z-40 flex gap-3 rounded border border-gray-100 bg-white p-3 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
     >
       {icon}
 

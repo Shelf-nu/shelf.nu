@@ -6,6 +6,7 @@
  *
  * @see {@link file://./free-plan-question.tsx}
  */
+import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRoutesStub, Link, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -116,7 +117,8 @@ describe("FreePlanQuestion", () => {
     renderCard({
       question: NO_ASSET,
     });
-    await pass(WAIT_MS - 100);
+    // The first look comes after a second.
+    await pass(WAIT_MS + 900);
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
 
     await pass(200);
@@ -323,6 +325,56 @@ describe("FreePlanQuestion", () => {
     await pass(SETTLE_MS + 1000);
     expect(screen.getByText(QUESTION)).toBeInTheDocument();
     expect(reports).toHaveLength(1);
+  });
+
+  it("doesn't count the time behind a dialog that mounts after the card", async () => {
+    const dialog = (open: boolean) => (
+      <AlertDialog open={open}>
+        <AlertDialogContent>
+          <AlertDialogTitle>Turn on two-factor</AlertDialogTitle>
+          <AlertDialogDescription>Asks something else</AlertDialogDescription>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+    const Stub = createRoutesStub([
+      {
+        path: "*",
+        Component: () => {
+          const [open, setOpen] = useState(true);
+          return (
+            <>
+              <FreePlanQuestion question={NO_ASSET} cornerTaken={false} />
+              {dialog(open)}
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                data-testid="not-now"
+              />
+            </>
+          );
+        },
+      },
+    ]);
+    render(<Stub initialEntries={["/assets"]} />);
+    await pass(WAIT_MS + 60_000);
+    fireEvent.click(screen.getByTestId("not-now"));
+
+    await pass(WAIT_MS - 1000);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    await pass(3000);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
+  });
+
+  it("leaves the focus alone when it comes back with the text field", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    await press("Something else");
+    fireEvent.click(screen.getByText("New asset"));
+    await pass(50);
+    fireEvent.click(screen.getByText("Assets"));
+    await pass(50);
+
+    expect(screen.getByLabelText(/Tell us in a few words/)).not.toHaveFocus();
   });
 
   it("waits until a dialog on top of the page is gone", async () => {

@@ -101,7 +101,7 @@ describe("AssetImportCard", () => {
 
     await screen.findByText("300 of 965");
     expect(root.style.getPropertyValue("--asset-import-card-offset")).toMatch(
-      /^\d+px$/
+      /^calc\(\d+px \+ var\(--bottom-bar-height, 0px\)\)$/
     );
 
     fireEvent.click(
