@@ -125,8 +125,9 @@ export default function ItemsWithViewMore<T>({
  * the links inside.
  *
  * Opened by a press, focus moves to the first link so Enter follows it right
- * away. Opened by hover, focus stays where it was: pointing at a chip must not
- * pull keyboard focus away from what the user was doing.
+ * away. Opened by hover, focus stays where it was, on open and on close:
+ * pointing at a chip must not pull keyboard focus away from what the user was
+ * doing. Once focus has been inside, closing hands it back to the chip.
  */
 function MoreItemsPopover({
   label,
@@ -141,6 +142,8 @@ function MoreItemsPopover({
   const openedByHover = useRef(false);
   /** Set while the chip itself is being clicked or pressed with Enter/Space */
   const pressingChip = useRef(false);
+  /** Whether focus has been inside the popover during the current opening */
+  const focusWentInside = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   /** Pending close after the pointer leaves the chip, cancelled on reaching the content */
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -220,6 +223,19 @@ function MoreItemsPopover({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (!openedByHover.current) focusFirstItem();
+          }}
+          onFocusCapture={() => {
+            focusWentInside.current = true;
+          }}
+          onCloseAutoFocus={(event) => {
+            // Radix returns focus to the chip on every close. That is right
+            // after focus was inside, and wrong after a hover that never
+            // took it, where it would pull focus from what the user is
+            // typing in.
+            if (openedByHover.current && !focusWentInside.current) {
+              event.preventDefault();
+            }
+            focusWentInside.current = false;
           }}
           className="z-50 flex max-w-72 flex-wrap items-center gap-2 rounded-md border bg-white p-3 text-sm font-medium shadow-lg"
         >
