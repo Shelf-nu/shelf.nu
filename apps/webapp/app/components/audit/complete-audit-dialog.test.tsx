@@ -276,8 +276,15 @@ describe("CompleteAuditDialog", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  /** Opens the dialog on an audit expecting 40 assets, `found` of them found. */
-  function openWith(found: number, assigneesWithoutScans?: string[]) {
+  /**
+   * Opens the dialog on an audit shared by several assignees and expecting 40
+   * assets, `found` of them found.
+   */
+  function openWith(
+    found: number,
+    assigneesWithoutScans: string[],
+    { isShared = true } = {}
+  ) {
     mockActionData.mockReturnValue(undefined);
     render(
       <CompleteAuditDialog
@@ -287,6 +294,7 @@ describe("CompleteAuditDialog", () => {
           lines: { expected: 40, found, missing: 40 - found, unexpected: 0 },
           rows: [],
         })}
+        isShared={isShared}
         assigneesWithoutScans={assigneesWithoutScans}
       />
     );
@@ -302,7 +310,7 @@ describe("CompleteAuditDialog", () => {
     );
     // Only an asset's first scan is recorded, so the names prove no idleness.
     expect(dialog).toHaveTextContent(
-      "No scans recorded for ZZ Ann, ZZ Bo. Only the first scan of each asset is recorded, so they may have scanned too."
+      "No scans recorded for ZZ Ann, ZZ Bo. Only the first scan of each asset is recorded, so they may have scanned or counted too."
     );
   });
 
@@ -313,6 +321,14 @@ describe("CompleteAuditDialog", () => {
       "1 of 40 expected assets has no recorded scan yet. Completing now marks it as missing."
     );
     expect(dialog).not.toHaveTextContent("No scans recorded for");
+  });
+
+  it("adds nothing on an audit with one assignee or none", () => {
+    const dialog = openWith(28, [], { isShared: false });
+
+    // The summary already says how many are missing.
+    expect(dialog).toHaveTextContent("Missing:12");
+    expect(dialog).not.toHaveTextContent("no recorded scan");
   });
 
   it("shows no warning when every asset has a scan and everyone recorded one", () => {
@@ -358,6 +374,7 @@ describe("CompleteAuditDialogWithRefresh", () => {
       <CompleteAuditDialogWithRefresh
         auditName="ZZ Test Audit"
         result={RESULT}
+        isShared
         assigneesWithoutScans={["ZZ Ann"]}
       />
     );

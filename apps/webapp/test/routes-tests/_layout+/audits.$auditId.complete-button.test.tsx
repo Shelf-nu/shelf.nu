@@ -46,6 +46,7 @@ async function renderPage({
         canManageOthersAudits: false,
         hasScans: true,
         canComplete,
+        isShared: true,
         assigneesWithoutScans: [],
         auditResult: summarizeAudit({
           isAuditCompleted: false,

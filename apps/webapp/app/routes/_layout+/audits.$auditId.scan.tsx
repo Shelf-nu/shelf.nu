@@ -296,7 +296,8 @@ export default function AuditSessionRoute() {
   const { session, expectedAssets, existingScans } =
     useLoaderData<typeof loader>();
   // The audit layout's data, for the drawer's Complete Audit dialog: the
-  // saved result, whether the caller may complete, and who has no scan.
+  // saved result, whether the caller may complete, whether the audit is
+  // shared, and who has no scan.
   const auditLayout = useRouteLoaderData<typeof auditLayoutLoader>(
     "routes/_layout+/audits.$auditId"
   );
@@ -694,7 +695,8 @@ export default function AuditSessionRoute() {
         expectedAssets={expectedItems}
         isAuditCompleted={isAuditCompleted(session)}
         savedResult={auditLayout?.auditResult}
-        canComplete={auditLayout?.canComplete}
+        canComplete={auditLayout?.canComplete ?? false}
+        isShared={auditLayout?.isShared ?? false}
         assigneesWithoutScans={auditLayout?.assigneesWithoutScans}
         pendingScanCount={pendingScanCount}
         failingScanNames={failingScanNames(scannedItems, failingAssetIds)}

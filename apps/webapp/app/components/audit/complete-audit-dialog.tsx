@@ -67,9 +67,14 @@ type CompleteAuditDialogProps = {
    */
   result: AuditResult;
   /**
-   * Names of the assignees no scan is recorded for, on an audit shared by
-   * several. The text around them says why that is not proof they scanned
-   * nothing.
+   * Whether several people are assigned to the audit (`isSharedAudit`).
+   * Completing then ends it for the others too, so the dialog says what may
+   * still be going on.
+   */
+  isShared?: boolean;
+  /**
+   * Names of the assignees no scan is recorded for, on a shared audit. The
+   * text around them says why that is not proof they scanned nothing.
    */
   assigneesWithoutScans?: string[];
   /**
@@ -102,6 +107,7 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
+  isShared = false,
   assigneesWithoutScans,
   isResultUpdating = false,
   onOpenChange,
@@ -194,12 +200,12 @@ export default function CompleteAuditDialog({
                       <span className="font-semibold">{result.expected}</span>{" "}
                       expected assets as missing.
                     </div>
-                  ) : (
+                  ) : isShared ? (
                     <UnfinishedWorkNotice
                       result={result}
                       assigneesWithoutScans={assigneesWithoutScans}
                     />
-                  )}
+                  ) : null}
 
                   <div className="rounded-lg bg-gray-50 p-4">
                     <h4 className="mb-2 text-sm font-semibold text-gray-700">
@@ -293,13 +299,13 @@ export default function CompleteAuditDialog({
 }
 
 /**
- * What may still be going on in an audit someone is about to complete: the
- * expected assets without a scan, and the assignees without one. Shows nothing
- * when there is neither.
+ * What may still be going on in a shared audit someone is about to complete:
+ * the expected assets without a scan, and the assignees without one. Shows
+ * nothing when there is neither.
  *
  * An audit records only the first scan of each asset, so an assignee without a
- * recorded scan may have scanned assets a colleague scanned first. The text
- * says so next to the names.
+ * recorded scan may have scanned assets a colleague scanned first, or counted
+ * their units again. The text says so next to the names.
  *
  * @param props.result - what the audit holds right now
  * @param props.assigneesWithoutScans - names from `assigneesWithoutRecordedScans`
@@ -328,7 +334,7 @@ function UnfinishedWorkNotice({
         <p>
           No scans recorded for <span className="font-semibold">{names}</span>.
           Only the first scan of each asset is recorded, so they may have
-          scanned too.
+          scanned or counted too.
         </p>
       ) : null}
     </div>
@@ -343,15 +349,18 @@ function UnfinishedWorkNotice({
  *
  * @param props.auditName - the audit's name, for the confirmation
  * @param props.result - the saved result from the page's loader
+ * @param props.isShared - whether several people are assigned to the audit
  * @param props.assigneesWithoutScans - assignees no scan is recorded for
  */
 export function CompleteAuditDialogWithRefresh({
   auditName,
   result,
+  isShared,
   assigneesWithoutScans,
 }: {
   auditName: string;
   result: AuditResult;
+  isShared: boolean;
   assigneesWithoutScans: string[];
 }) {
   const revalidator = useRevalidator();
@@ -370,6 +379,7 @@ export function CompleteAuditDialogWithRefresh({
     <CompleteAuditDialog
       auditName={auditName}
       result={result}
+      isShared={isShared}
       assigneesWithoutScans={assigneesWithoutScans}
       isResultUpdating={isRefreshing}
       disabled={disabledReason !== null}

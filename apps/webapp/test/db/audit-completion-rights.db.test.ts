@@ -294,7 +294,11 @@ describe("what the pages are told", () => {
     const web = (await auditPage.loader(
       createLoaderArgs(routeArgs(auditId, userId))
     )) as unknown as {
-      data: { canComplete: boolean; assigneesWithoutScans: string[] };
+      data: {
+        canComplete: boolean;
+        isShared: boolean;
+        assigneesWithoutScans: string[];
+      };
     };
     return {
       phone: {
@@ -303,6 +307,7 @@ describe("what the pages are told", () => {
       },
       web: {
         canComplete: web.data.canComplete,
+        isShared: web.data.isShared,
         assigneesWithoutScans: web.data.assigneesWithoutScans,
       },
     };
@@ -313,7 +318,7 @@ describe("what the pages are told", () => {
 
     expect(await read(await seedAudit([me]), me)).toEqual({
       phone: { canScan: true, canComplete: true },
-      web: { canComplete: true, assigneesWithoutScans: [] },
+      web: { canComplete: true, isShared: false, assigneesWithoutScans: [] },
     });
   });
 
@@ -334,14 +339,17 @@ describe("what the pages are told", () => {
       expect(scan.status).toBe("recorded");
     }
 
-    const assigneesWithoutScans = ["Ann ZZ", "Bo ZZ"];
     expect(await read(auditId, me)).toEqual({
       phone: { canScan: true, canComplete: false },
-      web: { canComplete: false, assigneesWithoutScans },
+      web: { canComplete: false, isShared: true, assigneesWithoutScans: [] },
     });
     expect(await read(auditId, memberIds.MANAGER)).toEqual({
       phone: { canScan: true, canComplete: true },
-      web: { canComplete: true, assigneesWithoutScans },
+      web: {
+        canComplete: true,
+        isShared: true,
+        assigneesWithoutScans: ["Ann ZZ", "Bo ZZ"],
+      },
     });
   });
 });

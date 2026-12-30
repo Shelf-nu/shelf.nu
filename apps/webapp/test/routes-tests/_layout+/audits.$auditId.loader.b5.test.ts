@@ -166,6 +166,66 @@ describe("audits.$auditId loader, audit result", () => {
   });
 });
 
+describe("audits.$auditId loader, who completes the audit", () => {
+  /** An assignee with the name fields the loader reads. */
+  const assignee = (userId: string, firstName: string) => ({
+    userId,
+    user: {
+      firstName,
+      lastName: "ZZ",
+      displayName: null,
+      email: `${firstName}@example.com`,
+    },
+  });
+  const me = assignee("caller", "Me");
+  const ann = assignee("user-ann", "Ann");
+
+  /** Loads an audit with `assignments`, only the caller's scans recorded. */
+  function loadAssigned(
+    role: OrganizationRoles,
+    assignments: (typeof me)[]
+  ): ReturnType<typeof load> {
+    vi.mocked(getAuditSessionDetails).mockResolvedValue({
+      session: { ...SESSION, assignments },
+    } as unknown as Awaited<ReturnType<typeof getAuditSessionDetails>>);
+    vi.mocked(db.auditScan.groupBy).mockResolvedValue([
+      { scannedById: "caller" },
+    ] as never);
+    return load([role]);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("tells a caller who manages others' audits who has no recorded scan", async () => {
+    expect((await loadAssigned("MANAGER", [me, ann])).data).toMatchObject({
+      canComplete: true,
+      isShared: true,
+      assigneesWithoutScans: ["Ann ZZ"],
+    });
+  });
+
+  it.each<[OrganizationRoles]>([["SELF_SERVICE"], ["BASE"]])(
+    "does not tell %s, who may not complete the shared audit",
+    async (role) => {
+      expect((await loadAssigned(role, [me, ann])).data).toMatchObject({
+        canComplete: false,
+        isShared: true,
+        assigneesWithoutScans: [],
+      });
+    }
+  );
+
+  it("an audit with one assignee is not shared", async () => {
+    expect((await loadAssigned("BASE", [me])).data).toMatchObject({
+      canComplete: true,
+      isShared: false,
+      assigneesWithoutScans: [],
+    });
+  });
+});
+
 describe("audits.$auditId loader, assignment roster", () => {
   const ROSTER = [{ id: "tm-1", name: "Ann", userId: "user-ann" }];
 

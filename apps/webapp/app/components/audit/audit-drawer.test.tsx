@@ -110,6 +110,8 @@ function renderDrawer(props: DrawerProps = {}) {
           { id: "a2", name: "ZZ Camera", type: "asset", auditStatus: "found" },
         ]}
         savedResult={SAVED}
+        canComplete
+        isShared={false}
         defaultExpanded
         {...current}
       />
@@ -156,7 +158,7 @@ describe("AuditDrawer, the Complete Audit dialog", () => {
 
   it("names the assignees without a recorded scan", async () => {
     mockRevalidate.mockResolvedValueOnce(undefined);
-    renderDrawer({ assigneesWithoutScans: ["ZZ Ann"] });
+    renderDrawer({ isShared: true, assigneesWithoutScans: ["ZZ Ann"] });
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));

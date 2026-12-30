@@ -30,6 +30,7 @@ import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-ima
 import {
   assigneesWithoutRecordedScans,
   canCompleteAudit,
+  isSharedAudit,
   SHARED_AUDIT_COMPLETION_MESSAGE,
 } from "~/modules/audit/completion-policy";
 import {
@@ -383,10 +384,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           assigneeCount: session.assignments.length,
           canManageOthers: access.policy.audits.manageOthers,
         }),
-        assigneesWithoutScans: assigneesWithoutRecordedScans(
-          session.assignments,
-          scanners.map((scanner) => scanner.scannedById)
-        ),
+        isShared: isSharedAudit(session.assignments.length),
+        // For the Complete Audit dialog, which only these callers see on a
+        // shared audit.
+        assigneesWithoutScans: access.policy.audits.manageOthers
+          ? assigneesWithoutRecordedScans(
+              session.assignments,
+              scanners.map((scanner) => scanner.scannedById)
+            )
+          : [],
         auditResult,
         userId,
         teamMembers,
@@ -405,6 +411,7 @@ export default function AuditDetailsPage() {
     canManageOthersAudits,
     hasScans,
     canComplete,
+    isShared,
     assigneesWithoutScans,
     auditResult,
     userId,
@@ -495,6 +502,7 @@ export default function AuditDetailsPage() {
             <CompleteAuditDialogWithRefresh
               auditName={session.name}
               result={auditResult}
+              isShared={isShared}
               assigneesWithoutScans={assigneesWithoutScans}
             />
           )}

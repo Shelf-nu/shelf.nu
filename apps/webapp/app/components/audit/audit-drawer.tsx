@@ -101,7 +101,9 @@ type AuditDrawerProps = {
    */
   savedResult?: AuditResult;
   /** Whether the caller may complete this audit (see `completion-policy`). */
-  canComplete?: boolean;
+  canComplete: boolean;
+  /** Whether several people are assigned, for the Complete Audit dialog. */
+  isShared: boolean;
   /** Assignees without a recorded scan, for the Complete Audit dialog. */
   assigneesWithoutScans?: string[];
   pendingScanCount?: number;
@@ -152,6 +154,7 @@ type AuditDrawerProps = {
  */
 function AuditDrawerFooter({
   canComplete,
+  isShared,
   assigneesWithoutScans,
   disabled,
   disabledReason,
@@ -163,6 +166,7 @@ function AuditDrawerFooter({
   onDialogOpenChange,
 }: {
   canComplete: boolean;
+  isShared: boolean;
   assigneesWithoutScans?: string[];
   disabled: boolean;
   /** Why completion is disabled, for the open dialog to show. */
@@ -203,6 +207,7 @@ function AuditDrawerFooter({
           // The scan route's client action reads the intent from the URL.
           intentInActionUrl
           result={result}
+          isShared={isShared}
           assigneesWithoutScans={assigneesWithoutScans}
           isResultUpdating={isResultUpdating}
           onOpenChange={onDialogOpenChange}
@@ -363,7 +368,8 @@ export default function AuditDrawer({
   expectedAssets,
   isAuditCompleted = false,
   savedResult,
-  canComplete = true,
+  canComplete,
+  isShared,
   assigneesWithoutScans,
   pendingScanCount = 0,
   failingScanNames,
@@ -770,6 +776,7 @@ export default function AuditDrawer({
           ) : null}
           <AuditDrawerFooter
             canComplete={canComplete}
+            isShared={isShared}
             assigneesWithoutScans={assigneesWithoutScans}
             disabled={shouldDisableSubmit}
             disabledReason={waitReason}
