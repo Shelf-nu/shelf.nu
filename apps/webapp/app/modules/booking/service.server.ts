@@ -11224,7 +11224,7 @@ export async function partialCheckinBooking({
       title: string;
       /**
        * Asset shape needed to render unit-aware disposition phrasing
-       * via `formatUnitCount` (Phase 4e canonical helper). Populated
+       * via `formatUnitCount`. Populated
        * from the row-locked asset inside the tx so notes can read
        * "returned 10 boxes" rather than "returned 10".
        */
@@ -12163,8 +12163,7 @@ export async function partialCheckinBooking({
 
         /**
          * INDIVIDUAL assets reconcile by presence: scanning one returns every
-         * slice of it that went out. Unchanged from what the marker has always
-         * done for them.
+         * slice of it that went out.
          */
         for (const assetId of individualAssetIds) {
           for (const slice of bookingSlicesByAssetId.get(assetId) ?? []) {
