@@ -201,6 +201,24 @@ describe("booking overview loader: slice attribution", () => {
   });
 });
 
+describe("booking overview loader: the tag picker", () => {
+  it("offers the booking tags A to Z", async () => {
+    vi.mocked(db.tag.findMany).mockResolvedValue([
+      { id: "1", name: "ZZ Zone 10" },
+      { id: "2", name: "ZZ Zone 2" },
+      { id: "3", name: "zz easel" },
+    ] as never);
+
+    const payload = await loadOverview();
+
+    expect(payload.tags).toEqual([
+      { id: "3", name: "zz easel" },
+      { id: "2", name: "ZZ Zone 2" },
+      { id: "1", name: "ZZ Zone 10" },
+    ]);
+  });
+});
+
 describe("booking overview loader: progress on a booking checked out by scan", () => {
   /**
    * A finished booking holding one camera that never left: its slice carries

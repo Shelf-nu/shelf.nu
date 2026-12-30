@@ -198,6 +198,24 @@ describe("buildAssetOverviewCustomFields", () => {
     expect(result).toEqual([]);
   });
 
+  it("reads digits as numbers and puts capitals beside lowercase", () => {
+    const result = buildAssetOverviewCustomFields({
+      storedValues: [storedValue("cf-1", "Zone 10", "A")],
+      editableDefinitions: [
+        def("cf-2", "Zone 2"),
+        def("cf-3", "asset owner"),
+        def("cf-4", "Brand"),
+      ],
+    });
+
+    expect(result.map((r) => r.def.name)).toEqual([
+      "asset owner",
+      "Brand",
+      "Zone 2",
+      "Zone 10",
+    ]);
+  });
+
   it("sorts alphabetically without mutating the caller's arrays", () => {
     const editableDefinitions = [def("cf-z", "Zoom"), def("cf-a", "Aperture")];
 

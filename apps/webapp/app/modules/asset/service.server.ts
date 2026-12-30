@@ -211,6 +211,7 @@ import {
   userCanReinstateAssets,
 } from "~/utils/org-validation.server";
 import type { RoleAccess } from "~/utils/permissions/role-access";
+import { findNameSortedPage, sortByName } from "~/utils/sort-by-name";
 import {
   createSignedUrl,
   parseFileFormData,
@@ -6300,7 +6301,6 @@ export async function getAllEntriesForCreateAndEdit({
             ...(tagUseFor ? [{ useFor: { has: tagUseFor } }] : []),
           ],
         },
-        orderBy: { name: "asc" },
       }),
 
       /** Get the locations */
@@ -6314,7 +6314,7 @@ export async function getAllEntriesForCreateAndEdit({
     return {
       categories,
       totalCategories,
-      tags,
+      tags: sortByName(tags),
       locations,
       totalLocations,
     };
@@ -10504,6 +10504,9 @@ export async function getUserAssetsTabLoaderData({
  * including already selected items
  *
  * e.g if `id1` is selected for tag then it will return `[id1, ...other tags]` for tags
+ *
+ * Categories and tags are A to Z within both groups, and the unselected ones
+ * are the first 12 A to Z unless `allSelectedEntries` asks for all of them.
  */
 export async function getEntitiesWithSelectedValues({
   organizationId,
@@ -10520,6 +10523,12 @@ export async function getEntitiesWithSelectedValues({
   selectedLocationIds: Array<Location["id"]>;
   selectedAssetModelIds?: string[];
 }) {
+  /** Tags an asset may carry. */
+  const assetTagsWhere = {
+    organizationId,
+    OR: [{ useFor: { isEmpty: true } }, { useFor: { has: TagUseFor.ASSET } }],
+  } satisfies Prisma.TagWhereInput;
+
   const [
     // Categories
     categoryExcludedSelected,
@@ -10542,8 +10551,14 @@ export async function getEntitiesWithSelectedValues({
     totalAssetModels,
   ] = await Promise.all([
     /** Categories start */
-    db.category.findMany({
-      where: { organizationId, id: { notIn: selectedCategoryIds } },
+    findNameSortedPage({
+      readNames: () =>
+        db.category.findMany({
+          where: { organizationId, id: { notIn: selectedCategoryIds } },
+          select: { id: true, name: true },
+        }),
+      readRows: (ids) =>
+        db.category.findMany({ where: { organizationId, id: { in: ids } } }),
       take: allSelectedEntries.includes("category") ? undefined : 12,
     }),
     selectedCategoryIds.length > 0
@@ -10555,40 +10570,22 @@ export async function getEntitiesWithSelectedValues({
     /** Categories end */
 
     /** Tags start */
-    db.tag.findMany({
-      where: {
-        organizationId,
-        id: { notIn: selectedTagIds },
-        OR: [
-          { useFor: { isEmpty: true } },
-          { useFor: { has: TagUseFor.ASSET } },
-        ],
-      },
+    findNameSortedPage({
+      readNames: () =>
+        db.tag.findMany({
+          where: { ...assetTagsWhere, id: { notIn: selectedTagIds } },
+          select: { id: true, name: true },
+        }),
+      readRows: (ids) =>
+        db.tag.findMany({ where: { ...assetTagsWhere, id: { in: ids } } }),
       take: allSelectedEntries.includes("tag") ? undefined : 12,
-      orderBy: { name: "asc" },
     }),
     selectedTagIds.length > 0
       ? db.tag.findMany({
-          where: {
-            organizationId,
-            id: { in: selectedTagIds },
-            OR: [
-              { useFor: { isEmpty: true } },
-              { useFor: { has: TagUseFor.ASSET } },
-            ],
-          },
-          orderBy: { name: "asc" },
+          where: { ...assetTagsWhere, id: { in: selectedTagIds } },
         })
       : Promise.resolve([]),
-    db.tag.count({
-      where: {
-        organizationId,
-        OR: [
-          { useFor: { isEmpty: true } },
-          { useFor: { has: TagUseFor.ASSET } },
-        ],
-      },
-    }),
+    db.tag.count({ where: assetTagsWhere }),
     /** Tags end */
 
     /** Location start */
@@ -10618,9 +10615,12 @@ export async function getEntitiesWithSelectedValues({
   ]);
 
   return {
-    categories: [...selectedCategories, ...categoryExcludedSelected],
+    categories: [
+      ...sortByName(selectedCategories),
+      ...categoryExcludedSelected,
+    ],
     totalCategories,
-    tags: [...selectedTags, ...tagsExcludedSelected],
+    tags: [...sortByName(selectedTags), ...tagsExcludedSelected],
     totalTags,
     locations: [...selectedLocations, ...locationExcludedSelected],
     totalLocations,
@@ -10698,6 +10698,17 @@ export async function getActiveCustomFieldsForAsset({
   });
 }
 
+/**
+ * Lists the categories a form offers: the selected ones first, then the first
+ * 12 others A to Z, or all of them when the URL has `getAll=category`. Both
+ * groups are A to Z.
+ *
+ * @param params.request - Read for the `category` and `getAll` params
+ * @param params.organizationId - Caller's organization
+ * @param params.defaultCategory - The selection when the URL names none
+ * @returns The categories, and how many the organization has
+ * @throws {ShelfError} If a query fails
+ */
 export async function getCategoriesForCreateAndEdit({
   organizationId,
   request,
@@ -10715,13 +10726,21 @@ export async function getCategoriesForCreateAndEdit({
   try {
     const [categoryExcludedSelected, selectedCategories, totalCategories] =
       await Promise.all([
-        db.category.findMany({
-          where: {
-            organizationId,
-            id: Array.isArray(categorySelected)
-              ? { notIn: categorySelected }
-              : { not: categorySelected },
-          },
+        findNameSortedPage({
+          readNames: () =>
+            db.category.findMany({
+              where: {
+                organizationId,
+                id: Array.isArray(categorySelected)
+                  ? { notIn: categorySelected }
+                  : { not: categorySelected },
+              },
+              select: { id: true, name: true },
+            }),
+          readRows: (ids) =>
+            db.category.findMany({
+              where: { organizationId, id: { in: ids } },
+            }),
           take: getAllEntries.includes("category") ? undefined : 12,
         }),
         db.category.findMany({
@@ -10736,7 +10755,10 @@ export async function getCategoriesForCreateAndEdit({
       ]);
 
     return {
-      categories: [...selectedCategories, ...categoryExcludedSelected],
+      categories: [
+        ...sortByName(selectedCategories),
+        ...categoryExcludedSelected,
+      ],
       totalCategories,
     };
   } catch (cause) {

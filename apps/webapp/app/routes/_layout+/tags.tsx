@@ -16,6 +16,7 @@ import { List } from "~/components/list";
 import { ListContentWrapper } from "~/components/list/content-wrapper";
 import { CountLink } from "~/components/list/count-link";
 import { Filters } from "~/components/list/filters";
+import { SortBy } from "~/components/list/filters/sort-by";
 import { Button } from "~/components/shared/button";
 import { GrayBadge } from "~/components/shared/gray-badge";
 import { Tag as TagBadge } from "~/components/shared/tag";
@@ -47,7 +48,11 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
-import { getParamsValues } from "~/utils/list";
+import {
+  getParamsValues,
+  NAMED_LIST_SORTING_DIRECTIONS,
+  NAMED_LIST_SORTING_OPTIONS,
+} from "~/utils/list";
 import { formatEnum } from "~/utils/misc";
 import {
   PermissionAction,
@@ -78,6 +83,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       page,
       perPage,
       search,
+      orderBy: searchParams.get("orderBy"),
+      orderDirection: searchParams.get("orderDirection"),
       request,
       userId,
     });
@@ -192,7 +199,16 @@ export default function CategoriesPage() {
       <ListContentWrapper>
         <Filters
           slots={{
-            "right-of-search": <TagUseForFilter />,
+            "right-of-search": (
+              <>
+                <TagUseForFilter />
+                <SortBy
+                  sortingOptions={NAMED_LIST_SORTING_OPTIONS}
+                  defaultSortingBy="name"
+                  defaultSortingDirection={NAMED_LIST_SORTING_DIRECTIONS}
+                />
+              </>
+            ),
           }}
         />
         <Outlet />

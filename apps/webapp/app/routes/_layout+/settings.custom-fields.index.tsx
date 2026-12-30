@@ -1,5 +1,5 @@
 /**
- * Custom Fields settings — the workspace's list of custom field definitions.
+ * Custom Fields settings: the workspace's list of custom field definitions.
  *
  * Lists every definition with its type, categories and active state, and offers
  * creation until the workspace reaches its plan's active-field limit.
@@ -15,6 +15,9 @@ import { ActionsDropdown } from "~/components/custom-fields/actions-dropdown";
 import BulkActionsDropdown from "~/components/custom-fields/bulk-actions-dropdown";
 import type { HeaderData } from "~/components/layout/header/types";
 import { List } from "~/components/list";
+import { ListContentWrapper } from "~/components/list/content-wrapper";
+import { Filters } from "~/components/list/filters";
+import { SortBy } from "~/components/list/filters/sort-by";
 import ItemsWithViewMore from "~/components/list/items-with-view-more";
 import { Badge } from "~/components/shared/badge";
 import { Button } from "~/components/shared/button";
@@ -36,7 +39,11 @@ import {
 import { fieldTypeLabel } from "~/utils/custom-fields";
 import { makeShelfError } from "~/utils/error";
 import { payload, error, getCurrentSearchParams } from "~/utils/http.server";
-import { getParamsValues } from "~/utils/list";
+import {
+  getParamsValues,
+  NAMED_LIST_SORTING_DIRECTIONS,
+  NAMED_LIST_SORTING_OPTIONS,
+} from "~/utils/list";
 import {
   PermissionAction,
   PermissionEntity,
@@ -51,8 +58,8 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 /**
- * Loads one page of custom field definitions for the current search, and
- * whether the plan allows another active field.
+ * Loads one page of custom field definitions for the current search and sort,
+ * and whether the plan allows another active field.
  *
  * @returns The page of definitions, pagination, and `canCreateMoreCustomFields`
  * @throws {ShelfError} 403 when the caller lacks `customField: read`
@@ -80,6 +87,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         page,
         perPage,
         search,
+        orderBy: searchParams.get("orderBy"),
+        orderDirection: searchParams.get("orderDirection"),
       });
 
     const tierLimit = await getOrganizationTierLimit({
@@ -95,8 +104,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       title: "Custom Fields",
     };
     const modelName = {
-      singular: "custom fields",
-      plural: "custom Fields",
+      singular: "custom field",
+      plural: "custom fields",
     };
 
     return data(
@@ -157,19 +166,32 @@ export default function CustomFieldsIndexPage() {
           New custom field
         </Button>
       </div>
-      <List
-        bulkActions={showBulkActions ? <BulkActionsDropdown /> : undefined}
-        ItemComponent={CustomFieldRow}
-        headerChildren={
-          <>
-            <Th>Categories</Th>
-            <Th>Required</Th>
-            <Th>Status</Th>
-            <Th>Used on</Th>
-            <Th>Actions</Th>
-          </>
-        }
-      />
+      <ListContentWrapper className="md:mt-0">
+        <Filters
+          slots={{
+            "right-of-search": (
+              <SortBy
+                sortingOptions={NAMED_LIST_SORTING_OPTIONS}
+                defaultSortingBy="name"
+                defaultSortingDirection={NAMED_LIST_SORTING_DIRECTIONS}
+              />
+            ),
+          }}
+        />
+        <List
+          bulkActions={showBulkActions ? <BulkActionsDropdown /> : undefined}
+          ItemComponent={CustomFieldRow}
+          headerChildren={
+            <>
+              <Th>Categories</Th>
+              <Th>Required</Th>
+              <Th>Status</Th>
+              <Th>Used on</Th>
+              <Th>Actions</Th>
+            </>
+          }
+        />
+      </ListContentWrapper>
     </>
   );
 }

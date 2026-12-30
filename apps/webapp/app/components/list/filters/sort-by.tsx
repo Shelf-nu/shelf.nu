@@ -12,16 +12,27 @@ import { InfoTooltip } from "~/components/shared/info-tooltip";
 import { useSearchParams } from "~/hooks/search-params";
 
 import { isFormProcessing } from "~/utils/form";
+import { resolveListSort } from "~/utils/list";
 import { tw } from "~/utils/tw";
 
 type TSort = Record<string, string>;
 export type SortingOptions = keyof TSort;
 export type SortingDirection = "asc" | "desc";
 
+/** A fallback direction: one for every option, or one per option. */
+export type DefaultSortingDirection<TOption extends string> =
+  | SortingDirection
+  | Record<TOption, SortingDirection>;
+
 type SortByProps<T extends TSort> = {
   sortingOptions: T;
-  defaultSortingBy: keyof T;
-  defaultSortingDirection?: SortingDirection;
+  defaultSortingBy: keyof T & string;
+  /**
+   * The direction used while the URL has no valid one. Pass one per option
+   * when they differ (names A to Z, dates newest first), so choosing an option
+   * starts in its own direction. The loader must fall back the same way.
+   */
+  defaultSortingDirection?: DefaultSortingDirection<keyof T & string>;
   className?: string;
   /** Optional help content shown as an info tooltip beside "Sort by:". */
   hint?: ReactNode;
@@ -35,20 +46,13 @@ export function SortBy<T extends Record<string, string>>({
   hint,
 }: SortByProps<T>) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const rawOrderBy = searchParams.get("orderBy") || String(defaultSortingBy);
-  const rawOrderDirection =
-    searchParams.get("orderDirection") || defaultSortingDirection;
-
-  const isOrderByValid = Object.prototype.hasOwnProperty.call(
-    sortingOptions,
-    rawOrderBy
-  );
-
-  const orderBy = isOrderByValid ? rawOrderBy : String(defaultSortingBy);
-  const orderDirection =
-    rawOrderDirection === "asc" || rawOrderDirection === "desc"
-      ? rawOrderDirection
-      : defaultSortingDirection;
+  const { orderBy, orderDirection } = resolveListSort({
+    orderBy: searchParams.get("orderBy"),
+    orderDirection: searchParams.get("orderDirection"),
+    allowed: sortingOptions,
+    fallback: defaultSortingBy,
+    fallbackDirection: defaultSortingDirection,
+  });
 
   const navigation = useNavigation();
   const disabled = isFormProcessing(navigation.state);
@@ -79,7 +83,7 @@ export function SortBy<T extends Record<string, string>>({
           disabled={disabled}
         >
           <span className="truncate whitespace-nowrap text-[14px]">
-            Sorted by: {sortingOptions[orderBy as keyof T]}
+            Sorted by: {sortingOptions[orderBy]}
           </span>
           <CaretSortIcon />
         </button>

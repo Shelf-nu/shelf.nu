@@ -27,6 +27,8 @@ import {
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { rolesWhere } from "~/utils/permissions/role-access";
+import type { NamedRow } from "~/utils/sort-by-name";
+import { findNameSortedPage, sortByName } from "~/utils/sort-by-name";
 
 /**
  * Booking statuses a booking search returns when the caller does not ask for a
@@ -417,6 +419,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // spread below safe, instead of having to sanitise three separate paths.
     const { select, withModelDefaults } = await resolveSelect();
 
+    const searchWhere = { ...where, OR: searchBranches };
+    // Tags and categories are offered A to Z, so their matches are put in name
+    // order before the cap: the rows it keeps are the first ones by name.
+    const isOfferedByName = name === "tag" || name === "category";
+
     /**
      * Two queries rather than one capped `OR`.
      *
@@ -437,15 +444,29 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
             take: selectedIds.length,
           })
         : Promise.resolve([]),
-      db[name].dynamicFindMany({
-        where: { ...where, OR: searchBranches },
-        select,
-        take: SEARCH_TAKE_LIMIT,
-        // Without this the cap is nondeterministic — which N of M rows come
-        // back could differ between identical requests.
-        orderBy: { [queryKey]: "asc" },
-      }),
-    ])) as Array<Array<Record<string, string>>>;
+      isOfferedByName
+        ? findNameSortedPage({
+            readNames: () =>
+              db[name].dynamicFindMany({
+                where: searchWhere,
+                select: { id: true, name: true },
+              }),
+            readRows: (ids) =>
+              db[name].dynamicFindMany({
+                where: { ...searchWhere, id: { in: ids } },
+                select,
+              }),
+            take: SEARCH_TAKE_LIMIT,
+          })
+        : db[name].dynamicFindMany({
+            where: searchWhere,
+            select,
+            take: SEARCH_TAKE_LIMIT,
+            // Without this the cap is nondeterministic: which N of M rows come
+            // back could differ between identical requests.
+            orderBy: { [queryKey]: "asc" },
+          }),
+    ])) as Array<Array<NamedRow & Record<string, string>>>;
 
     if (withModelDefaults) {
       await keepActiveFieldDefaults(
@@ -457,7 +478,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     // Selected first, then search hits, de-duplicated: a selected row can also
     // match what the user typed.
     const seenIds = new Set<string>();
-    const queryData = [...selectedRows, ...searchRows].filter((item) => {
+    const queryData = [
+      ...(isOfferedByName ? sortByName(selectedRows) : selectedRows),
+      ...searchRows,
+    ].filter((item) => {
       if (seenIds.has(item.id)) {
         return false;
       }

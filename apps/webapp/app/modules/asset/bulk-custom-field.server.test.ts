@@ -1,5 +1,6 @@
 import type { AssetIndexSettings } from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
+import { findManyFake } from "@helpers/find-many-fake";
 import { db } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
 import { ShelfError } from "~/utils/error";
@@ -8,6 +9,7 @@ import { lockAssetsForArchiveGuard } from "./archive-lock.server";
 import {
   bulkCustomFieldMessage,
   bulkSetAssetCustomField,
+  getBulkSettableCustomFields,
 } from "./bulk-custom-field.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 
@@ -16,7 +18,7 @@ import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server
 // callback against itself.
 vitest.mock("~/database/db.server", () => {
   const client = {
-    customField: { findFirst: vitest.fn() },
+    customField: { findFirst: vitest.fn(), findMany: vitest.fn() },
     asset: { findMany: vitest.fn(), updateMany: vitest.fn() },
     note: { createMany: vitest.fn() },
     user: {
@@ -521,5 +523,30 @@ describe("bulkCustomFieldMessage", () => {
     ).toBe(
       "No asset needed changing. 2 assets already had a value and were left alone."
     );
+  });
+});
+
+describe("getBulkSettableCustomFields", () => {
+  it("offers the active fields A to Z", async () => {
+    vitest.mocked(db.customField.findMany).mockImplementation(
+      findManyFake(
+        [
+          { id: "1", name: "ZZ Zone 10", active: true },
+          { id: "2", name: "ZZ Off", active: false },
+          { id: "3", name: "ZZ Zone 2", active: true },
+          { id: "4", name: "zz easel", active: true },
+        ].map((row) => ({ ...row, organizationId: "org-1", deletedAt: null }))
+      ) as never
+    );
+
+    const fields = await getBulkSettableCustomFields({
+      organizationId: "org-1",
+    });
+
+    expect(fields.map((option) => option.name)).toEqual([
+      "zz easel",
+      "ZZ Zone 2",
+      "ZZ Zone 10",
+    ]);
   });
 });

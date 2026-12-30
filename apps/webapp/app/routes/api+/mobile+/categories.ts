@@ -5,11 +5,13 @@ import {
   requireOrganizationAccess,
 } from "~/modules/api/mobile-auth.server";
 import { makeShelfError } from "~/utils/error";
+import { sortByName } from "~/utils/sort-by-name";
 
 /**
  * GET /api/mobile/categories
  *
- * Returns all categories for the organization (lightweight list for pickers).
+ * Returns all categories for the organization, A to Z (lightweight list for
+ * pickers).
  */
 export async function loader({ request }: LoaderFunctionArgs) {
   try {
@@ -25,11 +27,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
         // Archived assets are out of service and not counted.
         _count: { select: { assets: { where: { archivedAt: null } } } },
       },
-      orderBy: { name: "asc" },
     });
 
     return data({
-      categories: categories.map((c) => ({
+      categories: sortByName(categories).map((c) => ({
         id: c.id,
         name: c.name,
         color: c.color,

@@ -9,7 +9,7 @@ import {
   EXPIRED_BOOKINGS_FILTER,
   PENDING_APPROVAL_BOOKINGS_FILTER,
 } from "~/modules/booking/constants";
-import { getParamsValues, resolveListSort } from "./list";
+import { getParamsValues, resolveListSort, resolveNamedListSort } from "./list";
 
 describe("getParamsValues status", () => {
   it("reads a stored booking status in any case", () => {
@@ -95,5 +95,49 @@ describe("resolveListSort", () => {
         }).orderDirection
       ).toBe("desc");
     }
+  });
+
+  it("uses the resolved column's own direction for an invalid one", () => {
+    const resolve = (orderBy: string, orderDirection: string | null) =>
+      resolveListSort({
+        orderBy,
+        orderDirection,
+        allowed,
+        fallback: "name",
+        fallbackDirection: { name: "asc", createdAt: "desc" },
+      });
+
+    for (const invalid of [null, "", "DESC", "desc;--"]) {
+      expect(resolve("name", invalid).orderDirection).toBe("asc");
+      expect(resolve("createdAt", invalid).orderDirection).toBe("desc");
+    }
+    // An unknown column resolves to `name`, and takes the direction of `name`.
+    expect(resolve("passwordHash", null)).toEqual({
+      orderBy: "name",
+      orderDirection: "asc",
+    });
+    // A valid direction always wins.
+    expect(resolve("name", "desc").orderDirection).toBe("desc");
+    expect(resolve("createdAt", "asc").orderDirection).toBe("asc");
+  });
+});
+
+describe("resolveNamedListSort", () => {
+  it("sorts A to Z when nothing is requested", () => {
+    expect(resolveNamedListSort({})).toEqual({
+      orderBy: "name",
+      orderDirection: "asc",
+    });
+  });
+
+  it("starts the date sorts newest first", () => {
+    expect(resolveNamedListSort({ orderBy: "createdAt" })).toEqual({
+      orderBy: "createdAt",
+      orderDirection: "desc",
+    });
+    expect(resolveNamedListSort({ orderBy: "updatedAt" })).toEqual({
+      orderBy: "updatedAt",
+      orderDirection: "desc",
+    });
   });
 });

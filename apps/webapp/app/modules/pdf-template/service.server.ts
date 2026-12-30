@@ -23,6 +23,7 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { assertCustomFieldsBelongToOrg } from "~/utils/org-validation.server";
+import { sortByName } from "~/utils/sort-by-name";
 import type { BookingTemplateConfig } from "./config";
 import {
   BOOKING_CHECKLIST_CONFIG,
@@ -159,11 +160,12 @@ export async function getPdfTemplateCustomFields({
   organizationId: string;
 }) {
   try {
-    return await db.customField.findMany({
+    const fields = await db.customField.findMany({
       where: { organizationId, deletedAt: null },
       select: { id: true, name: true, type: true, active: true },
-      orderBy: { name: "asc" },
     });
+
+    return sortByName(fields);
   } catch (cause) {
     throw new ShelfError({
       cause,

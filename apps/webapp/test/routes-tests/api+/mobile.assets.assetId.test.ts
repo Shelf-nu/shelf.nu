@@ -1373,6 +1373,50 @@ describe("Link fields on GET /api/mobile/assets/:assetId", () => {
     );
   });
 
+  it("sends the values A to Z by field name, the order the app shows them in", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      customFields: [
+        "ZZ Zone 10",
+        "ZZ Filter",
+        "zz easel",
+        "ZZ Étagère",
+        "ZZ Zone 2",
+      ].map((name, index) => ({
+        id: `cfv-${index}`,
+        value: { raw: "x", valueText: "x" },
+        customField: {
+          id: `cf-${index}`,
+          name,
+          type: "TEXT",
+          format: "PLAIN",
+          helpText: null,
+          active: true,
+        },
+      })),
+    } as unknown as AssetFixture);
+
+    const response = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (response as unknown as Response).json();
+
+    expect(
+      body.asset.customFields.map(
+        (value: { customField: { name: string } }) => value.customField.name
+      )
+    ).toEqual([
+      "zz easel",
+      "ZZ Étagère",
+      "ZZ Filter",
+      "ZZ Zone 2",
+      "ZZ Zone 10",
+    ]);
+  });
+
   it("sends the titles of the links in the asset's active values by field id", async () => {
     const field = {
       name: "Manual",

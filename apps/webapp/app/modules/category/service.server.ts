@@ -13,7 +13,8 @@ import {
   rethrowIfClientError,
 } from "~/utils/error";
 import { getRandomColor } from "~/utils/get-random-color";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveNamedListSort } from "~/utils/list";
+import { findNameSortedPage } from "~/utils/sort-by-name";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
 const label: ErrorLabel = "Category";
@@ -83,6 +84,13 @@ function getCategoriesWhereInput({
   return where;
 }
 
+/**
+ * Loads one page of the categories list, with each category's asset count.
+ *
+ * @returns The page of categories, A to Z unless another sort is requested,
+ *   and the total matching the search
+ * @throws {ShelfError} If a query fails
+ */
 export async function getCategories(params: {
   organizationId: Organization["id"];
   /** Page number. Starts at 1 */
@@ -90,6 +98,10 @@ export async function getCategories(params: {
   /** Items to be loaded per page */
   perPage?: number;
   search?: string | null;
+  /** Requested sort column, raw from the URL */
+  orderBy?: string | null;
+  /** Requested sort direction, raw from the URL */
+  orderDirection?: string | null;
 }) {
   const { organizationId, page = 1, perPage = 8, search } = params;
 
@@ -98,23 +110,39 @@ export async function getCategories(params: {
     const take = perPage >= 1 ? perPage : 8; // min 1 and max 25 per page
 
     const where = getCategoriesWhereInput({ organizationId, search });
+    const sort = resolveNamedListSort(params);
+
+    const include = {
+      // Archived assets are out of service and left out, like every
+      // inventory count. The delete dialog reads `getCategoryUsage`,
+      // which counts them, because deleting a category changes them too.
+      _count: {
+        select: { assets: { where: { archivedAt: null } } },
+      },
+    } satisfies Prisma.CategoryInclude;
 
     const [categories, totalCategories] = await Promise.all([
       /** Get the items */
-      db.category.findMany({
-        skip,
-        take,
-        where,
-        orderBy: { updatedAt: "desc" },
-        include: {
-          // Archived assets are out of service and left out, like every
-          // inventory count. The delete dialog reads `getCategoryUsage`,
-          // which counts them, because deleting a category changes them too.
-          _count: {
-            select: { assets: { where: { archivedAt: null } } },
-          },
-        },
-      }),
+      sort.orderBy === "name"
+        ? findNameSortedPage({
+            readNames: () =>
+              db.category.findMany({ where, select: { id: true, name: true } }),
+            readRows: (ids) =>
+              db.category.findMany({
+                where: { ...where, id: { in: ids } },
+                include,
+              }),
+            orderDirection: sort.orderDirection,
+            skip,
+            take,
+          })
+        : db.category.findMany({
+            skip,
+            take,
+            where,
+            orderBy: [{ [sort.orderBy]: sort.orderDirection }, { id: "asc" }],
+            include,
+          }),
 
       /** Count them */
       db.category.count({ where }),

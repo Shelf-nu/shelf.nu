@@ -37,6 +37,7 @@ import {
 } from "~/modules/asset/status-filter";
 import { MEASURABLE_BOOKING_STATUSES } from "~/modules/booking/lateness";
 import { ShelfError } from "~/utils/error";
+import { findNameSortedPage, sortByName } from "~/utils/sort-by-name";
 import { resolveTeamMemberName } from "~/utils/user";
 import {
   BOOLEAN_FILTER_VALUES,
@@ -515,11 +516,18 @@ export async function loadReportFilterOptions({
       customFieldDefs,
     ] = await Promise.all([
       declares(reportDef, "category")
-        ? db.category.findMany({
-            where: { organizationId },
-            orderBy: { name: "asc" },
+        ? findNameSortedPage({
+            readNames: () =>
+              db.category.findMany({
+                where: { organizationId },
+                select: { id: true, name: true },
+              }),
+            readRows: (ids) =>
+              db.category.findMany({
+                where: { organizationId, id: { in: ids } },
+                select: { id: true, name: true, color: true },
+              }),
             take: PICK_LIST_PAGE_SIZE,
-            select: { id: true, name: true, color: true },
           })
         : [],
       declares(reportDef, "category")
@@ -572,13 +580,12 @@ export async function loadReportFilterOptions({
       declares(reportDef, "custom_field")
         ? db.customField.findMany({
             where: { organizationId, active: true, deletedAt: null },
-            orderBy: { name: "asc" },
             select: { id: true, name: true, type: true, options: true },
           })
         : [],
     ]);
 
-    const filterableFields = customFieldDefs.filter((f) =>
+    const filterableFields = sortByName(customFieldDefs).filter((f) =>
       isReportFilterableCustomFieldType(f.type)
     );
 

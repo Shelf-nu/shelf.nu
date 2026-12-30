@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formModelFromPickerItem } from "~/components/assets/picked-asset-model";
 import { ADDABLE_BOOKING_STATUSES } from "~/modules/booking/constants";
 import { loader } from "~/routes/api+/model-filters";
+import { findManyFake } from "@helpers/find-many-fake";
 
 // why: mocking Remix's data() so the loader returns a plain Response we can read
 const createDataMock = vi.hoisted(
@@ -503,7 +504,7 @@ describe("GET /api/model-filters", () => {
       dbMocks.dynamicFindMany.mockResolvedValue([]);
 
       await callLoader(
-        "name=category&queryKey=name&queryValue=x&selectedValues=c1,c2,c3"
+        "name=location&queryKey=name&queryValue=x&selectedValues=c1,c2,c3"
       );
 
       const { selected, search } = splitCalls();
@@ -538,7 +539,7 @@ describe("GET /api/model-filters", () => {
     it("issues no selected-ids query when nothing is selected", async () => {
       dbMocks.dynamicFindMany.mockResolvedValue([]);
 
-      await callLoader("name=category&queryKey=name&queryValue=x");
+      await callLoader("name=location&queryKey=name&queryValue=x");
 
       const { selected, search, all } = splitCalls();
 
@@ -550,22 +551,18 @@ describe("GET /api/model-filters", () => {
     it("orders the search so the cap is deterministic", async () => {
       dbMocks.dynamicFindMany.mockResolvedValue([]);
 
-      await callLoader("name=category&queryKey=name&queryValue=x");
+      await callLoader("name=location&queryKey=name&queryValue=x");
 
       expect(splitCalls().search.orderBy).toEqual({ name: "asc" });
     });
 
     it("returns selected rows first and de-duplicates overlap", async () => {
       // A selected row can also match what the user typed.
-      dbMocks.dynamicFindMany.mockImplementation(({ where }: any) =>
-        Promise.resolve(
-          where?.id?.in
-            ? [{ id: "c1", name: "Selected" }]
-            : [
-                { id: "c1", name: "Selected" },
-                { id: "c9", name: "Searched" },
-              ]
-        )
+      dbMocks.dynamicFindMany.mockImplementation(
+        findManyFake([
+          { id: "c1", name: "x Selected", organizationId: ORG_ID },
+          { id: "c9", name: "x Searched", organizationId: ORG_ID },
+        ])
       );
 
       const filters = await readFilters(
@@ -575,6 +572,126 @@ describe("GET /api/model-filters", () => {
       );
 
       expect(filters.map((f: { id: string }) => f.id)).toEqual(["c1", "c9"]);
+    });
+  });
+
+  describe("tags and categories A to Z", () => {
+    /** Puts rows of the caller's organization in the mocked table. */
+    const seed = (rows: { id: string; name: string; useFor?: string[] }[]) =>
+      dbMocks.dynamicFindMany.mockImplementation(
+        findManyFake(
+          rows.map((row) => ({ useFor: [], organizationId: ORG_ID, ...row }))
+        )
+      );
+
+    const searchNames = async (query: string) =>
+      (await readFilters(await callLoader(query))).map(
+        (option: { name: string }) => option.name
+      );
+
+    it.each(["tag", "category"])(
+      "orders the %s matches by name, the selected ones first",
+      async (model) => {
+        seed([
+          { id: "1", name: "ZZ Zone 10" },
+          { id: "2", name: "ZZ Filter" },
+          { id: "3", name: "zz easel" },
+          { id: "4", name: "ZZ Étagère" },
+          { id: "5", name: "ZZ Zone 2" },
+          { id: "6", name: "Unrelated 10" },
+          { id: "7", name: "Unrelated 2" },
+        ]);
+
+        expect(
+          await searchNames(
+            `name=${model}&queryKey=name&queryValue=zz&selectedValues=6,7,1`
+          )
+        ).toEqual([
+          "Unrelated 2",
+          "Unrelated 10",
+          "ZZ Zone 10",
+          "zz easel",
+          "ZZ Étagère",
+          "ZZ Filter",
+          "ZZ Zone 2",
+        ]);
+      }
+    );
+
+    it("keeps the first 100 by name when more match", async () => {
+      // Written from 120 down to 1.
+      seed(
+        Array.from({ length: 120 }, (_, index) => ({
+          id: `id-${index}`,
+          name: `ZZ Shelf ${120 - index}`,
+        }))
+      );
+
+      const found = await searchNames(
+        "name=category&queryKey=name&queryValue=zz"
+      );
+
+      expect(found).toEqual(
+        Array.from({ length: 100 }, (_, index) => `ZZ Shelf ${index + 1}`)
+      );
+    });
+
+    it("applies the organization and the use of a tag to both reads", async () => {
+      const mine = { organizationId: ORG_ID, useFor: ["ASSET"] };
+      const before = [
+        { id: "1", name: "ZZ c", ...mine },
+        { id: "2", name: "ZZ b", ...mine },
+        { id: "3", name: "ZZ a", ...mine },
+        { id: "4", name: "ZZ d", ...mine, organizationId: "org-2" },
+        { id: "5", name: "ZZ e", ...mine, useFor: ["BOOKING"] },
+      ];
+      // By the second read, one match is in another organization and one is
+      // for bookings.
+      const after = [
+        before[0],
+        { ...before[1], organizationId: "org-2" },
+        { ...before[2], useFor: ["BOOKING"] },
+      ];
+      dbMocks.dynamicFindMany
+        .mockImplementationOnce(findManyFake(before))
+        .mockImplementationOnce(findManyFake(after));
+
+      expect(
+        await searchNames("name=tag&queryKey=name&queryValue=zz&useFor=ASSET")
+      ).toEqual(["ZZ c"]);
+    });
+
+    it("leaves other models in the order their query returns", async () => {
+      seed([
+        { id: "1", name: "ZZ Zone 10" },
+        { id: "2", name: "ZZ Zone 2" },
+        { id: "3", name: "zz easel" },
+        { id: "4", name: "Unrelated 10" },
+        { id: "5", name: "Unrelated 2" },
+      ]);
+
+      expect(
+        await searchNames(
+          "name=location&queryKey=name&queryValue=zz&selectedValues=4,5"
+        )
+      ).toEqual([
+        "Unrelated 10",
+        "Unrelated 2",
+        "ZZ Zone 10",
+        "ZZ Zone 2",
+        "zz easel",
+      ]);
+      // One read for the selected rows and one capped search.
+      expect(dbMocks.dynamicFindMany).toHaveBeenCalledTimes(2);
+      expect(dbMocks.dynamicFindMany).toHaveBeenLastCalledWith({
+        where: {
+          organizationId: ORG_ID,
+          OR: [{ name: { contains: "zz", mode: "insensitive" } }],
+        },
+        select: { id: true, name: true, thumbnailUrl: true },
+        take: 100,
+        orderBy: { name: "asc" },
+      });
     });
   });
 
