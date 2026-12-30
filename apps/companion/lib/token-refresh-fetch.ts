@@ -3,14 +3,18 @@
  * signing the person out.
  *
  * supabase-js deletes the stored session on every failed token refresh, except
- * a network failure and a few gateway answers such as 503. Supabase Auth
- * refuses a refresh token with a 400, but a 500 or a 429 means it never judged
- * the token. This fetch answers such a refresh with a 503, so supabase-js
- * keeps the session and tries again later. Every other request and answer
- * passes through unchanged, so a refused token still signs the person out and
- * a password sign-in still shows its own error.
+ * a network failure and a few gateway answers such as 503. A network failure, a
+ * 408, a 409, a 429 or any 5xx means Supabase Auth never judged the refresh
+ * token. This fetch turns each of them into one of two answers:
  *
- * It stops keeping a session that is being ended ({@link SessionEnding}).
+ * - a 503, so supabase-js keeps the session and tries again later
+ * - a 400 while the session is being ended ({@link SessionEnding}), so
+ *   supabase-js deletes the session and stops retrying
+ *
+ * A refresh within {@link RATE_LIMIT_PAUSE_MS} of a 429 gets the same answer
+ * without being sent. Every other request and answer passes through unchanged,
+ * so a refused token still signs the person out and a password sign-in still
+ * shows its own error.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.

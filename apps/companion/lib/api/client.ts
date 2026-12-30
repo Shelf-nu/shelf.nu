@@ -60,8 +60,8 @@ function resetAccessTokenCache(): void {
  * The app's one account-change counter (`./account-generation.ts`), shared by
  * the token cache here, the response cache and the audit scan queue.
  *
- * It follows the CURRENT Supabase client's auth events and re-attaches after
- * every server switch: otherwise it keeps listening to the discarded client.
+ * It follows the CURRENT Supabase client's auth events and re-attaches when a
+ * server switch replaces it: otherwise it keeps listening to the discarded one.
  * Every auth event, a token refresh included, also clears the cached token.
  *
  * why: this module owns the auth subscription, so it (not active-server.ts)
