@@ -68,9 +68,10 @@ export default function BaseDrawer({
   // Seeded from the mode the drawer MOUNTS into, not just from later switches:
   // on a desktop-width viewport scanner mode is already active on the first
   // render, so a reconciler that fires only on a CHANGE of mode would leave
-  // that drawer collapsed forever.
+  // that drawer collapsed forever. Camera mode ignores `defaultExpanded`, so
+  // the viewfinder is visible on arrival.
   const [expanded, setExpanded] = useState(
-    defaultExpanded || mode === "scanner"
+    mode !== "camera" && (defaultExpanded || mode === "scanner")
   );
   const { vh } = useViewportHeight();
 
@@ -85,31 +86,33 @@ export default function BaseDrawer({
   const [chromeHeight, setChromeHeight] = useState<number | null>(null);
   const [footerHeight, setFooterHeight] = useState(0);
 
-  // Snap to the new mode's preferred state whenever the mode toggles. The
-  // previous mode is compared during render and the state reconciled in place
-  // — the recommended pattern for adjusting state on a prop/observer change,
-  // per
-  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
-  // This handles switches only; the mount case is seeded above.
   // Bottom of the code-entry panel in scanner mode, so the drawer starts just
   // below it whatever chrome the page puts above the scanner. `null` until
-  // measured (and outside scanner mode), which falls back to a fixed gap.
+  // measured, which falls back to a fixed gap.
   const [scannerInputBottom, setScannerInputBottom] = useState<number | null>(
     null
   );
+  // Same measurement for the scanner's top bar in camera mode, so the drawer's
+  // handle stays below it.
+  const [cameraControlsBottom, setCameraControlsBottom] = useState<
+    number | null
+  >(null);
   useEffect(() => {
-    if (mode !== "scanner") {
-      setScannerInputBottom(null);
+    const setBottom =
+      mode === "scanner" ? setScannerInputBottom : setCameraControlsBottom;
+    const panel = document.querySelector<HTMLElement>(
+      mode === "scanner"
+        ? "[data-scanner-input-panel]"
+        : "[data-scanner-controls]"
+    );
+    if (!panel) {
+      setBottom(null);
       return;
     }
-    const panel = document.querySelector<HTMLElement>(
-      "[data-scanner-input-panel]"
-    );
-    if (!panel) return;
 
     const measure = () => {
       const next = Math.round(panel.getBoundingClientRect().bottom);
-      setScannerInputBottom((current) => (current === next ? current : next));
+      setBottom((current) => (current === next ? current : next));
     };
     measure();
 
@@ -127,6 +130,12 @@ export default function BaseDrawer({
     };
   }, [mode, vh]);
 
+  // Snap to the new mode's preferred state whenever the mode toggles. The
+  // previous mode is compared during render and the state reconciled in place
+  // — the recommended pattern for adjusting state on a prop/observer change,
+  // per
+  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
+  // This handles switches only; the mount case is seeded above.
   const previousModeRef = useRef(mode);
   if (previousModeRef.current !== mode) {
     previousModeRef.current = mode;
@@ -212,6 +221,7 @@ export default function BaseDrawer({
             expanded,
             isScannerMode: mode === "scanner",
             scannerInputBottom,
+            cameraControlsBottom,
             viewportHeight: vh,
             // Only drawers with custom header content are measured; the rest
             // fall back to the `collapsedHeight` constant plus the footer.

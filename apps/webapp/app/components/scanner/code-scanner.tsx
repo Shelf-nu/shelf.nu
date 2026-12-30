@@ -251,7 +251,10 @@ export const CodeScanner = ({
     >
       <div className="relative size-full overflow-hidden">
         {!forceMode && (
-          <div className="absolute inset-x-0 top-0 z-30 flex w-full items-center justify-between gap-2 bg-white px-4 py-2 text-gray-900">
+          <div
+            data-scanner-controls
+            className="absolute inset-x-0 top-0 z-30 flex w-full items-center justify-between gap-2 bg-white px-4 py-2 text-gray-900"
+          >
             <div
               className={tw(
                 "flex min-w-0 items-center gap-2",

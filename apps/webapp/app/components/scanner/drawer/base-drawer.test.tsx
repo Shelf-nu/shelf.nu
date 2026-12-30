@@ -36,9 +36,13 @@ vi.mock("~/components/scanner/code-scanner", () => ({
 }));
 
 /** Mounts the drawer, reporting its `expanded` state through the body. */
-function renderDrawer() {
+function renderDrawer(defaultExpanded = false) {
   return render(
-    <BaseDrawer hasItems title="Scanned items">
+    <BaseDrawer
+      hasItems
+      title="Scanned items"
+      defaultExpanded={defaultExpanded}
+    >
       {(expanded) => <span data-testid="expanded">{String(expanded)}</span>}
     </BaseDrawer>
   );
@@ -61,6 +65,14 @@ describe("BaseDrawer expanded state", () => {
     mockUseGlobalModeViaObserver.mockReturnValue("camera");
 
     renderDrawer();
+
+    expect(screen.getByTestId("expanded")).toHaveTextContent("false");
+  });
+
+  it("keeps the camera visible even when the caller requests an expanded drawer", () => {
+    mockUseGlobalModeViaObserver.mockReturnValue("camera");
+
+    renderDrawer(true);
 
     expect(screen.getByTestId("expanded")).toHaveTextContent("false");
   });

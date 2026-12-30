@@ -93,6 +93,20 @@ describe("resolveDrawerHeight", () => {
   });
 
   describe("expanded", () => {
+    it("keeps the handle below the camera controls, including when collapsed", () => {
+      for (const expanded of [true, false]) {
+        const height = resolveDrawerHeight({
+          ...baseArgs,
+          expanded,
+          cameraControlsBottom: 220,
+          chromeHeight: 900,
+        });
+        expect(VH - height).toBeGreaterThanOrEqual(
+          220 + SCANNER_DRAWER_SPACING
+        );
+      }
+    });
+
     it("leaves exactly the page chrome and the code-entry panel above it in scanner mode", () => {
       // Scanner mode has no viewfinder: above the drawer sits only the code
       // input. Reserving more than that panel needs is height taken from the

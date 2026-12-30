@@ -65,6 +65,8 @@ export type ResolveDrawerHeightArgs = {
    * only the fallback for the first frame.
    */
   scannerInputBottom?: number | null;
+  /** Bottom of the camera controls, which must stay above the drawer handle. */
+  cameraControlsBottom?: number | null;
   /** `window.innerHeight`, or `0` before the browser has reported one. */
   viewportHeight: number;
   /**
@@ -96,12 +98,17 @@ export function resolveDrawerHeight({
   expanded,
   isScannerMode,
   scannerInputBottom = null,
+  cameraControlsBottom = null,
   viewportHeight,
   chromeHeight,
   footerHeight,
   hasBody,
   collapsedHeight,
 }: ResolveDrawerHeightArgs): number {
+  const cameraGap =
+    cameraControlsBottom === null
+      ? DRAWER_TOP_GAP
+      : Math.max(DRAWER_TOP_GAP, cameraControlsBottom + SCANNER_DRAWER_SPACING);
   // Chrome that cannot give up height: the handle and title line the floor
   // stands for, plus the pinned footer. The custom header is deliberately
   // excluded — it shrinks and scrolls, so it is not owed room here, and
@@ -121,7 +128,7 @@ export function resolveDrawerHeight({
             ? scannerInputBottom === null
               ? SCANNER_INPUT_GAP
               : scannerInputBottom + SCANNER_DRAWER_SPACING
-            : DRAWER_TOP_GAP),
+            : cameraGap),
         unshrinkableChrome
       )
     : chromeHeight ??
@@ -134,7 +141,10 @@ export function resolveDrawerHeight({
   }
 
   const floor = Math.min(MIN_DRAWER_HEIGHT, viewportHeight);
-  const ceiling = Math.max(viewportHeight - DRAWER_TOP_GAP, floor);
+  const ceiling = Math.max(
+    viewportHeight - (isScannerMode ? DRAWER_TOP_GAP : cameraGap),
+    floor
+  );
 
   return Math.min(Math.max(natural, floor), ceiling);
 }

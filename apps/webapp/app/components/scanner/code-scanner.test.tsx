@@ -277,6 +277,18 @@ describe("CodeScanner", () => {
     expect(screen.queryByText(/Camera error/i)).not.toBeInTheDocument();
   });
 
+  it("marks its top bar so the drawer can measure it", () => {
+    const { container } = renderScanner();
+
+    // `BaseDrawer` finds the bar by this attribute to keep its handle below it.
+    const topBar = container.querySelector<HTMLElement>(
+      "[data-scanner-controls]"
+    );
+    expect(topBar).toContainElement(
+      screen.getByRole("tab", { name: "Camera" })
+    );
+  });
+
   /**
    * A phone or a rugged handheld with a built-in scanner types codes like a
    * keyboard, so it needs Scanner mode as much as a laptop does.
