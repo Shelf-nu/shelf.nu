@@ -147,19 +147,26 @@ function isIndirectUse(identifier) {
 
 /**
  * Whether a reference to a react-router namespace import can reach one of
- * its redirects without a direct `ns.redirect(...)` call: the namespace
- * copied or destructured into a variable, a computed member, or a redirect
- * member that is read but not called. Other members (`ns.data`, `<ns.Form>`)
- * are left alone.
+ * its redirects without a direct `ns.redirect(...)` call. Every use counts
+ * (copied, destructured, passed, returned, a computed member, a redirect
+ * member read but not called) except the three that cannot: a type position,
+ * a JSX member (`<ns.Form>`), and a plain member that is not a redirect
+ * (`ns.data`).
  *
  * @param {any} identifier - The referencing Identifier node
  * @returns {boolean}
  */
 function isIndirectNamespaceUse(identifier) {
   const parent = identifier.parent;
-  if (parent.type === "VariableDeclarator") return parent.init === identifier;
-  if (parent.type !== "MemberExpression" || parent.object !== identifier) {
+  if (
+    parent.type === "TSQualifiedName" ||
+    parent.type === "TSTypeQuery" ||
+    parent.type === "JSXMemberExpression"
+  ) {
     return false;
+  }
+  if (parent.type !== "MemberExpression" || parent.object !== identifier) {
+    return true;
   }
   if (parent.computed) return true;
   if (!ROUTER_REDIRECTS.has(parent.property.name)) return false;

@@ -211,6 +211,19 @@ ruleTester.run("no-unsafe-redirect", rule, {
       code: 'import * as router from "react-router"; router["redirect"](next)',
       errors: [indirect],
     },
+    // A namespace import handed onward takes its redirects out of sight.
+    {
+      code: 'import * as router from "react-router"; const run = (ns) => ns.replace(next); run(router)',
+      errors: [indirect],
+    },
+    {
+      code: 'import * as router from "react-router"; let r; r = router; r.redirectDocument(next)',
+      errors: [indirect],
+    },
+    {
+      code: 'import * as router from "react-router"; function get() { return router; } get().replace(next)',
+      errors: [indirect],
+    },
     // A namespace import covers all three.
     {
       code: 'import * as router from "react-router"; router.redirect(url)',
