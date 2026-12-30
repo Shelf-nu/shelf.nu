@@ -18,7 +18,10 @@
 import assert from "node:assert/strict";
 import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 
-import type { ServerConfig } from "./server/contract";
+import {
+  ACTIVE_SERVER_STORAGE_KEY,
+  type ServerConfig,
+} from "./server/contract";
 import {
   endSessionOnDevice,
   type SessionEndOutcome,
@@ -46,13 +49,18 @@ mock.module("expo-secure-store", {
   },
 });
 
+/** The server record the app stored, if any: what a restart connects to. */
+let storedServer: string | null = null;
+
 // why: AsyncStorage is native; no session is ever blocked in these tests.
 mock.module("@react-native-async-storage/async-storage", {
   defaultExport: {
-    getItem: async () => null,
+    getItem: async (key: string) =>
+      key === ACTIVE_SERVER_STORAGE_KEY ? storedServer : null,
     setItem: async () => {},
     removeItem: async () => {},
     getAllKeys: async () => [],
+    removeMany: async () => {},
   },
 });
 
@@ -200,16 +208,16 @@ async function settled<T>(work: Promise<T>): Promise<T> {
 }
 
 let supabase: typeof import("./supabase");
-/** The client {@link startApp} built last in this test, if any. */
+let activeServer: typeof import("./server/active-server");
+/** The client {@link watch} saw last in this test, if any. */
 let running: ReturnType<typeof supabase.rebuildSupabase> | null = null;
 /** The auth events of that client. */
 let events: string[] = [];
 /** The access token of its last event: who the app shows as signed in. */
 let shownAs: string | null = null;
 
-/** Starts the app: a new client that finds only what the phone stored. */
-function startApp(config = CLOUD) {
-  const client = supabase.rebuildSupabase(config);
+/** Records what the app would show from now on: the events of this client. */
+function watch(client: ReturnType<typeof supabase.rebuildSupabase>) {
   running = client;
   events = [];
   client.auth.onAuthStateChange((event, session) => {
@@ -217,6 +225,13 @@ function startApp(config = CLOUD) {
     shownAs = session?.access_token ?? null;
   });
   return client;
+}
+
+/** Starts the app: a new client that finds only what the phone stored. */
+function startApp(config = CLOUD) {
+  // Another server first, because the app keeps a client it already has.
+  supabase.rebuildSupabase(server("other"));
+  return watch(supabase.rebuildSupabase(config));
 }
 
 /** Signs out the way the app does, and how long that took. */
@@ -230,8 +245,25 @@ async function signOut(client: ReturnType<typeof startApp>) {
   return { outcome, seconds: (Date.now() - startedAt) / 1000 };
 }
 
+/** Signs in as the app does, and forgets the events so far. */
+async function signInAsNext(client: ReturnType<typeof startApp>) {
+  answers.password = { status: 200, body: issuedSession("next") };
+  const { error } = await settled(
+    supabase.prepareStoredSessionForSignIn().then(() =>
+      client.auth.signInWithPassword({
+        email: "next@shelf.test",
+        password: "secret",
+      })
+    )
+  );
+  assert.equal(error, null);
+  assert.equal(shownAs, "access-next");
+  events = [];
+}
+
 before(async () => {
   supabase = await import("./supabase");
+  activeServer = await import("./server/active-server");
 });
 
 beforeEach(() => {
@@ -264,6 +296,7 @@ beforeEach(() => {
     );
   });
   keychain.clear();
+  storedServer = null;
   requests = [];
   refreshAnswered = null;
   nextRefreshAnswers = [];
@@ -409,22 +442,6 @@ describe("a refresh token Supabase Auth refuses", () => {
 });
 
 describe("a refresh and the session it was made for", () => {
-  /** Signs in as the app does, and forgets the events so far. */
-  async function signInAsNext(client: ReturnType<typeof startApp>) {
-    answers.password = { status: 200, body: issuedSession("next") };
-    const { error } = await settled(
-      supabase.prepareStoredSessionForSignIn().then(() =>
-        client.auth.signInWithPassword({
-          email: "next@shelf.test",
-          password: "secret",
-        })
-      )
-    );
-    assert.equal(error, null);
-    assert.equal(shownAs, "access-next");
-    events = [];
-  }
-
   for (const status of [429, 500, 503]) {
     it(`leaves a session stored between two retries alone (${status})`, async () => {
       storeSession(CLOUD_KEY, issuedSession("stored", -60));
@@ -522,6 +539,17 @@ describe("a refresh and the session it was made for", () => {
 });
 
 describe("password sign-in", () => {
+  it("goes ahead when a listener fails on the end of the old session", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored"));
+    const client = startApp();
+    client.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") throw new Error("listener failed");
+    });
+
+    await signInAsNext(client);
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+  });
+
   it("reports Supabase's own error for a 500 and a 429", async () => {
     const { auth } = startApp();
     const credentials = { email: "person@shelf.test", password: "secret" };
@@ -639,7 +667,87 @@ describe("checkAccessToken", () => {
   });
 });
 
+describe("a restart with a stored server", () => {
+  /** Starts on the bundled server, then connects to the stored one. */
+  async function restart(stored: ServerConfig) {
+    storedServer = JSON.stringify(stored);
+    // The bundled URL may end in a slash; the stored one never does.
+    const bundled = { ...CLOUD, supabaseUrl: `${CLOUD.supabaseUrl}/` };
+    const first = startApp(bundled);
+    await activeServer.hydrateActiveServer();
+    return { first, client: watch(supabase.getSupabase()) };
+  }
+
+  it("keeps one client when the stored server is the one already connected", async () => {
+    const { first, client } = await restart(CLOUD);
+    assert.equal(client, first);
+  });
+
+  it("builds a new client for another server or another key", async () => {
+    const sameKey = { ...DEDICATED, supabaseAnonKey: CLOUD.supabaseAnonKey };
+    const other = await restart(sameKey);
+    assert.notEqual(other.client, other.first);
+    const rotated = await restart({ ...CLOUD, supabaseAnonKey: "rotated" });
+    assert.notEqual(rotated.client, rotated.first);
+  });
+
+  it("leaves the next session alone when an older refresh is answered late", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    const { client } = await restart(CLOUD);
+    await pass(1);
+
+    await signInAsNext(client);
+    answer();
+    await pass(60);
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+  });
+
+  for (const status of [429, 500, 503]) {
+    it(`stores nothing once the session was removed (${status})`, async () => {
+      storeSession(CLOUD_KEY, issuedSession("stored", 100));
+      answers.refresh = refusal(status, "unavailable", "Try later");
+      const { client } = await restart(CLOUD);
+      await pass(33);
+      await signOut(client);
+
+      answers.refresh = { status: 200, body: issuedSession("refreshed") };
+      await pass(60);
+      assert.deepEqual([...keychain.keys()], []);
+    });
+  }
+});
+
 describe("a server switch", () => {
+  it("keeps the next session after the server moved to another address", async () => {
+    storedServer = JSON.stringify(CLOUD);
+    storeSession(CLOUD_KEY, issuedSession("stored"));
+    const client = startApp();
+    await activeServer.hydrateActiveServer();
+
+    const moved = { ...CLOUD, baseUrl: "https://moved.shelf.test" };
+    await settled(activeServer.setActiveServer(moved));
+    assert.equal(supabase.getSupabase(), client);
+    assert.deepEqual([...keychain.keys()], []);
+
+    await signInAsNext(client);
+    storeSession(CLOUD_KEY, issuedSession("next", -60));
+    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+    await pass(60);
+    assert.ok(refreshesSentTo(CLOUD) > 0);
+    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+  });
+
+  it("stops refreshing for a server it left while still starting", async () => {
+    startApp();
+    startApp(DEDICATED);
+    await pass(1);
+
+    storeSession(CLOUD_KEY, issuedSession("cloud", -60));
+    await pass(60);
+    assert.equal(refreshesSentTo(CLOUD), 0);
+  });
+
   it("refreshes against the new server only", async () => {
     storeSession(CLOUD_KEY, issuedSession("cloud", -60));
     storeSession(DEDICATED_KEY, issuedSession("dedicated", -60));

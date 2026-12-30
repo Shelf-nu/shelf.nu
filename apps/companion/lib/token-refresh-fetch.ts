@@ -33,7 +33,7 @@ const NOT_JUDGED_STATUSES = new Set([408, 409, 429]);
  * How long a rate-limited phone waits before it sends the next refresh. By
  * default Supabase Auth allows one more refresh per IP address every two
  * seconds, so by then there usually is room. supabase-js alone would retry
- * four times within two seconds, and a person opening the app waits for this.
+ * three times within two seconds, and a person opening the app waits for this.
  */
 const RATE_LIMIT_PAUSE_MS = 5_000;
 

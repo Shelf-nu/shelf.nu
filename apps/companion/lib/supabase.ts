@@ -19,7 +19,10 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import type { ServerConfig } from "./server/contract";
+import {
+  isSessionServerMismatched,
+  type ServerConfig,
+} from "./server/contract";
 import { sessionStorageKey } from "./session-storage-keys";
 import { createSessionBlock } from "./session-block";
 import {
@@ -308,17 +311,27 @@ export function getSupabaseClientUrl(): string | null {
 }
 
 /**
- * Replaces the live client with one pointed at `config`'s Supabase project, and
- * stops the outgoing client's token auto-refresh.
+ * Points the live client at `config`'s Supabase project. A client already built
+ * for that project and key is kept, so the app has one client per server.
+ * Otherwise a new one replaces it, and the outgoing client's token auto-refresh
+ * stops.
  *
  * Callers are responsible for signing out of the previous client BEFORE calling
  * this, and for rearming anything subscribed to the old client's auth events —
  * see `setActiveServer`.
  *
  * @param config - The server being switched to.
- * @returns The newly created client.
+ * @returns The live client.
  */
 export function rebuildSupabase(config: ServerConfig): SupabaseClient {
+  if (
+    client &&
+    clientAnonKey === config.supabaseAnonKey &&
+    !isSessionServerMismatched(clientUrl, config.supabaseUrl)
+  ) {
+    return client;
+  }
+
   const previous = client;
   // A throw from `createForServer` leaves BOTH `client` and `clientUrl` on the
   // previous server, which is the safe pairing: the two still agree, so the
@@ -330,10 +343,13 @@ export function rebuildSupabase(config: ServerConfig): SupabaseClient {
   // GoTrueClient unconditionally starts a setInterval ticker that ONLY
   // stopAutoRefresh() clears. Dropping the reference alone strands it for the
   // process lifetime, still refreshing the previous server's session every 30s.
-  // Fire-and-forget: clearInterval happens synchronously inside, and a
-  // rejection must never block the switch. (`dispose()` does not exist in the
+  // After `initialize`, which starts the ticker when it finishes. Not awaited:
+  // a rejection must never block the switch. (`dispose()` does not exist in the
   // pinned auth-js version.)
-  void previous?.auth.stopAutoRefresh().catch(() => {});
+  void previous?.auth
+    .initialize()
+    .then(() => previous.auth.stopAutoRefresh())
+    .catch(() => {});
 
   return client;
 }
