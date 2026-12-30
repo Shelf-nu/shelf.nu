@@ -7852,7 +7852,7 @@ describe("checkoutBooking", () => {
       expect.objectContaining({
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
       }),
-      {},
+      { retryLimit: 2, retryDelay: 60 },
       endsSoon
     );
     expect(db.booking.updateMany).toHaveBeenCalledWith(
@@ -8431,7 +8431,7 @@ describe("checkoutBooking", () => {
           id: "booking-1",
           eventType: "booking-checkin-reminder",
         }),
-        {},
+        { retryLimit: 2, retryDelay: 60 },
         reminderAt
       );
     });
@@ -16644,7 +16644,7 @@ describe("extendBooking", () => {
         hints: mockClientHints,
         eventType: "booking-checkin-reminder",
       },
-      {},
+      { retryLimit: 2, retryDelay: 60 },
       new Date("2025-01-01T14:00:00Z")
     );
     expect(db.booking.updateMany).toHaveBeenCalledWith(
@@ -16693,7 +16693,7 @@ describe("extendBooking", () => {
         hints: mockClientHints,
         eventType: "booking-checkin-reminder",
       },
-      {},
+      { retryLimit: 2, retryDelay: 60 },
       new Date("2025-01-01T14:00:00Z")
     );
   });
@@ -16768,7 +16768,7 @@ describe("extendBooking", () => {
         hints: mockClientHints,
         eventType: "booking-overdue-handler",
       },
-      {},
+      { retryLimit: 2, retryDelay: 60 },
       newEndDate
     );
     const lookups = vitest.mocked(getBookingNotificationRecipients).mock;
@@ -35767,7 +35767,7 @@ describe("booking emails name who acted", () => {
           expect.objectContaining({
             eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
           }),
-          {},
+          { retryLimit: 2, retryDelay: 60 },
           reserved.to
         );
       } finally {
@@ -35890,7 +35890,7 @@ describe("booking emails name who acted", () => {
           expect.objectContaining({
             eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
           }),
-          {},
+          { retryLimit: 2, retryDelay: 60 },
           expect.any(Date)
         );
         expect(logged).toHaveBeenCalledWith(
@@ -35936,7 +35936,7 @@ describe("booking emails name who acted", () => {
           expect.objectContaining({
             eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
           }),
-          {},
+          { retryLimit: 2, retryDelay: 60 },
           expect.any(Date)
         );
         expect(logged).toHaveBeenCalledWith(
