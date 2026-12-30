@@ -37,9 +37,7 @@
  *   kept allowed because the subscription-success modal autoplays a
  *   same-origin video (`~/components/subscription/successful-subscription-modal`).
  *
- * @see {@link file://./index.ts} — registration via `beforeAll`
- * @see {@link file://./middleware.ts} — the `cache()` middleware whose
- *   set-headers-after-`next()` idiom this follows
+ * @see {@link file://./index.ts} for the registration via `beforeAll`
  */
 import { createMiddleware } from "hono/factory";
 
@@ -149,9 +147,8 @@ export function hostFromUrl(url: string | undefined): string | null {
 /**
  * Hono middleware that sets the baseline security headers on every response.
  *
- * Headers are set *after* `await next()` (matching the existing `cache()` idiom
- * in {@link file://./middleware.ts}) so they apply to whatever response
- * downstream produced — including `serveStatic` short-circuits, redirects from
+ * Headers are set *after* `await next()` so they apply to whatever response
+ * downstream produced, including `serveStatic` short-circuits, redirects from
  * the `protect`/`urlShortener` middleware, and rendered error pages. `.set()`
  * (rather than append/default) ensures our baseline always wins.
  *

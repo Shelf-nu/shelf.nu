@@ -298,23 +298,33 @@ export function refreshSession() {
 }
 
 /**
- * Cache middleware
+ * Keeps browsers from reusing a file the app generates, such as an export or a
+ * calendar file.
  *
- * @param seconds - The number of seconds to cache
+ * react-router-hono-server adds `public, max-age=3600` to every successful
+ * response without a `Cache-Control` whose path ends like a file name. Routes
+ * answer at such paths too, so this sets `private, no-store` on their
+ * responses first. A route that wants another policy sets its own header.
+ *
+ * `no-store` and not `no-cache`: these responses carry no `ETag` or
+ * `Last-Modified`, so a stored copy could never be revalidated.
+ *
+ * Register it in `configure`: static files are answered before that and keep
+ * the library's header. The conditions are the library's own, so pages and
+ * `.data` requests stay usable for prefetching and the back button.
+ *
+ * @returns Hono middleware that sets the header after `next()`
  */
-export function cache(seconds: number) {
+export function noStoreForGeneratedFiles() {
   return createMiddleware(async (c, next) => {
-    if (!c.req.path.match(/\.[a-zA-Z0-9]+$/) || c.req.path.endsWith(".data")) {
-      return next();
-    }
-
     await next();
 
-    if (!c.res.ok) {
-      return;
-    }
+    const looksLikeFile =
+      /\.[a-zA-Z0-9]+$/.test(c.req.path) && !c.req.path.endsWith(".data");
 
-    c.res.headers.set("cache-control", `public, max-age=${seconds}`);
+    if (looksLikeFile && c.res.ok && !c.res.headers.has("cache-control")) {
+      c.res.headers.set("cache-control", "private, no-store");
+    }
   });
 }
 
