@@ -222,8 +222,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /**
      * A save made from the "unsaved changes" alert posts `redirectTo` with the
      * Manage assets path, so the user carries on there. The field arrives with
-     * the request, so it is followed only inside the app; anything else lands
-     * on the location's kit list.
+     * the request, so it is followed only where `safeRedirect` allows;
+     * anything else lands on the location's kit list.
      */
     return redirect(safeRedirect(redirectTo, `/locations/${locationId}/kits`));
   } catch (cause) {
