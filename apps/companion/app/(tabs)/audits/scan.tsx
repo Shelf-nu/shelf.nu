@@ -357,6 +357,9 @@ function AuditScannerContent() {
           .find((item) => item.assetId === assetId)
           ?.name?.trim() || "Scan not saved";
       showToast("error", name, AUDIT_CLOSED_TO_SCANS_MESSAGE);
+      // The toast is not spoken; the scan was announced as recorded, so the
+      // correction is announced too.
+      announce(`${name}: ${AUDIT_CLOSED_TO_SCANS_MESSAGE}`);
     },
     [showToast]
   );
