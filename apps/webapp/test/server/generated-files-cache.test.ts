@@ -39,6 +39,8 @@ vi.mock("virtual:react-router/server-build", () => {
         headers: { "Cache-Control": "public, max-age=3600" },
       }),
     "api/user/prefs": () => Response.json({}),
+    "bookings/:bookingId/gone.csv": () =>
+      new Response("Not found", { status: 404 }),
   };
 
   return {
@@ -151,10 +153,14 @@ describe("cache headers on the assembled server", () => {
     expect(response.headers.get("cache-control")).toBe(cacheControl);
   });
 
-  it("adds nothing to a response whose path does not look like a file", async () => {
-    const response = await get("/api/user/prefs");
+  it.each([
+    ["a path that does not look like a file", "/api/user/prefs", 200],
+    ["the data of a page", "/api/user/prefs.data", 200],
+    ["a file that is not there", "/bookings/booking-1/gone.csv", 404],
+  ])("adds nothing to %s", async (_what, url, status) => {
+    const response = await get(url);
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(status);
     expect(response.headers.has("cache-control")).toBe(false);
   });
 });
