@@ -9230,6 +9230,17 @@ describe("updateKitAssets - which bookings take a new member", () => {
     await submit(["sitting", "newcomer"]);
 
     expect(propagatedBookingIds()).toEqual(["booking-free"]);
+    // The trail names the bookings that got a row, and no other.
+    const arrivals = vitest
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events)
+      .filter((event) => event.action === "BOOKING_ASSETS_ADDED");
+    expect(arrivals).toEqual([
+      expect.objectContaining({
+        bookingId: "booking-free",
+        assetId: "newcomer",
+      }),
+    ]);
   });
 
   it("still gives the newcomer to a booking whose every kit slice was of a member this edit removed", async () => {
