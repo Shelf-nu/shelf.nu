@@ -1,6 +1,7 @@
 import { BOOKING_RESERVE_BLOCKED_LABELS } from "@shelf/labels";
 import { addHours, addDays, subDays, addMinutes } from "date-fns";
 import { describe, it, expect, afterAll, beforeAll, vi } from "vitest";
+import { BOOKING_DESCRIPTION_MAX_LENGTH } from "~/utils/constants";
 import { toIsoDateTimeToUserTimezone } from "~/utils/date-fns";
 import type { ResolvedFormatPrefs } from "~/utils/date-format";
 import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
@@ -1388,6 +1389,60 @@ describe("BookingFormSchema - custodian field", () => {
       result.success ||
         !result.error.issues.some((issue) => issue.path[0] === "custodian")
     ).toBe(true);
+  });
+});
+
+describe("BookingFormSchema - description field", () => {
+  /**
+   * Parses a booking that is valid except, possibly, for its description, and
+   * returns the description's validation message (undefined when accepted).
+   * Uses the active-booking "save" schema, the one the overview page's edit
+   * form submits against, so only the basic fields are in play.
+   */
+  const descriptionIssue = (description: string) => {
+    const result = BookingFormSchema({
+      prefs: RUNTIME_ZONE_PREFS,
+      action: "save",
+      status: "RESERVED",
+      workingHours: { enabled: false, weeklySchedule: {}, overrides: [] },
+      bookingSettings: {
+        bufferStartTime: 0,
+        tagsRequired: false,
+        maxBookingLength: null,
+        maxBookingLengthSkipClosedDays: false,
+      },
+    }).safeParse({
+      name: "ZZ Test Booking",
+      custodian: JSON.stringify({ id: "tm-1", name: "Test User" }),
+      description,
+    });
+    return result.success
+      ? undefined
+      : result.error.issues.find((issue) => issue.path[0] === "description")
+          ?.message;
+  };
+
+  it("accepts a description longer than 250 characters", () => {
+    expect(descriptionIssue("x".repeat(251))).toBeUndefined();
+  });
+
+  it("accepts a description at the limit", () => {
+    expect(
+      descriptionIssue("x".repeat(BOOKING_DESCRIPTION_MAX_LENGTH))
+    ).toBeUndefined();
+  });
+
+  it("refuses a description over the limit with a readable message", () => {
+    expect(
+      descriptionIssue("x".repeat(BOOKING_DESCRIPTION_MAX_LENGTH + 1))
+    ).toBe("Description must be 5,000 characters or fewer");
+  });
+
+  it("counts a browser line break once, as the counter under the field does", () => {
+    // A browser submits each line break as "\r\n". A list with one item per
+    // line is at the limit when the user sees it at the limit.
+    const lines = "x\r\n".repeat(BOOKING_DESCRIPTION_MAX_LENGTH / 2);
+    expect(descriptionIssue(lines)).toBeUndefined();
   });
 });
 
