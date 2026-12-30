@@ -1384,13 +1384,12 @@ function AuditDetailContent({ id }: { id: string }) {
             )}
 
             {/*
-              `canComplete` is now authoritative: the detail endpoint returns
-              true only when the audit is PENDING/ACTIVE *and* the caller is
-              eligible to complete it (an assignee, or an admin/owner when the
-              audit is unassigned) — matching requireAuditAssignee in
-              audits.complete.ts. So this both fixes the original "hidden on a
-              fresh PENDING audit" bug and avoids showing a CTA that 403s on
-              someone else's audit in the all-workspace list.
+              `canComplete` is authoritative: the detail endpoint returns true
+              only when the audit is PENDING/ACTIVE *and* audits.complete.ts
+              would accept the caller. That is an assignee, or a role that sees
+              every audit; with two or more assignees, only a role that manages
+              other people's audits. So the button shows on a fresh PENDING
+              audit, and never where completing would answer 403.
             */}
             {isActive && canComplete && (
               <TouchableOpacity

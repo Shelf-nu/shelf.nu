@@ -3321,9 +3321,11 @@ async function fillMissingExpectedQuantities({
  * several assignees (`canCompleteAudit`). `requireAuditAssignee` separately
  * decides whether they may act on the audit at all.
  *
- * The answer holds only while the assignees stay the same. Pass, as `client`,
- * a transaction that holds the audit's session lock to have it stand until
- * that commits: every change of the assignees takes the lock first.
+ * Pass, as `client`, a transaction that holds the audit's session lock: every
+ * addition of an assignee to an existing audit takes that lock, so nobody
+ * joins between this check and the commit. A removal may not take it
+ * (`removeDepartedMemberFromOpenAudits`), which can only make the refusal
+ * stricter than needed for a moment.
  *
  * @throws {ShelfError} 403 with `SHARED_AUDIT_COMPLETION_MESSAGE`
  */

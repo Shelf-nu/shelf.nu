@@ -17,6 +17,7 @@
 import type { BookingStatus } from "@prisma/client";
 import { OrganizationRoles } from "@prisma/client";
 import { getDefaultModeForRole } from "~/modules/asset-index-settings/service.server";
+import { canCompleteAudit } from "~/modules/audit/completion-policy";
 import { getBookingOwnershipScope } from "~/modules/booking/utils.server";
 import { resolveCalendarVisibility } from "~/modules/calendar-subscription/service.server";
 import { INVITABLE_ROLES } from "~/modules/invite/roles";
@@ -1338,14 +1339,22 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
 
   // B9:D-42: mobile audit scope from `access.audits.seeAll`: audits.ts gates
   // audit:read; audits.complete.ts and audits.record-scan.ts gate
-  // audit:update.
+  // audit:update. An audit with two or more assignees is completed only with
+  // `access.policy.audits.manageOthers` (`canCompleteAudit`), on the web too.
   snapshot["B9:D-42:mobile-audits"] = perRoleSet((roles) => {
-    const scope = accessFor(roles).audits.seeAll ? "all" : "assigned";
+    const access = accessFor(roles);
+    const scope = access.audits.seeAll ? "all" : "assigned";
     const gatedOn = (action: PermissionAction) =>
       can(roles, E.audit, action) ? scope : "denied:gate";
     return {
       audits: gatedOn(A.read),
       "audits.complete": gatedOn(A.update),
+      "audits.complete:shared": canCompleteAudit({
+        assigneeCount: 2,
+        canManageOthers: access.policy.audits.manageOthers,
+      })
+        ? gatedOn(A.update)
+        : "denied:shared",
       "audits.record-scan": gatedOn(A.update),
     };
   });
