@@ -17,9 +17,6 @@ const excludeFetchers = [
   "asset-index-settings-show-image",
   "asset-index-settings-freeze-column",
   "updates-change",
-  "add-note",
-  "add-user-note",
-  "add-audit-note",
   "audit-scan-persist",
   "archive-audit",
   "cancel-audit",
@@ -28,14 +25,28 @@ const excludeFetchers = [
   "managersCanEditAssets",
 ];
 
+/**
+ * Note forms' fetcher keys: each is followed by the record's id, so a note
+ * still sending on one record never shows on another.
+ */
+export const NOTE_FETCHER_KEY_PREFIX = "add-note-";
+export const LOCATION_NOTE_FETCHER_KEY_PREFIX = "add-location-note-";
+export const AUDIT_NOTE_FETCHER_KEY_PREFIX = "add-audit-note-";
+export const USER_NOTE_FETCHER_KEY_PREFIX = "add-user-note-";
+
 /** Prefixes of per-item fetcher keys that never move the progress bar. */
 const EXCLUDED_FETCHER_KEY_PREFIXES = [
+  NOTE_FETCHER_KEY_PREFIX,
+  LOCATION_NOTE_FETCHER_KEY_PREFIX,
+  AUDIT_NOTE_FETCHER_KEY_PREFIX,
+  USER_NOTE_FETCHER_KEY_PREFIX,
   "inline-edit-",
   "toggle-star-",
   "delete-preset-",
   "audit-asset-note-",
   "quick-image-upload-",
   "mark-update-read-",
+  "mark-notification-read-",
   "scan-history-",
   "notification-preference-",
   RECORD_NAVIGATION_FETCHER_PREFIX,

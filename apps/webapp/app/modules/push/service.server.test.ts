@@ -517,6 +517,33 @@ describe("deliverPush", () => {
     ]);
   });
 
+  it("sends a mention on the bookings channel, which every installed app has", async () => {
+    seedPushToken({ token: LIVE_TOKEN, userId: "user-1" });
+
+    await sendAndDeliver({ category: "mentions" });
+
+    expect(sentMessages()).toEqual([
+      expect.objectContaining({
+        to: LIVE_TOKEN,
+        channelId: "bookings",
+        data: expect.objectContaining({ category: "mentions" }),
+      }),
+    ]);
+  });
+
+  it("silences a mention with the mentions switch, not with the bookings switch", async () => {
+    seedPushToken({ token: LIVE_TOKEN, userId: "user-1" });
+    seedPreferences({ userId: "user-1", bookings: false });
+
+    await sendAndDeliver({ category: "mentions" });
+    expect(sentMessages()).toHaveLength(1);
+
+    pushStore.preferences[0].mentions = false;
+    expoSend.mockClear();
+    await sendAndDeliver({ category: "mentions" });
+    expect(expoSend).not.toHaveBeenCalled();
+  });
+
   it("sends once to a recipient named twice", async () => {
     seedPushToken({ token: LIVE_TOKEN, userId: "user-1" });
 

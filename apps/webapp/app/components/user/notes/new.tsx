@@ -41,6 +41,8 @@ export const NewUserNote = ({
 
   return (
     <MarkdownNoteForm
+      // A new form for each person, so a draft never carries over to another.
+      key={action}
       fetcher={fetcher}
       action={action}
       formId="NewUserNoteForm"

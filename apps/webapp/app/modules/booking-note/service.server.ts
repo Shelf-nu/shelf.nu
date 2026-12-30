@@ -1,6 +1,31 @@
 import type { Booking, BookingNote, Prisma, User } from "@prisma/client";
 import { db } from "~/database/db.server";
-import { ShelfError } from "~/utils/error";
+import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
+import {
+  canMentionRoles,
+  listOfferedRoleGroups,
+} from "~/modules/notification/mention-eligibility.server";
+import {
+  announceMentions,
+  createMentionNotifications,
+  createRoleMentions,
+  getBookingMentionPickerUserIds,
+  loadBookingMentionContext,
+  mentionEmailJob,
+  mentionFanOutJob,
+  queueMentionJobs,
+} from "~/modules/notification/service.server";
+import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
+import {
+  buildNoteContentWithMentions,
+  isMentionUserId,
+  mentionRoleFromPick,
+  mentionRoleLabel,
+  staleMentionMessage,
+  TOO_MANY_MENTIONS_MESSAGE,
+} from "~/utils/mention-markdoc";
+import type { MentionRole } from "~/utils/mention-markdoc";
+import { mentionableRoleGroups } from "~/utils/permissions/role-access";
 
 const label = "Booking";
 
@@ -175,6 +200,362 @@ export async function createBookingNote(
       label,
     });
   }
+}
+
+/**
+ * The most ids one comment submission may name. Far above the number of
+ * people a comment can mention; it only bounds the lookup.
+ */
+const MAX_SUBMITTED_MENTION_IDS = 50;
+
+/**
+ * Creates a member's comment on a booking, with the people and roles it
+ * mentions.
+ *
+ * The editor sends the text with numbered placeholders (`@[0]`, `@[1]`) and
+ * what each number stands for: a user id, or `role:<role>` for a role group.
+ * Every id is checked against what this author's picker offers on this
+ * booking, so an id sent by hand mentions someone only if the picker would
+ * have offered them. A chip for someone the picker no longer offers is
+ * refused with a 400 that carries their id and names nobody, and nothing is
+ * written.
+ *
+ * A role is accepted only from an author whose role may mention roles
+ * (`canMentionRoles`); anyone else's role chip is refused as a field error.
+ * The members holding a picked role are read here only to check that the role
+ * still reaches someone on this booking (`offeredRolesFor`); their mentions
+ * and notifications are written after the commit, by one fan-out job per
+ * role (see `fan-out.server.ts`).
+ *
+ * More than ten people, or the same role twice, is refused with a field error
+ * and nothing is written, so a placeholder the editor produced is never stored
+ * as text.
+ *
+ * The comment, its `Mention`, `Notification` and `RoleMention` rows commit in
+ * one transaction. After it: the people named are told (live count and one
+ * push), and the comment's email job and the roles' fan-out jobs are queued in
+ * one write. A failure after the commit is logged and never fails the comment.
+ *
+ * @param args.content - The comment text, with placeholders
+ * @param args.mentionUserIds - What each placeholder number stands for, from
+ *   request input
+ * @param args.userId - Who writes the comment
+ * @param args.bookingId - The booking the comment is on
+ * @param args.organizationId - The author's (validated) workspace
+ * @returns The created note
+ * @throws {ShelfError} 400 with the ids in `refusedUserIds`, when a submitted
+ *   chip is for someone the picker no longer offers
+ * @throws {ShelfError} 400 with a field error on `content`, for more than ten
+ *   people, a role twice, or a role the author may not mention
+ * @throws {ShelfError} 404 if the booking is not in `organizationId`
+ */
+export async function createBookingComment({
+  content,
+  mentionUserIds = [],
+  userId,
+  bookingId,
+  organizationId,
+}: {
+  content: string;
+  mentionUserIds?: readonly unknown[];
+  userId: User["id"];
+  bookingId: Booking["id"];
+  organizationId: string;
+}) {
+  const candidateUserIds = [...new Set(mentionUserIds.filter(isMentionUserId))];
+  if (candidateUserIds.length > MAX_SUBMITTED_MENTION_IDS) {
+    throw mentionFieldError(TOO_MANY_MENTIONS_MESSAGE, {
+      userId,
+      bookingId,
+      organizationId,
+    });
+  }
+  const pickedRoles = [
+    ...new Set(
+      mentionUserIds.flatMap((entry) => {
+        const role = mentionRoleFromPick(entry);
+        return role ? [role] : [];
+      })
+    ),
+  ];
+
+  const [allowedUserIds, roleAnswer] = await Promise.all([
+    candidateUserIds.length > 0
+      ? getBookingMentionPickerUserIds({
+          organizationId,
+          bookingId,
+          authorUserId: userId,
+          candidateUserIds,
+        })
+      : Promise.resolve([]),
+    pickedRoles.length > 0
+      ? offeredRolesFor({ organizationId, bookingId, userId, pickedRoles })
+      : Promise.resolve(null),
+  ]);
+
+  if (pickedRoles.length > 0 && !roleAnswer?.mayMentionRoles) {
+    throw mentionFieldError(ROLE_MENTION_NOT_ALLOWED_MESSAGE, {
+      userId,
+      bookingId,
+      organizationId,
+    });
+  }
+  // A role chip the picker no longer offers (its group reaches nobody here
+  // any more) is refused like a stale person chip, rather than stored as a
+  // mention that notifies nobody. A role that is never a group (the owner)
+  // is left to the build below, which keeps it as text.
+  const offeredRoles = roleAnswer?.offered ?? [];
+  const groupRoles = mentionableRoleGroups();
+  const refusedRoles = pickedRoles.filter(
+    (role) => groupRoles.includes(role) && !offeredRoles.includes(role)
+  );
+  if (refusedRoles.length > 0) {
+    throw mentionFieldError(
+      staleMentionMessage(refusedRoles.map(mentionRoleLabel)),
+      { userId, bookingId, organizationId, refusedRoles }
+    );
+  }
+
+  // A chip for someone the picker no longer offers (the list was loaded a
+  // while ago, a role changed, a member left) is refused with a message,
+  // rather than stored as its `@[0]` placeholder text. Nothing is written.
+  const refusedUserIds = candidateUserIds.filter(
+    (id) => !allowedUserIds.includes(id)
+  );
+  if (refusedUserIds.length > 0) {
+    throw staleChipError({
+      organizationId,
+      bookingId,
+      userId,
+      refusedUserIds,
+    });
+  }
+
+  const built = buildNoteContentWithMentions({
+    content,
+    mentionUserIds,
+    allowedUserIds,
+    allowedRoles: offeredRoles,
+  });
+  if (!built.ok) {
+    throw mentionFieldError(built.message, {
+      userId,
+      bookingId,
+      organizationId,
+      reason: built.reason,
+    });
+  }
+
+  try {
+    const { note, recipientUserIds, roleMentions } = await db.$transaction(
+      async (tx) => {
+        const note = await createBookingNote(
+          { content: built.content, userId, bookingId, organizationId },
+          tx
+        );
+        const ref = { bookingNoteId: note.id, bookingId };
+        const recipientUserIds =
+          built.mentionedUserIds.length > 0
+            ? await createMentionNotifications(
+                {
+                  organizationId,
+                  authorUserId: userId,
+                  mentionedUserIds: built.mentionedUserIds,
+                  note: ref,
+                },
+                tx
+              )
+            : [];
+        // Someone who left the workspace between the check above and this
+        // write gets no row; the comment is refused (and rolled back) rather
+        // than stored with a chip that notified nobody.
+        const missedUserIds = built.mentionedUserIds.filter(
+          (id) => !recipientUserIds.includes(id)
+        );
+        if (missedUserIds.length > 0) {
+          throw new MissedMentionsError(missedUserIds);
+        }
+        const roleMentions = await createRoleMentions(
+          {
+            organizationId,
+            authorUserId: userId,
+            roles: built.mentionedRoles,
+            note: ref,
+          },
+          tx
+        );
+        return { note, recipientUserIds, roleMentions };
+      }
+    );
+
+    await announceMentions({
+      organizationId,
+      authorUserId: userId,
+      bookingId,
+      bookingNoteId: note.id,
+      recipientUserIds,
+    });
+    await queueMentionJobs([
+      ...(recipientUserIds.length > 0
+        ? [
+            mentionEmailJob(
+              { organizationId, bookingNoteId: note.id },
+              note.createdAt
+            ),
+          ]
+        : []),
+      ...roleMentions.map(({ id }) =>
+        mentionFanOutJob({
+          roleMentionId: id,
+          organizationId,
+          bookingNoteId: note.id,
+        })
+      ),
+    ]);
+    return note;
+  } catch (cause) {
+    // Someone left between the picker check and the write: the same refusal
+    // as a stale chip, after the transaction has rolled back.
+    if (cause instanceof MissedMentionsError) {
+      throw staleChipError({
+        organizationId,
+        bookingId,
+        userId,
+        refusedUserIds: cause.userIds,
+      });
+    }
+    if (cause instanceof ShelfError) {
+      throw cause;
+    }
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while creating a booking note",
+      additionalData: { userId, bookingId, organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * Thrown inside the comment's transaction when a mentioned person got no row
+ * (they left the workspace after the check), so the transaction rolls back.
+ * The caller turns it into the field error once the transaction has ended.
+ */
+class MissedMentionsError extends Error {
+  /** The people the comment named who got no row. */
+  readonly userIds: string[];
+
+  constructor(userIds: string[]) {
+    super("A mentioned person got no row.");
+    this.userIds = userIds;
+  }
+}
+
+/** The words an author sees when they may not mention a role. */
+const ROLE_MENTION_NOT_ALLOWED_MESSAGE =
+  "Only owners, administrators and managers can mention a role.";
+
+/**
+ * The toast title for a comment refused because of its mentions; the form
+ * shows the reason itself, in place.
+ */
+export const COMMENT_NOT_SAVED_TITLE = "Comment not saved";
+
+/**
+ * A refused comment, as a field error on its `content`, so the form shows the
+ * words under the editor and keeps the author's text.
+ *
+ * @param message - What the author is told
+ * @param additionalData - Ids for the log
+ * @returns The error to throw
+ */
+function mentionFieldError(
+  message: string,
+  additionalData: Record<string, unknown>
+): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: COMMENT_NOT_SAVED_TITLE,
+    message,
+    additionalData: {
+      ...additionalData,
+      [VALIDATION_ERROR]: { content: { message } },
+    },
+    label,
+    status: 400,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * What the author may do with the role chips they picked on this booking:
+ * whether they may mention roles at all (`canMentionRoles`), and which of the
+ * picked roles the picker still offers (`listOfferedRoleGroups`). Only the
+ * author and the members holding a picked role are read.
+ *
+ * @param args.pickedRoles - The roles the submitted chips name
+ * @returns `null` when the booking or the author is not in the workspace
+ * @throws {ShelfError} If a database read fails
+ */
+async function offeredRolesFor({
+  organizationId,
+  bookingId,
+  userId,
+  pickedRoles,
+}: {
+  organizationId: string;
+  bookingId: string;
+  userId: string;
+  pickedRoles: readonly MentionRole[];
+}): Promise<{ mayMentionRoles: boolean; offered: MentionRole[] } | null> {
+  const context = await loadBookingMentionContext({
+    organizationId,
+    bookingId,
+    authorUserId: userId,
+    withCommentAuthors: false,
+    onlyRoles: pickedRoles,
+  });
+  if (!context) return null;
+  const offered = listOfferedRoleGroups(context);
+  return {
+    mayMentionRoles: canMentionRoles(context),
+    offered: pickedRoles.filter((role) => offered.includes(role)),
+  };
+}
+
+/**
+ * The refusal for chips naming people who can no longer be mentioned. It
+ * names nobody: the comment form names each person as the author's chip
+ * does, from `refusedUserIds`, and the toast says the same as anything the
+ * server could name, so the two never disagree. A chip the author did not
+ * pick here (a pasted one) shows "Someone in this comment" in the form too.
+ *
+ * @param args.organizationId - The booking's workspace, for the error's context
+ * @param args.bookingId - The commented booking, for the error's context
+ * @param args.userId - The comment's author, for the error's context
+ * @param args.refusedUserIds - The people who can no longer be mentioned
+ * @returns The 400 error to throw
+ */
+function staleChipError({
+  organizationId,
+  bookingId,
+  userId,
+  refusedUserIds,
+}: {
+  organizationId: string;
+  bookingId: string;
+  userId: string;
+  refusedUserIds: readonly string[];
+}): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: COMMENT_NOT_SAVED_TITLE,
+    message: staleMentionMessage(null),
+    additionalData: { userId, bookingId, organizationId, refusedUserIds },
+    label,
+    status: 400,
+    shouldBeCaptured: false,
+  });
 }
 
 /**
@@ -395,12 +776,32 @@ export async function deleteBookingNote({
   organizationId: string;
 }) {
   try {
-    const result = await db.bookingNote.deleteMany({
-      where: {
-        id,
-        userId,
-        booking: { id: bookingId, organizationId },
-      },
+    // Deleting the comment deletes its notifications too: read who had
+    // unread ones, and tell them once the delete has committed. The comment's
+    // row is locked first, so a role fan-out cannot add a mention between the
+    // read and the delete: its insert waits for this transaction, then fails
+    // on the deleted comment. The lock names the same conditions as the
+    // delete, so it only ever holds a row this caller may delete.
+    const { result, announceRemoved } = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT n.id FROM "BookingNote" n
+        JOIN "Booking" b ON b.id = n."bookingId"
+        WHERE n.id = ${id} AND n."userId" = ${userId}
+          AND n."bookingId" = ${bookingId} AND b."organizationId" = ${organizationId}
+        FOR UPDATE OF n`;
+      const announce = await prepareNotificationsRemovedAnnouncement({
+        organizationId,
+        records: { bookingNoteId: id },
+        client: tx,
+      });
+      const deleted = await tx.bookingNote.deleteMany({
+        where: {
+          id,
+          userId,
+          booking: { id: bookingId, organizationId },
+        },
+      });
+      return { result: deleted, announceRemoved: announce };
     });
 
     /**
@@ -422,6 +823,7 @@ export async function deleteBookingNote({
       });
     }
 
+    announceRemoved();
     return result;
   } catch (cause) {
     // The refusal above is a deliberate 4xx; re-wrapping it would replace a

@@ -17,9 +17,10 @@
  * `booking` names the booking the comments belong to, so the screen can say
  * which booking it is.
  *
- * `mentionNames` maps the user id in a mention tag to the name to show for it.
- * Comments hold no mention tags yet, so it is always empty; it is sent so the
- * phone's reader has one shape to read.
+ * `mentionNames` maps each user id mentioned in the page's comments to the name
+ * to show for it, the one the web activity page shows: someone who left the
+ * workspace reads "Former member". A role mention needs no name; the phone
+ * labels it from the role in the tag.
  *
  * @see {@link file://./bookings.$bookingId.ts} the booking detail route
  * @see {@link file://./../../../utils/booking-authorization.server.ts} `canSeeBooking`
@@ -37,6 +38,7 @@ import {
   requireOrganizationAccess,
 } from "~/modules/api/mobile-auth.server";
 import { bookingDraftVisibilityClause } from "~/modules/booking/draft-visibility";
+import { getMentionNamesForNotes } from "~/modules/notification/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -254,7 +256,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           : null,
       })),
       nextCursor,
-      mentionNames: {},
+      // The query above reads comments only, so the type is known.
+      mentionNames: await getMentionNamesForNotes({
+        organizationId,
+        notes: page.map(({ content }) => ({ content, type: NoteType.COMMENT })),
+      }),
     };
 
     return data(response);

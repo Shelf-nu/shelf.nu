@@ -169,6 +169,7 @@ describe("markdoc.config", () => {
         "category_badge",
         "audit_images",
         "name",
+        "mention",
       ];
       const actualTags = Object.keys(markdocConfig.tags as any);
 
@@ -190,6 +191,7 @@ describe("markdoc.config", () => {
         "category_badge",
         "audit_images",
         "name",
+        "mention",
       ];
       const actualTags = Object.keys(markdocConfig.tags as any);
 

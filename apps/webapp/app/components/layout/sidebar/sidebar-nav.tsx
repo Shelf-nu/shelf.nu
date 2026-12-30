@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import FeedbackNavItem from "~/components/feedback/feedback-nav-item";
 import type { NavItem } from "~/hooks/use-sidebar-nav-items";
 import ChildNavItem from "./child-nav-item";
+import NotificationsNavItem from "./notifications-nav-item";
 import ParentNavItem from "./parent-nav-item";
 import {
   SidebarGroup,
@@ -87,6 +88,10 @@ function NavItemRenderer({
     }
 
     case "button": {
+      if (navItem.title === "Notifications") {
+        return <NotificationsNavItem closeIfMobile={closeIfMobile} />;
+      }
+
       // Special handling for Updates button
       if (navItem.title === "Updates") {
         return <UpdatesNavItem />;

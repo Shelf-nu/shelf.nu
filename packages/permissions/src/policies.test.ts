@@ -14,6 +14,7 @@ import {
   ROLES_BY_RANK,
   SSO_ASSIGNABLE_ROLES,
 } from "./policies";
+import { isInRoleGroup, mentionableRoleGroups, rolesWhere } from "./access";
 import { resolveRole } from "./resolve-role";
 import { roleHasPermission } from "./resolver";
 import { ORGANIZATION_ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS } from "./roles";
@@ -129,6 +130,8 @@ describe("ROLE_POLICIES", () => {
       inventoryAlerts: false,
       selectableAsRecipient: true,
       problemReports: true,
+      mentionRoleGroups: true,
+      offeredAsRoleGroup: true,
     });
     assert.deepEqual(manager.ui, {
       landing: "/bookings",
@@ -209,5 +212,37 @@ describe("resolveRole", () => {
     assert.equal(resolveRole(undefined), "BASE");
     assert.equal(resolveRole(["NOT_A_ROLE"]), "BASE");
     assert.equal(resolveRole(["NOT_A_ROLE", "SELF_SERVICE"]), "SELF_SERVICE");
+  });
+});
+
+describe("role group mentions", () => {
+  test("only owners, administrators and managers may mention a role", () => {
+    assert.deepEqual(
+      rolesWhere((policy) => policy.notifications.mentionRoleGroups),
+      ["OWNER", "ADMIN", "MANAGER"]
+    );
+  });
+
+  test("every role but the owner is offered as a group, in rank order", () => {
+    assert.deepEqual(mentionableRoleGroups(), [
+      "ADMIN",
+      "MANAGER",
+      "SELF_SERVICE",
+      "BASE",
+    ]);
+  });
+
+  test("a member is in the group of their effective role only", () => {
+    assert.equal(isInRoleGroup({ roles: ["BASE"], role: "BASE" }), true);
+    assert.equal(isInRoleGroup({ roles: ["ADMIN"], role: "BASE" }), false);
+    assert.equal(
+      isInRoleGroup({ roles: ["BASE", "MANAGER"], role: "MANAGER" }),
+      true
+    );
+    assert.equal(
+      isInRoleGroup({ roles: ["BASE", "MANAGER"], role: "BASE" }),
+      false
+    );
+    assert.equal(isInRoleGroup({ roles: [], role: "BASE" }), true);
   });
 });

@@ -16,6 +16,17 @@ newest migration and prints what it kept.
 - `_AssetToTag_asset_idx`: optimizes asset filtering by tags
 - `BookingAssetSource_slice_kind_location_key`: one source row per booking
   slice, kind and location, `NULLS NOT DISTINCT` (Prisma cannot express it)
+- `Mention_bookingNoteId_mentionedUserId_key`,
+  `Mention_noteId_mentionedUserId_key`,
+  `Mention_auditNoteId_mentionedUserId_key`,
+  `Mention_locationNoteId_mentionedUserId_key`: partial unique indexes, one per
+  comment table, that keep a person to one mention per comment
+- `Notification_unread_idx`: partial index over unread notifications, for the
+  unread count per recipient and workspace
+- `RoleMention_bookingNoteId_role_key`, `RoleMention_noteId_role_key`,
+  `RoleMention_auditNoteId_role_key`, `RoleMention_locationNoteId_role_key`:
+  partial unique indexes, one per comment table, that keep a role to one role
+  mention per comment
 
 ## Protected foreign keys
 
@@ -41,6 +52,17 @@ keeps the `ON DELETE` behaviour while Prisma does not know the key exists.
 | `BookingDispositionShare_bookingAssetId_fkey`       | `SET NULL`: the share becomes orphaned                              |
 | `BookingDispositionShare_bookingAssetSourceId_fkey` | `SET NULL`                                                          |
 | `BookingDispositionShare_organizationId_fkey`       | `CASCADE`                                                           |
+| `Mention_auditNoteId_fkey`                          | `CASCADE`: a mention goes with its comment                          |
+| `Mention_bookingNoteId_fkey`                        | `CASCADE`: a mention goes with its comment                          |
+| `Mention_locationNoteId_fkey`                       | `CASCADE`: a mention goes with its comment                          |
+| `Mention_mentionedUserId_fkey`                      | `CASCADE`                                                           |
+| `Mention_noteId_fkey`                               | `CASCADE`: a mention goes with its comment                          |
+| `Notification_recipientUserId_fkey`                 | `CASCADE`                                                           |
+| `RoleMention_auditNoteId_fkey`                      | `CASCADE`: a role mention goes with its comment                     |
+| `RoleMention_authorUserId_fkey`                     | `CASCADE`                                                           |
+| `RoleMention_bookingNoteId_fkey`                    | `CASCADE`: a role mention goes with its comment                     |
+| `RoleMention_locationNoteId_fkey`                   | `CASCADE`: a role mention goes with its comment                     |
+| `RoleMention_noteId_fkey`                           | `CASCADE`: a role mention goes with its comment                     |
 
 ## Adding a new one
 

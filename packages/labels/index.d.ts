@@ -976,6 +976,18 @@ export declare function describeAuditPhoto(
 ): AuditPhotoDescription;
 
 /**
+ * How well one of a person's names matches what an author typed after "@" in
+ * the mention picker. The best match of any term wins. See `index.js`.
+ *
+ * @param terms - The words the person can be found by
+ * @param query - The text typed after "@", spaces included
+ */
+export function matchMentionTerms(
+  terms: readonly string[],
+  query: string
+): "wordStart" | "anywhere" | null;
+
+/**
  * Heading for the explanation of a model's late units: they count as
  * available for a later window while they are still out on a booking whose
  * end has passed.

@@ -105,6 +105,8 @@ describe("GET /api/mobile/notification-preferences", () => {
       bookings: true,
       audits: true,
       stockAndReminders: true,
+      // The server-only category: sent so an app that knows it can show it.
+      mentions: true,
     });
   });
 
@@ -141,9 +143,26 @@ describe("PUT /api/mobile/notification-preferences", () => {
       bookings: false,
       audits: false,
       stockAndReminders: true,
+      mentions: true,
     };
     expect(result).toEqual({ status: 200, body: { preferences: expected } });
-    expect(pushStore.preferences).toEqual([{ userId: "user-1", ...expected }]);
+    expect(pushStore.preferences).toEqual([
+      { userId: "user-1", ...expected, mentionEmails: true },
+    ]);
+  });
+
+  it("saves the mentions switch and leaves the email switch alone", async () => {
+    seedPreferences({ userId: "user-1", mentionEmails: false });
+
+    const result = await put({ mentions: false });
+
+    expect(result.body.preferences).toEqual(
+      expect.objectContaining({ mentions: false, bookings: true })
+    );
+    expect(result.body.preferences).not.toHaveProperty("mentionEmails");
+    expect(pushStore.preferences).toEqual([
+      expect.objectContaining({ mentions: false, mentionEmails: false }),
+    ]);
   });
 
   it("creates the row on the first change", async () => {
@@ -154,6 +173,7 @@ describe("PUT /api/mobile/notification-preferences", () => {
       bookings: true,
       audits: true,
       stockAndReminders: true,
+      mentions: true,
     });
     expect(pushStore.preferences).toHaveLength(1);
   });

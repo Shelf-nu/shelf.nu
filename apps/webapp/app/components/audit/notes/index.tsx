@@ -2,6 +2,7 @@ import { useFetcher, useLoaderData } from "react-router";
 import { Note, type NoteWithUser } from "~/components/assets/notes/note";
 import { LinkTitlesProvider } from "~/components/links/link-titles-context";
 import { Button } from "~/components/shared/button";
+import { AUDIT_NOTE_FETCHER_KEY_PREFIX } from "~/hooks/use-nprogress";
 import { useUserData } from "~/hooks/use-user-data";
 import {
   AUDIT_CLOSED_TO_COMMENTS_MESSAGE,
@@ -24,7 +25,10 @@ export const AuditNotes = () => {
   const assetLinkBase = `/audits/${session.id}/scan`;
 
   /* Importing fetcher here in the parent file such that we can use fetcher's states to know the status of form processing and form data render the frontend component on the fly (Optimistic UI) and in the new note form this fetcher is passed as a prop */
-  const fetcher = useFetcher({ key: "add-audit-note" });
+  // One per audit, so a note sending on one never shows on another.
+  const fetcher = useFetcher({
+    key: `${AUDIT_NOTE_FETCHER_KEY_PREFIX}${session.id}`,
+  });
   let onSubmissionContent = "";
   /* Getting the form data using fetcher and storing the content of form in onSubmissionContent Variable */
   if (fetcher.formData) {
@@ -70,7 +74,9 @@ export const AuditNotes = () => {
           {AUDIT_CLOSED_TO_COMMENTS_MESSAGE}
         </p>
       )}
-      {hasNotes ? (
+      {/* The note being sent shows here too, so the first comment on an
+          empty list appears at once. */}
+      {hasNotes || optimisticNote ? (
         <LinkTitlesProvider value={linkTitles}>
           <ul className="notes-list mt-8 w-full">
             {/* Render optimistic note using the same Note component */}
@@ -83,7 +89,7 @@ export const AuditNotes = () => {
               />
             )}
             {/* Render all existing notes */}
-            {(session.notes as NoteWithUser[]).map((note) => (
+            {((session.notes ?? []) as NoteWithUser[]).map((note) => (
               <Note
                 key={note.id}
                 note={note}

@@ -31,7 +31,7 @@ import { filterOrganizationsWithPush } from "~/utils/subscription.server";
 import { getPushReceipts, sendPushMessages } from "./expo.server";
 import type { DeviceMessage, FailedPushChunk } from "./expo.server";
 import { filterRecipientsByPreference } from "./preferences.server";
-import { isSafePushUrl } from "./types";
+import { isSafePushUrl, PUSH_ANDROID_CHANNELS } from "./types";
 import type {
   PushFollowUp,
   PushJob,
@@ -726,8 +726,7 @@ function toExpoMessage(token: string, message: PushMessage): DeviceMessage {
       category: message.category,
       organizationId: message.organizationId,
     },
-    // The companion creates one Android channel per category
-    channelId: message.category,
+    channelId: PUSH_ANDROID_CHANNELS[message.category],
     sound: "default",
     priority: "high",
     ttl: MESSAGE_TTL_SECONDS,

@@ -15,6 +15,7 @@ import { regierAssetWorkers } from "./modules/asset-reminder/worker.server";
 import { registerAuditWorkers } from "./modules/audit/worker.server";
 import { registerBookingWorkers } from "./modules/booking/worker.server";
 import { registerLinkPreviewWorkers } from "./modules/link-preview/worker.server";
+import { registerMentionWorkers } from "./modules/notification/worker.server";
 import { registerPushWorkers } from "./modules/push/worker.server";
 import { startNotificationBus } from "./utils/emitter/notification-bus.server";
 import { ShelfError } from "./utils/error";
@@ -115,6 +116,18 @@ schedulerService
               cause,
               message:
                 "Something went wrong while registering link preview workers.",
+              label: "Scheduler",
+            })
+          );
+        }),
+      registerMentionWorkers()
+        .then(() => console.log("Mention workers registered"))
+        .catch((cause) => {
+          Logger.error(
+            new ShelfError({
+              cause,
+              message:
+                "Something went wrong while registering mention workers.",
               label: "Scheduler",
             })
           );

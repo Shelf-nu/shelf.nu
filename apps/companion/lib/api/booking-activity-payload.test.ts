@@ -23,6 +23,7 @@ import {
 } from "./booking-activity-payload";
 import { extractErrorDetails } from "./error-details";
 import { mobilePaths } from "./paths";
+import { BOOKING_COMMENT_READING, markdocToSegments } from "../note-plain-text";
 
 /** The samples as parsed JSON, with no type claimed. */
 function samples(): Record<string, unknown> {
@@ -54,6 +55,29 @@ test("both page samples read back whole", () => {
     nextCursor: null,
     mentionNames: {},
   });
+});
+
+test("the mentions sample reads as the names, a former member and a role", () => {
+  const page = readBookingActivityPage(samples().mentionsPage);
+  assert.ok(page);
+  assert.deepEqual(
+    page.comments.map((comment) =>
+      markdocToSegments(
+        comment.content,
+        { date: (iso) => iso, status: (status) => status },
+        "https://app.shelf.nu",
+        BOOKING_COMMENT_READING,
+        page.mentionNames
+      )
+        .map((segment) => segment.text)
+        .join("")
+    ),
+    [
+      "Ask @ZZ Third or @Managers for the key.",
+      "@Former member has the lens.",
+      "Picked up early.",
+    ]
+  );
 });
 
 test("a page keeps the names its mention tags read as", () => {

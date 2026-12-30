@@ -19,7 +19,21 @@ import {
 } from "~/components/shared/modal";
 import { useDisabled } from "~/hooks/use-disabled";
 
-export const BookingActionsDropdown = ({ noteId }: { noteId: string }) => {
+/**
+ * The "..." menu of one booking comment, holding its Delete action and the
+ * confirmation dialog.
+ *
+ * @param props.noteId - The comment the menu acts on
+ * @param props.authorName - The comment author's display name. It goes into
+ *   the menu button's accessible name, since the button shows only an icon
+ */
+export const BookingActionsDropdown = ({
+  noteId,
+  authorName,
+}: {
+  noteId: string;
+  authorName: string;
+}) => {
   const fetcher = useFetcher();
   const params = useParams();
   const disabled = useDisabled(fetcher);
@@ -27,9 +41,13 @@ export const BookingActionsDropdown = ({ noteId }: { noteId: string }) => {
   return (
     <AlertDialog>
       <DropdownMenu>
-        <DropdownMenuTrigger className="outline-none focus-visible:border-0">
+        <DropdownMenuTrigger
+          aria-label={`Actions for comment by ${authorName}`}
+          className="outline-none focus-visible:border-0"
+        >
           <span className="flex size-6 cursor-pointer items-center justify-center rounded-md p-1 text-gray-700 hover:bg-gray-50">
             <svg
+              aria-hidden="true"
               width="12"
               height="4"
               viewBox="0 0 12 4"

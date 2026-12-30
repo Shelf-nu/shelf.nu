@@ -22,10 +22,11 @@
  * @see {@link file://./../../../modules/team-member-note/service.server.ts} for the data layer
  */
 import type { LinkTitles } from "@shelf/links";
-import { useFetcher } from "react-router";
+import { useFetcher, useParams } from "react-router";
 import type { NoteWithUser } from "~/components/assets/notes/note";
 import { Note } from "~/components/assets/notes/note";
 import { LinkTitlesProvider } from "~/components/links/link-titles-context";
+import { USER_NOTE_FETCHER_KEY_PREFIX } from "~/hooks/use-nprogress";
 import { useUserData } from "~/hooks/use-user-data";
 import type { TeamMemberNoteWithUser } from "~/modules/team-member-note/service.server";
 import { isFormProcessing } from "~/utils/form";
@@ -62,7 +63,11 @@ export const UserNotes = ({
 
   /* Fetcher is created here in the parent so we can track its state for optimistic UI
    * and pass it down to the NewUserNote form component */
-  const fetcher = useFetcher({ key: "add-user-note" });
+  // One per person, so a note sending on one never shows on another.
+  const { userId } = useParams();
+  const fetcher = useFetcher({
+    key: `${USER_NOTE_FETCHER_KEY_PREFIX}${actionUrl ?? userId ?? ""}`,
+  });
   let onSubmissionContent = "";
   /* Extract the submitted form content from the fetcher to display as an optimistic note */
   if (fetcher.formData) {

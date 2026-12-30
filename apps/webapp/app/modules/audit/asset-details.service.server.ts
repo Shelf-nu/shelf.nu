@@ -1,6 +1,7 @@
 import type { AuditNote, AuditAsset, User, Organization } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
+import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 
 const label: "Audit" = "Audit";
 
@@ -8,7 +9,11 @@ const label: "Audit" = "Audit";
  * Creates a note for a specific asset within an audit session.
  * These notes are tied to both the audit session and a specific asset.
  *
- * @param content - The note content
+ * The content is what a person typed, and a stored note is rendered through
+ * Markdoc, so every Markdoc delimiter is stripped before it is stored: typed
+ * text can never become a tag, a mention included.
+ *
+ * @param content - The note content, as typed
  * @param userId - The user creating the note
  * @param auditSessionId - The audit session ID
  * @param auditAssetId - The audit asset ID (from AuditAsset model)
@@ -27,7 +32,7 @@ export async function createAuditAssetNote({
   try {
     return await db.auditNote.create({
       data: {
-        content,
+        content: stripMarkdocDelimiters(content),
         type: "COMMENT",
         userId,
         auditSessionId,
@@ -60,8 +65,11 @@ export async function createAuditAssetNote({
  * Updates an existing asset note.
  * Only the user who created the note can update it.
  *
+ * The content is stripped of Markdoc delimiters like a new note's, so an edit
+ * cannot add a tag either.
+ *
  * @param noteId - The note ID to update
- * @param content - The new note content
+ * @param content - The new note content, as typed
  * @param userId - The user updating the note (must match creator)
  */
 export async function updateAuditAssetNote({
@@ -112,7 +120,7 @@ export async function updateAuditAssetNote({
         auditAssetId: { not: null },
         auditSession: { organizationId },
       },
-      data: { content },
+      data: { content: stripMarkdocDelimiters(content) },
     });
 
     if (updated.count === 0) {
@@ -126,7 +134,7 @@ export async function updateAuditAssetNote({
       });
     }
 
-    // Re-read with the same scope — the caller needs the note with its author.
+    // Re-read with the same scope: the caller needs the note with its author.
     return await db.auditNote.findFirstOrThrow({
       where: {
         id: noteId,

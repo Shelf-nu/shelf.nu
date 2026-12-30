@@ -14,10 +14,16 @@ export const NewBookingNote = ({
 
   return (
     <MarkdownNoteForm
+      // A new form for each record: going straight from one record's notes
+      // page to another's with browser back and forward keeps this page
+      // mounted, and must not carry a draft, or an open editor, over to the
+      // other record.
+      key={params.bookingId}
       fetcher={fetcher}
       action={`/bookings/${params.bookingId}/activity`}
       formId="NewBookingNote"
       editingAtom={isEditingAtom}
+      mentionsApi={`/api/bookings/${params.bookingId}/mention-candidates`}
     />
   );
 };

@@ -14,6 +14,11 @@ export const NewNote = ({
 
   return (
     <MarkdownNoteForm
+      // A new form for each record: going straight from one record's notes
+      // page to another's with browser back and forward keeps this page
+      // mounted, and must not carry a draft, or an open editor, over to the
+      // other record.
+      key={params.auditId}
       fetcher={fetcher}
       action={`/audits/${params.auditId}/note`}
       formId="NewAuditNote"

@@ -22,6 +22,7 @@ import type {
   RenderableTreeNodes,
   Tag,
 } from "@markdoc/markdoc";
+import { MENTION_CHIP_CLASS } from "./markdoc.config";
 import { isInternalPath } from "./safe-internal-path";
 
 /**
@@ -80,6 +81,24 @@ function sanitizeChildren(
 }
 
 /**
+ * A link's content with each mention in it as a plain chip: a member's chip is
+ * a link itself, and a link cannot hold another one.
+ */
+function unlinkMentions(node: RenderableTreeNode): RenderableTreeNode {
+  if (!Markdoc.Tag.isTag(node)) return node;
+  if (node.name === "MentionComponent") {
+    return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
+      `@${node.attributes.name}`,
+    ]);
+  }
+  return new Markdoc.Tag(
+    node.name,
+    node.attributes,
+    node.children.map(unlinkMentions)
+  );
+}
+
+/**
  * Sanitize one node, returning zero or more nodes to take its place.
  *
  * Returning an array (rather than mutating) lets a rejected `<a>` collapse to
@@ -123,7 +142,7 @@ function sanitizeNode(
         // would otherwise hand the opened page a handle on ours.
         ...(internal ? {} : { rel: "noopener noreferrer", target: "_blank" }),
       },
-      sanitizeChildren(node.children ?? [], options)
+      sanitizeChildren(node.children ?? [], options).map(unlinkMentions)
     );
   }
 

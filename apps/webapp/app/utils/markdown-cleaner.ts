@@ -18,16 +18,33 @@ export const cleanMarkdownFormatting = (
 
   if (!text) return "";
 
+  // Each bracket pattern also matches text it leaves as it is (a bracket that
+  // closes nothing, up to the end), so that every pattern stays linear.
   let cleaned = text
-    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, "") // Remove image references
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1") // Replace markdown links with their text
+    // Remove image references
+    .replace(
+      /!\[[^\]]*(?:\](?:\(([^)]*)(\)|$))?|$)/g,
+      (match, target?: string, close?: string) => (target && close ? "" : match)
+    )
+    // Replace markdown links with their text
+    .replace(
+      /\[([^\]]+)(?:\](?:\(([^)]*)(\)|$))?|$)/g,
+      (match, label: string, target?: string, close?: string) =>
+        target && close ? label : match
+    )
     .replace(/`{3}([\s\S]*?)`{3}/g, (_match, codeBlock) => codeBlock) // Remove code fence markers
     .replace(/`([^`]+)`/g, "$1") // Remove inline code markers
     .replace(/[*_~]+/g, "") // Remove emphasis characters
     .replace(/^\s{0,3}#{1,6}\s+/gm, "") // Remove heading markers
     .replace(/^\s{0,3}>\s?/gm, "") // Remove blockquote markers
-    .replace(/\[[^\]]*\]:\s*\S+/g, "") // Remove reference-style link definitions
-    .replace(/\[[^\]]*\]/g, (match) => match.replace(/\[|\]/g, "")); // Remove remaining brackets
+    // Remove reference-style link definitions
+    .replace(/\[[^\]]*(?:\](:\s*\S+)?|$)/g, (match, target?: string) =>
+      target ? "" : match
+    )
+    // Remove remaining brackets
+    .replace(/\[[^\]]*(?:\]|$)/g, (match) =>
+      match.endsWith("]") ? match.replace(/\[|\]/g, "") : match
+    );
 
   if (preserveLineBreaks) {
     cleaned = cleaned

@@ -2,8 +2,11 @@ import { forwardRef } from "react";
 import type { TextareaHTMLAttributes, ChangeEvent } from "react";
 
 import { EditorV2 } from "../editor-v2/editor-v2";
+import type { EditorMentionsConfig } from "../editor-v2/types";
 
 interface Props extends TextareaHTMLAttributes<any> {
+  /** Turns on the "@" mention picker. See `EditorV2`. */
+  mentions?: EditorMentionsConfig;
   label: string;
   name: string;
   disabled?: boolean;
