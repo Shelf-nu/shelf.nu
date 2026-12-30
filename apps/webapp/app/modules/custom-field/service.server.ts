@@ -131,6 +131,37 @@ export async function createCustomField({
 }
 
 /**
+ * Builds the where clause of the custom fields list. The list, its count and a
+ * "select all" bulk action share it, so an action covers exactly the fields
+ * the list shows.
+ *
+ * @param params.organizationId - The workspace whose fields to match
+ * @param params.search - The list's search text, matched against the name
+ * @returns A where clause for the fields that are not deleted
+ */
+export function getCustomFieldsWhereInput({
+  organizationId,
+  search,
+}: {
+  organizationId: Organization["id"];
+  search?: string | null;
+}): Prisma.CustomFieldWhereInput {
+  const where: Prisma.CustomFieldWhereInput = {
+    organizationId,
+    deletedAt: null,
+  };
+
+  if (search) {
+    where.name = {
+      contains: search,
+      mode: "insensitive",
+    };
+  }
+
+  return where;
+}
+
+/**
  * Loads one page of the custom fields list, with the number of assets each
  * field is used on. Active fields come before inactive ones in every sort.
  *
@@ -156,20 +187,7 @@ export async function getFilteredAndPaginatedCustomFields(params: {
     const skip = page > 1 ? (page - 1) * perPage : 0;
     const take = perPage >= 1 ? perPage : 8; // min 1 and max 25 per page
 
-    /** Default value of where. Takes the items belonging to current user */
-    const where: Prisma.CustomFieldWhereInput = {
-      organizationId,
-      deletedAt: null,
-    };
-
-    /** If the search string exists, add it to the where object */
-    if (search) {
-      where.name = {
-        contains: search,
-        mode: "insensitive",
-      };
-    }
-
+    const where = getCustomFieldsWhereInput({ organizationId, search });
     const sort = resolveNamedListSort(params);
     const include = { categories: true } satisfies Prisma.CustomFieldInclude;
 

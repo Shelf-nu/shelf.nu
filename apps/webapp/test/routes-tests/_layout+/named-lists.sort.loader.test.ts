@@ -95,11 +95,15 @@ describe.each(PAGES)("/$path loader", ({ path, loader, service }) => {
     } as never);
   });
 
-  it("passes the sort of the URL", async () => {
-    await load("?orderBy=updatedAt&orderDirection=asc");
+  it("passes the sort of the URL together with its search", async () => {
+    await load("?s=zone&orderBy=updatedAt&orderDirection=asc");
 
     expect(service).toHaveBeenCalledWith(
-      expect.objectContaining({ orderBy: "updatedAt", orderDirection: "asc" })
+      expect.objectContaining({
+        search: "zone",
+        orderBy: "updatedAt",
+        orderDirection: "asc",
+      })
     );
   });
 

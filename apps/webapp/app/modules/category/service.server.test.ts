@@ -90,4 +90,21 @@ describe("getCategories", () => {
 
     expect(categories.map((c) => c.name)).toEqual(["ZZ Zone 2"]);
   });
+
+  it.each(["name", "createdAt"])(
+    "counts each category's active assets when sorted by %s",
+    async (orderBy) => {
+      seedCategories(NAMED_LIST_ROWS);
+
+      await list({ orderBy });
+
+      expect(db.category.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          include: {
+            _count: { select: { assets: { where: { archivedAt: null } } } },
+          },
+        })
+      );
+    }
+  );
 });

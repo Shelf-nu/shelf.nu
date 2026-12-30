@@ -70,13 +70,14 @@ const FIRST_TWELVE = [
   "ZZ Shelf 3",
 ];
 
-/** `NAMES` as rows of one organization, with the name as the id. */
-const rows = NAMES.map((name) => ({
-  id: name,
-  name,
-  organizationId: ORG,
-  useFor: [TagUseFor.ASSET],
-}));
+/**
+ * `NAMES` as rows of one organization, with the name as the id, and a row of
+ * another organization that would come first in every list.
+ */
+const rows = [
+  ...NAMES.map((name) => ({ id: name, name, organizationId: ORG })),
+  { id: "other-org", name: "ZZ Aardvark", organizationId: "org-2" },
+].map((row) => ({ ...row, useFor: [TagUseFor.ASSET] }));
 
 const names = (options: { name: string }[]) =>
   options.map((option) => option.name);

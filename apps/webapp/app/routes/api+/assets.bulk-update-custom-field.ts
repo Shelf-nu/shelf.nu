@@ -38,7 +38,7 @@ import { requirePermission } from "~/utils/roles.server";
 /**
  * The custom fields the bulk dialog can set.
  *
- * @returns `{ customFields }`, active and not deleted, in creation order
+ * @returns `{ customFields }`, active and not deleted, A to Z
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const { userId } = context.getSession();

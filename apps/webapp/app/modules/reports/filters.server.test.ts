@@ -357,14 +357,14 @@ describe("loadReportFilterOptions", () => {
   });
 
   it("offers the first 25 categories A to Z", async () => {
-    // Written from 30 down to 1.
+    // Written from 30 down to 0; "ZZ Shelf 0" is another organization's.
     vi.mocked(db.category.findMany).mockImplementation(
       findManyFake(
-        Array.from({ length: 30 }, (_, index) => ({
+        Array.from({ length: 31 }, (_, index) => ({
           id: `cat-${index}`,
           name: `ZZ Shelf ${30 - index}`,
           color: "#fff",
-          organizationId: "org-1",
+          organizationId: index === 30 ? "org-2" : "org-1",
         }))
       ) as never
     );

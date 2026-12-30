@@ -202,6 +202,19 @@ describe("getFilteredAndPaginatedCustomFields", () => {
 
     expect(customFields.map((f) => f.name)).toEqual(["ZZ Zone 2"]);
   });
+
+  it.each(["name", "createdAt"])(
+    "loads each field's categories when sorted by %s",
+    async (orderBy) => {
+      seedCustomFields(NAMED_LIST_ROWS);
+
+      await list({ orderBy });
+
+      expect(db.customField.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ include: { categories: true } })
+      );
+    }
+  );
 });
 
 describe("getActiveCustomFields", () => {

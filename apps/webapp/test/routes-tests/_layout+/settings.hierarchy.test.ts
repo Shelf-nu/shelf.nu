@@ -49,20 +49,21 @@ vi.mock("~/modules/organization/context.server", () => ({
 // why: past its gate a child loader reads the database. The stub records that it
 // was reached and then stops the loader, which is how the test proves the gate
 // was passed rather than inferring it from "some error that wasn't a 403".
-// Symbol keys and `then` are answered with `undefined` so that inspecting or
-// awaiting the client does not count as a query.
-vi.mock("~/database/db.server", () => ({
-  db: new Proxy(
-    {},
-    {
-      get: (_target, key) => {
-        if (typeof key === "symbol" || key === "then") return undefined;
-        state.dbReached = true;
-        throw new Error("database reached");
-      },
-    }
-  ),
-}));
+// Like Prisma, a query rejects and never throws synchronously. Symbol keys and
+// `then` are answered with `undefined` so that inspecting or awaiting the client
+// does not count as a query.
+vi.mock("~/database/db.server", () => {
+  const query = () => {
+    state.dbReached = true;
+    return Promise.reject(new Error("database reached"));
+  };
+  const answer =
+    (value: unknown) => (_target: unknown, key: string | symbol) =>
+      typeof key === "symbol" || key === "then" ? undefined : value;
+  // Callable as well, for `db.$queryRaw` and `db.$transaction`.
+  const model = new Proxy(query, { get: answer(query) });
+  return { db: new Proxy({}, { get: answer(model) }) };
+});
 
 // why: Stripe is initialised at import by billing helpers some settings pages import
 vi.mock("~/utils/stripe.server", () => ({

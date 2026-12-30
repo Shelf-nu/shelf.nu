@@ -157,37 +157,39 @@ describe("tag service", () => {
       expect(tags.map((tag) => tag.name)).toEqual(["ZZ Zone 2"]);
     });
 
-    it("counts the assets and bookings the linked lists show by default", async () => {
-      seedTags(NAMED_LIST_ROWS);
+    it.each(["name", "createdAt"])(
+      "counts the assets and bookings the linked lists show by default, sorted by %s",
+      async (orderBy) => {
+        seedTags(NAMED_LIST_ROWS);
 
-      await getTags({
-        organizationId: NAMED_LIST_ORG,
-        userId: USER_ID,
-        request: new Request("http://localhost/tags"),
-      });
+        await list({ orderBy });
 
-      // The tags list links each count to the asset and bookings indexes, so
-      // each count must match what those lists show the viewer.
-      expect(db.tag.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          include: {
-            _count: {
-              select: {
-                assets: { where: { archivedAt: null } },
-                bookings: {
-                  where: {
-                    status: {
-                      notIn: [BookingStatus.ARCHIVED, BookingStatus.CANCELLED],
+        // The tags list links each count to the asset and bookings indexes, so
+        // each count must match what those lists show the viewer.
+        expect(db.tag.findMany).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            include: {
+              _count: {
+                select: {
+                  assets: { where: { archivedAt: null } },
+                  bookings: {
+                    where: {
+                      status: {
+                        notIn: [
+                          BookingStatus.ARCHIVED,
+                          BookingStatus.CANCELLED,
+                        ],
+                      },
+                      ...bookingDraftVisibilityClause(USER_ID),
                     },
-                    ...bookingDraftVisibilityClause(USER_ID),
                   },
                 },
               },
             },
-          },
-        })
-      );
-    });
+          })
+        );
+      }
+    );
   });
 
   describe("tag pickers", () => {
