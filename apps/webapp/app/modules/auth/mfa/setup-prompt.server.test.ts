@@ -30,8 +30,8 @@ vi.mock("./factors.server", () => ({
 // why: assert a failed lookup is reported without writing to the console
 vi.mock("~/utils/logger", () => ({ Logger: { error: mocks.loggerError } }));
 
-import { accountSetupReminderCookie } from "~/utils/cookies.server";
 import {
+  accountSetupReminderCookie,
   MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS,
   MFA_PROMPT_SNOOZE_DAYS,
   answerMfaSetupPrompt,
@@ -196,6 +196,22 @@ describe("getMfaSetupPrompt", () => {
     expect(later.prompt).toEqual({ show: true, canDecline: false });
   });
 
+  it("ignores a cookie the server did not sign, and reads the row instead", async () => {
+    const forged = `account-setup-reminder=${Buffer.from(
+      encodeURIComponent(
+        JSON.stringify({
+          userId: "user-1",
+          hiddenUntil: "9999-12-31T00:00:00.000Z",
+        })
+      )
+    ).toString("base64")}`;
+
+    const result = await ask({ request: requestWith(forged) });
+
+    expect(result.prompt).toEqual({ show: true, canDecline: false });
+    expect(mocks.findUnique).toHaveBeenCalledTimes(1);
+  });
+
   it("never asks again after 'Don't ask again', and caches that for a long time", async () => {
     mocks.findUnique.mockResolvedValue(
       reminder({ declinedAt: new Date("2026-01-01") })
@@ -210,13 +226,14 @@ describe("getMfaSetupPrompt", () => {
     );
   });
 
-  it("does not ask someone with an authenticator whose session is still aal1, and caches it", async () => {
+  it("does not ask someone with an authenticator whose session is still aal1, and checks again after a day", async () => {
     mocks.hasVerifiedFactor.mockResolvedValue(true);
 
     const result = await ask();
 
     expect(result.prompt).toEqual({ show: false });
-    expect(result.headers).toHaveLength(1);
+    const { hiddenUntil } = await readCookie(result.headers[0]);
+    expect(hiddenUntil).toBe(new Date(NOW.getTime() + DAY_MS).toISOString());
   });
 
   it("stays hidden for this page, without caching, when a lookup fails", async () => {

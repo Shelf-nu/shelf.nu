@@ -30,14 +30,37 @@
  * @see {@link file://./../../../components/layout/mfa-setup-prompt.tsx} The dialog
  */
 import { AccountSetupReminderKind } from "@prisma/client";
+import { createCookie } from "react-router";
 import { db } from "~/database/db.server";
-import { accountSetupReminderCookie } from "~/utils/cookies.server";
+import { NODE_ENV, SESSION_SECRET } from "~/utils/env";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { readAccessTokenClaims, SSO_SAML_AMR_METHOD } from "./assurance.server";
 import { hasVerifiedFactor } from "./factors.server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Remembers, for this browser, until when the signed-in person's reminder
+ * stays hidden, so the layout skips the database read on every page load until
+ * then. The `AccountSetupReminder` row stays the source of truth: without the
+ * cookie (another browser, cleared cookies) the layout reads the row and
+ * writes the cookie again. It carries the user id, so another account signed
+ * in on the same browser is never hidden by it.
+ *
+ * Signed with `SESSION_SECRET`, so only a value the server issued is trusted:
+ * an edited cookie fails to parse and the layout falls back to the row.
+ */
+export const accountSetupReminderCookie = createCookie(
+  "account-setup-reminder",
+  {
+    path: "/",
+    httpOnly: true,
+    sameSite: "lax",
+    secrets: [SESSION_SECRET],
+    secure: NODE_ENV === "production",
+  }
+);
 
 /** Days "Not now" hides the prompt for. */
 export const MFA_PROMPT_SNOOZE_DAYS = 7;
@@ -46,11 +69,19 @@ export const MFA_PROMPT_SNOOZE_DAYS = 7;
 export const MFA_PROMPT_SETUP_GRACE_MS = DAY_MS;
 
 /**
- * How long the browser cookie keeps the prompt hidden for someone who will
- * never see it again (declined, or already has an authenticator). The row
- * still says so after the cookie lapses; the cookie only saves the read.
+ * How long the browser cookie keeps the prompt hidden after "Don't ask again".
+ * The row records the decline too, so when the cookie lapses the next read
+ * hides it again; the cookie only saves the reads.
  */
-const LASTING_HIDE_MS = 365 * DAY_MS;
+const DECLINED_HIDE_MS = 365 * DAY_MS;
+
+/**
+ * How long the browser cookie keeps the prompt hidden for an `aal1` session of
+ * someone found to have an authenticator. Nothing is stored for this case, so
+ * the cookie is kept short: someone who removes their authenticator is asked
+ * again within a day.
+ */
+const HAS_FACTOR_HIDE_MS = DAY_MS;
 
 /**
  * How long the layout waits for the authenticator lookup before giving up and
@@ -122,7 +153,7 @@ export function mfaPromptHiddenUntil(
   reminder: MfaPromptReminder | null,
   now: Date
 ): Date | null {
-  if (reminder?.declinedAt) return new Date(now.getTime() + LASTING_HIDE_MS);
+  if (reminder?.declinedAt) return new Date(now.getTime() + DECLINED_HIDE_MS);
   if (reminder?.snoozedUntil && reminder.snoozedUntil > now) {
     return reminder.snoozedUntil;
   }
@@ -274,7 +305,9 @@ export async function getMfaSetupPrompt({
 
   const hasFactor = await lookUpFactor(userId);
   if (hasFactor === "unknown") return hiddenNoCookie;
-  if (hasFactor) return hideUntil(new Date(now.getTime() + LASTING_HIDE_MS));
+  if (hasFactor) {
+    return hideUntil(new Date(now.getTime() + HAS_FACTOR_HIDE_MS));
+  }
 
   // A row exists only once the person answered, so any row is an earlier ask.
   return {
@@ -324,7 +357,7 @@ export async function answerMfaSetupPrompt({
     decline: {
       create: { declinedAt: now },
       update: { declinedAt: now },
-      hiddenUntil: new Date(now.getTime() + LASTING_HIDE_MS),
+      hiddenUntil: new Date(now.getTime() + DECLINED_HIDE_MS),
     },
   }[answer];
 
