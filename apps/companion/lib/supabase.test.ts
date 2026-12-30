@@ -751,7 +751,9 @@ describe("a server switch", () => {
 
       storeSession(CLOUD_KEY, issuedSession("next", -60));
       answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+      const sentBefore = refreshesSentTo(CLOUD);
       await pass(60);
+      assert.ok(refreshesSentTo(CLOUD) > sentBefore);
       assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
     });
   }
