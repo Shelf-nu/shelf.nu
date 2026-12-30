@@ -88,7 +88,10 @@ type RolePolicyShape = {
   audits: {
     /** Which audits the role may see and act in (actions still need the matrix grant). */
     scope: "all" | "assigned";
-    /** May edit, cancel or change audits created by someone else. */
+    /**
+     * May edit, cancel or change audits created by someone else, and complete
+     * an audit that has more than one assignee.
+     */
     manageOthers: boolean;
   };
   notifications: {

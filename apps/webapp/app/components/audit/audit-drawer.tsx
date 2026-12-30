@@ -53,6 +53,7 @@ import { Button } from "~/components/shared/button";
 import { Progress } from "~/components/shared/progress";
 import { Spinner } from "~/components/shared/spinner";
 import { useCompletionResultRefresh } from "~/hooks/use-completion-result-refresh";
+import { SHARED_AUDIT_COMPLETION_MESSAGE } from "~/modules/audit/completion-policy";
 import type { AuditResult } from "~/modules/audit/quantity";
 import {
   auditDrawerResult,
@@ -99,6 +100,10 @@ type AuditDrawerProps = {
    * revalidates it when the dialog opens.
    */
   savedResult?: AuditResult;
+  /** Whether the caller may complete this audit (see `completion-policy`). */
+  canComplete?: boolean;
+  /** Assignees without a recorded scan, for the Complete Audit dialog. */
+  assigneesWithoutScans?: string[];
   pendingScanCount?: number;
   /**
    * Names of the scans whose save failed and is being retried; the reason
@@ -142,9 +147,12 @@ type AuditDrawerProps = {
 };
 
 /**
- * Custom footer form for audit drawer that includes Cancel button and Complete Audit dialog
+ * Custom footer form for audit drawer that includes Cancel button and Complete
+ * Audit dialog, or the reason the caller may not complete the audit
  */
 function AuditDrawerFooter({
+  canComplete,
+  assigneesWithoutScans,
   disabled,
   disabledReason,
   auditName,
@@ -154,6 +162,8 @@ function AuditDrawerFooter({
   expanded,
   onDialogOpenChange,
 }: {
+  canComplete: boolean;
+  assigneesWithoutScans?: string[];
   disabled: boolean;
   /** Why completion is disabled, for the open dialog to show. */
   disabledReason: string | null;
@@ -170,26 +180,34 @@ function AuditDrawerFooter({
   return (
     <div
       className={tw(
-        "flex w-full gap-2 border-t border-gray-200 bg-white p-3",
+        "flex w-full items-center gap-2 border-t border-gray-200 bg-white p-3",
         expanded && "sticky bottom-0"
       )}
     >
+      {canComplete ? null : (
+        <p className="text-sm text-gray-600">
+          {SHARED_AUDIT_COMPLETION_MESSAGE}
+        </p>
+      )}
       {/* Close button */}
       <Button type="button" variant="secondary" to=".." className="ml-auto">
         Close
       </Button>
       {/* Complete Audit dialog trigger */}
-      <CompleteAuditDialog
-        disabled={disabled}
-        disabledReason={disabledReason}
-        auditName={auditName}
-        portalContainer={portalContainer}
-        // The scan route's client action reads the intent from the URL.
-        intentInActionUrl
-        result={result}
-        isResultUpdating={isResultUpdating}
-        onOpenChange={onDialogOpenChange}
-      />
+      {canComplete ? (
+        <CompleteAuditDialog
+          disabled={disabled}
+          disabledReason={disabledReason}
+          auditName={auditName}
+          portalContainer={portalContainer}
+          // The scan route's client action reads the intent from the URL.
+          intentInActionUrl
+          result={result}
+          assigneesWithoutScans={assigneesWithoutScans}
+          isResultUpdating={isResultUpdating}
+          onOpenChange={onDialogOpenChange}
+        />
+      ) : null}
     </div>
   );
 }
@@ -345,6 +363,8 @@ export default function AuditDrawer({
   expectedAssets,
   isAuditCompleted = false,
   savedResult,
+  canComplete = true,
+  assigneesWithoutScans,
   pendingScanCount = 0,
   failingScanNames,
   failingRecountNames,
@@ -745,6 +765,8 @@ export default function AuditDrawer({
             />
           ) : null}
           <AuditDrawerFooter
+            canComplete={canComplete}
+            assigneesWithoutScans={assigneesWithoutScans}
             disabled={shouldDisableSubmit}
             disabledReason={waitReason}
             auditName={auditSession?.name || ""}

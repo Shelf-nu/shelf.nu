@@ -4363,6 +4363,7 @@ describe("audit status guards", () => {
         sessionId: "audit-1",
         organizationId: "org-1",
         userId: "user-1",
+        canManageOthers: true,
         hints: { locale: "en-US", timeZone: "UTC" } as never,
       })
     ).rejects.toMatchObject({ status: 409 });
@@ -4407,6 +4408,7 @@ describe("audit status guards", () => {
         sessionId: "audit-1",
         organizationId: "org-1",
         userId: "user-1",
+        canManageOthers: true,
         hints: { locale: "en-US", timeZone: "UTC" } as never,
       })
     ).rejects.toMatchObject({ status: 409 });
@@ -6695,6 +6697,7 @@ describe("completeAuditSession, result", () => {
       sessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       hints: { locale: "en-US", timeZone: "UTC" } as never,
     });
 
@@ -6749,6 +6752,7 @@ describe("completeAuditSession, result", () => {
       sessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       hints: { locale: "en-US", timeZone: "UTC" } as never,
     });
 

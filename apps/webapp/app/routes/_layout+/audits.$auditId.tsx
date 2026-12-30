@@ -28,6 +28,11 @@ import { resolveAssigneeUserIds } from "~/modules/audit/assignee-form";
 import { sendAuditAssignedEmails } from "~/modules/audit/assignment-emails.server";
 import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-images.server";
 import {
+  assigneesWithoutRecordedScans,
+  canCompleteAudit,
+  SHARED_AUDIT_COMPLETION_MESSAGE,
+} from "~/modules/audit/completion-policy";
+import {
   getAuditSessionDetails,
   getAuditResult,
   updateAuditSession,
@@ -165,6 +170,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         auditSessionId: auditId,
         organizationId,
         userId,
+        canManageOthers: access.policy.audits.manageOthers,
       });
 
       return payload({ success: true });
@@ -335,13 +341,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     }
     const header = { title: `${session.name} · Overview` };
 
-    // Read together: the scan count (dynamic button text), the audit's result
-    // for the header's Complete Audit dialog (the overview reads it from here
-    // too), and the team members for the edit dialog's assignment. The edit
-    // dialog is offered only to callers who manage others' audits, so the
-    // roster is read for them alone and is an empty list for everyone else.
-    const [scanCount, auditResult, teamMembers] = await Promise.all([
-      db.auditScan.count({ where: { auditSessionId: auditId } }),
+    // Read together: whom the scans are recorded for (dynamic button text, and
+    // the assignees without one), the audit's result for the header's Complete
+    // Audit dialog (the overview reads it from here too), and the team members
+    // for the edit dialog's assignment. The edit dialog is offered only to
+    // callers who manage others' audits, so the roster is read for them alone
+    // and is an empty list for everyone else.
+    const [scanners, auditResult, teamMembers] = await Promise.all([
+      db.auditScan.groupBy({
+        by: ["scannedById"],
+        where: { auditSessionId: auditId },
+      }),
       getAuditResult(auditId, { organizationId }),
       access.policy.audits.manageOthers
         ? db.teamMember.findMany({
@@ -359,7 +369,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           })
         : [],
     ]);
-    const hasScans = scanCount > 0;
+    const hasScans = scanners.length > 0;
 
     return data(
       payload({
@@ -368,6 +378,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         canSeeAllAudits: access.audits.seeAll,
         canManageOthersAudits: access.policy.audits.manageOthers,
         hasScans,
+        // The caller may act on the audit: anyone else was refused above.
+        canComplete: canCompleteAudit({
+          assigneeCount: session.assignments.length,
+          canManageOthers: access.policy.audits.manageOthers,
+        }),
+        assigneesWithoutScans: assigneesWithoutRecordedScans(
+          session.assignments,
+          scanners.map((scanner) => scanner.scannedById)
+        ),
         auditResult,
         userId,
         teamMembers,
@@ -385,14 +404,16 @@ export default function AuditDetailsPage() {
     canSeeAllAudits,
     canManageOthersAudits,
     hasScans,
+    canComplete,
+    assigneesWithoutScans,
     auditResult,
     userId,
   } = useLoaderData<typeof loader>();
   const roles = useOrganizationRoles();
 
-  const isCompleted = session.status === AuditStatus.COMPLETED;
-  const isCancelled = session.status === AuditStatus.CANCELLED;
-  const isArchived = session.status === AuditStatus.ARCHIVED;
+  const isOpen =
+    session.status === AuditStatus.PENDING ||
+    session.status === AuditStatus.ACTIVE;
   const isCreator = session.createdById === userId;
 
   // Check if current user is assigned to this audit
@@ -400,9 +421,13 @@ export default function AuditDetailsPage() {
     (assignment) => assignment.userId === userId
   );
 
-  // Members whose audit scope covers every audit can scan and complete any of
-  // them; everyone else only the audits assigned to them.
-  const canScanAndComplete = isAssignee || canSeeAllAudits;
+  // Members whose audit scope covers every audit can act on any of them;
+  // everyone else only on the audits assigned to them.
+  const canActOnAudit = isOpen && (isAssignee || canSeeAllAudits);
+
+  // Takes the place of the Complete Audit button for a member who shares the
+  // audit, so its absence is explained.
+  const showsWhoCompletes = canActOnAudit && !canComplete;
 
   // The activity loader requires `auditNote:read` and 403s without it, so the
   // tab follows the same gate rather than routing the user into an error.
@@ -437,8 +462,15 @@ export default function AuditDetailsPage() {
       <Header
         title={session.name}
         subHeading={
-          session.description ? (
-            <div className="mt-1">{session.description}</div>
+          session.description || showsWhoCompletes ? (
+            <>
+              {session.description ? (
+                <div className="mt-1">{session.description}</div>
+              ) : null}
+              {showsWhoCompletes ? (
+                <div className="mt-1">{SHARED_AUDIT_COMPLETION_MESSAGE}</div>
+              ) : null}
+            </>
           ) : undefined
         }
       >
@@ -449,28 +481,23 @@ export default function AuditDetailsPage() {
             <ActionsDropdown />
           )}
 
-          {!isCompleted &&
-            !isCancelled &&
-            !isArchived &&
-            canScanAndComplete && (
-              <Button
-                to={`/audits/${session.id}/scan`}
-                variant={"secondary"}
-                type={"button"}
-              >
-                {hasScans ? "Continue scanning" : "Start scanning"}
-              </Button>
-            )}
+          {canActOnAudit && (
+            <Button
+              to={`/audits/${session.id}/scan`}
+              variant={"secondary"}
+              type={"button"}
+            >
+              {hasScans ? "Continue scanning" : "Start scanning"}
+            </Button>
+          )}
 
-          {!isCompleted &&
-            !isCancelled &&
-            !isArchived &&
-            canScanAndComplete && (
-              <CompleteAuditDialogWithRefresh
-                auditName={session.name}
-                result={auditResult}
-              />
-            )}
+          {canActOnAudit && canComplete && (
+            <CompleteAuditDialogWithRefresh
+              auditName={session.name}
+              result={auditResult}
+              assigneesWithoutScans={assigneesWithoutScans}
+            />
+          )}
         </div>
       </Header>
       <HorizontalTabs items={items} />

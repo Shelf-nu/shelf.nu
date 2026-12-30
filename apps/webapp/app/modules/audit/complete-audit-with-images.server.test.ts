@@ -10,10 +10,13 @@ vi.mock("./image.service.server", () => ({
 vi.mock("./service.server", () => ({
   // why: Mock audit completion to focus on testing the image upload logic
   completeAuditSession: vi.fn(),
+  // why: the rule counts the audit's assignees in the database; each case
+  // decides whether it refuses
+  assertMayCompleteAudit: vi.fn(),
 }));
 
 import { uploadAuditImage } from "./image.service.server";
-import { completeAuditSession } from "./service.server";
+import { assertMayCompleteAudit, completeAuditSession } from "./service.server";
 
 describe("completeAuditWithImages", () => {
   beforeEach(() => {
@@ -40,6 +43,7 @@ describe("completeAuditWithImages", () => {
       auditSessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
     });
 
     expect(uploadAuditImage).not.toHaveBeenCalled();
@@ -47,6 +51,7 @@ describe("completeAuditWithImages", () => {
       sessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       hints: expect.objectContaining({
         locale: "en-US",
         timeZone: "UTC",
@@ -83,6 +88,7 @@ describe("completeAuditWithImages", () => {
       auditSessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
     });
 
     expect(uploadAuditImage).toHaveBeenCalledTimes(1);
@@ -105,6 +111,7 @@ describe("completeAuditWithImages", () => {
       sessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       hints: expect.objectContaining({
         locale: "en-US",
         timeZone: "UTC",
@@ -145,6 +152,7 @@ describe("completeAuditWithImages", () => {
       auditSessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
     });
 
     expect(uploadAuditImage).toHaveBeenCalledTimes(3);
@@ -152,6 +160,7 @@ describe("completeAuditWithImages", () => {
       sessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       hints: expect.objectContaining({
         locale: "en-US",
         timeZone: "UTC",
@@ -183,6 +192,7 @@ describe("completeAuditWithImages", () => {
       auditSessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
     });
 
     // Empty files should be ignored
@@ -210,12 +220,14 @@ describe("completeAuditWithImages", () => {
       auditSessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
     });
 
     expect(completeAuditSession).toHaveBeenCalledWith({
       sessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       hints: expect.objectContaining({
         locale: "en-US",
         timeZone: "UTC",
@@ -263,9 +275,41 @@ describe("completeAuditWithImages", () => {
       auditSessionId: "audit-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
     });
 
     expect(uploadAuditImage).toHaveBeenCalledTimes(2);
     expect(completeAuditSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores no photo when the caller may not complete the audit", async () => {
+    const formData = new FormData();
+    formData.append(
+      "auditImage",
+      new File(["test"], "test.jpg", { type: "image/jpeg" })
+    );
+    const refusal = new Error("Only managers can complete it.");
+    vi.mocked(assertMayCompleteAudit).mockRejectedValueOnce(refusal);
+
+    await expect(
+      completeAuditWithImages({
+        request: new Request("http://localhost:3000/audits/audit-1", {
+          method: "POST",
+          body: formData,
+        }),
+        auditSessionId: "audit-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        canManageOthers: false,
+      })
+    ).rejects.toBe(refusal);
+
+    expect(assertMayCompleteAudit).toHaveBeenCalledWith({
+      auditSessionId: "audit-1",
+      organizationId: "org-1",
+      canManageOthers: false,
+    });
+    expect(uploadAuditImage).not.toHaveBeenCalled();
+    expect(completeAuditSession).not.toHaveBeenCalled();
   });
 });

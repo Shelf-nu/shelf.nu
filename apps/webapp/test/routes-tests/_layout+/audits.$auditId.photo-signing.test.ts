@@ -62,7 +62,7 @@ vi.mock("~/modules/audit/note-service.server", () => ({
 // why: keeps every loader off a real database. Reads made after the session
 // request fail against this stub, which the runner below tolerates.
 vi.mock("~/database/db.server", () => ({
-  db: { auditScan: { count: vi.fn().mockResolvedValue(0) } },
+  db: { auditScan: { groupBy: vi.fn().mockResolvedValue([]) } },
 }));
 
 import { loader as layoutLoader } from "~/routes/_layout+/audits.$auditId";

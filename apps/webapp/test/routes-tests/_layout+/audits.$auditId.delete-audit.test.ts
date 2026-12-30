@@ -63,7 +63,7 @@ vi.mock("~/utils/roles.server", () => ({
 // production. Stub it since no test in this file touches the DB directly.
 vi.mock("~/database/db.server", () => ({
   db: {
-    auditScan: { count: vi.fn() },
+    auditScan: { groupBy: vi.fn() },
     teamMember: { findMany: vi.fn() },
   },
 }));

@@ -67,8 +67,14 @@ type CompleteAuditDialogProps = {
    */
   result: AuditResult;
   /**
+   * Names of the assignees no scan is recorded for, on an audit shared by
+   * several. The text around them says why that is not proof they scanned
+   * nothing.
+   */
+  assigneesWithoutScans?: string[];
+  /**
    * The saved result is being read again. Until it is back, the figures, the
-   * units line and the no-scans warning are not shown, and a line says why in
+   * units line and the warnings are not shown, and a line says why in
    * their place: they may be from before the latest scans.
    */
   isResultUpdating?: boolean;
@@ -96,6 +102,7 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
+  assigneesWithoutScans = [],
   isResultUpdating = false,
   onOpenChange,
 }: CompleteAuditDialogProps) {
@@ -131,7 +138,9 @@ export default function CompleteAuditDialog({
 
       <AlertDialogContent
         portalProps={{ container: portalContainer }}
-        className="max-w-2xl"
+        // Taller than a phone screen: without its own scroll the buttons at
+        // the bottom cannot be reached.
+        className="max-w-2xl overflow-y-auto"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           requestAnimationFrame(() => {
@@ -185,7 +194,12 @@ export default function CompleteAuditDialog({
                       <span className="font-semibold">{result.expected}</span>{" "}
                       expected assets as missing.
                     </div>
-                  ) : null}
+                  ) : (
+                    <UnfinishedWorkNotice
+                      result={result}
+                      assigneesWithoutScans={assigneesWithoutScans}
+                    />
+                  )}
 
                   <div className="rounded-lg bg-gray-50 p-4">
                     <h4 className="mb-2 text-sm font-semibold text-gray-700">
@@ -279,6 +293,51 @@ export default function CompleteAuditDialog({
 }
 
 /**
+ * What may still be going on in an audit someone is about to complete: the
+ * expected assets without a scan, and the assignees without one. Shows nothing
+ * when there is neither.
+ *
+ * An audit records only the first scan of each asset, so an assignee without a
+ * recorded scan may have scanned assets a colleague scanned first. The text
+ * says so next to the names.
+ *
+ * @param props.result - what the audit holds right now
+ * @param props.assigneesWithoutScans - names from `assigneesWithoutRecordedScans`
+ */
+function UnfinishedWorkNotice({
+  result,
+  assigneesWithoutScans,
+}: {
+  result: AuditResult;
+  assigneesWithoutScans: string[];
+}) {
+  if (result.missing === 0 && assigneesWithoutScans.length === 0) return null;
+  return (
+    <div className="space-y-2 rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
+      {result.missing > 0 ? (
+        <p>
+          <span className="font-semibold">{result.missing}</span> of{" "}
+          {result.expected} expected assets{" "}
+          {result.missing === 1 ? "has" : "have"} no recorded scan yet.
+          Completing now marks {result.missing === 1 ? "it" : "them"} as
+          missing.
+        </p>
+      ) : null}
+      {assigneesWithoutScans.length > 0 ? (
+        <p>
+          No scans recorded for{" "}
+          <span className="font-semibold">
+            {assigneesWithoutScans.join(", ")}
+          </span>
+          . Only the first scan of each asset is recorded, so they may have
+          scanned too.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * The Complete Audit dialog of a page whose loader holds the saved result
  * (the audit's header). The result is read again when the dialog opens, and
  * completion waits for that read, as in the scanner, so the summary is never
@@ -286,13 +345,16 @@ export default function CompleteAuditDialog({
  *
  * @param props.auditName - the audit's name, for the confirmation
  * @param props.result - the saved result from the page's loader
+ * @param props.assigneesWithoutScans - assignees no scan is recorded for
  */
 export function CompleteAuditDialogWithRefresh({
   auditName,
   result,
+  assigneesWithoutScans,
 }: {
   auditName: string;
   result: AuditResult;
+  assigneesWithoutScans: string[];
 }) {
   const revalidator = useRevalidator();
   const { isRefreshing, onDialogOpenChange } = useCompletionResultRefresh({
@@ -310,6 +372,7 @@ export function CompleteAuditDialogWithRefresh({
     <CompleteAuditDialog
       auditName={auditName}
       result={result}
+      assigneesWithoutScans={assigneesWithoutScans}
       isResultUpdating={isRefreshing}
       disabled={disabledReason !== null}
       disabledReason={disabledReason}

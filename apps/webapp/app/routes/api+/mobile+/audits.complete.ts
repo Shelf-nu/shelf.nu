@@ -74,6 +74,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // Assignee-gated (matches webapp behavior): callers who see every audit
     // may complete any audit, everyone else only when assigned.
+    // completeAuditSession also refuses members when several people share it.
     await requireAuditAssignee({
       auditSessionId: sessionId,
       organizationId,
@@ -94,6 +95,7 @@ export async function action({ request }: ActionFunctionArgs) {
       sessionId,
       organizationId,
       userId: user.id,
+      canManageOthers: access.policy.audits.manageOthers,
       completionNote,
       hints,
     });

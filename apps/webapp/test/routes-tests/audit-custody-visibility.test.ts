@@ -227,6 +227,7 @@ function project(row: Row, { select, include }: Query): Row {
 /** Answers the loaders' reads from the rows above; any other model is empty. */
 function readAudit(model: string, method: string, args: unknown) {
   if (method === "count") return 0;
+  if (method === "groupBy") return [];
   const query = (args ?? {}) as Query;
   if (model === "auditSession") {
     const audit = project(AUDIT, query);

@@ -218,6 +218,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         auditSessionId: auditId,
         organizationId,
         userId,
+        canManageOthers: access.policy.audits.manageOthers,
       });
 
       return redirect(`/audits/${auditId}/overview`);

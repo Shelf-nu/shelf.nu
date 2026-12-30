@@ -47,10 +47,10 @@ vi.mock("~/modules/audit/complete-audit-with-images.server", () => ({
   completeAuditWithImages: vi.fn(),
 }));
 
-// why: scan counts and team members are database reads the loader performs
+// why: who scanned and the team members are database reads the loader performs
 vi.mock("~/database/db.server", () => ({
   db: {
-    auditScan: { count: vi.fn(async () => 0) },
+    auditScan: { groupBy: vi.fn(async () => []) },
     teamMember: { findMany: vi.fn(async () => []) },
   },
 }));
