@@ -554,9 +554,12 @@ async function checkOutScannedUnits(
         // The judged items above are locked too, so this adds the rest.
         assetIds: lockedAssetIds,
         // The open reservations an adjusted start measures, and the models of
-        // every unit locked, in one sorted lock.
-        lockModels: async () =>
-          lockModelsForOutstandingRequests(tx, {
+        // every unit locked, in one sorted lock. The guards below measure
+        // these units' models as read under the asset lock, so they are
+        // checked against the ones locked.
+        lockModels: async () => ({
+          assetIds: [...lockedAssetIds, ...scannedAssetIds],
+          modelIds: await lockModelsForOutstandingRequests(tx, {
             bookingId,
             organizationId,
             alsoLockAssetModelIds: await findAssetModelIdsOfAssets(tx, {
@@ -564,6 +567,7 @@ async function checkOutScannedUnits(
               organizationId,
             }),
           }),
+        }),
       }
     );
 

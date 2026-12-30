@@ -253,8 +253,25 @@ export type BookingStartLocks = {
    * Takes the transaction's model row locks. Runs after the kit rows and
    * before the asset rows; a model the transaction locks later is locked
    * again for free.
+   *
+   * Return a {@link ModelLockCover} when the models were read off assets
+   * before their lock and a guard later measures those assets' models as
+   * read under it: the guard then checks the two agree (see
+   * {@link lockAndAssertBookingStartIsInService}).
    */
-  lockModels?: () => Promise<void>;
+  lockModels?: () => Promise<ModelLockCover | void>;
+};
+
+/**
+ * What a `lockModels` took, for the asset models it read before the asset
+ * lock: the models of `assetIds` were read then and are expected among
+ * `modelIds`.
+ */
+export type ModelLockCover = {
+  /** Assets whose models were read before the lock and are measured after it. */
+  assetIds: readonly string[];
+  /** Every model locked, those of other reads (open reservations) included. */
+  modelIds: ReadonlySet<string>;
 };
 
 /**
@@ -277,10 +294,21 @@ export type BookingStartLocks = {
  * here, so a take-out of any of them waits for this transaction or commits
  * before the check reads it.
  *
+ * The models are read off assets before the asset rows are locked, so an
+ * asset can move to another model in between. When `locks.lockModels`
+ * returns a {@link ModelLockCover}, the covered assets' models are read again
+ * under the asset lock: one outside the models locked would be locked by a
+ * later guard after the asset row, the reverse of the order an archive, an
+ * out-of-service change or a model delete takes, so `LockSetChangedError` is
+ * thrown and the caller's `lockOrderedTransaction` runs again, reading and
+ * locking the new model first.
+ *
  * @param tx - The booking start's transaction, holding the booking row
  * @param args - What {@link assertBookingStartIsInService} judges
  * @param locks - The other rows the transaction writes, locked in the same pass
  * @throws {ShelfError} 400 as {@link assertBookingStartIsInService} does
+ * @throws {LockSetChangedError} When a covered asset moved to a model that was
+ *   not locked
  */
 export async function lockAndAssertBookingStartIsInService(
   tx: BookingStartLockClient,
@@ -297,12 +325,31 @@ export async function lockAndAssertBookingStartIsInService(
     kitIds,
     organizationId,
   });
-  await locks.lockModels?.();
+  const cover = await locks.lockModels?.();
   await lockAssetsForArchiveGuard(
     tx,
     [...args.assetIds, ...(locks.assetIds ?? []), ...memberAssetIds],
     organizationId
   );
+  if (cover && cover.assetIds.length > 0) {
+    // Under the asset lock taken above. Raw, like the locks, so the guard's
+    // narrow client type needs nothing more. `assetModelId` and
+    // `organizationId` have no `@map`, so their Prisma names are the column
+    // names; check `@map` before selecting any other Asset field here
+    // (`valuation` is the column `value`).
+    const covered = await tx.$queryRaw<{ assetModelId: string | null }[]>`
+      SELECT "assetModelId" FROM "Asset"
+      WHERE id = ANY(${[...new Set(cover.assetIds)]}::text[])
+        AND "organizationId" = ${organizationId}
+    `;
+    if (
+      (covered ?? []).some(
+        (asset) => asset.assetModelId && !cover.modelIds.has(asset.assetModelId)
+      )
+    ) {
+      throw new LockSetChangedError();
+    }
+  }
 
   await assertBookingStartIsInService(args, tx);
 }
