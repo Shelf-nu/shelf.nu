@@ -78,8 +78,13 @@ const SAVED = summarizeAudit({
   rows: [],
 });
 
-/** Mounts the drawer of an open audit expecting two assets, none on its list. */
-function renderDrawer(props: Partial<ComponentProps<typeof AuditDrawer>> = {}) {
+type DrawerProps = Partial<ComponentProps<typeof AuditDrawer>>;
+
+/**
+ * Mounts the drawer of an open audit expecting two assets, none on its list.
+ * Returns a function that renders it again with other props.
+ */
+function renderDrawer(props: DrawerProps = {}) {
   const store = createStore();
   store.set(auditSessionAtom, {
     id: "audit-1",
@@ -89,7 +94,7 @@ function renderDrawer(props: Partial<ComponentProps<typeof AuditDrawer>> = {}) {
     missingAssetCount: 0,
     unexpectedAssetCount: 0,
   });
-  render(
+  const drawer = (current: DrawerProps) => (
     <Provider store={store}>
       <AuditDrawer
         contextLabel="Location"
@@ -100,10 +105,12 @@ function renderDrawer(props: Partial<ComponentProps<typeof AuditDrawer>> = {}) {
         ]}
         savedResult={SAVED}
         defaultExpanded
-        {...props}
+        {...current}
       />
     </Provider>
   );
+  const { rerender } = render(drawer(props));
+  return (next: DrawerProps) => rerender(drawer(next));
 }
 
 beforeEach(() => {
@@ -162,5 +169,21 @@ describe("AuditDrawer, the Complete Audit dialog", () => {
     expect(screen.queryByRole("button", { name: "Complete Audit" })).toBeNull();
     // The way out of the scanner stays.
     expect(screen.getByRole("link", { name: "Close" })).toBeVisible();
+  });
+
+  it("stops reading the result once the caller may no longer complete", async () => {
+    mockRevalidate.mockResolvedValue();
+    const update = renderDrawer();
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+    await act(async () => {});
+    expect(mockRevalidate).toHaveBeenCalledTimes(1);
+
+    // A second assignee takes the dialog away while it is open. Scans saved
+    // after that have no dialog to refresh.
+    update({ canComplete: false, pendingScanCount: 1 });
+    update({ canComplete: false, pendingScanCount: 0 });
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(mockRevalidate).toHaveBeenCalledTimes(1);
   });
 });

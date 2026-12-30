@@ -30,8 +30,10 @@ export async function completeAuditWithImages({
   userId: User["id"];
   canManageOthers: boolean;
 }): Promise<void> {
-  // The completion checks this again under its lock. Checking first keeps a
-  // refused completion from leaving its photos on the audit.
+  // Checked before the photos are stored, so that a caller who may not complete
+  // the audit adds none to it. The completion checks again under its lock; a
+  // refusal there, for an assignee added during the upload, keeps the photos on
+  // the audit, which stays open.
   await assertMayCompleteAudit({
     auditSessionId,
     organizationId,

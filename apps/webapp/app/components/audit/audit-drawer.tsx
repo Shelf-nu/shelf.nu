@@ -436,6 +436,10 @@ export default function AuditDrawer({
     pendingScanCount,
     revalidate: revalidator.revalidate,
   });
+  // A caller who may no longer complete loses the dialog without closing it.
+  useEffect(() => {
+    if (!canComplete) handleCompleteDialogOpenChange(false);
+  }, [canComplete, handleCompleteDialogOpenChange]);
   // The server's reason when it refused a removal: the list may be out of
   // date until the page is reloaded. It belongs to the list on screen, so a
   // change of audit (which rebuilds the list from the server) clears it.
