@@ -102,7 +102,7 @@ describe("NextReservationBadge", () => {
     const link = screen.getByRole("link");
     expect(link).toHaveAttribute("href", "/bookings/b-2");
     expect(link).toHaveAccessibleName(
-      `Needed from ${LATER} by Shoot, open that booking`
+      `Needed from ${LATER} by Shoot. It has to be checked in before then. Open that booking`
     );
     expect(screen.getByText(`Needed ${LATER}`)).toBeInTheDocument();
   });
@@ -121,6 +121,30 @@ describe("NextReservationBadge", () => {
     expect(screen.getByText(`Needed ${LATER}`)).toBeInTheDocument();
   });
 
+  it("is one tab stop: the link when there is one, the chip when there is not", () => {
+    loaderWith(
+      reservations({ bookingId: "b-2", bookingName: "Shoot", from: LATER })
+    );
+    const { unmount } = render(
+      <NextReservationBadge kind="asset" id="cam-1" />
+    );
+    expect(screen.getByText(`Needed ${LATER}`)).not.toHaveAttribute("tabindex");
+    unmount();
+
+    loaderWith(
+      reservations({
+        bookingId: null,
+        bookingName: "another booking",
+        from: LATER,
+      })
+    );
+    render(<NextReservationBadge kind="asset" id="cam-1" />);
+    expect(screen.getByText(`Needed ${LATER}`)).toHaveAttribute(
+      "tabindex",
+      "0"
+    );
+  });
+
   it("says since when for a reservation that already started", () => {
     loaderWith(
       reservations({ bookingId: "b-2", bookingName: "Shoot", from: EARLIER })
@@ -128,5 +152,8 @@ describe("NextReservationBadge", () => {
     render(<NextReservationBadge kind="asset" id="cam-1" />);
 
     expect(screen.getByText(`Needed since ${EARLIER}`)).toBeInTheDocument();
+    expect(screen.getByRole("link")).toHaveAccessibleName(
+      `Needed since ${EARLIER} by Shoot. Check it in as soon as possible. Open that booking`
+    );
   });
 });

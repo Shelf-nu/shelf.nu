@@ -108,6 +108,8 @@ export function ModelUnitsNotReturnedBadge({
     <AvailabilityBadge
       badgeText={unitsNotReturnedLabel(notReturned.count)}
       tooltipTitle={UNITS_NOT_RETURNED_TITLE}
+      // The late bookings are links when the server named them.
+      hasLinks={notReturned.bookings.length > 0}
       tooltipContent={
         <span>
           <UnitsNotReturnedSentence notReturned={notReturned} needed={needed} />
