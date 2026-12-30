@@ -1,0 +1,17 @@
+{
+  "_warning": "Local development only. Use throwaway accounts on your local database. Never put real or production credentials here.",
+  "_setup": "Copy this file to accounts.json in the same folder of your main checkout (it is gitignored) and fill in one local account per role. All accounts must belong to the workspace named below and must not have MFA enabled. See apps/docs/browser-testing.md.",
+  "baseUrl": "https://localhost:3000",
+  "workspace": "Browser Test Workspace",
+  "headed": false,
+  "roles": {
+    "OWNER": { "email": "owner@example.com", "password": "change-me" },
+    "ADMIN": { "email": "admin@example.com", "password": "change-me" },
+    "MANAGER": { "email": "manager@example.com", "password": "change-me" },
+    "BASE": { "email": "base@example.com", "password": "change-me" },
+    "SELF_SERVICE": {
+      "email": "selfservice@example.com",
+      "password": "change-me"
+    }
+  }
+}

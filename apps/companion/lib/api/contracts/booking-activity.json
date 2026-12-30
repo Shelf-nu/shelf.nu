@@ -1,0 +1,32 @@
+{
+  "$comment": "Samples of GET /api/mobile/bookings/:bookingId/activity. Both sides read this file: the webapp route test feeds the route the comments behind `firstPage` and checks it emits `firstPage`, `lastPage` and `refused` exactly, and the companion tests read the answers with the code the app uses. Change the route's answer and this file together.",
+  "firstPage": {
+    "booking": { "id": "booking-1", "name": "ZZ Test Shoot" },
+    "comments": [
+      {
+        "id": "note-2",
+        "content": "Lens is in the **blue** case, see https://example.com",
+        "createdAt": "2026-12-02T10:00:00.000Z",
+        "author": { "id": "user-2", "name": "ZZ Test User" }
+      },
+      {
+        "id": "note-1",
+        "content": "Picked up early.",
+        "createdAt": "2026-12-01T09:00:00.000Z",
+        "author": null
+      }
+    ],
+    "nextCursor": "eyJjcmVhdGVkQXQiOiIyMDI2LTEyLTAxVDA5OjAwOjAwLjAwMFoiLCJpZCI6Im5vdGUtMSJ9",
+    "mentionNames": {}
+  },
+  "lastPage": {
+    "booking": { "id": "booking-1", "name": "ZZ Test Shoot" },
+    "comments": [],
+    "nextCursor": null,
+    "mentionNames": {}
+  },
+  "notFound": { "error": { "message": "Booking not found" } },
+  "refused": {
+    "error": { "message": "You are not authorized to view this booking" }
+  }
+}

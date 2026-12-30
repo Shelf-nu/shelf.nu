@@ -36,8 +36,18 @@ vi.mock("react-router", async () => {
 // why: the "Already booked" tooltip links to the conflicting booking through
 // the shared Button, which needs router context this test does not mount.
 vi.mock("../shared/button", () => ({
-  Button: ({ children }: { children: ReactNode }) => (
-    <a href="/test">{children}</a>
+  Button: ({
+    children,
+    to,
+    target,
+  }: {
+    children: ReactNode;
+    to?: string;
+    target?: string;
+  }) => (
+    <a href={to ?? "/test"} target={target}>
+      {children}
+    </a>
   ),
 }));
 
@@ -136,6 +146,77 @@ describe("AvailabilityLabel — reserved by model", () => {
     // The unit-level reason describes this unit; the pool reason does not.
     expect(screen.getByText("Checked out")).toBeInTheDocument();
     expect(screen.queryByText("Reserved by model")).not.toBeInTheDocument();
+  });
+});
+
+describe("AvailabilityLabel: the booking that holds the asset", () => {
+  beforeEach(() => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-1", status: BookingStatus.DRAFT },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  /** A unit held by another booking in the given status. */
+  function heldBy(status: BookingStatus, overrides = {}) {
+    return unit({
+      ...overrides,
+      bookingAssets: [
+        { booking: { id: "other-booking", name: "Other booking", status } },
+      ] as unknown as AssetWithBooking["bookingAssets"],
+    });
+  }
+
+  it("links an already booked asset to that booking, in a popover the keyboard can enter", async () => {
+    render(
+      <AvailabilityLabel
+        asset={heldBy(BookingStatus.RESERVED)}
+        isCheckedOut={false}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Already booked" }));
+
+    const link = await screen.findByRole("link", { name: "Other booking" });
+    expect(link).toHaveAttribute("href", "/bookings/other-booking");
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("links a checked out asset to the booking it is out on", async () => {
+    // A booking that is itself out reads "Checked out", not "Already booked".
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-1", status: BookingStatus.ONGOING },
+    });
+    render(
+      <AvailabilityLabel
+        asset={heldBy(BookingStatus.ONGOING, {
+          status: AssetStatus.CHECKED_OUT,
+        })}
+        isCheckedOut
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Checked out" }));
+
+    const link = await screen.findByRole("link", { name: "Other booking" });
+    expect(link).toHaveAttribute("href", "/bookings/other-booking");
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("keeps a plain tooltip chip when no booking is named", () => {
+    render(
+      <AvailabilityLabel
+        asset={unit({ status: AssetStatus.CHECKED_OUT })}
+        isCheckedOut
+      />
+    );
+
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("Checked out")).toHaveAttribute("tabindex", "0");
   });
 });
 

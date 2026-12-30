@@ -63,6 +63,20 @@ import {
   type ScanResult,
 } from "@/hooks/use-toast-notification";
 import { ProgressHeader } from "@/components/audit/progress-header";
+import {
+  rowAfterScanAnswer,
+  rowsOnAudit,
+  scanResultFeedback,
+  scannedTabCount,
+  scannerLineCounts,
+  scanFeedback,
+  scanToastKind,
+  scannedPercent,
+  scannedResult,
+  scanToastSubtitle,
+  type ScanResultFeedback,
+  type ScanSaveAnswer,
+} from "@/lib/audit-result";
 import { ScannedItemsList } from "@/components/audit/scanned-items-list";
 import {
   RemainingAssetsList,
@@ -109,6 +123,31 @@ type AuditCountRequest = {
  * recorded and must be scanned again once signed in.
  */
 const SCAN_NOT_RECORDED = "Not recorded. Sign in again, then rescan.";
+
+/**
+ * Plays the vibration `scanResultFeedback` chose for a result.
+ *
+ * @param haptic - the vibration to play
+ */
+function playScanHaptic(haptic: ScanResultFeedback["haptic"]) {
+  switch (haptic) {
+    case "success":
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return;
+    case "warning":
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      return;
+    case "error":
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      return;
+    case "heavy":
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+      return;
+    case "light":
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      return;
+  }
+}
 
 export default function AuditScanScreen() {
   return (
@@ -209,9 +248,10 @@ function AuditScannerContent() {
   // ── Scan line animation (shared hook) ───────────────
 
   const animateProgress = useCallback(
-    (newFound: number) => {
-      // Need expectedTotal, but it's from auditInit — we'll use a ref
-      const total = expectedTotalRef.current;
+    (newFound: number, expected?: number) => {
+      // The expected lines when the caller just counted them (the state has
+      // not rendered yet); otherwise the last rendered total.
+      const total = expected ?? expectedTotalRef.current;
       if (total === 0) return;
       const progress = Math.min(newFound / total, 1);
       Animated.timing(progressAnim, {
@@ -232,15 +272,11 @@ function AuditScannerContent() {
     { assetId: string; name: string; isExpected: boolean; scannedAt: string }[]
   >([]);
 
-  // Ref to hold setScannedItems - populated after useAuditInit
-  const setScannedItemsRef = useRef<React.Dispatch<
-    React.SetStateAction<ScannedItem[]>
-  > | null>(null);
-
-  // Ref to hold setSelectedItem - used by handleScanSynced
-  const setSelectedItemRef = useRef<React.Dispatch<
-    React.SetStateAction<ScannedItem | null>
-  > | null>(null);
+  // Applies the server's answer to a queued scan to the list, the open sheet
+  // and the figures; populated after useAuditInit, which owns that state.
+  const applyScanAnswerRef = useRef<
+    ((assetId: string, answer: ScanSaveAnswer) => void) | null
+  >(null);
 
   // Recounts confirmed on this device and not answered yet, by asset. The
   // result toast waits for the server: a finished audit keeps its count.
@@ -264,28 +300,14 @@ function AuditScannerContent() {
       storedCount?: number | null,
       countRefused?: boolean
     ) => {
-      // Update the scanned items list (clear any prior sync-failed marker).
-      // The count the server stored, when given, replaces the local one.
-      setScannedItemsRef.current?.((prev) =>
-        prev.map((item) =>
-          item.assetId === assetId
-            ? {
-                ...item,
-                ...(auditAssetId ? { auditAssetId } : {}),
-                syncFailed: false,
-                ...(storedCount !== undefined
-                  ? { foundQuantity: storedCount }
-                  : {}),
-              }
-            : item
-        )
-      );
-      // Also update selectedItem if evidence modal is open for this asset
-      setSelectedItemRef.current?.((prev) =>
-        prev?.assetId === assetId && auditAssetId
-          ? { ...prev, auditAssetId }
-          : prev
-      );
+      // The row, and the sheet when it is open on it, take the server's row
+      // id and stored count and lose any failed marker; the figures are
+      // counted again (`rowAfterScanAnswer`).
+      applyScanAnswerRef.current?.(assetId, {
+        kind: "synced",
+        auditAssetId,
+        storedCount,
+      });
       if (!screenOpenRef.current) {
         pendingRecountsRef.current.delete(assetId);
         return;
@@ -297,11 +319,7 @@ function AuditScannerContent() {
         : null;
       if (pending && recountToast) {
         pendingRecountsRef.current.delete(assetId);
-        Haptics.notificationAsync(
-          recountToast.type === "found"
-            ? Haptics.NotificationFeedbackType.Success
-            : Haptics.NotificationFeedbackType.Error
-        );
+        playScanHaptic(scanResultFeedback(recountToast.type).haptic);
         showToast(recountToast.type, recountToast.title, recountToast.subtitle);
         return;
       }
@@ -326,12 +344,10 @@ function AuditScannerContent() {
 
   // Callback for when a scan exhausts its retries — surface it in the list so
   // the worker sees it never reached the server (and completion is blocked).
-  const handleScanFailed = useCallback((assetId: string) => {
-    setScannedItemsRef.current?.((prev) =>
-      prev.map((item) =>
-        item.assetId === assetId ? { ...item, syncFailed: true } : item
-      )
-    );
+  // A 404 means the asset is gone: the row is marked deleted and counts
+  // nowhere (`rowAfterScanAnswer`).
+  const handleScanFailed = useCallback((assetId: string, gone: boolean) => {
+    applyScanAnswerRef.current?.(assetId, { kind: "failed", gone });
   }, []);
 
   const {
@@ -364,6 +380,7 @@ function AuditScannerContent() {
     unexpectedCount,
     setUnexpectedCount,
     expectedTotal,
+    setExpectedTotal,
     scannedItems,
     setScannedItems,
     scannedItemsRef,
@@ -381,8 +398,6 @@ function AuditScannerContent() {
 
   // Keep the stable ref in sync with the audit init ref
   stableScannedItemsRef.current = scannedItemsRef.current;
-  // Wire up setScannedItems for the scan sync callback
-  setScannedItemsRef.current = setScannedItems;
 
   // Track expectedTotal in a ref for animateProgress
   const expectedTotalRef = useRef(expectedTotal);
@@ -408,8 +423,27 @@ function AuditScannerContent() {
   // Opening the sheet once proves the user found evidence capture, which
   // retires the coachmark for good.
   const [hasOpenedEvidence, setHasOpenedEvidence] = useState(false);
-  // Wire up setSelectedItem for the scan sync callback
-  setSelectedItemRef.current = setSelectedItem;
+  // The server answered a queued scan: correct its row (and the open sheet)
+  // by `rowAfterScanAnswer`, then count the figures again from the rows.
+  applyScanAnswerRef.current = (assetId, answer) => {
+    const apply = <T extends ScannedItem>(row: T): T =>
+      row.assetId === assetId
+        ? rowAfterScanAnswer(row, answer, expectedAssetIdsRef.current)
+        : row;
+    const next = scannedItemsRef.current.map(apply);
+    scannedItemsRef.current = next;
+    setScannedItems((prev) => {
+      const updated = prev.map(apply);
+      scannedItemsRef.current = updated;
+      return updated;
+    });
+    setSelectedItem((prev) => (prev ? apply(prev) : prev));
+    const lines = scannerLineCounts(expectedAssetIdsRef.current, next);
+    setExpectedTotal(lines.expected);
+    setFoundCount(lines.located);
+    setUnexpectedCount(lines.unexpected);
+    animateProgress(lines.located, lines.expected);
+  };
 
   const handleItemPress = useCallback((item: ScannedItem) => {
     setSelectedItem(item);
@@ -427,10 +461,9 @@ function AuditScannerContent() {
    * expected asset means "not scanned yet" and for an unexpected one means
    * leaving the audit entirely.
    *
-   * The server recomputes the session counts inside the same transaction as
-   * the removal, so those are adopted wholesale rather than decremented here
-   * — the two statuses move different counters and only the server knows
-   * which one this scan was.
+   * The screen's figures are then counted again from the rows it holds
+   * (`scannerLineCounts`), queued and failed scans included, as everywhere
+   * else in the scanner.
    *
    * Idempotent, like the endpoint: a scan that was already gone leaves the same
    * screen behind as one removed here, because the person asked for the same
@@ -501,29 +534,18 @@ function AuditScannerContent() {
       } else {
         void debouncedSaverRef.current?.clear();
       }
-      // The totals describe rows the server holds — recomputed when it deleted
-      // a scan, the session's own counters when it had none left to delete —
-      // and scans still waiting in the queue are among neither. Adopting them
-      // raw would erase the progress those scans already earned on screen, and
-      // understate the walk until the audit is reopened. Add them back, deduped
-      // by asset so a requeued entry counts once.
-      const outstanding = new Map<string, boolean>();
-      for (const queued of [
-        ...scanQueueRef.current,
-        ...failedQueueRef.current,
-      ]) {
-        outstanding.set(queued.assetId, queued.isExpected);
-      }
-      let pendingFound = 0;
-      let pendingUnexpected = 0;
-      for (const isExpected of outstanding.values()) {
-        if (isExpected) pendingFound += 1;
-        else pendingUnexpected += 1;
-      }
-
-      setFoundCount(data.foundAssetCount + pendingFound);
-      setUnexpectedCount(data.unexpectedAssetCount + pendingUnexpected);
-      animateProgress(data.foundAssetCount + pendingFound);
+      // Located and unexpected from the one source the scanner counts by
+      // (`scannerLineCounts`): the expected assets and the rows left, queued
+      // and failed scans included. An asset that has left the audit counts
+      // nowhere, and a queued scan the server already holds counts once.
+      const linesLeft = scannerLineCounts(
+        expectedAssetIdsRef.current,
+        remaining
+      );
+      setExpectedTotal(linesLeft.expected);
+      setFoundCount(linesLeft.located);
+      setUnexpectedCount(linesLeft.unexpected);
+      animateProgress(linesLeft.located, linesLeft.expected);
 
       handleCloseEvidenceModal();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -539,9 +561,11 @@ function AuditScannerContent() {
       setScannedItems,
       scannedItemsRef,
       scannedAssetIdsRef,
+      expectedAssetIdsRef,
       scanQueueRef,
       failedQueueRef,
       debouncedSaverRef,
+      setExpectedTotal,
       setFoundCount,
       setUnexpectedCount,
       animateProgress,
@@ -840,6 +864,18 @@ function AuditScannerContent() {
                   null,
                 ...(count ? count : {}),
               };
+              // The rows with this scan, for the one source the scanner counts
+              // by; the list update below may run after this.
+              const rowsWithScan = [
+                newItem,
+                ...scannedItemsRef.current.filter(
+                  (scanned) => scanned.assetId !== newItem.assetId
+                ),
+              ];
+              // The ref takes the row now, so the next scan counts it even if
+              // React has not run this update yet; the update then rewrites
+              // the ref from the list it holds (with any sync answers).
+              scannedItemsRef.current = rowsWithScan;
               setScannedItems((prev) => {
                 const next = [newItem, ...prev];
                 scannedItemsRef.current = next;
@@ -848,27 +884,42 @@ function AuditScannerContent() {
 
               if (isExpected) {
                 // Found an expected asset
-                const newFound = foundCount + 1;
+                const newFound = scannerLineCounts(
+                  expectedAssetIdsRef.current,
+                  rowsWithScan
+                ).located;
                 setFoundCount(newFound);
                 animateProgress(newFound);
-                flashFrame("found");
-                Haptics.notificationAsync(
-                  Haptics.NotificationFeedbackType.Success
+                // The toast's figure is fully found, as the header's: a pool
+                // counted short is scanned without being found in full.
+                const { fullyFound, announcement } = scanFeedback(
+                  newFound,
+                  newItem,
+                  rowsOnAudit(
+                    expectedAssetIdsRef.current,
+                    scannedItemsRef.current
+                  )
                 );
+                // Frame, vibration and toast follow the row's mark: a pool
+                // counted short warns instead of passing as found.
+                const kind = scanToastKind(newItem);
+                flashFrame(kind);
+                playScanHaptic(scanResultFeedback(kind).haptic);
                 playScanSound();
-                announce("Asset found");
+                announce(announcement);
                 showToast(
-                  "found",
+                  kind,
                   asset.title,
-                  count
-                    ? `Counted ${count.foundQuantity} of ${count.expectedQuantity} · ${newFound}/${expectedTotal}`
-                    : `Found · ${newFound}/${expectedTotal}`
+                  scanToastSubtitle({ count, fullyFound, expectedTotal })
                 );
               } else {
                 // Unexpected asset
-                setUnexpectedCount((prev) => prev + 1);
+                setUnexpectedCount(
+                  scannerLineCounts(expectedAssetIdsRef.current, rowsWithScan)
+                    .unexpected
+                );
                 flashFrame("unexpected");
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+                playScanHaptic(scanResultFeedback("unexpected").haptic);
                 announce("Asset not in audit");
                 showToast("unexpected", asset.title, "Unexpected asset");
               }
@@ -899,7 +950,6 @@ function AuditScannerContent() {
     [
       auditId,
       recoveryPendingRef,
-      foundCount,
       expectedTotal,
       flashFrame,
       showToast,
@@ -907,6 +957,7 @@ function AuditScannerContent() {
       enqueueScan,
       finalizeScan,
       scannedAssetIdsRef,
+      expectedAssetIdsRef,
       setScannedItems,
       scannedItemsRef,
       setFoundCount,
@@ -1172,7 +1223,7 @@ function AuditScannerContent() {
 
         if (decision.kind === "duplicate") {
           flashFrame("duplicate");
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          playScanHaptic(scanResultFeedback("duplicate").haptic);
           showToast("duplicate", "Already Scanned", asset.title);
           finalizeScan();
           return;
@@ -1451,6 +1502,20 @@ function AuditScannerContent() {
 
   const remainingCount = expectedTotal - foundCount;
 
+  // The live split of the located lines, from the scanned rows by the shared
+  // rule: `foundCount` counts every expected line scanned at any count (the
+  // bar), this leaves out pools counted short or without a count.
+  // A row whose asset has left the audit is in no line, the split included
+  // (`rowsOnAudit`). The expected ids are set once per load, with the rows.
+  const liveResult = useMemo(
+    () =>
+      scannedResult(
+        foundCount,
+        rowsOnAudit(expectedAssetIdsRef.current, scannedItems)
+      ),
+    [foundCount, scannedItems, expectedAssetIdsRef]
+  );
+
   /**
    * Opt-in filter for the Scanned tab, toggled by the unexpected count badge.
    *
@@ -1570,26 +1635,17 @@ function AuditScannerContent() {
 
   // ── Computed values ──────────────────────────────────
 
-  const progressPercent =
-    expectedTotal > 0
-      ? Math.round(Math.min(foundCount / expectedTotal, 1) * 100)
-      : 0;
+  // Never 100 while a line is still to scan (`scannedPercent`).
+  const progressPercent = scannedPercent(foundCount, expectedTotal);
 
   const scanLineTranslate = scanLineAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [0, 200],
   });
 
-  const frameColor =
-    frameHighlight === "found"
-      ? "#4CAF50"
-      : frameHighlight === "unexpected"
-      ? "#FF9800"
-      : frameHighlight === "duplicate"
-      ? "#FFC107"
-      : frameHighlight === "error"
-      ? "#F04438"
-      : "#fff";
+  const frameColor = frameHighlight
+    ? scanResultFeedback(frameHighlight).frameColor
+    : "#fff";
 
   // ── Camera view ──────────────────────────────────────
 
@@ -1761,6 +1817,7 @@ function AuditScannerContent() {
               right: spacing.lg + cameraEdges.right,
             },
             toast.type === "found" && styles.toastFound,
+            toast.type === "short" && styles.toastShort,
             toast.type === "unexpected" && styles.toastUnexpected,
             toast.type === "duplicate" && styles.toastDuplicate,
             toast.type === "error" && styles.toastError,
@@ -1778,23 +1835,27 @@ function AuditScannerContent() {
           ]}
         >
           <Ionicons
-            name={
-              toast.type === "found"
-                ? "checkmark-circle"
-                : toast.type === "unexpected"
-                ? "alert-circle"
-                : toast.type === "duplicate"
-                ? "copy-outline"
-                : "close-circle"
-            }
+            name={scanResultFeedback(toast.type).icon}
             size={20}
-            color="#fff"
+            color={toast.type === "short" ? "#1C1917" : "#fff"}
           />
           <View style={styles.toastText}>
-            <Text style={styles.toastTitle} numberOfLines={1}>
+            <Text
+              style={[
+                styles.toastTitle,
+                toast.type === "short" && styles.toastShortText,
+              ]}
+              numberOfLines={1}
+            >
               {toast.title}
             </Text>
-            <Text style={styles.toastSubtitle} numberOfLines={1}>
+            <Text
+              style={[
+                styles.toastSubtitle,
+                toast.type === "short" && styles.toastShortText,
+              ]}
+              numberOfLines={1}
+            >
               {toast.subtitle}
             </Text>
           </View>
@@ -1892,7 +1953,9 @@ function AuditScannerContent() {
       ]}
     >
       <ProgressHeader
-        foundCount={foundCount}
+        foundCount={liveResult.found}
+        countedShort={liveResult.countedShort}
+        notCounted={liveResult.notCounted}
         expectedCount={expectedTotal}
         unexpectedCount={unexpectedCount}
         progressAnim={progressAnim}
@@ -1904,7 +1967,13 @@ function AuditScannerContent() {
         <SegmentedControl
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          scannedCount={scannedItems.length}
+          // The lines the header counts (`scannedTabCount`): a scan whose
+          // asset has left the audit or was deleted is listed, marked, but
+          // counted in neither.
+          scannedCount={scannedTabCount(
+            expectedAssetIdsRef.current,
+            scannedItems
+          )}
           remainingCount={remainingCount}
           unexpectedCount={unexpectedCount}
           unexpectedFilterActive={showUnexpectedOnly}
@@ -2011,6 +2080,8 @@ function AuditScannerContent() {
         visible={showCompleteSheet}
         auditName={auditName}
         pendingCount={Math.max(0, expectedTotal - foundCount)}
+        countedShort={liveResult.countedShort}
+        notCounted={liveResult.notCounted}
         isSubmitting={isCompleting}
         onClose={() => setShowCompleteSheet(false)}
         onConfirm={(note) => void handleSheetConfirm(note)}
@@ -2251,6 +2322,14 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   toastUnexpected: {
     backgroundColor: "rgba(245,158,11,0.9)",
+  },
+  // A pool counted short: amber as the warning badge, with dark text and
+  // icon, since white on amber does not reach the contrast floor.
+  toastShort: {
+    backgroundColor: "rgba(245,158,11,0.95)",
+  },
+  toastShortText: {
+    color: "#1C1917",
   },
   toastDuplicate: {
     backgroundColor: "rgba(161,98,7,0.9)",

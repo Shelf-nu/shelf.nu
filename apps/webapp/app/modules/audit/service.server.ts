@@ -9,7 +9,11 @@ import type {
 } from "@prisma/client";
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
-import { deleteConfirmationMatches, isAuditCompleted } from "@shelf/labels";
+import {
+  AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+  deleteConfirmationMatches,
+  isAuditCompleted,
+} from "@shelf/labels";
 import chunk from "lodash/chunk";
 import { z } from "zod";
 
@@ -1874,8 +1878,7 @@ export async function recordAuditScan(
     if (!scannedAsset || scannedAsset.organizationId !== organizationId) {
       throw new ShelfError({
         cause: null,
-        message:
-          "The scanned asset could not be found in this workspace. It may have been deleted or belong to a different organization.",
+        message: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
         additionalData: { auditSessionId, assetId, organizationId },
         status: 404,
         shouldBeCaptured: false,
@@ -2459,8 +2462,7 @@ export async function recordAuditScan(
     if (isAuditAssetFkViolation(cause)) {
       throw new ShelfError({
         cause: null,
-        message:
-          "The scanned asset could not be found in this workspace. It may have been deleted or belong to a different organization.",
+        message: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
         additionalData: { auditSessionId, assetId, organizationId },
         status: 404,
         shouldBeCaptured: false,
