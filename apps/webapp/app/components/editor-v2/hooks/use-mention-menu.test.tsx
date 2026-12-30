@@ -11,7 +11,13 @@
  * @see {@link file://./use-mention-menu.ts}
  * @see {@link file://../components/mention-menu.tsx}
  */
-import { act, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorState, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
@@ -420,19 +426,30 @@ describe("useMentionMenu", () => {
     keepMentionCandidatesFor("user-a");
     const { hook } = await setup("hi @");
     expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, BASE_USERS]);
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ error: null, users: [ZOE], roles: [] }), {
-          status: 200,
+    let answer: (response: Response) => void = () => {};
+    fetchMock.mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
         })
-      )
     );
 
     // Their first page load in this tab, while the editor stays open.
     act(() => keepMentionCandidatesFor("user-b"));
-    await act(async () => {});
+    // The list of the person before them is gone before theirs arrives.
+    expect(hook.result.current.mentionOptions).toEqual([]);
 
-    expect(hook.result.current.mentionOptions).toEqual([ZOE]);
+    await act(async () => {
+      answer(
+        new Response(JSON.stringify({ error: null, users: [ZOE], roles: [] }), {
+          status: 200,
+        })
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(hook.result.current.mentionOptions).toEqual([ZOE])
+    );
   });
 
   it("asks again next time when the request failed", async () => {

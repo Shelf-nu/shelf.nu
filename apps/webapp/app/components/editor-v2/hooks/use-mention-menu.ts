@@ -54,6 +54,7 @@ import {
   MENTION_ROLE_PICK_PREFIX,
 } from "~/utils/mention-markdoc";
 import { candidateCache, candidateListeners } from "../mention-candidate-cache";
+import type { CandidateListener } from "../mention-candidate-cache";
 import {
   describeMentionMenu,
   mentionMenuEmptyText,
@@ -195,7 +196,10 @@ export function useMentionMenu(
   useEffect(() => {
     if (!api) return;
     const listeners = candidateListeners.get(api) ?? new Set();
-    const reload = () => setReloads((count) => count + 1);
+    const reload: CandidateListener = ({ dropList } = { dropList: false }) => {
+      if (dropList) setLoaded(null);
+      setReloads((count) => count + 1);
+    };
     listeners.add(reload);
     candidateListeners.set(api, listeners);
     return () => {

@@ -213,13 +213,15 @@ export function MarkdownNoteForm({
     }
   };
 
+  /** Whether a save the shortcut started is still running. */
+  const shortcutSending = useRef(false);
+
   /**
    * Keyboard shortcut handler for quick submission.
    *
    * Cmd+Enter (Mac) or Ctrl+Enter (Windows/Linux) submits the form
    * Returns true when the event is handled to prevent default behavior
    */
-  const shortcutSending = useRef(false);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent): boolean => {
       // Check for Cmd+Enter or Ctrl+Enter

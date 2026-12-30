@@ -161,22 +161,29 @@ export function useNotificationCountListener() {
   });
   const synced = useEventSource(streamUrl, { event: NOTIFICATIONS_SYNC_EVENT });
 
+  // Whom the page is for, read when an event or an answer arrives.
+  const shownFor = useRef({ userId, organizationId });
+  shownFor.current = { userId, organizationId };
+
   // False once the layout is gone, for a fetch that answers after that.
   const mounted = useRef(false);
   const refresh = useCallback(async () => {
     const answer = await fetchUnreadNotificationCount();
     if (!answer || !mounted.current) return;
+    // The answer is about whoever the cookies name by now. One for someone
+    // else, or for another workspace, must not replace this page's count.
+    const isShown = (count: UnreadNotificationCount) =>
+      count.userId === shownFor.current.userId &&
+      count.organizationId === shownFor.current.organizationId;
+    if (!isShown(answer)) return;
     const current = store.get(liveUnreadNotificationCountAtom);
     // The newest answer wins, with its newest time: a slow, older one never
     // replaces a newer one, and a newer one replaces both.
-    if (current && current.countedAt >= answer.countedAt) return;
+    if (current && isShown(current) && current.countedAt >= answer.countedAt) {
+      return;
+    }
     setLive(answer);
   }, [setLive, store]);
-
-  // Read by the event effect below, which runs once per event, not whenever
-  // the workspace changes.
-  const organizationIdRef = useRef(organizationId);
-  organizationIdRef.current = organizationId;
 
   // One fetch after a short random wait; events inside the wait share it.
   const pendingFetch = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -197,7 +204,7 @@ export function useNotificationCountListener() {
       return;
     }
     if (!isNotificationsChangedPayload(payload)) return;
-    if (payload.organizationId !== organizationIdRef.current) return;
+    if (payload.organizationId !== shownFor.current.organizationId) return;
     // Every change is fetched, a read this tab made too: one extra fetch is
     // cheaper than a stale count in a duplicated tab that shares the tab id.
     refreshSoon();

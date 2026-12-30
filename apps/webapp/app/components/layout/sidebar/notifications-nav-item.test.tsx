@@ -274,6 +274,27 @@ describe("Notifications sidebar item", () => {
     expect(shownCount()).toBe("2");
   });
 
+  it.each([
+    ["another workspace", { organizationId: "org-other" }],
+    ["someone else", { userId: "user-2" }],
+  ])(
+    "keeps the live count when a later answer is for %s",
+    async (_n, whose) => {
+      fetchCount
+        .mockResolvedValueOnce(countAnswer(5, LOADER_AT + 10))
+        .mockResolvedValueOnce(countAnswer(9, LOADER_AT + 20, whose));
+      await renderItem(2);
+      act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+      await waitFor(() => expect(shownCount()).toBe("5"));
+
+      act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+
+      await waitFor(() => expect(fetchCount).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(shownCount()).toBe("5");
+    }
+  );
+
   it("catches up when the stream (re)connects", async () => {
     fetchCount.mockResolvedValue(countAnswer(4));
     await renderItem(2);

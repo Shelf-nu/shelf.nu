@@ -25,5 +25,6 @@ describe("keepMentionCandidatesFor", () => {
     keepMentionCandidatesFor("user-b");
     expect(candidateCache.size).toBe(0);
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith({ dropList: true });
   });
 });

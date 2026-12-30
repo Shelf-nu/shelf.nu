@@ -9,6 +9,14 @@
  */
 import type { MentionCandidate } from "./types";
 
+/**
+ * Has an open editor load its list again.
+ *
+ * @param options.dropList - Whether the list on screen goes at once, as it
+ *   was another person's; otherwise it stays until the new one arrives
+ */
+export type CandidateListener = (options?: { dropList: boolean }) => void;
+
 /** The picker lists loaded in this browser tab, by picker route. */
 export const candidateCache = new Map<
   string,
@@ -16,7 +24,7 @@ export const candidateCache = new Map<
 >();
 
 /** Editors showing a list, told to load it again when it is forgotten. */
-export const candidateListeners = new Map<string, Set<() => void>>();
+export const candidateListeners = new Map<string, Set<CandidateListener>>();
 
 let cacheOwnerId: string | null = null;
 
@@ -34,6 +42,6 @@ export function keepMentionCandidatesFor(userId: string) {
   if (!changed) return;
   candidateCache.clear();
   for (const listeners of candidateListeners.values()) {
-    for (const reload of listeners) reload();
+    for (const reload of listeners) reload({ dropList: true });
   }
 }
