@@ -245,8 +245,13 @@ async function signOut(client: ReturnType<typeof startApp>) {
   return { outcome, seconds: (Date.now() - startedAt) / 1000 };
 }
 
-/** Signs in as the app does, and forgets the events so far. */
+/**
+ * Signs in as the app does, and forgets the events so far.
+ *
+ * @returns How many seconds that took
+ */
 async function signInAsNext(client: ReturnType<typeof startApp>) {
+  const startedAt = Date.now();
   answers.password = { status: 200, body: issuedSession("next") };
   const { error } = await settled(
     supabase.prepareStoredSessionForSignIn().then(() =>
@@ -259,6 +264,7 @@ async function signInAsNext(client: ReturnType<typeof startApp>) {
   assert.equal(error, null);
   assert.equal(shownAs, "access-next");
   events = [];
+  return (Date.now() - startedAt) / 1000;
 }
 
 before(async () => {
@@ -539,6 +545,38 @@ describe("a refresh and the session it was made for", () => {
 });
 
 describe("password sign-in", () => {
+  it("ends the old session on this phone only", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored"));
+    await signInAsNext(startApp());
+
+    const logouts = requests.filter(({ sent }) => sent.includes("/logout"));
+    assert.deepEqual(
+      logouts.map(({ sent }) => sent),
+      [`POST ${CLOUD.supabaseUrl}/auth/v1/logout?scope=local`]
+    );
+  });
+
+  it("does not wait for a refresh that gets no answer", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    const answer = holdRefreshAnswers();
+    const client = startApp();
+    await pass(1);
+
+    const seconds = await signInAsNext(client);
+    answer();
+    assert.ok(seconds <= 3, `took ${seconds} seconds`);
+  });
+
+  it("does not wait for a refresh that is retried", async () => {
+    storeSession(CLOUD_KEY, issuedSession("stored", -60));
+    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+    const client = startApp();
+    await pass(1);
+
+    const seconds = await signInAsNext(client);
+    assert.ok(seconds <= 3, `took ${seconds} seconds`);
+  });
+
   it("goes ahead when a listener fails on the end of the old session", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored"));
     const client = startApp();
