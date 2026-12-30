@@ -66,7 +66,7 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientHint } from "~/utils/client-hints";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
-import { error } from "~/utils/http.server";
+import { error, safeRedirect } from "~/utils/http.server";
 import {
   PermissionAction,
   PermissionEntity,
@@ -170,7 +170,12 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const canonicalSearch = canonicalReportFilterSearch(url.searchParams);
     if (canonicalSearch) {
       const query = canonicalSearch.toString();
-      return redirect(query ? `${url.pathname}?${query}` : url.pathname);
+      return redirect(
+        safeRedirect(
+          query ? `${url.pathname}?${query}` : url.pathname,
+          "/reports"
+        )
+      );
     }
 
     const timeframePreset =

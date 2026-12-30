@@ -233,6 +233,7 @@ function redirectToLogin(c: Context, location: string) {
       "X-Remix-Status": "302",
     });
   }
+  // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: both callers build `location` from the configured login path; the request's path only rides in its query string
   return c.redirect(location);
 }
 
