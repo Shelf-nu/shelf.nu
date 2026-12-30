@@ -3,7 +3,7 @@
  * returned units go, and the picker it opens.
  *
  * The picker is the org location tree ({@link LocationPicker}) with the
- * origin pinned first as "Where they came from (<label>)". Picking the origin,
+ * origin pinned first as "<label> (where they came from)". Picking the origin,
  * or the origin's own location in the tree, means "no choice": nothing is
  * sent and the units go back where they came from. Any other location becomes
  * the units' new home.

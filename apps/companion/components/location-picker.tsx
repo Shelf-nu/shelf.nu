@@ -20,7 +20,7 @@ import { useSheetColumnStyle } from "@/lib/use-content-gutter";
 
 /**
  * A choice pinned above the location list that is not itself a location,
- * such as check-in's "Where they came from (ZZ Shelf)".
+ * such as check-in's "ZZ Shelf (where they came from)".
  */
 export type LocationPickerLeadingOption = {
   label: string;

@@ -54,13 +54,13 @@ describe("ReturnLocationSelect", () => {
   it("shows the origin first, with its label, and posts nothing for it", () => {
     render(<Harness />);
     const trigger = screen.getByLabelText("Return to");
-    expect(trigger).toHaveTextContent("Where they came from (ZZ Shelf)");
+    expect(trigger).toHaveTextContent("ZZ Shelf (where they came from)");
 
     fireEvent.click(trigger);
     const options = screen.getAllByRole("option").map((o) => o.textContent);
     // The origin's own location is not offered a second time.
     expect(options).toEqual([
-      "Where they came from (ZZ Shelf)",
+      "ZZ Shelf (where they came from)",
       "ZZ Warehouse",
     ]);
     expect(returnField()).toBeNull();
@@ -83,7 +83,7 @@ describe("ReturnLocationSelect", () => {
     fireEvent.click(screen.getByRole("option", { name: "ZZ Warehouse" }));
     fireEvent.click(screen.getByLabelText("Return to"));
     fireEvent.click(
-      screen.getByRole("option", { name: "Where they came from (ZZ Shelf)" })
+      screen.getByRole("option", { name: "ZZ Shelf (where they came from)" })
     );
 
     expect(returnField()).toBeNull();

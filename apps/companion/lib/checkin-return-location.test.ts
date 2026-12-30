@@ -56,7 +56,7 @@ const ORIGIN = { locationId: "loc-shelf", label: "ZZ Shelf" };
 test("the origin option names the origin location", () => {
   assert.equal(
     describeReturnOriginOption(ORIGIN),
-    "Where they came from (ZZ Shelf)"
+    "ZZ Shelf (where they came from)"
   );
 });
 

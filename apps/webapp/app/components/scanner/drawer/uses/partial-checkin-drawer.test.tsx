@@ -1050,7 +1050,7 @@ describe("PartialCheckinDrawer return location", () => {
     await checkInWithoutScanning([standalone()]);
 
     const trigger = screen.getByLabelText("Return to");
-    expect(trigger).toHaveTextContent("Where they came from (ZZ Shelf)");
+    expect(trigger).toHaveTextContent("ZZ Shelf (where they came from)");
     expect(returnField("ba-asset-ret")).toBeNull();
 
     fireEvent.click(trigger);
@@ -1103,7 +1103,7 @@ describe("PartialCheckinDrawer return location", () => {
       target: { value: "2" },
     });
     expect(screen.getByLabelText("Return to")).toHaveTextContent(
-      "Where they came from (ZZ Shelf)"
+      "ZZ Shelf (where they came from)"
     );
     expect(returnField("ba-asset-ret")).toBeNull();
   });

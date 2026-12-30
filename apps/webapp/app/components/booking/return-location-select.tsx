@@ -57,7 +57,7 @@ export function returnLocationOptions(
   const originLabel =
     origin.label === RETURN_ORIGIN_FALLBACK_LABEL
       ? RETURN_ORIGIN_FALLBACK_LABEL
-      : `${RETURN_ORIGIN_FALLBACK_LABEL} (${origin.label})`;
+      : `${origin.label} (where they came from)`;
   return [
     { value: RETURN_TO_ORIGIN, label: originLabel },
     ...locations

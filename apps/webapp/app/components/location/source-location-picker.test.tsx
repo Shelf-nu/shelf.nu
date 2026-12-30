@@ -111,7 +111,7 @@ describe("SourceLocationPicker disabled options", () => {
 
 describe("SourceLocationPicker search", () => {
   const options = [
-    { value: "", label: "Where they came from (ZZ Shelf)" },
+    { value: "", label: "ZZ Shelf (where they came from)" },
     { value: "loc-a", label: "ZZ Annex" },
     { value: "loc-w", label: "ZZ Warehouse" },
   ];

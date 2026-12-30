@@ -25,7 +25,7 @@
  * "Return to": when the caller may choose (`canChooseReturnLocation`) and the
  * row has a standalone origin (`returnOrigin`), a row under the steppers says
  * where the returned units go and opens the location picker, with the origin
- * first as "Where they came from (<label>)". It shows only while some units
+ * first as "<label> (where they came from)". It shows only while some units
  * are returned (used-up, lost and damaged units never move), the same rule as
  * the web check-in drawer. The choice is handed back with the counts.
  *

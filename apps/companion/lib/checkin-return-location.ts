@@ -48,13 +48,13 @@ export type ReturnChoices = Readonly<Record<string, string>>;
  * they came from.
  *
  * @param origin - The slice's origin as the booking payload sends it
- * @returns "Where they came from (<label>)", or just "Where they came from"
+ * @returns "<label> (where they came from)", or just "Where they came from"
  *   when the origin has no single name
  */
 export function describeReturnOriginOption(origin: ReturnOrigin): string {
   return origin.label === RETURN_ORIGIN_FALLBACK_LABEL
     ? RETURN_ORIGIN_FALLBACK_LABEL
-    : `${RETURN_ORIGIN_FALLBACK_LABEL} (${origin.label})`;
+    : `${origin.label} (where they came from)`;
 }
 
 /**
