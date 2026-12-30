@@ -412,8 +412,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         canUseBookings: canUseBookings(currentOrganization),
         canUseAudits: canUseAudits(currentOrganization),
         unreadUpdatesCount,
-        // A failed read sends 0 with time 0: a live count the tab already
-        // holds is newer and wins, so the last good count is kept.
+        // A failed read sends 0 with time 0: the tab keeps the last good
+        // count it has, from an earlier page load or a live fetch.
         unreadNotificationCount: unreadNotificationCount ?? 0,
         unreadNotificationCountAt:
           unreadNotificationCount === null ? 0 : unreadNotificationCountAt,

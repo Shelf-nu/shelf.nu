@@ -6,7 +6,7 @@
  * the count with a plain `fetch` and the item follows without a page load.
  * A failed fetch changes nothing and never reaches an error boundary; events
  * for another workspace are ignored; of two counts, the one the server read last
- * wins.
+ * wins. A page load whose count could not be read keeps the last good one.
  *
  * Each test renders with its own jotai store, so no count leaks between them.
  *
@@ -16,7 +16,7 @@
 import { useSyncExternalStore } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
-import { createRoutesStub, Outlet } from "react-router";
+import { createRoutesStub, Outlet, useRevalidator } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   NotificationCountListener,
@@ -294,6 +294,122 @@ describe("Notifications sidebar item", () => {
     await renderItem(1);
 
     expect(screen.getByTestId("notifications-menu-dot")).toBeInTheDocument();
+  });
+});
+
+describe("a page load whose count could not be read", () => {
+  /** What the layout loader sends then: 0, with time 0. */
+  const FAILED = { count: 0, countedAt: 0 };
+
+  /**
+   * Renders the item, then loads the page once more per further answer.
+   *
+   * @param answers - The count each page load sends, in order
+   */
+  async function loadPages(
+    answers: { count: number; countedAt: number; organizationId?: string }[]
+  ) {
+    let load = 0;
+    const router: { revalidate?: () => Promise<void> } = {};
+    const Stub = createRoutesStub([
+      {
+        id: "routes/_layout+/_layout",
+        path: "/",
+        loader: () => {
+          const { count, countedAt, organizationId = ORG } = answers[load++];
+          return {
+            unreadNotificationCount: count,
+            unreadNotificationCountAt: countedAt,
+            currentOrganizationId: organizationId,
+          };
+        },
+        HydrateFallback: () => null,
+        Component: function Layout() {
+          router.revalidate = useRevalidator().revalidate;
+          return (
+            <SidebarProvider defaultOpen>
+              <NotificationCountListener />
+              <ul>
+                <NotificationsNavItem />
+              </ul>
+            </SidebarProvider>
+          );
+        },
+      },
+    ]);
+    const store = createStore();
+    const page = () => (
+      <Provider store={store}>
+        <Stub initialEntries={["/"]} />
+      </Provider>
+    );
+    const { unmount } = render(page());
+    await screen.findByRole("link", { name: /Notifications/ });
+    return {
+      loadAgain: async () => {
+        await act(async () => {
+          await router.revalidate?.();
+        });
+        await settle();
+      },
+      /** Signs out and in again: the layout goes and comes back. */
+      signInAgain: async () => {
+        unmount();
+        render(page());
+        await screen.findByRole("link", { name: /Notifications/ });
+      },
+    };
+  }
+
+  it("keeps the count of the page load before it", async () => {
+    const { loadAgain } = await loadPages([
+      { count: 3, countedAt: LOADER_AT },
+      FAILED,
+    ]);
+    expect(shownCount()).toBe("3");
+
+    await loadAgain();
+
+    expect(shownCount()).toBe("3");
+  });
+
+  it("keeps the newer of that count and a live one", async () => {
+    fetchCount.mockResolvedValue(countAnswer(2, LOADER_AT + 1));
+    const { loadAgain } = await loadPages([
+      { count: 1, countedAt: LOADER_AT },
+      { count: 3, countedAt: LOADER_AT + 2 },
+      FAILED,
+    ]);
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await waitFor(() => expect(shownCount()).toBe("2"));
+    await loadAgain();
+    expect(shownCount()).toBe("3");
+
+    await loadAgain();
+
+    expect(shownCount()).toBe("3");
+  });
+
+  it("shows no count from another workspace", async () => {
+    const { loadAgain } = await loadPages([
+      { count: 3, countedAt: LOADER_AT },
+      { ...FAILED, organizationId: "org-other" },
+    ]);
+
+    await loadAgain();
+
+    expect(shownCount()).toBeNull();
+  });
+
+  it("shows no count from before a sign-out", async () => {
+    const { signInAgain } = await loadPages([
+      { count: 3, countedAt: LOADER_AT },
+      FAILED,
+    ]);
+
+    await signInAgain();
+
+    expect(shownCount()).toBeNull();
   });
 });
 

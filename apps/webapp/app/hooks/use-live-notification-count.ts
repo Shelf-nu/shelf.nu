@@ -13,7 +13,8 @@
  * and no error can reach an error boundary.
  *
  * Of the loader's count and a fetched one, the one the server read last wins
- * (`countedAt`), whichever arrived first.
+ * (`countedAt`), whichever arrived first. A page load whose count could not be
+ * read sends time 0; the tab then keeps the last count a page load did send.
  *
  * Ignored events: a change in another workspace (the count covers the
  * current one). The answer also says when the newest notification was
@@ -51,6 +52,13 @@ export const NOTIFICATIONS_PAGE_PATH = "/notifications";
 /** The newest count fetched after a change or a reconnect. */
 export const liveUnreadNotificationCountAtom =
   atom<UnreadNotificationCount | null>(null);
+
+/** The last count a page load sent, for a later one whose count failed. */
+const loadedUnreadNotificationCountAtom = atom<{
+  count: number;
+  countedAt: number;
+  organizationId: string;
+} | null>(null);
 
 /**
  * Fetches the current workspace's unread count. Never throws.
@@ -120,8 +128,21 @@ export function pickUnreadNotificationCount({
 export function useNotificationCountListener() {
   const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
   const organizationId = layoutData?.currentOrganizationId;
+  const loadedCount = layoutData?.unreadNotificationCount ?? 0;
+  const loadedCountAt = layoutData?.unreadNotificationCountAt ?? 0;
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
+  const setLoaded = useSetAtom(loadedUnreadNotificationCountAtom);
   const store = useStore();
+
+  useEffect(() => {
+    // Time 0 is a failed read: keep the count of the load before it.
+    if (!organizationId || loadedCountAt === 0) return;
+    setLoaded({
+      count: loadedCount,
+      countedAt: loadedCountAt,
+      organizationId,
+    });
+  }, [loadedCount, loadedCountAt, organizationId, setLoaded]);
 
   // Same URL as the toast stream, so the tab keeps one connection.
   const tabId = useTabId();
@@ -180,8 +201,12 @@ export function useNotificationCountListener() {
   useEffect(
     () => () => {
       if (pendingFetch.current) clearTimeout(pendingFetch.current);
+      // Signing out leaves the layout, and someone else may sign in on this
+      // tab: neither count may outlive it.
+      setLive(null);
+      setLoaded(null);
     },
-    []
+    [setLive, setLoaded]
   );
 }
 
@@ -200,12 +225,17 @@ export function useUnreadNotificationCount(): number {
   // Read by route id, so a page inside the layout gets the layout's count.
   const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
   const live = useAtomValue(liveUnreadNotificationCountAtom);
+  const loaded = useAtomValue(loadedUnreadNotificationCountAtom);
+  const organizationId = layoutData?.currentOrganizationId ?? "";
+  const countedAt = layoutData?.unreadNotificationCountAt ?? 0;
+  // This page load's count, or the last one sent when its read failed.
+  const pageCount =
+    countedAt === 0 && loaded?.organizationId === organizationId
+      ? loaded
+      : { count: layoutData?.unreadNotificationCount ?? 0, countedAt };
   return pickUnreadNotificationCount({
-    loader: {
-      count: layoutData?.unreadNotificationCount ?? 0,
-      countedAt: layoutData?.unreadNotificationCountAt ?? 0,
-    },
+    loader: pageCount,
     live,
-    organizationId: layoutData?.currentOrganizationId ?? "",
+    organizationId,
   });
 }
