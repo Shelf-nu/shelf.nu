@@ -13,13 +13,24 @@
  * @see {@link file://./service.server.ts} assertMayCompleteAudit, the server refusal
  */
 import { describeRoleAudience } from "~/utils/permissions/role-audience";
-import type { TeamMemberNameFields } from "~/utils/user";
+import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
-/** Says who completes a shared audit: the server's refusal and the pages. */
-export const SHARED_AUDIT_COMPLETION_MESSAGE = `This audit has more than one assignee, so only ${describeRoleAudience(
+/** Who completes a shared audit, "owners, administrators and managers". */
+const SHARED_AUDIT_COMPLETERS = describeRoleAudience(
   (policy) => policy.audits.manageOthers
-)} can complete it.`;
+);
+
+/** Says who completes a shared audit: the server's refusal and the pages. */
+export const SHARED_AUDIT_COMPLETION_MESSAGE = `This audit has more than one assignee, so only ${SHARED_AUDIT_COMPLETERS} can complete it.`;
+
+/** Says, where assignees are picked, what choosing a second one changes. */
+export const SHARED_AUDIT_PICKER_SENTENCE = `With more than one assignee, only ${SHARED_AUDIT_COMPLETERS} can complete the audit.`;
+
+/** Whether an audit is shared: completing it ends it for someone else too. */
+export function isSharedAudit(assigneeCount: number): boolean {
+  return assigneeCount > 1;
+}
 
 /**
  * Whether someone who may act on an audit may also complete it.
@@ -34,7 +45,7 @@ export function canCompleteAudit({
   assigneeCount: number;
   canManageOthers: boolean;
 }): boolean {
-  return canManageOthers || assigneeCount < 2;
+  return canManageOthers || !isSharedAudit(assigneeCount);
 }
 
 /**
@@ -47,11 +58,14 @@ export function canCompleteAudit({
  * @returns The names, in assignment order; empty with fewer than two assignees
  */
 export function assigneesWithoutRecordedScans(
-  assignments: { userId: string; user: TeamMemberNameFields["user"] }[],
+  assignments: {
+    userId: string;
+    user: UserNameFields & { email: string };
+  }[],
   scannedByIds: (string | null)[]
 ): string[] {
-  if (assignments.length < 2) return [];
+  if (!isSharedAudit(assignments.length)) return [];
   return assignments
     .filter(({ userId }) => !scannedByIds.includes(userId))
-    .map(({ user }) => resolveUserDisplayName(user) || user?.email || "");
+    .map(({ user }) => resolveUserDisplayName(user) || user.email);
 }

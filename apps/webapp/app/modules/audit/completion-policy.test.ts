@@ -12,6 +12,7 @@ import {
   assigneesWithoutRecordedScans,
   canCompleteAudit,
   SHARED_AUDIT_COMPLETION_MESSAGE,
+  SHARED_AUDIT_PICKER_SENTENCE,
 } from "./completion-policy";
 
 /** `canCompleteAudit` for a member holding `role`, through the policy table. */
@@ -51,6 +52,9 @@ describe("canCompleteAudit", () => {
   it("names the roles that complete a shared audit", () => {
     expect(SHARED_AUDIT_COMPLETION_MESSAGE).toBe(
       "This audit has more than one assignee, so only owners, administrators and managers can complete it."
+    );
+    expect(SHARED_AUDIT_PICKER_SENTENCE).toBe(
+      "With more than one assignee, only owners, administrators and managers can complete the audit."
     );
   });
 });
