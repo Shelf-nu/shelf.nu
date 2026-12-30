@@ -175,6 +175,20 @@ describe("NextReservationBadge", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("does not show the explanation for focus a click put on the link", () => {
+    loaderWith(
+      reservations({ bookingId: "b-2", bookingName: "Shoot", from: LATER })
+    );
+    render(<NextReservationBadge kind="asset" id="cam-1" />);
+    const link = screen.getByRole("link");
+    // why: the test DOM treats every focus as keyboard focus; a browser does
+    // not match :focus-visible on a link focused by a mouse click.
+    vi.spyOn(link, "matches").mockReturnValue(false);
+
+    act(() => link.focus());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("closes the explanation on Escape while the link keeps focus", () => {
     loaderWith(
       reservations({ bookingId: "b-2", bookingName: "Shoot", from: LATER })
