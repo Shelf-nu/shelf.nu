@@ -16,6 +16,9 @@
  * into both zorm forms (`zo.fields.x()`) and plain `<Form>`s without any
  * server-side change.
  *
+ * Typed text that names no date makes the visible input invalid, so the form
+ * around it does not submit: the wire it would post is not what the user typed.
+ *
  * The picker operates on a NAIVE wall-clock Date: the typed text and the emitted
  * wire are the wall-clock value (no timezone conversion). Each call site's server
  * keeps its own timezone handling (booking `coerceLocalDate`, audit
@@ -25,7 +28,7 @@
  * @see {@link file://../../hooks/use-date-formatter.ts} prefs source
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import type { DateFormatPreference } from "@prisma/client";
 import * as Popover from "@radix-ui/react-popover";
 import { format, isValid, parse } from "date-fns";
@@ -45,11 +48,16 @@ import {
 } from "./calendar-styles";
 
 /**
- * A fixed, unambiguous example date used to render the input placeholder in the
- * user's own format (e.g. "e.g. Jul 24, 2026" / "e.g. 24/07/2026"). The day (24)
- * is > 12 so day/month position can never be confused when teaching the format.
+ * A fixed, unambiguous example date, shown in the user's own format by the
+ * input placeholder ("e.g. Jul 24, 2026" / "e.g. 24/07/2026") and by the message
+ * for unreadable text. The day (24) is > 12 so day/month position can never be
+ * confused when teaching the format. A field whose `min` or `max` rules it out
+ * shows that limit instead.
  */
 const PLACEHOLDER_EXAMPLE_DATE = new Date(2026, 6, 24); // Jul 24, 2026
+
+/** The message for typed text the form cannot use, before any example. */
+const INVALID_DATE_MESSAGE = "Please enter a valid date";
 
 /**
  * Map a workspace `dateFormat` preference to the date-fns token string used both
@@ -98,6 +106,20 @@ function compareDay(a: Date, b: Date): number {
     return a.getDate() < b.getDate() ? -1 : 1;
   }
   return 0;
+}
+
+/**
+ * Read typed text as a date in the user's format. A year of fewer than four
+ * digits is no date: `yyyy` reads "26" as the year 26, which the wire cannot
+ * carry.
+ *
+ * @param text - the raw typed text
+ * @param tokens - the date-fns tokens of the user's format
+ * @returns the date, or `null` when the text names none
+ */
+function readTypedDate(text: string, tokens: string): Date | null {
+  const parsed = parse(text, tokens, new Date());
+  return isValid(parsed) && parsed.getFullYear() >= 1000 ? parsed : null;
 }
 
 /** Props for {@link DateTimePicker}. Frozen by the interfaces contract. */
@@ -193,6 +215,89 @@ export function partsToWire(
   return `${datePart}T${time || "00:00"}`;
 }
 
+/** The value the field holds and the text the user sees for it. */
+type DateFieldState = {
+  /** The wire string, "" while the field holds no date. */
+  internalWire: string;
+  /**
+   * The RAW text in the date input, the user's source of truth WHILE typing.
+   * Never derive it from the wire: that overwrites text still being typed.
+   */
+  typedText: string;
+  /**
+   * Whether the typed text can be submitted. "readable": empty, or a valid
+   * in-range date. "unreadable": neither, while the user is still typing, so
+   * the message waits. "reported": neither, and the message shows, from a blur
+   * or a refused submit until the next edit.
+   */
+  textState: "readable" | "unreadable" | "reported";
+  /**
+   * The time beside unreadable text, for the corrected date. Leaving the field
+   * with such text empties the wire, which carries the time otherwise.
+   */
+  keptTime: string;
+};
+
+type DateFieldAction =
+  /** Typing, the calendar, Clear, the time or the parent set a date or none. */
+  | { type: "wire_set"; wire: string; text: string }
+  /** The parent handed back the wire this field sent it. */
+  | { type: "wire_echoed"; wire: string }
+  /** An edit left text that is no usable date. */
+  | { type: "unreadable_typed"; text: string }
+  /** The user left the field with such text. */
+  | { type: "unreadable_left"; time: string }
+  /** A submit was refused because of such text. */
+  | { type: "unreadable_refused" }
+  /** The time changed beside such text. */
+  | { type: "time_kept"; time: string }
+  /** The user left the field with text that can be submitted. */
+  | { type: "text_normalized"; text: string };
+
+function dateFieldReducer(
+  state: DateFieldState,
+  action: DateFieldAction
+): DateFieldState {
+  switch (action.type) {
+    case "wire_set":
+      return {
+        internalWire: action.wire,
+        typedText: action.text,
+        textState: "readable",
+        keptTime: "",
+      };
+    case "wire_echoed":
+      return { ...state, internalWire: action.wire };
+    case "unreadable_typed":
+      return { ...state, typedText: action.text, textState: "unreadable" };
+    case "unreadable_left":
+      return {
+        ...state,
+        internalWire: "",
+        textState: "reported",
+        keptTime: action.time,
+      };
+    case "unreadable_refused":
+      return { ...state, textState: "reported" };
+    case "time_kept":
+      return { ...state, keptTime: action.time };
+    case "text_normalized":
+      return { ...state, typedText: action.text, textState: "readable" };
+  }
+}
+
+/**
+ * Render a wire as canonical text in the user's format.
+ *
+ * @param wire - the wire string
+ * @param tokens - the date-fns tokens of the user's format
+ * @returns the text, or "" when the wire holds no date
+ */
+function wireToText(wire: string, tokens: string): string {
+  const { date } = parseWireToParts(wire);
+  return date ? format(date, tokens) : "";
+}
+
 /**
  * Shared date / datetime picker. See file header for the wire contract.
  *
@@ -233,27 +338,24 @@ export function DateTimePicker({
   // ref a pointer-down / focus on the input reads as "interact outside" and
   // dismisses the popover the same tick it opened. We use it to veto that.
   const fieldRef = useRef<HTMLDivElement>(null);
-  // The last wire string this component emitted via `commit`/onChange. A
+  const inputRef = useRef<HTMLInputElement>(null);
+  // The last wire string this component emitted via `emit`/onChange. A
   // controlled parent round-trips it back through `value`; the sync effect below
   // uses this to tell its OWN echo (preserve local typing state) from a genuine
   // external change (normalize + clear error). See the effect and the
   // invalid-blur note in handleTypedBlur.
   const lastEmittedRef = useRef<string | null>(null);
-  const [internalWire, setInternalWire] = useState<string>(
-    () => value ?? defaultValue ?? ""
-  );
-  // The RAW text in the date input. It is the user's source-of-truth WHILE
-  // typing; every other source updates it explicitly (never a blanket
-  // wire→text effect, which would clobber mid-typing input).
-  const [typedText, setTypedText] = useState<string>(() => {
-    const { date } = parseWireToParts(value ?? defaultValue ?? "");
-    return date ? format(date, tokens) : "";
-  });
-  // Internal validation message for a NON-EMPTY typed value that does not
-  // resolve to a valid, in-range date. Set on blur (never mid-typing) so a
-  // stale prior wire is not silently submitted; rendered exactly like the
-  // external `error` prop. `null` when the typed value is empty or valid.
-  const [typedError, setTypedError] = useState<string | null>(null);
+  const [{ internalWire, typedText, textState, keptTime }, dispatch] =
+    useReducer(
+      dateFieldReducer,
+      value ?? defaultValue ?? "",
+      (wire): DateFieldState => ({
+        internalWire: wire,
+        typedText: wireToText(wire, tokens),
+        textState: "readable",
+        keptTime: "",
+      })
+    );
 
   // In controlled mode, reflect the external value into internal state AND
   // re-normalize the text to canonical format. This only fires on external
@@ -262,60 +364,104 @@ export function DateTimePicker({
   useEffect(() => {
     if (!isControlled) return;
     const nextWire = value ?? "";
-    // Always reflect the controlled value into the submitted/internal wire.
-    setInternalWire(nextWire);
     // Echo of our OWN emit: the parent reflected back exactly what we just sent
     // through onChange. Local typed text + validity are authoritative here (an
     // invalid value the user is still correcting, or in-progress typing), so do
-    // NOT normalize the text or clear the error. Without this guard, an invalid
-    // blur — which commits "" so required/zod fails instead of submitting the
-    // stale prior value — would bounce back as value="" and erase both the
-    // invalid text and its inline "Please enter a valid date" message.
-    if (nextWire === lastEmittedRef.current) return;
+    // NOT normalize the text or clear the error. An invalid blur empties the
+    // value so a controlled parent stops using the old date. Without this guard
+    // it would bounce back as value="" and erase the invalid text, its inline
+    // message and with them the field's own validity, which refuses the submit.
+    if (nextWire === lastEmittedRef.current) {
+      dispatch({ type: "wire_echoed", wire: nextWire });
+      return;
+    }
     // Genuine EXTERNAL change (navigating to a different booking, or a sibling
     // field auto-adjusting this one): normalize the text, drop any stale error.
-    const { date } = parseWireToParts(nextWire);
-    setTypedText(date ? format(date, tokens) : "");
-    setTypedError(null);
+    dispatch({
+      type: "wire_set",
+      wire: nextWire,
+      text: wireToText(nextWire, tokens),
+    });
   }, [isControlled, value, tokens]);
 
+  // One message for the page and the browser's own bubble. The example shows the
+  // format, and that a year needs four digits. It is always a date the field
+  // accepts. A typed date outside min/max is in the right format: no example.
+  let exampleDate = PLACEHOLDER_EXAMPLE_DATE;
+  if (min && min > exampleDate) exampleDate = min;
+  if (max && max < exampleDate) exampleDate = max;
+  const exampleText = format(exampleDate, tokens);
+  const unreadableMessage = readTypedDate(typedText, tokens)
+    ? INVALID_DATE_MESSAGE
+    : `${INVALID_DATE_MESSAGE}, like ${exampleText}`;
+
+  // Refuse every submit of the form while the text is unreadable. The browser
+  // asks the input itself, except in a `noValidate` form: that one submits
+  // without asking, so it is asked here, before the form's own handlers.
+  const isUnreadable = textState !== "readable";
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.setCustomValidity(isUnreadable ? unreadableMessage : "");
+    const { form } = input;
+    if (!isUnreadable || !form) return;
+    const refuseSubmit = (event: Event) => {
+      if (input.reportValidity()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    form.addEventListener("submit", refuseSubmit, true);
+    return () => form.removeEventListener("submit", refuseSubmit, true);
+  }, [isUnreadable, unreadableMessage]);
+
   const wire = internalWire;
-  const { date: selectedDate, time } = parseWireToParts(wire);
+  const { date: selectedDate, time: wireTime } = parseWireToParts(wire);
+  const time = wireTime || keptTime;
 
   // The wire SUBMITTED to the server is always re-derived from the parsed parts,
   // never `internalWire` verbatim. A seeded/controlled value may carry seconds
   // (e.g. `dateForDateTimeInputValue` → "YYYY-MM-DDTHH:mm:ss") or an offset; the
   // servers parse with DATE_TIME_FORMAT ("yyyy-MM-dd'T'HH:mm") / "YYYY-MM-DD" and
   // reject anything else. Normalizing here guarantees a canonical wire regardless
-  // of the incoming format. Empty/invalid selection → "" (caught by validation).
+  // of the incoming format. An empty or invalid wire gives "".
   const submittedWire = partsToWire(
     selectedDate,
     mode === "datetime" ? time : "",
     mode
   );
 
-  /** Commit a new wire string: update internal state + notify parent. */
-  const commit = (nextWire: string) => {
+  /** Tell the parent about a new wire string. */
+  const emit = (nextWire: string) => {
     // Record what we emit so the controlled sync effect can recognize the
     // parent's echo of this exact value and preserve local typing state.
     lastEmittedRef.current = nextWire;
-    setInternalWire(nextWire);
     onChange?.(nextWire);
+  };
+
+  /**
+   * Commit a value the user chose: update the field + notify the parent.
+   *
+   * @param nextWire - the wire string to submit, "" for no date
+   * @param text - the text to show for it
+   */
+  const commit = (nextWire: string, text: string) => {
+    dispatch({ type: "wire_set", wire: nextWire, text });
+    emit(nextWire);
   };
 
   /**
    * Parse typed text in the workspace format and return the Date only when it
    * is valid AND within the min/max bounds (day granularity). Returns `null`
-   * for empty, unparseable, or out-of-range input. Shared by the change (commit
-   * gating) and blur (validity surfacing) handlers so both agree on validity.
+   * for empty, unparseable, or out-of-range input.
+   * Shared by the change (commit gating) and blur (validity surfacing) handlers
+   * so both agree on validity.
    *
    * @param text - the raw typed text
    * @returns the parsed in-range Date, or `null` when invalid/out-of-range
    */
   const parseTypedText = (text: string): Date | null => {
-    if (text.trim() === "") return null;
-    const parsed = parse(text, tokens, new Date());
-    if (!isValid(parsed)) return null;
+    const parsed = readTypedDate(text, tokens);
+    if (!parsed) return null;
     if (min && compareDay(parsed, min) < 0) return null;
     if (max && compareDay(parsed, max) > 0) return null;
     return parsed;
@@ -326,24 +472,25 @@ export function DateTimePicker({
    * the wire only when the text parses to a valid date within min/max (day
    * granularity). Empty text commits "". Invalid/partial text leaves the wire
    * unchanged (mid-typing) — validated on blur. Clears any prior "invalid date"
-   * message as soon as the user edits (it re-surfaces on blur if still invalid).
+   * message as soon as the user edits (it re-surfaces on blur or on a refused
+   * submit if still invalid).
    */
   const handleTypedChange = (text: string) => {
-    setTypedText(text);
-    setTypedError(null);
-
     if (text.trim() === "") {
-      commit("");
+      commit("", text);
       return;
     }
 
     const parsed = parseTypedText(text);
-    if (!parsed) return;
+    if (!parsed) {
+      dispatch({ type: "unreadable_typed", text });
+      return;
+    }
 
     // Preserve the current time in datetime mode; a fresh pick falls back to the
     // partsToWire default ("00:00") for consistency across the picker.
     const nextTime = mode === "datetime" ? time : "";
-    commit(partsToWire(parsed, nextTime, mode));
+    commit(partsToWire(parsed, nextTime, mode), text);
   };
 
   /**
@@ -351,64 +498,74 @@ export function DateTimePicker({
    * in-range value is normalized to the canonical workspace format. A NON-EMPTY
    * value that does not resolve to a valid, in-range date is NOT silently
    * reverted to the prior value: the typed text is kept, an internal error is
-   * surfaced, and the wire is cleared so downstream `required`/zod validation
-   * fails rather than the form silently submitting the stale prior wire.
+   * surfaced, and the wire is cleared so a controlled parent does not go on
+   * using the stale prior date. The time stays for the corrected date.
    */
   const handleTypedBlur = () => {
     if (typedText.trim() === "") {
-      // Cleared field — keep the empty state (already committed "" on change).
-      setTypedError(null);
-      setTypedText("");
+      // Cleared field: keep the empty state (already committed "" on change).
+      dispatch({ type: "text_normalized", text: "" });
       return;
     }
 
     const parsed = parseTypedText(typedText);
     if (parsed) {
       // Valid in-range date: normalize the text, drop any error.
-      setTypedError(null);
-      setTypedText(dateToText(parsed));
+      dispatch({ type: "text_normalized", text: dateToText(parsed) });
       return;
     }
 
-    // Invalid, non-empty text: surface an error and clear the stale wire so the
-    // prior value can't be submitted. The invalid text stays visible for the
-    // user to correct.
-    setTypedError("Please enter a valid date");
-    commit("");
+    // Invalid, non-empty text: surface an error and clear the stale wire. The
+    // invalid text stays visible for the user to correct.
+    dispatch({ type: "unreadable_left", time });
+    emit("");
+  };
+
+  /**
+   * A submit was refused. When unreadable text is why, show the message and
+   * close the calendar that opens over it. An empty required field also lands
+   * here and keeps the browser's own message.
+   */
+  const handleInvalid = () => {
+    if (!isUnreadable) return;
+    dispatch({ type: "unreadable_refused" });
+    setOpen(false);
   };
 
   const handleDaySelect = (day: Date | undefined) => {
     // Datetime keeps the current time; a fresh pick falls back to the
     // partsToWire default ("00:00") for consistency across the picker.
     const nextTime = mode === "datetime" ? time : "";
-    setTypedText(dateToText(day));
-    setTypedError(null);
-    commit(partsToWire(day, nextTime, mode));
+    commit(partsToWire(day, nextTime, mode), dateToText(day));
     setOpen(false);
   };
 
   const handleNativeTimeChange = (nextTime: string) => {
-    // No date selected yet → ignore the time change rather than silently
-    // committing today as the base date (which would set the field to today).
-    if (!selectedDate) return;
-    setTypedText(dateToText(selectedDate));
-    commit(partsToWire(selectedDate, nextTime, "datetime"));
+    // No date to join: never commit today as the base date. Beside unreadable
+    // text the time waits for the corrected date, in an empty field it is ignored.
+    if (!selectedDate) {
+      if (isUnreadable) dispatch({ type: "time_kept", time: nextTime });
+      return;
+    }
+    commit(
+      partsToWire(selectedDate, nextTime, "datetime"),
+      dateToText(selectedDate)
+    );
   };
 
   const handleClear = () => {
-    setTypedText("");
-    setTypedError(null);
-    commit("");
+    commit("", "");
     setOpen(false);
   };
 
   // Stable id linking the field to its error message via aria-describedby.
   const errorId = `${name}-error`;
 
-  // External (server/validation) error takes precedence; otherwise fall back to
-  // the internal typed-validity error. Drives the red border, aria-invalid, and
-  // the error message below the field — one rendering path for both sources.
-  const displayError = error || typedError;
+  // The typed-validity error wins over the external (server/validation) one,
+  // which speaks of the emptied wire, not of the text the user sees. Drives the
+  // red border, aria-invalid, and the error message below the field: one
+  // rendering path for both sources.
+  const displayError = textState === "reported" ? unreadableMessage : error;
 
   // Placeholder: a caller-supplied override wins. Otherwise — because this is a
   // TYPEABLE input — show a concrete EXAMPLE date in the user's own format
@@ -418,7 +575,7 @@ export function DateTimePicker({
   const placeholderText =
     placeholder && placeholder !== "Select date"
       ? placeholder
-      : `e.g. ${format(PLACEHOLDER_EXAMPLE_DATE, tokens)}`;
+      : `e.g. ${exampleText}`;
 
   // Build react-day-picker disabled matchers from min/max bounds.
   const disabledMatchers: Matcher[] = [];
@@ -459,6 +616,7 @@ export function DateTimePicker({
               )}
             >
               <input
+                ref={inputRef}
                 type="text"
                 value={typedText}
                 onChange={(e) => handleTypedChange(e.target.value)}
@@ -466,8 +624,11 @@ export function DateTimePicker({
                 // Open the calendar as soon as the field is focused — users who
                 // never think to click the calendar icon still get the picker.
                 // Focus is kept in the input (see Content onOpenAutoFocus) so the
-                // calendar appearing doesn't block typing.
-                onFocus={() => setOpen(true)}
+                // calendar appearing doesn't block typing. Not over a shown
+                // message, which sits where the calendar opens; the icon still
+                // opens it then.
+                onFocus={() => setOpen(textState !== "reported")}
+                onInvalid={handleInvalid}
                 placeholder={placeholderText}
                 disabled={disabled}
                 required={required}
@@ -541,6 +702,16 @@ export function DateTimePicker({
             // focus). Without this, Radix moves focus into the day grid, which
             // would blur the input and stop the user from typing a date.
             onOpenAutoFocus={(e) => e.preventDefault()}
+            // On close, Radix moves the focus to the calendar button. That is
+            // right when the focus was in the calendar, which leaves it on the
+            // body or on the dialog around this field. A control that has the
+            // focus keeps it: the text input, or an earlier field the browser
+            // points at when it refuses a submit for both.
+            onCloseAutoFocus={(e) => {
+              if (!document.activeElement?.contains(fieldRef.current)) {
+                e.preventDefault();
+              }
+            }}
             // The input is the Anchor, not the Trigger, so Radix treats the
             // focus/pointer-down that OPENS the calendar as an outside
             // interaction and dismisses it the same tick. Veto dismissal when
@@ -570,10 +741,17 @@ export function DateTimePicker({
               components={{ Chevron: CalendarChevron }}
             />
 
-            {clearable && selectedDate ? (
+            {/* Also for unreadable text, which has no date once the field is
+                left. */}
+            {clearable && (selectedDate || typedText) ? (
               <div className="mt-3 flex justify-end border-t border-gray-100 pt-3">
                 <button
                   type="button"
+                  // Leaving the field shows the message, which can move this
+                  // button before the click lands. Keep the focus there.
+                  onMouseDown={(e) => {
+                    if (isUnreadable) e.preventDefault();
+                  }}
                   onClick={handleClear}
                   className="flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-gray-700"
                 >
