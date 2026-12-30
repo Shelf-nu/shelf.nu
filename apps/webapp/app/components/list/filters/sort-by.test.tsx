@@ -139,6 +139,60 @@ describe("SortBy", () => {
     });
   });
 
+  describe("a default direction per option", () => {
+    const perOptionProps = {
+      ...defaultProps,
+      defaultSortingBy: "name" as const,
+      defaultSortingDirection: {
+        name: "asc",
+        createdAt: "desc",
+        status: "asc",
+      } as const,
+    };
+
+    it.each([
+      // No sort in the URL: the default option in its own direction.
+      { orderBy: null, orderDirection: null, shows: ["name", "asc"] },
+      // An option chosen without a direction starts in its own.
+      {
+        orderBy: "createdAt",
+        orderDirection: null,
+        shows: ["createdAt", "desc"],
+      },
+      { orderBy: "status", orderDirection: null, shows: ["status", "asc"] },
+      // An invalid value falls back to what the server sorts by.
+      {
+        orderBy: "createdAt",
+        orderDirection: "up",
+        shows: ["createdAt", "desc"],
+      },
+      { orderBy: "nope", orderDirection: "up", shows: ["name", "asc"] },
+      // A valid direction in the URL wins.
+      {
+        orderBy: "createdAt",
+        orderDirection: "asc",
+        shows: ["createdAt", "asc"],
+      },
+    ])(
+      "shows $shows for orderBy=$orderBy, orderDirection=$orderDirection",
+      ({ orderBy, orderDirection, shows }) => {
+        mockSearchParams.delete("orderBy");
+        mockSearchParams.delete("orderDirection");
+        if (orderBy) mockSearchParams.set("orderBy", orderBy);
+        if (orderDirection) {
+          mockSearchParams.set("orderDirection", orderDirection);
+        }
+
+        render(<SortBy {...perOptionProps} />);
+
+        const [orderBySelect, directionSelect] =
+          screen.getAllByRole("combobox");
+        expect(orderBySelect).toHaveValue(shows[0]);
+        expect(directionSelect).toHaveValue(shows[1]);
+      }
+    );
+  });
+
   describe("select interactions", () => {
     it("updates URL params immutably when orderBy changes", () => {
       let capturedUpdater: ((prev: URLSearchParams) => URLSearchParams) | null =

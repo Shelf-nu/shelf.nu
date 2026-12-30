@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
+import { findManyFake } from "@helpers/find-many-fake";
 import { recordEvents } from "~/modules/activity-event/service.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import { createNotes } from "~/modules/note/service.server";
@@ -9,6 +10,7 @@ import {
   applyAssetModelDefaultsToAssets,
   fillAssetFormDataFromModel,
   fillLinkedAssetsFromModel,
+  getModelDefaultFieldOptions,
   parseModelDefaultsFromFormData,
   saveAssetModelCustomFieldDefaults,
 } from "./defaults.server";
@@ -135,6 +137,36 @@ describe("fillAssetFormDataFromModel", () => {
     expect(formData.get("category")).toBe("");
     expect(formData.get("valuation")).toBe("");
     expect(formData.get("cf-brand")).toBe("");
+  });
+});
+
+describe("getModelDefaultFieldOptions", () => {
+  it("offers the active fields A to Z", async () => {
+    dbMock.customField.findMany.mockImplementationOnce(
+      findManyFake(
+        [
+          { id: "1", name: "ZZ Zone 10", active: true },
+          { id: "2", name: "ZZ Off", active: false },
+          { id: "3", name: "ZZ Zone 2", active: true },
+          { id: "4", name: "zz easel", active: true },
+        ].map((row) => ({
+          ...row,
+          type: "TEXT",
+          organizationId: "org-1",
+          deletedAt: null,
+        }))
+      )
+    );
+
+    const fields = await getModelDefaultFieldOptions({
+      organizationId: "org-1",
+    });
+
+    expect(fields.map((option) => option.name)).toEqual([
+      "zz easel",
+      "ZZ Zone 2",
+      "ZZ Zone 10",
+    ]);
   });
 });
 

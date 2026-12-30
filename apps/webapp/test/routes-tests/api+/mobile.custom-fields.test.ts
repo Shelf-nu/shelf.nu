@@ -215,14 +215,6 @@ describe("GET /api/mobile/custom-fields", () => {
     }
 
     expect(body.customFields[0]).toMatchObject({
-      id: "cf-1",
-      name: "Serial Number",
-      type: "TEXT",
-      helpText: "Where to find it",
-      required: true,
-      options: null,
-    });
-    expect(body.customFields[1]).toMatchObject({
       id: "cf-2",
       name: "Condition",
       type: "OPTION",
@@ -230,6 +222,43 @@ describe("GET /api/mobile/custom-fields", () => {
       required: false,
       options: ["new", "used"],
     });
+    expect(body.customFields[1]).toMatchObject({
+      id: "cf-1",
+      name: "Serial Number",
+      type: "TEXT",
+      helpText: "Where to find it",
+      required: true,
+      options: null,
+    });
+  });
+
+  it("returns the fields A to Z, the order the app shows them in", async () => {
+    vi.mocked(db.customField.findMany).mockResolvedValue(
+      ["ZZ Zone 10", "ZZ Filter", "zz easel", "ZZ Étagère", "ZZ Zone 2"].map(
+        (name, index) => ({
+          id: `cf-${index}`,
+          name,
+          type: "TEXT",
+          format: "PLAIN",
+          helpText: null,
+          required: false,
+          options: [],
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        })
+      ) as never
+    );
+
+    const request = createRequest({ orgId: "org-1" });
+    const result = await loader(createLoaderArgs({ request }));
+    const body = await (result as unknown as Response).json();
+
+    expect(body.customFields.map((cf: { name: string }) => cf.name)).toEqual([
+      "zz easel",
+      "ZZ Étagère",
+      "ZZ Filter",
+      "ZZ Zone 2",
+      "ZZ Zone 10",
+    ]);
   });
 
   it("returns each field's format so the app can treat Link fields as links", async () => {

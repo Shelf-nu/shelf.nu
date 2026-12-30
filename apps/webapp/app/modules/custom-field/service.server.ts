@@ -19,7 +19,9 @@ import {
   rethrowIfClientError,
 } from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
+import { resolveNamedListSort } from "~/utils/list";
 import { assertCategoriesBelongToOrg } from "~/utils/org-validation.server";
+import { findNameSortedPage, sortByName } from "~/utils/sort-by-name";
 import type { OptionRename } from "./option-list";
 import type { CustomFieldDraftPayload } from "./types";
 import { recordEvents } from "../activity-event/service.server";
@@ -128,6 +130,45 @@ export async function createCustomField({
   }
 }
 
+/**
+ * Builds the where clause of the custom fields list. The list, its count and a
+ * "select all" bulk action share it, so an action covers exactly the fields
+ * the list shows.
+ *
+ * @param params.organizationId - The workspace whose fields to match
+ * @param params.search - The list's search text, matched against the name
+ * @returns A where clause for the fields that are not deleted
+ */
+export function getCustomFieldsWhereInput({
+  organizationId,
+  search,
+}: {
+  organizationId: Organization["id"];
+  search?: string | null;
+}): Prisma.CustomFieldWhereInput {
+  const where: Prisma.CustomFieldWhereInput = {
+    organizationId,
+    deletedAt: null,
+  };
+
+  if (search) {
+    where.name = {
+      contains: search,
+      mode: "insensitive",
+    };
+  }
+
+  return where;
+}
+
+/**
+ * Loads one page of the custom fields list, with the number of assets each
+ * field is used on. Active fields come before inactive ones in every sort.
+ *
+ * @returns The page of fields, A to Z unless another sort is requested, and
+ *   the total matching the search
+ * @throws {ShelfError} If a query fails
+ */
 export async function getFilteredAndPaginatedCustomFields(params: {
   organizationId: Organization["id"];
   /** Page number. Starts at 1 */
@@ -135,6 +176,10 @@ export async function getFilteredAndPaginatedCustomFields(params: {
   /** Items to be loaded per page */
   perPage?: number;
   search?: string | null;
+  /** Requested sort column, raw from the URL */
+  orderBy?: string | null;
+  /** Requested sort direction, raw from the URL */
+  orderDirection?: string | null;
 }) {
   const { organizationId, page = 1, perPage = 8, search } = params;
 
@@ -142,29 +187,40 @@ export async function getFilteredAndPaginatedCustomFields(params: {
     const skip = page > 1 ? (page - 1) * perPage : 0;
     const take = perPage >= 1 ? perPage : 8; // min 1 and max 25 per page
 
-    /** Default value of where. Takes the items belonging to current user */
-    const where: Prisma.CustomFieldWhereInput = {
-      organizationId,
-      deletedAt: null,
-    };
-
-    /** If the search string exists, add it to the where object */
-    if (search) {
-      where.name = {
-        contains: search,
-        mode: "insensitive",
-      };
-    }
+    const where = getCustomFieldsWhereInput({ organizationId, search });
+    const sort = resolveNamedListSort(params);
+    const include = { categories: true } satisfies Prisma.CustomFieldInclude;
 
     const [customFields, totalCustomFields, usageCounts] = await Promise.all([
       /** Get the items */
-      db.customField.findMany({
-        skip,
-        take,
-        where,
-        orderBy: [{ active: "desc" }, { updatedAt: "desc" }],
-        include: { categories: true },
-      }),
+      sort.orderBy === "name"
+        ? findNameSortedPage({
+            readNames: () =>
+              db.customField.findMany({
+                where,
+                select: { id: true, name: true, active: true },
+              }),
+            readRows: (ids) =>
+              db.customField.findMany({
+                where: { ...where, id: { in: ids } },
+                include,
+              }),
+            compareFirst: (a, b) => Number(b.active) - Number(a.active),
+            orderDirection: sort.orderDirection,
+            skip,
+            take,
+          })
+        : db.customField.findMany({
+            skip,
+            take,
+            where,
+            orderBy: [
+              { active: "desc" },
+              { [sort.orderBy]: sort.orderDirection },
+              { id: "asc" },
+            ],
+            include,
+          }),
 
       /** Count them */
       db.customField.count({ where }),
@@ -923,7 +979,7 @@ export async function getAssetCustomFieldValues({
  * @param params.category - Optional category ID to filter by. When provided, returns fields specific to this category AND uncategorized fields
  * @param params.includeAllCategories - When true, ignores category filtering and returns ALL active custom fields. Takes precedence over category param
  *
- * @returns Array of CustomField objects that are active and match the category filtering criteria
+ * @returns Array of CustomField objects that are active and match the category filtering criteria, A to Z by name
  *
  * @example
  * // Get all active custom fields for asset index or similar global contexts
@@ -949,7 +1005,7 @@ export async function getActiveCustomFields({
   includeAllCategories?: boolean;
 }) {
   try {
-    return await db.customField.findMany({
+    const customFields = await db.customField.findMany({
       where: {
         organizationId,
         active: { equals: true },
@@ -972,6 +1028,8 @@ export async function getActiveCustomFields({
           : { categories: { none: {} } }), // Only uncategorized fields
       },
     });
+
+    return sortByName(customFields);
   } catch (cause) {
     throw new ShelfError({
       cause,

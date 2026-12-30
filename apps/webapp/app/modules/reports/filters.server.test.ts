@@ -7,6 +7,7 @@
 
 import { CustomFieldType } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { findManyFake } from "@helpers/find-many-fake";
 
 // why: the resolver verifies ids against the database; the tests drive it
 // with fixed lookups so the scoping rules, not Prisma, are under test.
@@ -355,7 +356,30 @@ describe("loadReportFilterOptions", () => {
     expect(options.statuses).toEqual([]);
   });
 
-  it("offers TEXT, OPTION and BOOLEAN custom fields, TEXT values on demand", async () => {
+  it("offers the first 25 categories A to Z", async () => {
+    // Written from 30 down to 0; "ZZ Shelf 0" is another organization's.
+    vi.mocked(db.category.findMany).mockImplementation(
+      findManyFake(
+        Array.from({ length: 31 }, (_, index) => ({
+          id: `cat-${index}`,
+          name: `ZZ Shelf ${30 - index}`,
+          color: "#fff",
+          organizationId: index === 30 ? "org-2" : "org-1",
+        }))
+      ) as never
+    );
+
+    const { categories } = await loadReportFilterOptions({
+      organizationId: "org-1",
+      reportDef: reportWith(["category"]),
+    });
+
+    expect(categories.map((category) => category.name)).toEqual(
+      Array.from({ length: 25 }, (_, index) => `ZZ Shelf ${index + 1}`)
+    );
+  });
+
+  it("offers TEXT, OPTION and BOOLEAN custom fields A to Z, TEXT values on demand", async () => {
     vi.mocked(db.customField.findMany).mockResolvedValue([
       { id: "f-text", name: "Fund", type: CustomFieldType.TEXT, options: [] },
       {
@@ -384,20 +408,20 @@ describe("loadReportFilterOptions", () => {
 
     expect(options.customFields).toEqual([
       {
-        id: "f-text",
-        name: "Fund",
-        type: CustomFieldType.TEXT,
-        values: [],
-        hasMoreValues: false,
-        valuesOnDemand: true,
-      },
-      {
         id: "f-opt",
         name: "Colour",
         type: CustomFieldType.OPTION,
         values: ["Red", "Blue"],
         hasMoreValues: false,
         valuesOnDemand: false,
+      },
+      {
+        id: "f-text",
+        name: "Fund",
+        type: CustomFieldType.TEXT,
+        values: [],
+        hasMoreValues: false,
+        valuesOnDemand: true,
       },
       {
         id: "f-bool",

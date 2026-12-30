@@ -1,5 +1,12 @@
 import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { countFake, findManyFake } from "@helpers/find-many-fake";
+import {
+  NAMED_LIST_ORG,
+  NAMED_LIST_ROWS,
+  NAMED_LIST_SORT_CASES,
+  TIED_LIST_ROWS,
+} from "@helpers/named-list-sort-cases";
 import { ShelfError } from "~/utils/error";
 
 // why: these are unit tests of the service's control flow; the rename SQL and
@@ -10,6 +17,8 @@ vi.mock("~/database/db.server", () => ({
     $queryRaw: vi.fn(),
     customField: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
+      count: vi.fn(),
       delete: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),
@@ -52,6 +61,8 @@ const { db } = await import("~/database/db.server");
 const {
   createCustomField,
   createCustomFieldsIfNotExists,
+  getActiveCustomFields,
+  getFilteredAndPaginatedCustomFields,
   getOptionUsageCounts,
   softDeleteCustomField,
   updateCustomField,
@@ -59,6 +70,179 @@ const {
 } = await import("./service.server");
 
 const dbTransactionMock = vi.mocked(db.$transaction);
+
+/** Puts `rows` in the mocked custom field table: active, on every category. */
+function seedCustomFields(
+  rows: {
+    id: string;
+    name: string;
+    active?: boolean;
+    categories?: { id: string }[];
+  }[]
+) {
+  const table = rows.map((row) => ({
+    active: true,
+    deletedAt: null,
+    categories: [],
+    organizationId: NAMED_LIST_ORG,
+    ...row,
+  }));
+  vi.mocked(db.customField.findMany).mockImplementation(
+    findManyFake(table) as never
+  );
+  vi.mocked(db.customField.count).mockImplementation(countFake(table) as never);
+}
+
+describe("getFilteredAndPaginatedCustomFields", () => {
+  /** Loads the list on a page large enough for every row, unless told. */
+  const list = (
+    params: Partial<
+      Parameters<typeof getFilteredAndPaginatedCustomFields>[0]
+    > = {}
+  ) =>
+    getFilteredAndPaginatedCustomFields({
+      organizationId: NAMED_LIST_ORG,
+      perPage: 20,
+      ...params,
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.$queryRaw).mockResolvedValue([]);
+  });
+
+  it.each(NAMED_LIST_SORT_CASES)(
+    "sorts by orderBy=$orderBy, orderDirection=$orderDirection",
+    async ({ orderBy, orderDirection, expected }) => {
+      seedCustomFields(NAMED_LIST_ROWS);
+
+      const { customFields } = await list({ orderBy, orderDirection });
+
+      expect(customFields.map((field) => field.name)).toEqual(expected);
+    }
+  );
+
+  it.each([
+    { orderBy: "name", orderDirection: "asc", expected: "r4 r1 r3 r2 r5" },
+    { orderBy: "name", orderDirection: "desc", expected: "r1 r4 r5 r2 r3" },
+    { orderBy: "createdAt", orderDirection: "asc", expected: "r4 r1 r2 r5 r3" },
+    {
+      orderBy: "createdAt",
+      orderDirection: "desc",
+      expected: "r1 r4 r3 r5 r2",
+    },
+    { orderBy: "updatedAt", orderDirection: "asc", expected: "r1 r4 r3 r5 r2" },
+    {
+      orderBy: "updatedAt",
+      orderDirection: "desc",
+      expected: "r4 r1 r2 r5 r3",
+    },
+  ])(
+    "keeps active fields first for $orderBy $orderDirection",
+    async ({ orderBy, orderDirection, expected }) => {
+      seedCustomFields(
+        NAMED_LIST_ROWS.map((row) => ({
+          ...row,
+          active: ["r1", "r4"].includes(row.id),
+        }))
+      );
+
+      const { customFields } = await list({ orderBy, orderDirection });
+
+      expect(customFields.map((field) => field.id).join(" ")).toBe(expected);
+    }
+  );
+
+  it.each(["name", "createdAt"])(
+    "shows every field once across pages when %s ties",
+    async (orderBy) => {
+      seedCustomFields(TIED_LIST_ROWS);
+
+      const first = await list({ orderBy, page: 1, perPage: 3 });
+      const second = await list({ orderBy, page: 2, perPage: 3 });
+
+      expect(first.customFields.map((f) => f.id)).toEqual(["a", "b", "c"]);
+      expect(second.customFields.map((f) => f.id)).toEqual(["d", "e"]);
+      expect(second.totalCustomFields).toBe(5);
+    }
+  );
+
+  it("lists and counts only the fields matching the search", async () => {
+    seedCustomFields(NAMED_LIST_ROWS);
+
+    const { customFields, totalCustomFields } = await list({ search: "zone" });
+
+    expect(customFields.map((f) => f.name)).toEqual([
+      "ZZ Zone 2",
+      "ZZ Zone 10",
+    ]);
+    expect(totalCustomFields).toBe(2);
+  });
+
+  it("applies the search and the organization to the page's rows too", async () => {
+    seedCustomFields(NAMED_LIST_ROWS);
+    const table = NAMED_LIST_ROWS.map((row) => ({
+      ...row,
+      active: true,
+      deletedAt: null,
+    }));
+    // The names are read first; by the second read one field has been renamed
+    // and one belongs to another organization.
+    vi.mocked(db.customField.findMany)
+      .mockImplementationOnce(findManyFake(table) as never)
+      .mockImplementationOnce(
+        findManyFake([
+          { ...table[0], organizationId: "org-2" },
+          { ...table[1], name: "Renamed" },
+          table[4],
+        ]) as never
+      );
+
+    const { customFields } = await list({ search: "zz" });
+
+    expect(customFields.map((f) => f.name)).toEqual(["ZZ Zone 2"]);
+  });
+
+  it.each(["name", "createdAt"])(
+    "loads each field's categories when sorted by %s",
+    async (orderBy) => {
+      seedCustomFields(NAMED_LIST_ROWS);
+
+      await list({ orderBy });
+
+      expect(db.customField.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ include: { categories: true } })
+      );
+    }
+  );
+});
+
+describe("getActiveCustomFields", () => {
+  it("returns the fields of the category and the general ones A to Z", async () => {
+    seedCustomFields([
+      { id: "1", name: "ZZ Zone 10" },
+      { id: "2", name: "ZZ Étagère" },
+      { id: "3", name: "ZZ Filter" },
+      { id: "4", name: "zz easel", categories: [{ id: "cat-1" }] },
+      { id: "5", name: "ZZ Other", categories: [{ id: "cat-2" }] },
+      { id: "6", name: "ZZ Off", active: false },
+      { id: "7", name: "ZZ Zone 2" },
+    ]);
+
+    const fields = await getActiveCustomFields({
+      organizationId: NAMED_LIST_ORG,
+      category: "cat-1",
+    });
+
+    expect(fields.map((field) => field.name)).toEqual([
+      "zz easel",
+      "ZZ Étagère",
+      "ZZ Filter",
+      "ZZ Zone 2",
+      "ZZ Zone 10",
+    ]);
+  });
+});
 
 describe("softDeleteCustomField", () => {
   beforeEach(() => {

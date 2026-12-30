@@ -15,6 +15,7 @@ import LineBreakText from "~/components/layout/line-break-text";
 import { List } from "~/components/list";
 import { ListContentWrapper } from "~/components/list/content-wrapper";
 import { Filters } from "~/components/list/filters";
+import { SortBy } from "~/components/list/filters/sort-by";
 import { Badge } from "~/components/shared/badge";
 import { Button } from "~/components/shared/button";
 import { Th, Td } from "~/components/table";
@@ -42,7 +43,11 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
-import { getParamsValues } from "~/utils/list";
+import {
+  getParamsValues,
+  NAMED_LIST_SORTING_DIRECTIONS,
+  NAMED_LIST_SORTING_OPTIONS,
+} from "~/utils/list";
 import {
   PermissionAction,
   PermissionEntity,
@@ -75,6 +80,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           page,
           perPage,
           search,
+          orderBy: searchParams.get("orderBy"),
+          orderDirection: searchParams.get("orderDirection"),
         }),
         // Decides the filter grammar of each row's link into the asset index
         getAssetIndexModeForUser({
@@ -192,7 +199,17 @@ export default function CategoriesPage() {
         </Button>
       </Header>
       <ListContentWrapper>
-        <Filters />
+        <Filters
+          slots={{
+            "right-of-search": (
+              <SortBy
+                sortingOptions={NAMED_LIST_SORTING_OPTIONS}
+                defaultSortingBy="name"
+                defaultSortingDirection={NAMED_LIST_SORTING_DIRECTIONS}
+              />
+            ),
+          }}
+        />
         <Outlet />
         <List
           bulkActions={showBulkActions ? <BulkActionsDropdown /> : undefined}

@@ -22,7 +22,8 @@ import {
 } from "~/utils/error";
 import { getRandomColor } from "~/utils/get-random-color";
 import { getCurrentSearchParams } from "~/utils/http.server";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveNamedListSort } from "~/utils/list";
+import { findNameSortedPage, sortByName } from "~/utils/sort-by-name";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
 const label: ErrorLabel = "Tag";
@@ -67,6 +68,14 @@ function buildTagsWhereInput({
   return where;
 }
 
+/**
+ * Loads one page of the tags list, with the count of each tag's assets and
+ * bookings.
+ *
+ * @returns The page of tags, A to Z unless another sort is requested, and the
+ *   total matching the filters
+ * @throws {ShelfError} If a query fails
+ */
 export async function getTags(params: {
   organizationId: Organization["id"];
   /** Page number. Starts at 1 */
@@ -74,6 +83,10 @@ export async function getTags(params: {
   /** Items to be loaded per page */
   perPage?: number;
   search?: string | null;
+  /** Requested sort column, raw from the URL */
+  orderBy?: string | null;
+  /** Requested sort direction, raw from the URL */
+  orderDirection?: string | null;
   request: Request;
   /** The viewer: the bookings count includes only their own drafts */
   userId: User["id"];
@@ -95,36 +108,52 @@ export async function getTags(params: {
     const take = perPage >= 1 ? perPage : 8; // min 1 and max 25 per page
 
     const where = buildTagsWhereInput({ organizationId, search, useFor });
+    const sort = resolveNamedListSort(params);
 
-    const [tags, totalTags] = await Promise.all([
-      /** Get the items */
-      db.tag.findMany({
-        skip,
-        take,
-        where,
-        orderBy: { updatedAt: "desc" },
-        include: {
-          /**
-           * What the tags list links each count to, counted the way those
-           * lists show by default: the asset index hides archived assets, the
-           * bookings index hides archived and cancelled bookings and other
-           * people's drafts.
-           */
-          _count: {
-            select: {
-              assets: { where: { archivedAt: null } },
-              bookings: {
-                where: {
-                  status: {
-                    notIn: [BookingStatus.ARCHIVED, BookingStatus.CANCELLED],
-                  },
-                  ...bookingDraftVisibilityClause(userId),
-                },
+    const include = {
+      /**
+       * What the tags list links each count to, counted the way those
+       * lists show by default: the asset index hides archived assets, the
+       * bookings index hides archived and cancelled bookings and other
+       * people's drafts.
+       */
+      _count: {
+        select: {
+          assets: { where: { archivedAt: null } },
+          bookings: {
+            where: {
+              status: {
+                notIn: [BookingStatus.ARCHIVED, BookingStatus.CANCELLED],
               },
+              ...bookingDraftVisibilityClause(userId),
             },
           },
         },
-      }),
+      },
+    } satisfies Prisma.TagInclude;
+
+    const [tags, totalTags] = await Promise.all([
+      /** Get the items */
+      sort.orderBy === "name"
+        ? findNameSortedPage({
+            readNames: () =>
+              db.tag.findMany({ where, select: { id: true, name: true } }),
+            readRows: (ids) =>
+              db.tag.findMany({
+                where: { ...where, id: { in: ids } },
+                include,
+              }),
+            orderDirection: sort.orderDirection,
+            skip,
+            take,
+          })
+        : db.tag.findMany({
+            skip,
+            take,
+            where,
+            orderBy: [{ [sort.orderBy]: sort.orderDirection }, { id: "asc" }],
+            include,
+          }),
 
       /** Count them */
       db.tag.count({ where }),
@@ -476,6 +505,8 @@ export async function bulkDeleteTags({
 
 /**
  * This function fetches tags that can be used for booking tags filter, which is used in the booking create forms as well as in the bookings filters
+ *
+ * @returns `{ tags, totalTags }`, the tags A to Z
  */
 export async function getTagsForBookingTagsFilter({
   organizationId,
@@ -493,7 +524,7 @@ export async function getTagsForBookingTagsFilter({
       },
     });
 
-    return { tags, totalTags: tags.length };
+    return { tags: sortByName(tags), totalTags: tags.length };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -513,7 +544,7 @@ export async function getTagsForBookingTagsFilter({
  * scope (tags default to `[ASSET]`).
  *
  * @param params.organizationId - The workspace whose asset tags to list.
- * @returns `{ tags, totalTags }` for the picker.
+ * @returns `{ tags, totalTags }` for the picker, the tags A to Z.
  * @throws {ShelfError} If the query fails.
  */
 export async function getTagsForAssetTagsFilter({
@@ -532,7 +563,7 @@ export async function getTagsForAssetTagsFilter({
       },
     });
 
-    return { tags, totalTags: tags.length };
+    return { tags: sortByName(tags), totalTags: tags.length };
   } catch (cause) {
     throw new ShelfError({
       cause,

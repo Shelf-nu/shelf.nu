@@ -19,6 +19,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { UNCATEGORIZED_SENTINEL } from "~/modules/api/mobile-custom-fields.server";
 import { makeShelfError } from "~/utils/error";
+import { sortByName } from "~/utils/sort-by-name";
 
 /**
  * GET /api/mobile/custom-fields?orgId=X&categoryId=Y
@@ -32,7 +33,7 @@ import { makeShelfError } from "~/utils/error";
  * fields that apply to assets with no category.
  *
  * @param args - React Router loader args (carrying the incoming request).
- * @returns A JSON response with `{ customFields: [...] }` on success. Each
+ * @returns A JSON response with `{ customFields: [...] }`, A to Z, on success. Each
  *   entry exposes only the fields the mobile client needs (no userId /
  *   organizationId / deletedAt). On failure, returns
  *   `{ error: { message } }` with an appropriate HTTP status.
@@ -80,7 +81,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     });
 
     return data({
-      customFields: fields.map((cf) => ({
+      customFields: sortByName(fields).map((cf) => ({
         id: cf.id,
         name: cf.name,
         type: cf.type,

@@ -62,6 +62,7 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
+import { compareByName } from "~/utils/sort-by-name";
 import { canUseBarcodes } from "~/utils/subscription.server";
 import { resolveTeamMemberName, resolveUserDisplayName } from "~/utils/user";
 
@@ -335,6 +336,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           name: resolveTeamMemberName(row.custodian),
         },
       })),
+      // The companion lists the values in the order they arrive.
+      customFields: [...refreshedAsset.customFields].sort((a, b) =>
+        compareByName(a.customField, b.customField)
+      ),
     };
 
     // Flatten kit / location / custody via the shared mobile shaper so the

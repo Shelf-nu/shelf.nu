@@ -17,6 +17,7 @@ import {
 } from "./client-hints";
 import { ShelfError, isLikeShelfError } from "./error";
 import { linkifyBareUrls } from "./markdoc-linkify";
+import { compareByName } from "./sort-by-name";
 import { requiredError } from "./zod";
 import {
   optionalNumberFromString,
@@ -774,9 +775,7 @@ export function buildAssetOverviewCustomFields<
 
   // Spread before sorting: `.sort()` is in-place, and these entries reference
   // arrays owned by the loader payload.
-  return [...rows.values()].sort((a, b) =>
-    a.def.name.localeCompare(b.def.name)
-  );
+  return [...rows.values()].sort((a, b) => compareByName(a.def, b.def));
 }
 
 /**

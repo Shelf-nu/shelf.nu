@@ -59,6 +59,7 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
+import { sortByName } from "~/utils/sort-by-name";
 
 export const bookingsSearchFieldTooltipText = `
 Search bookings based on different fields. Separate your keywords by a comma(,) to search with OR condition. Supported fields are: 
@@ -209,7 +210,6 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
             { useFor: { has: TagUseFor.BOOKING } },
           ],
         },
-        orderBy: { name: "asc" },
       }),
       getTeamMembersForNotify({ organizationId }),
     ]);
@@ -254,7 +254,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         teamMembersForForm:
           teamMembersForFormData?.teamMembers ?? teamMembersData.teamMembers,
         ...notifyData,
-        tags,
+        tags: sortByName(tags),
         totalTags: tags.length,
         searchFieldTooltip: {
           title: "Search your bookings",

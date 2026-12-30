@@ -186,6 +186,7 @@ import {
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { canRemoveBookingItems } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import { sortByName } from "~/utils/sort-by-name";
 import type { Route } from "./+types/bookings.$bookingId.overview";
 
 export type BookingPageLoaderData = typeof loader;
@@ -289,7 +290,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             { useFor: { has: TagUseFor.BOOKING } },
           ],
         },
-        orderBy: { name: "asc" },
       }),
       // The recipient picker's roster, only for members who manage recipients
       access.policy.notifications.manageBookingRecipients
@@ -1507,7 +1507,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetsCount: view.assetsCount,
         totalAssets: totalBookingAssets,
         allCategories,
-        tags,
+        tags: sortByName(tags),
         totalTags: tags.length,
         partialCheckinProgress,
         partialCheckinDetails,

@@ -13,11 +13,13 @@
  * @see {@link file://./service.server.ts}
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { findManyFake } from "@helpers/find-many-fake";
 import { BOOKING_CHECKLIST_CONFIG, CHECKOUT_RECEIPT_CONFIG } from "./config";
 import {
   createPdfTemplate,
   deletePdfTemplate,
   duplicatePdfTemplate,
+  getPdfTemplateCustomFields,
   getPdfTemplates,
   resolvePdfTemplateForPrint,
   setDefaultPdfTemplate,
@@ -502,6 +504,31 @@ describe("PDF templates: which template a print gets", () => {
         requestedId: "deleted-template",
       })
     ).rejects.toMatchObject({ status: 404, title: "Template not found" });
+  });
+});
+
+describe("PDF templates: the custom fields the edit form offers", () => {
+  it("lists them A to Z, inactive ones included", async () => {
+    customField.findMany.mockImplementationOnce(
+      findManyFake(
+        [
+          { id: "1", name: "ZZ Zone 10", active: true },
+          { id: "2", name: "ZZ Zone 2", active: false },
+          { id: "3", name: "zz easel", active: true },
+        ].map((row) => ({
+          ...row,
+          type: "TEXT",
+          organizationId: ORG,
+          deletedAt: null,
+        }))
+      ) as never
+    );
+
+    expect(await getPdfTemplateCustomFields({ organizationId: ORG })).toEqual([
+      { id: "3", name: "zz easel", type: "TEXT", active: true },
+      { id: "2", name: "ZZ Zone 2", type: "TEXT", active: false },
+      { id: "1", name: "ZZ Zone 10", type: "TEXT", active: true },
+    ]);
   });
 });
 

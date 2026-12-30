@@ -42,6 +42,7 @@ import { ShelfError } from "~/utils/error";
 import { parseData } from "~/utils/http.server";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import { wrapCategoryForNote, wrapLinkForNote } from "~/utils/markdoc-wrappers";
+import { sortByName } from "~/utils/sort-by-name";
 import type { AssetModelDefaults, ModelDefaultFill } from "./defaults";
 import {
   MODEL_DEFAULT_FIELD_TYPES,
@@ -831,14 +832,14 @@ export type ModelDefaultFieldOption = Pick<
  * because a model's assets can sit in any category.
  *
  * @param params.organizationId - Caller's organization
- * @returns The fields, in creation order
+ * @returns The fields, A to Z by name
  */
 export async function getModelDefaultFieldOptions({
   organizationId,
 }: {
   organizationId: Organization["id"];
 }): Promise<ModelDefaultFieldOption[]> {
-  return db.customField.findMany({
+  const fields = await db.customField.findMany({
     where: {
       organizationId,
       active: true,
@@ -854,8 +855,9 @@ export async function getModelDefaultFieldOptions({
       options: true,
       categories: { select: { id: true, name: true } },
     },
-    orderBy: { createdAt: "asc" },
   });
+
+  return sortByName(fields);
 }
 
 /**

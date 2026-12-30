@@ -39,6 +39,7 @@ import {
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
 } from "~/utils/org-validation.server";
+import { sortByName } from "~/utils/sort-by-name";
 import { lockAssetsForArchiveGuard } from "./archive-lock.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 import type { LastAuditDateAccess } from "./last-audit-date-access";
@@ -68,14 +69,14 @@ export type BulkSettableCustomField = Pick<
  * Lists the custom fields the bulk action can set: active and not deleted.
  *
  * @param params.organizationId - Caller's organization
- * @returns The fields, in creation order
+ * @returns The fields, A to Z by name
  */
 export async function getBulkSettableCustomFields({
   organizationId,
 }: {
   organizationId: Organization["id"];
 }): Promise<BulkSettableCustomField[]> {
-  return db.customField.findMany({
+  const fields = await db.customField.findMany({
     where: { organizationId, active: true, deletedAt: null },
     select: {
       id: true,
@@ -85,8 +86,9 @@ export async function getBulkSettableCustomFields({
       helpText: true,
       categories: { select: { id: true, name: true } },
     },
-    orderBy: { createdAt: "asc" },
   });
+
+  return sortByName(fields);
 }
 
 /** What the bulk action did, for an honest toast. */
