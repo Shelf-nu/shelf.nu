@@ -19,6 +19,9 @@
  */
 
 import { countExpectation, countPromptDefault } from "@shelf/quantity-control";
+import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
+
+import { scanToastKind } from "./audit-result";
 
 /** The fields of a queued scan these rules read. */
 export type CountedQueueEntry = {
@@ -340,12 +343,24 @@ export type PendingRecount = {
 export function recountAnswerToast(
   pending: PendingRecount,
   storedCount: number | null | undefined
-): { type: "found" | "error"; title: string; subtitle: string } | null {
+): {
+  type: "found" | "short" | "error";
+  title: string;
+  subtitle: string;
+} | null {
   if (storedCount === undefined) return null;
   const title = pending.assetTitle;
   if (storedCount === pending.entered) {
+    const expected = countExpectation(pending) === "expected";
     return {
-      type: "found",
+      // Saved, with the row's own mark: a pool still short gets no tick.
+      type: expected
+        ? scanToastKind({
+            isExpected: true,
+            expectedQuantity: pending.expectedQuantity,
+            foundQuantity: storedCount,
+          })
+        : "found",
       title,
       subtitle:
         countExpectation(pending) === "expected"
@@ -373,6 +388,8 @@ export type ReplayScannedItem = {
   assetId: string;
   auditAssetId?: string | null;
   syncFailed?: boolean;
+  /** The save was refused because the asset is gone: the row counts nowhere. */
+  assetDeleted?: boolean;
   foundQuantity?: number | null;
 };
 
@@ -380,6 +397,8 @@ export type ReplayScannedItem = {
 export type ReplayAnswer = {
   data?: { auditAssetId?: string | null; foundQuantity?: number | null } | null;
   error?: string | null;
+  /** The HTTP status of an error answer, when the client had one. */
+  status?: number;
 };
 
 /**
@@ -412,8 +431,13 @@ export type DrainScanQueueArgs<
     storedCount?: number | null,
     countRefused?: boolean
   ) => void;
-  /** A scan exhausted its retries and moved to `failed`. */
-  onFailed?: (entry: E) => void;
+  /**
+   * A scan exhausted its retries and moved to `failed`. `gone` is true when
+   * the last answer was the save's "asset not found" 404: the asset no longer
+   * exists, so the scan can never land. Other 404s (the audit not found) are
+   * not `gone`.
+   */
+  onFailed?: (entry: E, info: { gone: boolean }) => void;
   /**
    * Checked before every send; false stops the drain with the rest of the
    * queue left in place (no backoff). The hook uses it to stop once the queue
@@ -520,15 +544,28 @@ export async function drainScanQueue<
 
     const retries = (entry.retryCount ?? 0) + 1;
     if (retries >= maxRetries) {
-      // Never silently drop the scan, or an asset the worker saw as Found is
-      // lost and later marked MISSING on completion. Move it to the failed
-      // queue (persisted, re-syncable) and mark its row.
+      // The save's "asset not found" 404: the asset no longer exists, so the
+      // scan can never land. It leaves the queue for good (kept, it would be
+      // offered back and sent again on every Resume, and would hold back
+      // completion), and its row is marked deleted so it counts nowhere.
+      const gone =
+        answer?.status === 404 &&
+        answer?.error === AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE;
+      // Never silently drop any other scan, or an asset the worker saw as
+      // Found is lost and later marked MISSING on completion. Move it to the
+      // failed queue (persisted, re-syncable) and mark its row.
       queue.current.shift();
-      failed.current.push({ ...entry, retryCount: undefined });
+      if (!gone) failed.current.push({ ...entry, retryCount: undefined });
       const rows = items.current;
       const index = rows.findIndex((item) => item.assetId === entry.assetId);
-      if (index !== -1) rows[index] = { ...rows[index], syncFailed: true };
-      onFailed?.(entry);
+      if (index !== -1) {
+        rows[index] = {
+          ...rows[index],
+          syncFailed: true,
+          ...(gone ? { assetDeleted: true } : {}),
+        };
+      }
+      onFailed?.(entry, { gone });
       persist(entry);
       continue;
     }
