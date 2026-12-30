@@ -294,8 +294,8 @@ export async function blockStoredSession(storageKey: string): Promise<boolean> {
  * once the removal is verified, so the previous person's session is never
  * readable while the sign-in runs. Never rejects; on failure the block stays.
  *
- * A session whose refresh keeps failing is still stored. It is ended first,
- * because a refresh only applies to the session that is still stored.
+ * A session whose refresh keeps failing is still stored. It is ended first, so
+ * that a late answer to its refresh cannot touch the session of this sign-in.
  *
  * @returns False when the key is still blocked: the sign-in must not run
  */
