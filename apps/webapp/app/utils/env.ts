@@ -555,6 +555,16 @@ export const GEOCODING_USER_AGENT = getEnv("GEOCODING_USER_AGENT", {
   isRequired: false,
 });
 
+/**
+ * Where the in-app updates come from: `"database"` reads the `Update` rows
+ * managed in the admin dashboard; anything else (or unset) reads the website
+ * feed. Server-only, read through `config.updates.source`.
+ */
+export const UPDATES_SOURCE = getEnv("UPDATES_SOURCE", {
+  isSecret: true,
+  isRequired: false,
+});
+
 export const FULL_CALENDAR_LICENSE_KEY = getEnv("FULL_CALENDAR_LICENSE_KEY", {
   isSecret: false,
   isRequired: false,

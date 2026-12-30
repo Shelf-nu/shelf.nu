@@ -46,12 +46,14 @@ function usesFeed(): boolean {
  * The feed items a role can see, newest first.
  *
  * @param userRole - The member's announcement role
+ * @param waitForFirstFetch - Passed to `getFeedUpdates`; `false` on hot paths
  * @returns Visible feed items sorted by publish date, newest first
  */
 async function visibleFeedUpdates(
-  userRole: OrganizationRoles
+  userRole: OrganizationRoles,
+  waitForFirstFetch = true
 ): Promise<FeedUpdate[]> {
-  const updates = await getFeedUpdates();
+  const updates = await getFeedUpdates({ waitForFirstFetch });
   return updates
     .filter((update) => announcementTargetsRole(update.targetRoles, userRole))
     .sort((a, b) => b.publishDate.getTime() - a.publishDate.getTime());
@@ -133,7 +135,11 @@ export async function countUnreadUpdatesForUser({
     return getUnreadCountForUser({ userId, userRole });
   }
 
-  const ids = (await visibleFeedUpdates(userRole)).map((update) => update.id);
+  // The count runs in the layout loader on every page, so it never waits for
+  // the website: a process with no copy yet reports 0 until the fetch lands.
+  const ids = (await visibleFeedUpdates(userRole, false)).map(
+    (update) => update.id
+  );
   const readIds = await readFeedItemIds(userId, ids);
   return ids.length - readIds.size;
 }

@@ -96,10 +96,9 @@ export default function Updates() {
           role="note"
           className="mb-6 rounded-md border border-warning-200 bg-warning-25 p-3 text-sm text-warning-700"
         >
-          The app shows updates from the website feed. Set{" "}
-          <code>updates.source</code> to <code>{'"database"'}</code> in{" "}
-          <code>app/config/shelf.config.ts</code> to show the updates managed
-          here.
+          The app shows updates from the website feed. Set the{" "}
+          <code>UPDATES_SOURCE=database</code> environment variable to show the
+          updates managed here.
         </div>
       )}
       <Outlet />

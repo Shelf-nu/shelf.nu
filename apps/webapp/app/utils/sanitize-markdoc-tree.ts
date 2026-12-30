@@ -55,7 +55,28 @@ export type SanitizeOptions = {
    * links a deliberate feature. Dangerous schemes are blocked either way.
    */
   allowExternalLinks?: boolean;
+  /**
+   * Allow off-origin `https:` images through.
+   *
+   * `false` (the default) everywhere members write text: there an off-origin
+   * image is injected or a tracking pixel. `true` only for publisher content
+   * the app reads from a fixed, trusted source (the Updates feed), whose
+   * images live on the website. Any other scheme is still dropped.
+   */
+  allowExternalImages?: boolean;
 };
+
+/** Whether `src` is an absolute `https:` URL. */
+function isHttpsUrl(src: unknown): src is string {
+  if (typeof src !== "string") {
+    return false;
+  }
+  try {
+    return new URL(src).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 /** Children of a stripped node, spliced into the parent in its place. */
 function unwrap(node: Tag, options: SanitizeOptions): RenderableTreeNode[] {
@@ -98,8 +119,10 @@ function sanitizeNode(
     // Notes have no image affordance — the editor offers link and raw-block
     // dialogs only, and audit evidence has its own trusted tag. So an
     // off-origin image is either injected or a tracking pixel; keep the alt
-    // text so the sentence still reads.
-    if (!isInternalPath(src)) {
+    // text so the sentence still reads. Trusted publisher content may opt in
+    // to https images (`allowExternalImages`).
+    const externalOk = options.allowExternalImages === true && isHttpsUrl(src);
+    if (!isInternalPath(src) && !externalOk) {
       const alt = node.attributes?.alt;
       return typeof alt === "string" && alt.length > 0 ? [alt] : [];
     }

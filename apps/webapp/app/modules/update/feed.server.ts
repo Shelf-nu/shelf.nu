@@ -288,19 +288,25 @@ async function refreshFeed(): Promise<void> {
  * Never throws. When the website cannot be reached it returns the last good
  * copy, or `[]` if there never was one.
  *
+ * @param options.waitForFirstFetch - When the process has no copy yet, wait
+ *   for the first fetch (default). Pass `false` on hot paths such as the
+ *   layout's sidebar count: they get `[]` straight away and the fetch fills
+ *   the copy for the next request, so a slow website never delays every page.
  * @returns In-app feed items with `publishDate <= now`, in feed order
  */
-export async function getFeedUpdates(): Promise<FeedUpdate[]> {
+export async function getFeedUpdates({
+  waitForFirstFetch = true,
+}: { waitForFirstFetch?: boolean } = {}): Promise<FeedUpdate[]> {
   if (!cache || Date.now() >= cache.nextFetchAt) {
     inFlight ??= refreshFeed().finally(() => {
       inFlight = null;
     });
     /**
-     * Only a process with no copy yet waits for the website. With a copy in
-     * hand, callers get it straight away and the refresh lands for the next
-     * request, so a slow website never slows page loads.
+     * Only a process with no copy yet waits for the website, and only when
+     * the caller asks to. With a copy in hand, callers get it straight away
+     * and the refresh lands for the next request.
      */
-    if (!cache) {
+    if (!cache && waitForFirstFetch) {
       await inFlight;
     }
   }

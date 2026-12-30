@@ -25,10 +25,14 @@ vi.mock("react-router", async () => {
 });
 
 // why: DateS reads the user's format prefs from root loader data, which a
-// component test does not have. The stub says which part it was asked for.
+// component test does not have. The stub says which part it was asked for
+// and which value it was given.
 vi.mock("~/components/shared/date", () => ({
-  DateS: ({ onlyTime }: { onlyTime?: boolean }) => (
-    <span>{onlyTime ? "time-of-day" : "calendar-date"}</span>
+  DateS: ({ date, onlyTime }: { date: Date | string; onlyTime?: boolean }) => (
+    <span>
+      {onlyTime ? "time-of-day" : "calendar-date"}:
+      {date instanceof Date ? date.toISOString() : String(date)}
+    </span>
   ),
 }));
 
@@ -81,18 +85,23 @@ describe("UpdateTimelineItem", () => {
     expect(screen.queryByText("New")).not.toBeInTheDocument();
   });
 
-  it("hides the time when showTime is false", () => {
+  it("hides the time and passes the calendar day when showTime is false", () => {
     render(<UpdateTimelineItem update={makeUpdate({ showTime: false })} />);
 
-    expect(screen.getByText("calendar-date")).toBeInTheDocument();
-    expect(screen.queryByText("time-of-day")).not.toBeInTheDocument();
+    // A bare calendar day, so DateS cannot shift it across midnight.
+    expect(screen.getByText("calendar-date:2026-12-01")).toBeInTheDocument();
+    expect(screen.queryByText(/^time-of-day/)).not.toBeInTheDocument();
   });
 
-  it("shows the time when showTime is true", () => {
+  it("shows the time and passes the full instant when showTime is true", () => {
     render(<UpdateTimelineItem update={makeUpdate({ showTime: true })} />);
 
-    expect(screen.getByText("calendar-date")).toBeInTheDocument();
-    expect(screen.getByText("time-of-day")).toBeInTheDocument();
+    expect(
+      screen.getByText("calendar-date:2026-12-01T00:00:00.000Z")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("time-of-day:2026-12-01T00:00:00.000Z")
+    ).toBeInTheDocument();
   });
 
   it("renders Learn more only when url is set", () => {

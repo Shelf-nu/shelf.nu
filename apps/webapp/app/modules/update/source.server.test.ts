@@ -218,6 +218,51 @@ describe("feed source", () => {
     });
   });
 
+  it("markAll writes nothing when every visible id is already read", async () => {
+    readRows(newer.id, older.id);
+
+    await markAllUpdatesReadForUser({ userId: "user-1", userRole: "BASE" });
+
+    expect(db.userFeedUpdateRead.createMany).not.toHaveBeenCalled();
+  });
+
+  it("an empty feed lists nothing, counts 0 and never queries read rows", async () => {
+    vi.mocked(getFeedUpdates).mockResolvedValue([]);
+    const member = { userId: "user-1", userRole: "BASE" } as const;
+
+    expect(await listUpdatesForUser(member)).toEqual([]);
+    expect(await countUnreadUpdatesForUser(member)).toBe(0);
+    expect(db.userFeedUpdateRead.findMany).not.toHaveBeenCalled();
+  });
+
+  it("unread count for a BASE member skips items aimed only at admins and owners", async () => {
+    const count = await countUnreadUpdatesForUser({
+      userId: "user-1",
+      userRole: "BASE",
+    });
+
+    expect(count).toBe(2);
+    expect(db.userFeedUpdateRead.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: "user-1", feedItemId: { in: [newer.id, older.id] } },
+      })
+    );
+  });
+
+  it("the unread count never waits for the feed, while the list does", async () => {
+    const member = { userId: "user-1", userRole: "BASE" } as const;
+
+    await countUnreadUpdatesForUser(member);
+    expect(getFeedUpdates).toHaveBeenLastCalledWith({
+      waitForFirstFetch: false,
+    });
+
+    await listUpdatesForUser(member);
+    expect(getFeedUpdates).toHaveBeenLastCalledWith({
+      waitForFirstFetch: true,
+    });
+  });
+
   it("tracking intents do nothing", async () => {
     await trackUpdateClickForSource(newer.id);
     await trackUpdateViewsForSource([newer.id, older.id]);

@@ -188,8 +188,11 @@ emailPrimaryColor: "#FF5733";
 ### updates
 
 Where the in-app **Updates** page, the sidebar dot and the "New" badges get
-their content from. This is set in the file only; there is no environment
-variable for it.
+their content from.
+
+> **Self-hosting with your own announcements?** The default is Shelf's website
+> feed. Set `UPDATES_SOURCE=database` in your environment to keep showing the
+> updates you manage under **Admin dashboard > Updates**. No rebuild needed.
 
 - `source: "feed"` (default): reads Shelf's product updates from the website's
   JSON Feed at `feedUrl`. Only feed items marked `inApp` are shown, filtered by
@@ -211,13 +214,14 @@ updates: {
 },
 ```
 
-```ts
-// Use your own announcements instead of Shelf's product updates
-updates: {
-  source: "database",
-  feedUrl: "https://www.shelf.nu/updates/feed.json",
-},
+```bash
+# Use your own announcements instead of Shelf's product updates
+UPDATES_SOURCE=database
 ```
+
+`source` reads `UPDATES_SOURCE`: `database` picks the database, anything else
+(or unset) picks the feed. You can also change the default in
+`shelf.config.ts`.
 
 ## Environment Variables
 

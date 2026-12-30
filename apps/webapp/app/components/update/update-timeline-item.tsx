@@ -22,11 +22,6 @@ import { BADGE_COLORS } from "~/utils/badge-colors";
 import { tw } from "~/utils/tw";
 
 /**
- * An update as the timeline receives it from the loader: `content` is the
- * Markdoc tree the route parsed (or raw Markdown), and `publishDate` may arrive
- * as a string once serialized.
- */
-/**
  * The UTC calendar day of a date-only instant, as `YYYY-MM-DD`.
  *
  * Date-only updates are stamped at midnight UTC. `DateS` renders a bare
@@ -40,6 +35,11 @@ export function calendarDateOf(date: Date | string): string {
   return new Date(date).toISOString().slice(0, 10);
 }
 
+/**
+ * An update as the timeline receives it from the loader: `content` is the
+ * Markdoc tree the route parsed (or raw Markdown), and `publishDate` may arrive
+ * as a string once serialized.
+ */
 export type UpdateTimelineEntry = Omit<
   UpdateListItem,
   "content" | "publishDate"
@@ -163,8 +163,13 @@ export function UpdateTimelineItem({ update }: UpdateTimelineItemProps) {
 
         <div className="prose prose-gray max-w-none text-[15px] leading-relaxed text-gray-700">
           {/* Update bodies come from the admin dashboard (behind `requireAdmin`)
-              or from Shelf's own website feed, so external links are intended. */}
-          <MarkdownViewer content={update.content} allowExternalLinks />
+              or from Shelf's own website feed, so external links and https
+              images are intended. Member-written text never opts in. */}
+          <MarkdownViewer
+            content={update.content}
+            allowExternalLinks
+            allowExternalImages
+          />
         </div>
 
         {update.url && (

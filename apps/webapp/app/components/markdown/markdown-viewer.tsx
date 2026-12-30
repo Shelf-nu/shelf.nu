@@ -52,6 +52,11 @@ interface Props {
    */
   allowExternalLinks?: boolean;
   /**
+   * Allow off-origin `https:` images. Only for publisher content read from a
+   * fixed, trusted source (the Updates feed); never for text members write.
+   */
+  allowExternalImages?: boolean;
+  /**
    * Show bare http(s) URLs in the text as link chips (comments). Links written
    * as Markdown keep their own text. Applies only with `allowExternalLinks`: a
    * chip links off-site, which system notes never do from bare text (their
@@ -108,6 +113,7 @@ export const MarkdownViewer = ({
   className,
   disablePortal,
   allowExternalLinks = false,
+  allowExternalImages = false,
   linkChips = false,
   withTags = true,
 }: Props) => {
@@ -143,11 +149,14 @@ export const MarkdownViewer = ({
         ? parseMarkdownToReact(content, withTags ? markdocConfig : {})
         : content;
 
-    const sanitized = sanitizeMarkdocTree(tree, { allowExternalLinks });
+    const sanitized = sanitizeMarkdocTree(tree, {
+      allowExternalLinks,
+      allowExternalImages,
+    });
     return linkChips && allowExternalLinks
       ? chipBareUrls(sanitized)
       : sanitized;
-  }, [content, allowExternalLinks, linkChips, withTags]);
+  }, [content, allowExternalLinks, allowExternalImages, linkChips, withTags]);
 
   return (
     <div className={styles}>

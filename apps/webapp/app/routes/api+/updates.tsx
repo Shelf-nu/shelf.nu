@@ -31,11 +31,21 @@ import {
 import { requirePermission } from "~/utils/roles.server";
 
 /** The id of one update: a cuid in database mode, a page URL in feed mode. */
-const updateIdField = z.string().min(1, "Update ID is required");
+const updateIdField = z
+  .string()
+  .min(1, "Update ID is required")
+  .max(2048, "Update ID is too long");
+
+/**
+ * Most ids one `trackViews` request may carry. Above any list the Updates page
+ * shows (the feed holds 50), so it only bounds the database writes one request
+ * can fan out to.
+ */
+const MAX_TRACKED_VIEWS = 100;
 
 /**
  * Every intent the action accepts. `trackViews` sends its ids as one
- * comma-separated string.
+ * comma-separated string; repeats are dropped.
  */
 const UpdatesActionSchema = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("markAsRead"), updateId: updateIdField }),
@@ -46,8 +56,13 @@ const UpdatesActionSchema = z.discriminatedUnion("intent", [
     intent: z.literal("trackViews"),
     updateIds: z
       .string()
-      .transform((value) => value.split(",").filter(Boolean))
-      .pipe(z.array(z.string()).min(1, "Update IDs are required")),
+      .transform((value) => [...new Set(value.split(",").filter(Boolean))])
+      .pipe(
+        z
+          .array(updateIdField)
+          .min(1, "Update IDs are required")
+          .max(MAX_TRACKED_VIEWS, "Too many update IDs")
+      ),
   }),
 ]);
 

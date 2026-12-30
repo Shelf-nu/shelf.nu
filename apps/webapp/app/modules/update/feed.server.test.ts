@@ -9,6 +9,7 @@ import { config } from "~/config/shelf.config";
 import { Logger } from "~/utils/logger";
 import {
   FEED_FRESH_MS,
+  FEED_RETRY_MS,
   FEED_TIMEOUT_MS,
   getFeedUpdates,
   parseFeed,
@@ -291,6 +292,72 @@ describe("getFeedUpdates", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(seen.signal?.aborted).toBe(true);
     await expect(pending).resolves.toEqual([]);
+  });
+
+  it("waits FEED_RETRY_MS after a failed fetch before asking again", async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce(feedResponse(fixtureFeed()));
+
+    await expect(getFeedUpdates()).resolves.toEqual([]);
+
+    vi.advanceTimersByTime(FEED_RETRY_MS - 1);
+    await expect(getFeedUpdates()).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(1);
+    /** The retry runs in the background: this call starts it, the next one sees it. */
+    await getFeedUpdates();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () =>
+      expect(await getFeedUpdates()).toHaveLength(2)
+    );
+  });
+
+  it("keeps the cached items on a 304", async () => {
+    fetchMock
+      .mockResolvedValueOnce(feedResponse(fixtureFeed(), '"etag-1"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+
+    const first = await getFeedUpdates();
+    expect(first).toHaveLength(2);
+
+    vi.advanceTimersByTime(FEED_FRESH_MS + 1);
+    await getFeedUpdates();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    expect(sentHeaders(fetchMock, 1)["If-None-Match"]).toBe('"etag-1"');
+
+    /**
+     * The request clears its timeout timer once it settles; after that one
+     * more tick lets the refresh store what the 304 left behind.
+     */
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0));
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(getFeedUpdates()).resolves.toEqual(first);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("with no copy and waitForFirstFetch false, returns [] at once and fills the copy for later", async () => {
+    let respond: (response: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve;
+        })
+    );
+
+    /** Resolves even though the website has not answered yet. */
+    await expect(getFeedUpdates({ waitForFirstFetch: false })).resolves.toEqual(
+      []
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    respond(feedResponse(fixtureFeed()));
+    await vi.waitFor(async () =>
+      expect(await getFeedUpdates({ waitForFirstFetch: false })).toHaveLength(2)
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("shares one in-flight fetch", async () => {

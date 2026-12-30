@@ -104,8 +104,9 @@ export interface Config {
      *   product updates, written on the website).
      * - `"database"`: read the `Update` rows managed in the admin dashboard.
      *
-     * Self-hosted instances that publish their own announcements set this to
-     * `"database"` here and rebuild.
+     * Self-hosted instances that publish their own announcements set the
+     * `UPDATES_SOURCE=database` environment variable, or change the default
+     * in `shelf.config.ts`.
      */
     source: UpdatesSource;
 
