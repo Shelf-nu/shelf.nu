@@ -1,6 +1,7 @@
 /**
  * Two drafts reserving the same asset, or the same kit, at the same time, on a
- * real database.
+ * real database. Also a reservation against an add to an already reserved
+ * booking: `updateBookingAssets` judges the clash under the same row locks.
  *
  * `reserveBooking` judges conflicts with other bookings once before its
  * transaction, and again inside it once it holds the kit and asset rows. Only
@@ -184,21 +185,33 @@ describe("reserve race (real database)", () => {
     });
   }
 
+  /** {@link runTogether} for reserving every one of `drafts`. */
+  function reserveTogether(
+    drafts: Draft[],
+    queuedOn: { table: "Asset" | "Kit"; id: string }
+  ) {
+    return runTogether(
+      drafts.map((booking) => () => reserve(booking)),
+      queuedOn
+    );
+  }
+
   /**
-   * Reserves every draft at once while another transaction holds the row lock
-   * on one `Asset` or `Kit`, and lets go only once all of them are queued on
-   * that row.
+   * Runs the writes against each other while another transaction holds the row
+   * lock on one `Asset` or `Kit`, and lets go only once all of them are queued
+   * on that row. Each starts once the one before it is queued, so they get the
+   * row in the order of `writes`: the first commits, the last must see it.
    *
    * The queue is read from the row's own tuple lock: Postgres gives it to the
    * first backend that has to wait for a locked row, and the next ones wait
    * for it. It names the exact row (relation, page and position), and only
-   * these reservations know the row, so no other session on the server can be
+   * these writes know the row, so no other session on the server can be
    * counted, whatever it waits for.
    *
-   * @returns How each reservation ended, in the order of `drafts`
+   * @returns How each write ended, in the order of `writes`
    */
-  async function reserveTogether(
-    drafts: Draft[],
+  async function runTogether(
+    writes: Array<() => Promise<unknown>>,
     queuedOn: { table: "Asset" | "Kit"; id: string }
   ) {
     const release = createSignal();
@@ -222,32 +235,37 @@ describe("reserve race (real database)", () => {
     // Racing the holder too: if it fails, the test fails with its error.
     const row = await Promise.race([lockHeld, holder]);
 
-    const settled = Promise.allSettled(drafts.map(reserve));
+    const running: Array<Promise<PromiseSettledResult<unknown>>> = [];
     let queued = 0;
     try {
       const deadline = Date.now() + 20_000;
-      while (queued < drafts.length && Date.now() < deadline) {
-        await pause(25);
-        [{ queued }] = await db.$queryRaw<[{ queued: number }]>`
-          SELECT count(DISTINCT pid)::int AS queued
-          FROM pg_locks
-          WHERE locktype = 'tuple'
-            AND database = (
-              SELECT oid FROM pg_database WHERE datname = current_database()
-            )
-            AND relation = ${`"${queuedOn.table}"`}::text::regclass
-            AND format('(%s,%s)', page, tuple) = ${row}`;
+      for (const write of writes) {
+        running.push(
+          Promise.allSettled([write()]).then(([outcome]) => outcome)
+        );
+        while (queued < running.length && Date.now() < deadline) {
+          await pause(25);
+          [{ queued }] = await db.$queryRaw<[{ queued: number }]>`
+            SELECT count(DISTINCT pid)::int AS queued
+            FROM pg_locks
+            WHERE locktype = 'tuple'
+              AND database = (
+                SELECT oid FROM pg_database WHERE datname = current_database()
+              )
+              AND relation = ${`"${queuedOn.table}"`}::text::regclass
+              AND format('(%s,%s)', page, tuple) = ${row}`;
+        }
       }
     } finally {
       release.fire();
       await holder;
     }
 
-    const outcomes = await settled;
+    const outcomes = await Promise.all(running);
     // Fewer would mean one of them read what the other had committed before it
     // reached the lock, and the race proves nothing.
     expect(queued, `ended as: ${describeOutcomes(outcomes)}`).toBe(
-      drafts.length
+      writes.length
     );
     return outcomes;
   }
@@ -370,6 +388,69 @@ describe("reserve race (real database)", () => {
       additionalData: { kitIds: [kitId] },
     });
   }, 60_000);
+
+  // Both orders: whichever write gets the row last is the one whose own check
+  // under the lock has to refuse.
+  it.each([
+    { refused: "the add", addFirst: false },
+    { refused: "the reservation", addFirst: true },
+  ])(
+    "refuses $refused when an add to a reserved booking and a reservation race for one asset",
+    async ({ addFirst }) => {
+      const assetId = await individualAsset("ZZ Contested Pump");
+      const ownAssetId = await individualAsset("ZZ Own Pump");
+      const window = windowIn(120);
+      const reserved = await draft(
+        "ZZ Reserved job",
+        { assetId: ownAssetId },
+        custodians.first,
+        window
+      );
+      await db.booking.update({
+        where: { id: reserved.id, organizationId },
+        data: { status: BookingStatus.RESERVED },
+      });
+      const drafted = await draft(
+        "ZZ Drafted job",
+        { assetId },
+        custodians.second,
+        window
+      );
+
+      const add = () =>
+        bookings.updateBookingAssets({
+          id: reserved.id,
+          organizationId,
+          userId,
+          access: accessFor([OrganizationRoles.ADMIN]),
+          assetIds: [assetId],
+        });
+      const reserveDraft = () => reserve(drafted);
+
+      const outcomes = await runTogether(
+        addFirst ? [add, reserveDraft] : [reserveDraft, add],
+        { table: "Asset", id: assetId }
+      );
+
+      expect(outcomes).toMatchObject([
+        { status: "fulfilled" },
+        {
+          status: "rejected",
+          reason: { status: 400, title: "Booking conflict" },
+        },
+      ]);
+      // Whoever won, one reserved booking holds the asset.
+      expect(
+        await db.bookingAsset.count({
+          where: {
+            assetId,
+            booking: { organizationId, status: BookingStatus.RESERVED },
+          },
+        })
+      ).toBe(1);
+    },
+    60_000
+  );
 
   it("still reserves two drafts of one asset whose windows do not overlap", async () => {
     const assetId = await individualAsset("ZZ Spare Pump");

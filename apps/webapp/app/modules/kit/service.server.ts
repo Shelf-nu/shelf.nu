@@ -39,6 +39,7 @@ import {
 } from "~/modules/barcode/service.server";
 import { assertNoShelfQrBarcodes } from "~/modules/barcode/shelf-qr-guard.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
+import { findAssetsHeldAgainstBookings } from "~/modules/booking/asset-conflicts.server";
 import { findKitsHeldByOtherBookings } from "~/modules/booking/kit-conflicts.server";
 import {
   assertKitsCustodyAssignable,
@@ -80,6 +81,7 @@ import {
   throwIfAssetQuantityOverAllocation,
   VALIDATION_ERROR,
 } from "~/utils/error";
+import { formatNameList } from "~/utils/format-name-list";
 import { getRedirectUrlFromRequest } from "~/utils/http";
 import { getCurrentSearchParams } from "~/utils/http.server";
 import { id } from "~/utils/id/id.server";
@@ -7277,6 +7279,13 @@ export async function updateKitAssets({
       )
       .map((asset) => asset.id);
     const removedAssetIds = addOnly ? [] : removedAssets.map(({ id }) => id);
+    /**
+     * The newcomers only one booking can hold at a time. Units of a
+     * quantity-tracked newcomer are measured against its pool above.
+     */
+    const newIndividualAssetIds = newlyAddedAssets
+      .filter((asset) => asset.type === AssetType.INDIVIDUAL)
+      .map((asset) => asset.id);
 
     await lockOrderedTransaction(async (tx) => {
       detachmentImpact = [];
@@ -7465,6 +7474,36 @@ export async function updateKitAssets({
           newlyAddedAssets.map((asset) => asset.id),
           organizationId
         );
+        /**
+         * A new member joins every unfinished booking that holds the kit, so
+         * one that another booking holds over the same dates is refused here,
+         * with the kit unchanged. Asked after the slices above are gone: an
+         * asset moving out of another kit leaves that kit's planned bookings
+         * in this same edit, and they no longer hold it.
+         */
+        const heldByBookingId = await findAssetsHeldAgainstBookings(tx, {
+          assetIds: newIndividualAssetIds,
+          bookingIds: bookingsToUpdate.map((booking) => booking.id),
+          organizationId,
+        });
+        if (heldByBookingId.size > 0) {
+          const titleById = new Map(
+            [...heldByBookingId.values()]
+              .flat()
+              .map((asset) => [asset.id, asset.title])
+          );
+          throw new ShelfError({
+            cause: null,
+            title: "Booking conflict",
+            message: `Cannot add assets to this kit. The kit is on a booking, and some of the assets are already booked or checked out for an overlapping period: ${formatNameList(
+              [...titleById.values()]
+            )}. Please remove them and try again.`,
+            additionalData: { kitId, assetIds: [...titleById.keys()] },
+            label,
+            status: 400,
+            shouldBeCaptured: false,
+          });
+        }
         await tx.assetKit.createMany({
           data: newlyAddedAssets.map((asset) => ({
             assetId: asset.id,
@@ -8437,10 +8476,26 @@ export async function updateKitAssets({
           const assetsToPropagate = newlyAddedAssets.filter(
             (a) => stillEligibleIds.has(a.id) && akByAssetId.has(a.id)
           );
+          /**
+           * A newcomer another booking took since the membership committed is
+           * left off the bookings it clashes with, for the reason given above
+           * for an archived one: the membership has already changed.
+           */
+          const heldByBookingId = await findAssetsHeldAgainstBookings(tx, {
+            assetIds: newIndividualAssetIds,
+            bookingIds: bookingsReceivingRows.map((b) => b.id),
+            organizationId,
+          });
+          const assetsJoining = (bookingId: string) => {
+            const heldIds = new Set(
+              heldByBookingId.get(bookingId)?.map((asset) => asset.id)
+            );
+            return assetsToPropagate.filter((asset) => !heldIds.has(asset.id));
+          };
 
           for (const booking of bookingsReceivingRows) {
             await tx.bookingAsset.createMany({
-              data: assetsToPropagate.flatMap((a) => {
+              data: assetsJoining(booking.id).flatMap((a) => {
                 const ak = akByAssetId.get(a.id);
                 if (!ak) return [];
                 return [
@@ -8467,7 +8522,7 @@ export async function updateKitAssets({
           await seedKitRowsForNewKitSlices(tx, {
             organizationId,
             kitSlices: bookingsReceivingRows.flatMap((booking) =>
-              assetsToPropagate.flatMap((asset) => {
+              assetsJoining(booking.id).flatMap((asset) => {
                 const ak = akByAssetId.get(asset.id);
                 return ak && asset.type === AssetType.QUANTITY_TRACKED
                   ? [
@@ -8484,10 +8539,12 @@ export async function updateKitAssets({
 
           // Built from the same set the rows were written to, so the trail
           // reports exactly what persisted.
-          const propagatedEvents = buildPropagatedEvents(
-            bookingsReceivingRows,
-            assetsToPropagate,
-            akByAssetId
+          const propagatedEvents = bookingsReceivingRows.flatMap((booking) =>
+            buildPropagatedEvents(
+              [booking],
+              assetsJoining(booking.id),
+              akByAssetId
+            )
           );
           if (propagatedEvents.length > 0) {
             await recordEvents(propagatedEvents, tx);

@@ -252,6 +252,7 @@ import {
 } from "~/utils/select-all-limit";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
+import { findAssetsBookedElsewhere } from "./asset-conflicts.server";
 import { planSliceNaming } from "./booking-slice-unit-counts.server";
 import { buildCalendarCustodian } from "./calendar-custodian";
 import { resolveSentUnits, unitsSentOnEarlierTrips } from "./checkin-receipt";
@@ -2860,66 +2861,86 @@ function reserveAssetConflictError(
 }
 
 /**
- * The individually tracked assets among `assetIds` that another booking holds
- * over the window, read inside the caller's transaction.
+ * Refuses adding items to a booking when another booking holds one of the
+ * assets, or one of the kits, over the window.
  *
- * Call it once the transaction has locked those asset rows. A conflict read
- * taken before the lock is not enough on its own: two bookings taking the
- * same asset both pass it, then wait for the same row. Read under the lock,
- * the second sees what the first one committed.
+ * Call it once the transaction has locked the kit and asset rows, for the
+ * reason given on {@link findAssetsBookedElsewhere}. Units of a
+ * quantity-tracked pool are judged elsewhere: a kit's own units by the kit
+ * rule here, standalone units by the pool guard.
  *
- * Quantity-tracked assets never count as held here: their units are judged by
- * the pool guard, and a kit made of them by
- * {@link assertKitsNotBookedElsewhere}. Archived assets are left out: each
- * caller has its own rule for them.
- *
- * @param tx - The caller's transaction, holding the asset row locks
- * @param args.assetIds - The assets to judge
- * @param args.bookingId - The booking taking them; its own slices never conflict
+ * @param tx - The caller's transaction, holding the kit and asset row locks
+ * @param args.assetIds - Every asset being added, kit members included
+ * @param args.kitSlices - The kit memberships being added. Each kit is
+ *   resolved from its membership row, never from an id the client sent
+ * @param args.bookingId - The booking taking them; its own rows never conflict
  * @param args.organizationId - Its workspace
- * @param args.from - The window's start
+ * @param args.from - The window's start: the check-out instant when the add
+ *   is the first step of a check-out
  * @param args.to - The window's end
- * @returns The held assets, by title
+ * @param args.plannedFrom - The booking's stored start, passed only with a
+ *   check-out: when `from` is earlier, the refusal says so
+ * @throws {ShelfError} 400 "Booking conflict" naming the assets or the kits
  */
-async function findAssetsBookedElsewhere(
-  tx: Pick<ExtendedPrismaClient, "asset">,
+async function assertAddedItemsNotBookedElsewhere(
+  tx: Pick<ExtendedPrismaClient, "asset" | "assetKit" | "bookingAsset">,
   {
+    assetIds,
+    kitSlices,
+    bookingId,
+    organizationId,
+    from,
+    to,
+    plannedFrom = null,
+  }: {
+    assetIds: Asset["id"][];
+    kitSlices: Array<{ assetId: string; assetKitId: string }>;
+    bookingId: Booking["id"];
+    organizationId: Booking["organizationId"];
+    from: Date;
+    to: Date;
+    plannedFrom?: Date | null;
+  }
+): Promise<void> {
+  const conflicted = await findAssetsBookedElsewhere(tx, {
     assetIds,
     bookingId,
     organizationId,
     from,
     to,
-  }: {
-    assetIds: Asset["id"][];
-    bookingId: Booking["id"];
-    organizationId: Booking["organizationId"];
-    from: Date;
-    to: Date;
-  }
-): Promise<Array<{ id: string; title: string }>> {
-  const assets = await tx.asset.findMany({
-    where: { id: { in: assetIds }, organizationId, archivedAt: null },
-    select: {
-      id: true,
-      title: true,
-      status: true,
-      // why: `hasAssetBookingConflicts` exempts QUANTITY_TRACKED assets only
-      // when it can see the type. Without it, a pool another booking holds a
-      // few units of reads as booked.
-      type: true,
-      bookingAssets: {
-        ...createBookingConflictConditions({
-          currentBookingId: bookingId,
-          fromDate: from,
-          toDate: to,
-        }),
-        select: { booking: { select: { id: true, status: true } } },
-      },
-    },
-    orderBy: { title: "asc" },
   });
+  if (conflicted.length > 0) {
+    throw new ShelfError({
+      cause: null,
+      label,
+      title: "Booking conflict",
+      message: `Cannot add to booking. Some assets are already booked or checked out for an overlapping period: ${formatNameList(
+        conflicted.map((asset) => asset.title)
+      )}. Please remove them and try again.${earlyCheckoutConflictNote(
+        plannedFrom,
+        from
+      )}`,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
 
-  return assets.filter((asset) => hasAssetBookingConflicts(asset, bookingId));
+  await assertKitsNotBookedElsewhere(
+    {
+      slices: kitSlices.map((slice) => ({
+        assetId: slice.assetId,
+        assetKitId: slice.assetKitId,
+        sourceKitId: null,
+      })),
+      bookingId,
+      from,
+      to,
+      organizationId,
+      action: "add to booking",
+      plannedFrom,
+    },
+    tx
+  );
 }
 
 /**
@@ -16142,12 +16163,6 @@ export async function updateBookingAssets({
               })
             : [];
 
-        const preExistingStandaloneAssetIds = new Set<string>(
-          preExistingRows
-            .filter((row) => row.assetKitId === null)
-            .map((row) => row.assetId)
-        );
-
         /**
          * `AssetKit` ids already represented on this booking. Used only to tell a
          * genuinely new kit slice from a re-submitted one, since the kit insert
@@ -16158,6 +16173,70 @@ export async function updateBookingAssets({
           preExistingRows
             .map((row) => row.assetKitId)
             .filter((assetKitId): assetKitId is string => assetKitId !== null)
+        );
+
+        /**
+         * An active booking holds its items from the moment they are added, so
+         * an asset or kit another booking holds over the window is refused. A
+         * draft holds nothing yet and may list it: `reserveBooking` judges the
+         * whole draft when it starts to hold.
+         *
+         * Only what is new to the booking is judged. An item it already has
+         * may clash too (a check-out settles that), and re-sending it with the
+         * rest of the selection must not block an unrelated edit. A kit is on
+         * the booking as soon as one of its slices is: a member it gained
+         * since arrives as an asset, not as the kit.
+         */
+        const assetIdsOnBooking = new Set(
+          preExistingRows.map((row) => row.assetId)
+        );
+        const arrivingAssetIds = addedAssetIds.filter(
+          (assetId) => !assetIdsOnBooking.has(assetId)
+        );
+        const newKitSlices = effectiveSlices.filter(
+          (slice) => !preExistingAssetKitIds.has(slice.assetKitId)
+        );
+        if (
+          (ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]).includes(
+            lockedStatus
+          ) &&
+          locked.from &&
+          locked.to &&
+          (arrivingAssetIds.length > 0 || newKitSlices.length > 0)
+        ) {
+          const kitIdsOnBooking = new Set(
+            newKitSlices.length > 0
+              ? (
+                  await tx.bookingAsset.findMany({
+                    where: {
+                      bookingId: id,
+                      sourceKitId: { in: [...kitIdByAssetKitId.values()] },
+                      assetKitId: { not: null },
+                    },
+                    select: { sourceKitId: true },
+                  })
+                ).map((row) => row.sourceKitId)
+              : []
+          );
+          await assertAddedItemsNotBookedElsewhere(tx, {
+            assetIds: arrivingAssetIds,
+            kitSlices: newKitSlices.filter(
+              (slice) =>
+                !kitIdsOnBooking.has(
+                  kitIdByAssetKitId.get(slice.assetKitId) ?? null
+                )
+            ),
+            bookingId: id,
+            organizationId,
+            from: locked.from,
+            to: locked.to,
+          });
+        }
+
+        const preExistingStandaloneAssetIds = new Set<string>(
+          preExistingRows
+            .filter((row) => row.assetKitId === null)
+            .map((row) => row.assetId)
         );
 
         /**
@@ -23788,56 +23867,15 @@ async function addScannedAssetsToBookingWithinTx(
     bookingWindow?.from &&
     bookingWindow.to
   ) {
-    // Units of a quantity-tracked pool are judged further down: a kit's own
-    // slice by the kit rule, standalone units by the pool guard.
-    const conflicted = await findAssetsBookedElsewhere(tx, {
+    await assertAddedItemsNotBookedElsewhere(tx, {
       assetIds: allScannedAssetIds,
+      kitSlices,
       bookingId,
       organizationId,
       from: departureFrom ?? bookingWindow.from,
       to: bookingWindow.to,
+      plannedFrom: departureFrom ? bookingWindow.from : null,
     });
-
-    if (conflicted.length > 0) {
-      const conflictedNames = conflicted
-        .slice(0, 3)
-        .map((asset) => asset.title)
-        .join(", ");
-      const additionalCount = conflicted.length > 3 ? conflicted.length - 3 : 0;
-      const additionalText =
-        additionalCount > 0 ? ` and ${additionalCount} more` : "";
-
-      throw new ShelfError({
-        cause: null,
-        label,
-        title: "Booking conflict",
-        message: `Cannot add to booking. Some assets are already booked or checked out for an overlapping period: ${conflictedNames}${additionalText}. Please remove them and try again.${earlyCheckoutConflictNote(
-          departureFrom ? bookingWindow.from : null,
-          departureFrom
-        )}`,
-        status: 400,
-        shouldBeCaptured: false,
-      });
-    }
-
-    // The client-supplied `kitId` is untrusted, so each kit is resolved from
-    // its org-proven membership row rather than from the spec.
-    await assertKitsNotBookedElsewhere(
-      {
-        slices: kitSlices.map((slice) => ({
-          assetId: slice.assetId,
-          assetKitId: slice.assetKitId,
-          sourceKitId: null,
-        })),
-        bookingId,
-        from: departureFrom ?? bookingWindow.from,
-        to: bookingWindow.to,
-        organizationId,
-        action: "add to booking",
-        plannedFrom: departureFrom ? bookingWindow.from : null,
-      },
-      tx
-    );
   }
 
   /**
