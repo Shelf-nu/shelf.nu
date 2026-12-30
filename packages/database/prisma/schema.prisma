@@ -68,14 +68,10 @@ model User {
   // recently-active member (join via UserOrganization). Null until first use.
   lastMobileActiveAt DateTime?
 
-  // The "turn on two-factor" prompt shown after sign-in to password users
-  // without an authenticator (see app/modules/auth/mfa/setup-prompt.ts).
-  // "Not now" hides it until mfaPromptSnoozedUntil and counts in
-  // mfaPromptSnoozeCount; "Don't ask again" sets mfaPromptDeclinedAt, after
-  // which it never shows. Null / 0 until the person first answers it.
-  mfaPromptSnoozedUntil DateTime?
-  mfaPromptSnoozeCount  Int       @default(0)
-  mfaPromptDeclinedAt   DateTime?
+  // The person's answers to the account setup reminders shown after sign-in.
+  // Kept off the User row on purpose: whole User rows reach other members'
+  // browsers, and these answers say who has not set up two-factor.
+  accountSetupReminders AccountSetupReminder[]
 
   // User datetime-formatting preferences. Nullable: null = not yet detected, so
   // the resolver falls back to live browser hints (today's behavior) until the
@@ -2614,6 +2610,39 @@ enum AccountConfirmationPurpose {
   MFA_SETUP
   /// Moving the account to a new email address
   EMAIL_CHANGE
+}
+
+/// A person's answers to one of the reminders, shown after sign-in, to set up
+/// an account security feature (two-factor today; passkeys later). One row
+/// per user and kind, created the first time the person answers; no row means
+/// they were never asked or never answered.
+///
+/// Its own table rather than columns on User: whole User rows reach other
+/// workspace members' browsers, and these answers say who has not secured
+/// their account. Read it only for the signed-in user.
+/// @see apps/webapp/app/modules/auth/mfa/setup-prompt.server.ts
+model AccountSetupReminder {
+  userId String
+  user   User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind   AccountSetupReminderKind
+
+  /// Hidden until this time ("Not now", or a setup that was started)
+  snoozedUntil DateTime?
+  /// How many times the person chose "Not now"
+  snoozeCount  Int       @default(0)
+  /// Set when the person chose "Don't ask again"; never shown after that
+  declinedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, kind])
+}
+
+/// What an `AccountSetupReminder` asks the person to set up.
+enum AccountSetupReminderKind {
+  /// An authenticator app for two-factor sign-in
+  TWO_FACTOR
 }
 
 model Kit {

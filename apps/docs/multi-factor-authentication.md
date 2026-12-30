@@ -29,18 +29,23 @@ Shelf also offers this setup once, right after onboarding, with a clear skip.
 
 People who never open the Security tab would not learn two-factor exists, so
 the app asks them. A dialog ("Protect your account with two-factor") shows on
-the first page after sign-in to password users who have no authenticator. SSO
-users are never asked, and it never shows on the Security tab itself.
+the first page after sign-in to people who have no authenticator, whether they
+signed in with a password or an emailed code. SSO users are never asked, and it
+never shows on the Security tab itself.
 
-| Answer                  | What happens                                                      |
-| ----------------------- | ----------------------------------------------------------------- |
-| **Set up two-factor**   | Opens the Security tab. Asked again after a day if not finished.  |
-| **Not now** (or Escape) | Hidden for 30 days.                                               |
-| **Don't ask again**     | Never shown again. Offered from the second time the dialog shows. |
+| Answer                  | What happens                                                       |
+| ----------------------- | ------------------------------------------------------------------ |
+| **Set up two-factor**   | Opens the Security tab. Asked again after a day if not finished.   |
+| **Not now** (or Escape) | Hidden for 30 days.                                                |
+| **Don't ask again**     | Never shown again. Offered once the person has answered it before. |
 
-Skipping the onboarding step counts as **Not now**. The answers are stored on
-the user (`mfaPromptSnoozedUntil`, `mfaPromptSnoozeCount`,
-`mfaPromptDeclinedAt`), so they apply on every browser. See
+The dialog closes only once the answer is saved; if saving fails it says so and
+the person can try again. Skipping the onboarding step counts as **Not now**.
+
+The answers live in the `AccountSetupReminder` table, one row per user and kind
+(`TWO_FACTOR` today), so they apply on every browser. They are kept off the
+`User` row on purpose: other members' pages load whole user rows, and these
+answers say who has not set up two-factor. See
 `app/modules/auth/mfa/setup-prompt.server.ts`.
 
 The emailed code is asked for only when the user has no authenticator yet. It
@@ -226,8 +231,9 @@ signs in once after the upgrade.
 
 Two database migrations ship with the release: `MfaBackupCode` and
 `MfaCodeLock`, then `AccountConfirmationCode` (with its enum
-`AccountConfirmationPurpose`). A later release adds three columns to `User`
-for [the reminder after sign-in](#the-reminder-after-sign-in). The normal
+`AccountConfirmationPurpose`). A later release adds the `AccountSetupReminder`
+table (with its enum `AccountSetupReminderKind`) for
+[the reminder after sign-in](#the-reminder-after-sign-in). The normal
 startup migration step applies them, so there is nothing to run by hand.
 
 <!-- prettier-ignore -->

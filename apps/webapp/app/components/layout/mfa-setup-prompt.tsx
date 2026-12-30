@@ -1,33 +1,39 @@
 /**
  * The "turn on two-factor" dialog shown after sign-in.
  *
- * Rendered by the authenticated layout when `getMfaSetupPrompt` says so: to
- * password users without an authenticator who have not declined and are not
- * snoozed. Each control posts its answer to `/api/user/mfa-setup-prompt` and
- * closes the dialog straight away; the layout loader then stops asking.
+ * Rendered by the authenticated layout with the decision of
+ * `getMfaSetupPrompt`: shown to people without an authenticator who do not
+ * sign in with single sign-on, have not declined and are not snoozed. Each
+ * control posts its answer to `/api/user/mfa-setup-prompt`; the dialog closes
+ * once the answer is saved and offers a retry when saving fails.
  *
- * - "Set up two-factor" posts `setup` and opens Settings > Security.
- * - "Not now", and closing with Escape, post `snooze`.
- * - "Don't ask again" (only once the prompt was put off before) posts `decline`.
+ * - "Set up two-factor" posts `setup` with a redirect to Settings > Security,
+ *   so the page opens after the answer is saved.
+ * - "Not now" is the dialog's cancel control, so it takes the focus when the
+ *   dialog opens; it and Escape post `snooze`.
+ * - "Don't ask again" (once the person answered before) posts `decline`.
  *
- * Never shown on Settings > Security itself, which already holds the setup.
+ * Never shown on Settings > Security itself, which already holds the setup,
+ * nor while the workspace is still loading behind its spinner.
  *
  * @see {@link file://./../../modules/auth/mfa/setup-prompt.server.ts} Who is asked, and what each answer stores
  * @see {@link file://./../../routes/api+/user.mfa-setup-prompt.ts} Stores the answers
  * @see {@link file://./../../routes/_layout+/_layout.tsx} Renders the dialog
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldCheckIcon } from "lucide-react";
-import { useFetcher, useLocation, useNavigate } from "react-router";
+import { useFetcher, useLocation } from "react-router";
 import { Button } from "~/components/shared/button";
 import {
   AlertDialog,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
 } from "~/components/shared/modal";
+import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open";
 
 /** Where the dialog posts its answer. */
 export const MFA_SETUP_PROMPT_ACTION = "/api/user/mfa-setup-prompt";
@@ -37,14 +43,48 @@ const SECURITY_SETTINGS_PATH = "/account-details/security";
 
 type Answer = "setup" | "snooze" | "decline";
 
+/** The layout loader's decision: whether to ask, and whether to offer "Don't ask again". */
+export type MfaSetupPromptDecision =
+  | { show: false }
+  | { show: true; canDecline: boolean };
+
 /**
  * Asks the signed-in person to turn on two-factor authentication.
  *
+ * @param props.prompt - The layout loader's decision
  * @param props.greetingName - The name to address the person by (display name
  *   or first name); empty for a title without a name
- * @param props.canDecline - Whether to offer "Don't ask again"
+ * @param props.waiting - True while the workspace is still loading; the
+ *   dialog waits so it never sits on the loading spinner
  */
 export function MfaSetupPrompt({
+  prompt,
+  greetingName,
+  waiting,
+}: {
+  prompt: MfaSetupPromptDecision;
+  greetingName: string;
+  waiting: boolean;
+}) {
+  const { pathname } = useLocation();
+  const shown =
+    prompt.show && !waiting && !pathname.startsWith(SECURITY_SETTINGS_PATH);
+
+  return shown ? (
+    <MfaSetupDialog
+      greetingName={greetingName}
+      canDecline={prompt.canDecline}
+    />
+  ) : null;
+}
+
+/**
+ * The dialog itself, open until an answer is saved.
+ *
+ * @param props.greetingName - See `MfaSetupPrompt`
+ * @param props.canDecline - Whether to offer "Don't ask again"
+ */
+function MfaSetupDialog({
   greetingName,
   canDecline,
 }: {
@@ -52,20 +92,25 @@ export function MfaSetupPrompt({
   canDecline: boolean;
 }) {
   const fetcher = useFetcher();
-  const navigate = useNavigate();
-  const { pathname } = useLocation();
   const [open, setOpen] = useState(true);
+  const outcome = useFetcherOutcomeSinceOpen(fetcher, open);
+  const saving = fetcher.state !== "idle";
 
-  if (!open || pathname.startsWith(SECURITY_SETTINGS_PATH)) return null;
+  // Closes once the answer is saved. "Set up" redirects instead, and the
+  // dialog is not shown on the page it lands on.
+  useEffect(() => {
+    if (outcome.status === "accepted") setOpen(false);
+  }, [outcome.status]);
 
-  /** Stores the answer and closes the dialog without waiting for the save. */
+  /** Posts the answer; the dialog stays open until it is saved. */
   function answer(value: Answer) {
+    if (saving) return;
     void fetcher.submit(
-      { answer: value },
+      value === "setup"
+        ? { answer: value, redirectTo: SECURITY_SETTINGS_PATH }
+        : { answer: value },
       { method: "post", action: MFA_SETUP_PROMPT_ACTION }
     );
-    setOpen(false);
-    if (value === "setup") void navigate(SECURITY_SETTINGS_PATH);
   }
 
   const title = greetingName
@@ -74,9 +119,9 @@ export function MfaSetupPrompt({
 
   return (
     <AlertDialog
-      open
+      open={open}
       onOpenChange={(next) => {
-        // Escape is the only way Radix closes an alert dialog: "Not now".
+        // "Not now" (the cancel control) and Escape both ask to close.
         if (!next) answer("snooze");
       }}
     >
@@ -91,7 +136,8 @@ export function MfaSetupPrompt({
               <p>
                 Two-factor authentication adds a 6-digit code from an
                 authenticator app on your phone to your sign-in. Even if someone
-                learns your password, they cannot sign in without the code.
+                gets hold of your password or your email, they cannot sign in
+                without the code.
               </p>
               <p>Setting it up takes about two minutes.</p>
             </div>
@@ -103,29 +149,40 @@ export function MfaSetupPrompt({
             type="button"
             variant="primary"
             width="full"
+            disabled={saving}
             onClick={() => answer("setup")}
           >
             Set up two-factor
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            width="full"
-            onClick={() => answer("snooze")}
-          >
-            Not now
-          </Button>
+          <AlertDialogCancel asChild>
+            <Button
+              type="button"
+              variant="secondary"
+              width="full"
+              disabled={saving}
+            >
+              Not now
+            </Button>
+          </AlertDialogCancel>
           {canDecline ? (
             <Button
               type="button"
               variant="link-gray"
               className="mx-auto mt-1"
+              disabled={saving}
               onClick={() => answer("decline")}
             >
               Don't ask again
             </Button>
           ) : null}
         </AlertDialogFooter>
+
+        {outcome.status === "rejected" ? (
+          <p role="alert" className="mt-3 text-center text-sm text-error-600">
+            {outcome.message ??
+              "We could not save your answer. Please try again."}
+          </p>
+        ) : null}
         {canDecline ? (
           <p className="mt-2 text-center text-xs text-gray-500">
             You can turn it on any time in Settings, Security.

@@ -189,6 +189,7 @@ function signInAs(
     sso: true,
     hasUnpaidInvoice: false,
     warnForNoPaymentMethod: false,
+    accountSetupReminders: [],
     roles: [],
     userOrganizations: [
       { id: "uo-1", roles: [role], organization: { id: ORG_ID } },

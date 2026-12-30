@@ -6,12 +6,22 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ update: vi.fn() }));
-
-// why: the database is not available in unit tests; only the user update is used
-vi.mock("~/database/db.server", () => ({
-  db: { user: { update: mocks.update } },
+const mocks = vi.hoisted(() => ({
+  upsert: vi.fn(),
+  hasVerifiedFactor: vi.fn(),
+  loggerError: vi.fn(),
 }));
+
+// why: the database is not available in unit tests; only the reminder upsert is used
+vi.mock("~/database/db.server", () => ({
+  db: { accountSetupReminder: { upsert: mocks.upsert } },
+}));
+// why: the authenticator lookup calls the Supabase admin API
+vi.mock("./factors.server", () => ({
+  hasVerifiedFactor: mocks.hasVerifiedFactor,
+}));
+// why: assert a failed lookup is reported without writing to the console
+vi.mock("~/utils/logger", () => ({ Logger: { error: mocks.loggerError } }));
 
 import {
   MFA_PROMPT_SNOOZE_DAYS,
@@ -31,104 +41,128 @@ function token(claims: Record<string, unknown>) {
 
 const PASSWORD_AAL1 = token({ aal: "aal1", amr: [{ method: "password" }] });
 
-/** A password user who never answered the prompt. */
-function user(
-  overrides: Partial<Parameters<typeof getMfaSetupPrompt>[0]["user"]> = {}
-) {
-  return {
+type Args = Parameters<typeof getMfaSetupPrompt>[0];
+
+/** Asks for a user without single sign-on who never answered, with `overrides`. */
+function ask(overrides: Partial<Args> = {}) {
+  return getMfaSetupPrompt({
+    userId: "user-1",
+    accessToken: PASSWORD_AAL1,
     sso: false,
-    mfaPromptSnoozedUntil: null,
-    mfaPromptSnoozeCount: 0,
-    mfaPromptDeclinedAt: null,
+    reminder: null,
+    now: NOW,
+    ...overrides,
+  });
+}
+
+/** A stored reminder row. */
+function reminder(overrides: Partial<NonNullable<Args["reminder"]>> = {}) {
+  return {
+    snoozedUntil: null,
+    snoozeCount: 0,
+    declinedAt: null,
     ...overrides,
   };
 }
 
 describe("getMfaSetupPrompt", () => {
-  it("asks a password user without an authenticator, without offering 'Don't ask again' the first time", () => {
-    expect(
-      getMfaSetupPrompt({ accessToken: PASSWORD_AAL1, user: user(), now: NOW })
-    ).toEqual({ show: true, canDecline: false });
+  beforeEach(() => {
+    mocks.hasVerifiedFactor.mockReset().mockResolvedValue(false);
+    mocks.loggerError.mockReset();
   });
 
-  it("offers 'Don't ask again' once the prompt was put off before", () => {
-    expect(
-      getMfaSetupPrompt({
-        accessToken: PASSWORD_AAL1,
-        user: user({
-          mfaPromptSnoozeCount: 1,
-          mfaPromptSnoozedUntil: new Date(NOW.getTime() - 1),
+  it("asks someone without an authenticator, without offering 'Don't ask again' the first time", async () => {
+    await expect(ask()).resolves.toEqual({ show: true, canDecline: false });
+    expect(mocks.hasVerifiedFactor).toHaveBeenCalledWith("user-1");
+  });
+
+  it("offers 'Don't ask again' after an earlier 'Not now'", async () => {
+    await expect(
+      ask({
+        reminder: reminder({
+          snoozeCount: 1,
+          snoozedUntil: new Date(NOW.getTime() - 1),
         }),
-        now: NOW,
       })
-    ).toEqual({ show: true, canDecline: true });
+    ).resolves.toEqual({ show: true, canDecline: true });
   });
 
-  it("does not ask a session that completed the second step (the user has an authenticator)", () => {
-    expect(
-      getMfaSetupPrompt({
-        accessToken: token({ aal: "aal2", amr: [{ method: "totp" }] }),
-        user: user(),
-        now: NOW,
+  it("offers 'Don't ask again' after an unfinished setup too", async () => {
+    await expect(
+      ask({
+        reminder: reminder({ snoozedUntil: new Date(NOW.getTime() - 1) }),
       })
-    ).toEqual({ show: false });
+    ).resolves.toEqual({ show: true, canDecline: true });
   });
 
-  it("never asks a single sign-on user", () => {
-    expect(
-      getMfaSetupPrompt({
-        accessToken: PASSWORD_AAL1,
-        user: user({ sso: true }),
-        now: NOW,
-      })
-    ).toEqual({ show: false });
-    expect(
-      getMfaSetupPrompt({
+  it("does not ask someone with an authenticator whose session is still aal1 (opened before the setup)", async () => {
+    mocks.hasVerifiedFactor.mockResolvedValue(true);
+
+    await expect(ask()).resolves.toEqual({ show: false });
+  });
+
+  it("stays hidden when the authenticator lookup fails, and reports it", async () => {
+    mocks.hasVerifiedFactor.mockRejectedValue(new Error("supabase down"));
+
+    await expect(ask()).resolves.toEqual({ show: false });
+    expect(mocks.loggerError).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask a session that completed the second step, without a lookup", async () => {
+    await expect(
+      ask({ accessToken: token({ aal: "aal2", amr: [{ method: "totp" }] }) })
+    ).resolves.toEqual({ show: false });
+    expect(mocks.hasVerifiedFactor).not.toHaveBeenCalled();
+  });
+
+  it("never asks a single sign-on user", async () => {
+    await expect(ask({ sso: true })).resolves.toEqual({ show: false });
+    await expect(
+      ask({
         accessToken: token({ aal: "aal1", amr: [{ method: "sso/saml" }] }),
-        user: user(),
-        now: NOW,
       })
-    ).toEqual({ show: false });
+    ).resolves.toEqual({ show: false });
+    expect(mocks.hasVerifiedFactor).not.toHaveBeenCalled();
   });
 
-  it("stays hidden while snoozed and comes back when the snooze ends", () => {
-    const snoozed = user({
-      mfaPromptSnoozeCount: 1,
-      mfaPromptSnoozedUntil: new Date(NOW.getTime() + 1),
+  it("asks someone who signed in with an emailed code", async () => {
+    await expect(
+      ask({ accessToken: token({ aal: "aal1", amr: [{ method: "otp" }] }) })
+    ).resolves.toEqual({ show: true, canDecline: false });
+  });
+
+  it("stays hidden while snoozed and comes back when the snooze ends", async () => {
+    const snoozed = reminder({
+      snoozeCount: 1,
+      snoozedUntil: new Date(NOW.getTime() + 1),
     });
-    expect(
-      getMfaSetupPrompt({ accessToken: PASSWORD_AAL1, user: snoozed, now: NOW })
-    ).toEqual({ show: false });
-    expect(
-      getMfaSetupPrompt({
-        accessToken: PASSWORD_AAL1,
-        user: snoozed,
-        now: new Date(NOW.getTime() + 1),
-      })
-    ).toEqual({ show: true, canDecline: true });
+    await expect(ask({ reminder: snoozed })).resolves.toEqual({ show: false });
+    await expect(
+      ask({ reminder: snoozed, now: new Date(NOW.getTime() + 1) })
+    ).resolves.toEqual({ show: true, canDecline: true });
   });
 
-  it("never asks again after 'Don't ask again'", () => {
-    expect(
-      getMfaSetupPrompt({
-        accessToken: PASSWORD_AAL1,
-        user: user({ mfaPromptDeclinedAt: new Date("2026-01-01") }),
-        now: NOW,
-      })
-    ).toEqual({ show: false });
+  it("never asks again after 'Don't ask again'", async () => {
+    await expect(
+      ask({ reminder: reminder({ declinedAt: new Date("2026-01-01") }) })
+    ).resolves.toEqual({ show: false });
   });
 
-  it("does not ask when the token cannot be read", () => {
-    expect(
-      getMfaSetupPrompt({ accessToken: "not-a-jwt", user: user(), now: NOW })
-    ).toEqual({ show: false });
+  it("does not ask when the token cannot be read", async () => {
+    await expect(ask({ accessToken: "not-a-jwt" })).resolves.toEqual({
+      show: false,
+    });
   });
 });
 
 describe("answerMfaSetupPrompt", () => {
   beforeEach(() => {
-    mocks.update.mockReset().mockResolvedValue({});
+    mocks.upsert.mockReset().mockResolvedValue({});
   });
+
+  const where = {
+    userId_kind: { userId: "user-1", kind: "TWO_FACTOR" },
+  };
 
   it("'Not now' hides it for 30 days and counts the snooze", async () => {
     await answerMfaSetupPrompt({
@@ -137,24 +171,30 @@ describe("answerMfaSetupPrompt", () => {
       now: NOW,
     });
 
+    const until = new Date(NOW.getTime() + 30 * DAY_MS);
     expect(MFA_PROMPT_SNOOZE_DAYS).toBe(30);
-    expect(mocks.update).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      data: {
-        mfaPromptSnoozedUntil: new Date(NOW.getTime() + 30 * DAY_MS),
-        mfaPromptSnoozeCount: { increment: 1 },
+    expect(mocks.upsert).toHaveBeenCalledWith({
+      where,
+      create: {
+        userId: "user-1",
+        kind: "TWO_FACTOR",
+        snoozedUntil: until,
+        snoozeCount: 1,
       },
-      select: { id: true },
+      update: { snoozedUntil: until, snoozeCount: { increment: 1 } },
+      select: { userId: true },
     });
   });
 
-  it("'Set up' hides it for a day without counting a snooze, so an unfinished setup is asked again tomorrow", async () => {
+  it("'Set up' hides it for a day without counting a snooze", async () => {
     await answerMfaSetupPrompt({ userId: "user-1", answer: "setup", now: NOW });
 
-    expect(mocks.update).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      data: { mfaPromptSnoozedUntil: new Date(NOW.getTime() + DAY_MS) },
-      select: { id: true },
+    const until = new Date(NOW.getTime() + DAY_MS);
+    expect(mocks.upsert).toHaveBeenCalledWith({
+      where,
+      create: { userId: "user-1", kind: "TWO_FACTOR", snoozedUntil: until },
+      update: { snoozedUntil: until },
+      select: { userId: true },
     });
   });
 
@@ -165,15 +205,16 @@ describe("answerMfaSetupPrompt", () => {
       now: NOW,
     });
 
-    expect(mocks.update).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      data: { mfaPromptDeclinedAt: NOW },
-      select: { id: true },
+    expect(mocks.upsert).toHaveBeenCalledWith({
+      where,
+      create: { userId: "user-1", kind: "TWO_FACTOR", declinedAt: NOW },
+      update: { declinedAt: NOW },
+      select: { userId: true },
     });
   });
 
   it("wraps a database failure in a ShelfError", async () => {
-    mocks.update.mockRejectedValue(new Error("db down"));
+    mocks.upsert.mockRejectedValue(new Error("db down"));
 
     await expect(
       answerMfaSetupPrompt({ userId: "user-1", answer: "snooze", now: NOW })

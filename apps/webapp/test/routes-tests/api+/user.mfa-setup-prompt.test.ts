@@ -3,8 +3,8 @@
  * The endpoint that stores the answer to the "turn on two-factor" prompt.
  *
  * Pins that it writes only the session's user, accepts only the three
- * answers, and refuses anything but POST. The real service runs against a
- * mocked database.
+ * answers, refuses anything but POST, and redirects only after saving and
+ * only to a safe path. The real service runs against a mocked database.
  *
  * @see {@link file://./../../../app/routes/api+/user.mfa-setup-prompt.ts}
  */
@@ -14,12 +14,12 @@ import { createActionArgs } from "@mocks/remix";
 import { db } from "~/database/db.server";
 import { action } from "~/routes/api+/user.mfa-setup-prompt";
 
-// why: the answer is stored on the user row in the database.
+// why: the answer is stored in the database.
 vi.mock("~/database/db.server", () => ({
-  db: { user: { update: vi.fn() } },
+  db: { accountSetupReminder: { upsert: vi.fn() } },
 }));
 
-type Result = { init?: { status?: number }; data?: unknown };
+type Result = { init?: { status?: number }; data?: unknown } | Response;
 
 /** Posts `fields` as user-1. */
 async function post(fields: Record<string, string>, method = "POST") {
@@ -35,44 +35,84 @@ async function post(fields: Record<string, string>, method = "POST") {
   )) as Result;
 }
 
+/** The status of a `data()` result, undefined for a 200. */
+function statusOf(result: Result) {
+  return result instanceof Response ? result.status : result.init?.status;
+}
+
+const upsert = () => vi.mocked(db.accountSetupReminder.upsert);
+
 describe("api/user/mfa-setup-prompt", () => {
   beforeEach(() => {
-    vi.mocked(db.user.update)
+    upsert()
       .mockReset()
       .mockResolvedValue({} as never);
   });
 
-  it("stores 'Not now' on the session's user, ignoring a user id in the form", async () => {
+  it("stores 'Not now' for the session's user, ignoring a user id in the form", async () => {
     const result = await post({ answer: "snooze", userId: "someone-else" });
 
-    expect(result.init?.status).toBeUndefined();
-    expect(db.user.update).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(db.user.update).mock.calls[0][0]).toMatchObject({
-      where: { id: "user-1" },
-      data: { mfaPromptSnoozeCount: { increment: 1 } },
+    expect(statusOf(result)).toBeUndefined();
+    expect(upsert()).toHaveBeenCalledTimes(1);
+    expect(upsert().mock.calls[0][0]).toMatchObject({
+      where: { userId_kind: { userId: "user-1", kind: "TWO_FACTOR" } },
+      update: { snoozeCount: { increment: 1 } },
     });
   });
 
   it("stores 'Don't ask again'", async () => {
     await post({ answer: "decline" });
 
-    expect(vi.mocked(db.user.update).mock.calls[0][0]).toMatchObject({
-      where: { id: "user-1" },
-      data: { mfaPromptDeclinedAt: expect.any(Date) },
+    expect(upsert().mock.calls[0][0]).toMatchObject({
+      where: { userId_kind: { userId: "user-1", kind: "TWO_FACTOR" } },
+      update: { declinedAt: expect.any(Date) },
     });
+  });
+
+  it("redirects to redirectTo once the answer is saved", async () => {
+    let saved = false;
+    upsert().mockImplementation((async () => {
+      saved = true;
+      return {};
+    }) as never);
+
+    const result = await post({ answer: "snooze", redirectTo: "/assets" });
+
+    expect(saved).toBe(true);
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(302);
+    expect((result as Response).headers.get("Location")).toBe("/assets");
+  });
+
+  it("never redirects off the site", async () => {
+    const result = (await post({
+      answer: "snooze",
+      redirectTo: "https://evil.example/phish",
+    })) as Response;
+
+    expect(result.headers.get("Location")).toBe("/");
+  });
+
+  it("does not redirect when the save fails, so the page can offer a retry", async () => {
+    upsert().mockRejectedValue(new Error("db down"));
+
+    const result = await post({ answer: "snooze", redirectTo: "/assets" });
+
+    expect(result).not.toBeInstanceOf(Response);
+    expect(statusOf(result)).toBe(500);
   });
 
   it("refuses an unknown answer without writing", async () => {
     const result = await post({ answer: "forever" });
 
-    expect(result.init?.status).toBe(400);
-    expect(db.user.update).not.toHaveBeenCalled();
+    expect(statusOf(result)).toBe(400);
+    expect(upsert()).not.toHaveBeenCalled();
   });
 
   it("refuses a method other than POST", async () => {
     const result = await post({ answer: "snooze" }, "PUT");
 
-    expect(result.init?.status).toBe(405);
-    expect(db.user.update).not.toHaveBeenCalled();
+    expect(statusOf(result)).toBe(405);
+    expect(upsert()).not.toHaveBeenCalled();
   });
 });

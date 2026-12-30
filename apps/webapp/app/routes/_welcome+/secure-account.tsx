@@ -20,13 +20,7 @@ import type {
   MetaFunction,
   ShouldRevalidateFunctionArgs,
 } from "react-router";
-import {
-  data,
-  redirect,
-  useFetcher,
-  useLoaderData,
-  useNavigate,
-} from "react-router";
+import { data, Link, redirect, useFetcher, useLoaderData } from "react-router";
 import { MFA_SETUP_PROMPT_ACTION } from "~/components/layout/mfa-setup-prompt";
 import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
 import { Button } from "~/components/shared/button";
@@ -131,27 +125,42 @@ export default function SecureAccount() {
 /**
  * "Skip for now": stores the skip as a "Not now" answer to the two-factor
  * prompt, then continues to `next`. Without it, the app would ask again the
- * moment the person arrives. The save does not hold up the navigation.
+ * moment the person arrives. The endpoint saves first and then redirects to
+ * `next`, so the first page already knows about the skip. If saving fails,
+ * the person can try again or continue anyway.
  *
  * @param props.next - Where onboarding was heading, already made safe
  */
 function SkipButton({ next }: { next: string }) {
-  const fetcher = useFetcher();
-  const navigate = useNavigate();
+  const fetcher = useFetcher<{ error?: { message?: string } | null }>();
+  const saving = fetcher.state !== "idle";
+  // `payload()` stamps `error: null` on success, so test the value.
+  const failed = fetcher.state === "idle" && fetcher.data?.error != null;
 
   return (
-    <Button
-      type="button"
-      variant="secondary"
-      onClick={() => {
-        void fetcher.submit(
-          { answer: "snooze" },
-          { method: "post", action: MFA_SETUP_PROMPT_ACTION }
-        );
-        void navigate(next);
-      }}
-    >
-      Skip for now
-    </Button>
+    <div className="flex flex-col items-start gap-2">
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={saving}
+        onClick={() => {
+          void fetcher.submit(
+            { answer: "snooze", redirectTo: next },
+            { method: "post", action: MFA_SETUP_PROMPT_ACTION }
+          );
+        }}
+      >
+        {saving ? "Skipping..." : "Skip for now"}
+      </Button>
+      {failed ? (
+        <p role="alert" className="text-sm text-error-600">
+          We could not save that. Try again, or{" "}
+          <Link to={next} className="underline">
+            continue anyway
+          </Link>
+          .
+        </p>
+      ) : null}
+    </div>
   );
 }

@@ -17,6 +17,7 @@ import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { createLoaderArgs } from "@mocks/remix";
 
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { loader } from "~/routes/_layout+/_layout";
@@ -37,6 +38,11 @@ vi.mock("~/database/db.server", () => ({ db: {} }));
 // why: the single sign-on guard has its own tests; every user here may stay.
 vi.mock("~/modules/auth/sso-enforcement.server", () => ({
   getLegacyLoginDecisionForUser: vi.fn(),
+}));
+
+// why: the authenticator lookup calls the Supabase admin API.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn(),
 }));
 
 // why: the layout loader reads the signed-in user row from the database.
@@ -120,9 +126,7 @@ function signIn({
     sso: false,
     hasUnpaidInvoice: false,
     warnForNoPaymentMethod: false,
-    mfaPromptSnoozedUntil: null,
-    mfaPromptSnoozeCount: 0,
-    mfaPromptDeclinedAt: null,
+    accountSetupReminders: [],
     roles: [],
     userOrganizations: [
       {
@@ -156,19 +160,36 @@ beforeEach(() => {
   vi.mocked(getLegacyLoginDecisionForUser).mockResolvedValue({
     allowed: true,
   });
+  vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
 });
 
 describe("_layout loader: the two-factor setup prompt", () => {
   it("asks a password user without an authenticator, and keeps the stored answers off the page", async () => {
-    signIn({ mfaPromptSnoozeCount: 2 });
+    signIn({
+      accountSetupReminders: [
+        {
+          snoozedUntil: new Date("2026-01-01"),
+          snoozeCount: 2,
+          declinedAt: null,
+        },
+      ],
+    });
 
     const page = await load();
 
     expect(page.mfaSetupPrompt).toEqual({ show: true, canDecline: true });
+    expect(hasVerifiedFactor).toHaveBeenCalledWith(USER_ID);
     expect(page.user.firstName).toBe("Sam");
-    expect(page.user).not.toHaveProperty("mfaPromptSnoozedUntil");
-    expect(page.user).not.toHaveProperty("mfaPromptSnoozeCount");
-    expect(page.user).not.toHaveProperty("mfaPromptDeclinedAt");
+    expect(page.user).not.toHaveProperty("accountSetupReminders");
+  });
+
+  it("does not ask someone who already has an authenticator in an older session", async () => {
+    signIn();
+    vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+
+    const page = await load();
+
+    expect(page.mfaSetupPrompt).toEqual({ show: false });
   });
 
   it("does not ask a session that completed the second step", async () => {
@@ -180,7 +201,15 @@ describe("_layout loader: the two-factor setup prompt", () => {
   });
 
   it("does not ask someone who said 'Don't ask again'", async () => {
-    signIn({ mfaPromptDeclinedAt: new Date("2026-12-01") });
+    signIn({
+      accountSetupReminders: [
+        {
+          snoozedUntil: null,
+          snoozeCount: 0,
+          declinedAt: new Date("2026-12-01"),
+        },
+      ],
+    });
 
     const page = await load();
 
