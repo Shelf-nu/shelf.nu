@@ -152,9 +152,11 @@ export function useNotificationCountListener() {
   });
   const synced = useEventSource(streamUrl, { event: NOTIFICATIONS_SYNC_EVENT });
 
+  // False once the layout is gone, for a fetch that answers after that.
+  const mounted = useRef(false);
   const refresh = useCallback(async () => {
     const answer = await fetchUnreadNotificationCount();
-    if (!answer) return;
+    if (!answer || !mounted.current) return;
     const current = store.get(liveUnreadNotificationCountAtom);
     // The newest answer wins, with its newest time: a slow, older one never
     // replaces a newer one, and a newer one replaces both.
@@ -198,16 +200,17 @@ export function useNotificationCountListener() {
     if (synced) refreshSoon();
   }, [synced, refreshSoon]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       if (pendingFetch.current) clearTimeout(pendingFetch.current);
       // Signing out leaves the layout, and someone else may sign in on this
       // tab: neither count may outlive it.
       setLive(null);
       setLoaded(null);
-    },
-    [setLive, setLoaded]
-  );
+    };
+  }, [setLive, setLoaded]);
 }
 
 /** Mounts {@link useNotificationCountListener}. Renders nothing. */

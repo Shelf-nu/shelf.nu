@@ -352,9 +352,9 @@ describe("a page load whose count could not be read", () => {
         });
         await settle();
       },
-      /** Signs out and in again: the layout goes and comes back. */
-      signInAgain: async () => {
-        unmount();
+      /** Signing out leaves the layout. */
+      signOut: unmount,
+      signIn: async () => {
         render(page());
         await screen.findByRole("link", { name: /Notifications/ });
       },
@@ -402,12 +402,36 @@ describe("a page load whose count could not be read", () => {
   });
 
   it("shows no count from before a sign-out", async () => {
-    const { signInAgain } = await loadPages([
+    const { signOut, signIn } = await loadPages([
       { count: 3, countedAt: LOADER_AT },
       FAILED,
     ]);
 
-    await signInAgain();
+    signOut();
+    await signIn();
+
+    expect(shownCount()).toBeNull();
+  });
+
+  it("drops a count that arrives after the sign-out", async () => {
+    let answerFetch: (response: Response) => void = () => {};
+    fetchCount.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        answerFetch = resolve;
+      })
+    );
+    const { signOut, signIn } = await loadPages([
+      { count: 1, countedAt: LOADER_AT },
+      FAILED,
+    ]);
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await waitFor(() => expect(fetchCount).toHaveBeenCalledTimes(1));
+
+    signOut();
+    answerFetch(countAnswer(3));
+    await settle();
+    await signIn();
+    await settle();
 
     expect(shownCount()).toBeNull();
   });
