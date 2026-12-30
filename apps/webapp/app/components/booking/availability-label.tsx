@@ -1,7 +1,14 @@
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Booking } from "@prisma/client";
 import { BookingStatus, KitStatus } from "@prisma/client";
-import { Link, useLoaderData } from "react-router";
+import {
+  Popover,
+  PopoverContent,
+  PopoverPortal,
+  PopoverTrigger,
+} from "@radix-ui/react-popover";
+import { useLoaderData } from "react-router";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import {
   hasAssetBookingConflicts,
@@ -14,7 +21,6 @@ import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import type { KitOutOfServiceMember } from "~/modules/kit/out-of-service-members";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import type { KitForBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-kits";
-import { SERVER_URL } from "~/utils/env";
 import { tw } from "~/utils/tw";
 import { Button } from "../shared/button";
 import {
@@ -166,6 +172,7 @@ export function AvailabilityLabel({
       <AvailabilityBadge
         badgeText={"Already booked"}
         tooltipTitle={"Asset is already part of a booking"}
+        hasLinks={Boolean(conflictingBooking)}
         tooltipContent={
           conflictingBooking ? (
             <span>
@@ -224,17 +231,19 @@ export function AvailabilityLabel({
       <AvailabilityBadge
         badgeText={"Checked out"}
         tooltipTitle={"Asset is currently checked out"}
+        hasLinks={Boolean(conflictingBooking)}
         tooltipContent={
           conflictingBooking ? (
             <span>
               This asset is currently checked out as part of another booking (
-              <Link
-                to={`${SERVER_URL}/bookings/
-                ${conflictingBooking.id}`}
+              <Button
+                to={`/bookings/${conflictingBooking.id}`}
                 target="_blank"
+                variant={"inherit"}
+                className={"!underline"}
               >
                 {conflictingBooking?.name}
-              </Link>
+              </Button>
               ) and should be available for your selected date range period
             </span>
           ) : (
@@ -289,12 +298,30 @@ export function AvailabilityLabel({
  */
 export type AvailabilityBadgeVariant = "warning" | "error";
 
+/**
+ * A chip naming why an item is, or may not be, available, with the
+ * explanation one step away.
+ *
+ * The chip takes keyboard focus, and the explanation opens on focus as well
+ * as on hover. A tooltip closes the moment focus leaves its trigger, so an
+ * explanation that holds links must pass `hasLinks`: it then opens in a
+ * popover the reader can tab into.
+ *
+ * @param props.badgeText - The chip's words
+ * @param props.tooltipTitle - Heading of the explanation
+ * @param props.tooltipContent - Body of the explanation
+ * @param props.hasLinks - The body holds links or other controls
+ * @param props.focusable - `false` inside a control that already takes focus
+ * @param props.variant - Colour treatment; amber by default
+ */
 export function AvailabilityBadge({
   badgeText,
   tooltipTitle,
   tooltipContent,
   className,
   variant = "warning",
+  hasLinks = false,
+  focusable = true,
 }: {
   badgeText: string;
   tooltipTitle: string;
@@ -305,6 +332,18 @@ export function AvailabilityBadge({
    * for backwards compatibility with the existing call sites.
    */
   variant?: AvailabilityBadgeVariant;
+  /**
+   * Set when `tooltipContent` holds links or other controls. The explanation
+   * then opens in a popover that keyboard focus can enter, instead of a
+   * tooltip whose content it cannot reach.
+   */
+  hasLinks?: boolean;
+  /**
+   * Pass `false` when the chip sits inside a control that already takes
+   * focus and names what the chip says (a link wrapping it), so the pair is
+   * one tab stop and not two. Defaults to `true`.
+   */
+  focusable?: boolean;
 }) {
   // Variant → palette classes. Kept inline (rather than via `BADGE_COLORS`
   // style props) so it composes with the rest of the shell's Tailwind
@@ -317,35 +356,197 @@ export function AvailabilityBadge({
       ? "bg-red-50 border-red-200 text-red-700"
       : "bg-warning-50 border-warning-200 text-warning-700";
 
+  const shellClasses = tw(
+    "inline-block px-[6px] py-[2px]",
+    "rounded-md border",
+    "text-xs",
+    "availability-badge",
+    // The chip is a tab stop, so it shows where focus is.
+    "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500",
+    variantClasses,
+    className
+  );
+
+  // Names the popover: Radix renders it as a dialog, which needs a name.
+  const headingId = useId();
+
+  const explanation = (
+    <div className="max-w-[260px] text-left sm:max-w-[320px]">
+      <h6 id={headingId} className="mb-1 text-xs font-semibold text-gray-700">
+        {tooltipTitle}
+      </h6>
+      <div className="whitespace-normal text-xs font-medium text-gray-500">
+        {tooltipContent}
+      </div>
+    </div>
+  );
+
+  if (hasLinks) {
+    return (
+      <AvailabilityBadgePopover
+        badgeText={badgeText}
+        shellClasses={shellClasses}
+        labelledBy={headingId}
+      >
+        {explanation}
+      </AvailabilityBadgePopover>
+    );
+  }
+
   return (
     <TooltipProvider delayDuration={100}>
       <Tooltip>
         <TooltipTrigger asChild>
+          {/* why: a tooltip trigger has to take focus for a keyboard user to
+              read the explanation, and Radix opens the tooltip on focus. It
+              stays a span because the chip sits inside rows and links that
+              are themselves clickable, where a nested button is invalid.
+              The note role tells a screen reader this is more than loose
+              text, so the explanation Radix attaches is announced with it. */}
+          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
           <span
-            className={tw(
-              "inline-block px-[6px] py-[2px]",
-              "rounded-md border",
-              "text-xs",
-              "availability-badge",
-              variantClasses,
-              className
-            )}
+            role={focusable ? "note" : undefined}
+            tabIndex={focusable ? 0 : undefined}
+            className={shellClasses}
           >
             {badgeText}
           </span>
         </TooltipTrigger>
         <TooltipContent side="bottom" align="end">
-          <div className="max-w-[260px] text-left sm:max-w-[320px]">
-            <h6 className="mb-1 text-xs font-semibold text-gray-700">
-              {tooltipTitle}
-            </h6>
-            <div className="whitespace-normal text-xs font-medium text-gray-500">
-              {tooltipContent}
-            </div>
-          </div>
+          {explanation}
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  );
+}
+
+/** How long the pointer may be off the chip and its popover before it closes. */
+const POPOVER_CLOSE_DELAY_MS = 150;
+
+/**
+ * The chip with its explanation in a popover, for explanations that hold
+ * links.
+ *
+ * It opens on hover like the tooltip it stands in for, and on Enter, Space or
+ * a click. Opened from the keyboard, focus moves into the popover so the
+ * links are the next tab stops; Escape closes it and returns focus to the
+ * chip. Opened by the pointer, focus stays where it was, on open and on
+ * close, and the pointer leaving does not close a popover that holds focus.
+ *
+ * Clicks on the chip and inside the popover do not reach the row around
+ * them: the rows that carry these chips select themselves on click.
+ */
+function AvailabilityBadgePopover({
+  badgeText,
+  shellClasses,
+  labelledBy,
+  children,
+}: {
+  badgeText: string;
+  shellClasses: string;
+  /** Id of the explanation's heading, which names the popover. */
+  labelledBy: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  /**
+   * Whether the keyboard put focus into the popover. Focus goes back to the
+   * chip on close only then: a popover the pointer opened never held focus,
+   * so closing it must leave focus where the reader has it.
+   */
+  const focusWentInside = useRef(false);
+
+  const cancelClose = useCallback(() => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  }, []);
+
+  const openFromPointer = useCallback(() => {
+    cancelClose();
+    setOpen(true);
+  }, [cancelClose]);
+
+  const closeSoon = useCallback(() => {
+    cancelClose();
+    closeTimer.current = setTimeout(() => {
+      // The pointer leaving does not close a popover the keyboard is in.
+      if (contentRef.current?.contains(document.activeElement)) return;
+      setOpen(false);
+    }, POPOVER_CLOSE_DELAY_MS);
+  }, [cancelClose]);
+
+  // A pending close must not fire after the chip is gone.
+  useEffect(() => cancelClose, [cancelClose]);
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) cancelClose();
+        setOpen(next);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={shellClasses}
+          onMouseEnter={openFromPointer}
+          onMouseLeave={closeSoon}
+          onClick={(event) => {
+            // Keep the click from selecting the row, and from toggling shut
+            // a popover the hover has just opened.
+            event.stopPropagation();
+            event.preventDefault();
+            cancelClose();
+            // A click with no pointer detail comes from Enter or Space.
+            const fromKeyboard = event.detail === 0;
+            if (fromKeyboard) {
+              focusWentInside.current = true;
+              // Already open (the pointer is resting on the chip): Radix
+              // moves focus only as a popover opens, so move it here.
+              if (open) contentRef.current?.focus();
+            }
+            setOpen(true);
+          }}
+        >
+          {badgeText}
+        </button>
+      </PopoverTrigger>
+      <PopoverPortal>
+        <PopoverContent
+          ref={contentRef}
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          aria-labelledby={labelledBy}
+          // z-[999999]: the layer the shared hover card uses, above the
+          // dialogs and drawers these chips can sit in.
+          className="z-[999999] rounded-md border bg-white p-3 text-sm font-medium shadow-lg"
+          onMouseEnter={cancelClose}
+          onMouseLeave={closeSoon}
+          onClick={(event) => event.stopPropagation()}
+          // Focus can also arrive after a pointer open, by clicking a link.
+          onFocusCapture={() => {
+            focusWentInside.current = true;
+          }}
+          onOpenAutoFocus={(event) => {
+            // Only a keyboard open moves focus into the popover.
+            if (!focusWentInside.current) event.preventDefault();
+          }}
+          onCloseAutoFocus={(event) => {
+            // Radix returns focus to the chip on every close. That is right
+            // after the keyboard was inside, and wrong after a hover, where
+            // it would take focus from whatever the reader is typing in.
+            if (!focusWentInside.current) event.preventDefault();
+            focusWentInside.current = false;
+          }}
+        >
+          {children}
+        </PopoverContent>
+      </PopoverPortal>
+    </Popover>
   );
 }
 

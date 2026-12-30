@@ -1,3 +1,4 @@
+import type { AuditSummary } from "../audit-result";
 import type {
   DateFormatPreference,
   TimeFormatPreference,
@@ -1359,6 +1360,34 @@ export type BookingDetail = {
   } | null;
 };
 
+/** One comment on a booking, as `GET /api/mobile/bookings/:id/activity` sends it. */
+export type BookingComment = {
+  id: string;
+  /** The stored Markdoc source; render it with `markdocToSegments`. */
+  content: string;
+  /** ISO timestamp. */
+  createdAt: string;
+  /** Null when the author's account was deleted. */
+  author: { id: string; name: string } | null;
+};
+
+/**
+ * One page of a booking's comments, newest first. Read through
+ * `readBookingActivityPage` (`./booking-activity-payload.ts`), never cast.
+ */
+export type BookingActivityPage = {
+  /**
+   * The booking the comments belong to. Null from a server that does not
+   * name it, which the screen still reads.
+   */
+  booking: { id: string; name: string } | null;
+  comments: BookingComment[];
+  /** Send back as `cursor` for the next page; null on the last page. */
+  nextCursor: string | null;
+  /** The name to show for each user id named in a mention tag. */
+  mentionNames: Record<string, string>;
+};
+
 export type BookingDetailResponse = {
   booking: BookingDetail;
   checkedInAssetIds: string[];
@@ -1900,6 +1929,15 @@ export type AuditDetailResponse = {
     foundAssetCount: number;
     missingAssetCount: number;
     unexpectedAssetCount: number;
+    /**
+     * The summary's figures as the web overview shows them (an open audit's
+     * from its rows, a completed audit's lines from its stored counters),
+     * with the located lines split into fully found, counted short and not
+     * counted. Absent on a server that does not send it: the phone then reads
+     * the lines from the counters above and splits the located ones with the
+     * payload's rows (`auditSummaryFigures`).
+     */
+    result?: AuditSummary;
     dueDate: string | null;
     startedAt: string | null;
     completedAt: string | null;

@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
 
 import {
   auditScanDecision,
@@ -420,12 +421,20 @@ describe("recountAnswerToast", () => {
     isExpected: true,
   };
 
-  it("reports a saved recount only once the server stored it", () => {
+  it("reports a saved recount only once the server stored it, short without a tick", () => {
+    // 12 of 14 stays counted short: the counted short toast, not the tick.
     assert.deepEqual(recountAnswerToast(pending, 12), {
-      type: "found",
+      type: "short",
       title: "Sandbag",
       subtitle: "Count updated · 12 of 14",
     });
+  });
+
+  it("gives a recount to the full count the found toast", () => {
+    assert.equal(
+      recountAnswerToast({ ...pending, entered: 14 }, 14)?.type,
+      "found"
+    );
   });
 
   it("reports a recount the finished audit refused, with the kept count", () => {
@@ -449,10 +458,9 @@ describe("recountAnswerToast", () => {
   });
 
   it("leaves out the target for an unlisted pool", () => {
-    assert.equal(
-      recountAnswerToast({ ...pending, isExpected: false }, 12)?.subtitle,
-      "Count updated · 12"
-    );
+    const toast = recountAnswerToast({ ...pending, isExpected: false }, 12);
+    assert.equal(toast?.subtitle, "Count updated · 12");
+    assert.equal(toast?.type, "found");
   });
 });
 
@@ -488,6 +496,7 @@ describe("drainScanQueue", () => {
     const sent: Entry[] = [];
     const synced: unknown[][] = [];
     const failures: string[] = [];
+    const gone: boolean[] = [];
     let persisted = 0;
     const refs = {
       queue: { current: queue },
@@ -508,9 +517,12 @@ describe("drainScanQueue", () => {
         persisted += 1;
       },
       onSynced: (...args) => synced.push(args),
-      onFailed: (entry) => failures.push(entry.assetId),
+      onFailed: (entry, info) => {
+        failures.push(entry.assetId);
+        gone.push(info.gone);
+      },
     });
-    return { result, refs, sent, synced, failures, persisted };
+    return { result, refs, sent, synced, failures, gone, persisted };
   }
 
   it("sends every scan in order and gives each row its server row and count", async () => {
@@ -650,6 +662,34 @@ describe("drainScanQueue", () => {
     ]);
     assert.equal(run.refs.items.current[0].syncFailed, true);
     assert.deepEqual(run.failures, ["pool-1"]);
+    assert.deepEqual(run.gone, [false]);
+  });
+
+  it("reports a scan refused because its asset is gone as gone", async () => {
+    const run = await replay({
+      queue: [queued({ foundQuantity: 8, retryCount: 2 })],
+      answers: [
+        { data: null, error: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE, status: 404 },
+      ],
+    });
+    assert.deepEqual(run.failures, ["pool-1"]);
+    assert.deepEqual(run.gone, [true]);
+    // It can never land: it leaves for good instead of waiting to be resent,
+    // and its row is marked deleted so it counts nowhere.
+    assert.deepEqual(run.refs.queue.current, []);
+    assert.deepEqual(run.refs.failed.current, []);
+    assert.equal(run.refs.items.current[0].assetDeleted, true);
+    assert.equal(run.persisted, 1);
+  });
+
+  it("does not take any other 404 (the audit not found) for a gone asset", async () => {
+    const run = await replay({
+      queue: [queued({ foundQuantity: 8, retryCount: 2 })],
+      answers: [{ data: null, error: "Audit session not found", status: 404 }],
+    });
+    assert.deepEqual(run.gone, [false]);
+    assert.equal(run.refs.failed.current.length, 1);
+    assert.equal(run.refs.items.current[0].assetDeleted, undefined);
   });
 
   it("updates the rows the screen holds now, not the array it held when the request left", async () => {

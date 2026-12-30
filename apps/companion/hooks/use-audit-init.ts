@@ -13,6 +13,7 @@ import {
 import { auditDeletedAssetLabel } from "@shelf/labels";
 import { announce } from "@/lib/a11y";
 import { reportAuditDurabilityEvent } from "@/lib/sentry";
+import { scannerLineCounts, unsyncedDraftRows } from "@/lib/audit-result";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -97,7 +98,7 @@ type UseAuditInitParams = {
    */
   userId: string | undefined;
   progressAnim: Animated.Value;
-  animateProgress: (newFound: number) => void;
+  animateProgress: (newFound: number, expected?: number) => void;
   processQueue: () => void;
   scanQueueRef: React.MutableRefObject<ScanQueueEntry[]>;
 };
@@ -114,6 +115,8 @@ export type AuditInitResult = {
   unexpectedCount: number;
   setUnexpectedCount: React.Dispatch<React.SetStateAction<number>>;
   expectedTotal: number;
+  /** Sets the expected lines; every count of the scanner's lines sets it. */
+  setExpectedTotal: React.Dispatch<React.SetStateAction<number>>;
   scannedItems: ScannedItem[];
   setScannedItems: React.Dispatch<React.SetStateAction<ScannedItem[]>>;
   scannedItemsRef: React.MutableRefObject<ScannedItem[]>;
@@ -181,9 +184,6 @@ export function useAuditInit({
       }
 
       setAuditName(data.audit.name);
-      setExpectedTotal(data.audit.expectedAssetCount);
-      setFoundCount(data.audit.foundAssetCount);
-      setUnexpectedCount(data.audit.unexpectedAssetCount);
 
       // Build O(1) lookup sets
       const expectedIds = new Set<string>();
@@ -232,11 +232,16 @@ export function useAuditInit({
       setScannedItems(restoredItems);
       scannedItemsRef.current = restoredItems;
 
+      // Expected and located from one source, the expected assets and the
+      // scanned rows of this payload, as the audit's detail counts them: a
+      // scan whose asset has left the audit counts nowhere.
+      const lines = scannerLineCounts(expectedIds, restoredItems);
+      setExpectedTotal(lines.expected);
+      setFoundCount(lines.located);
+      setUnexpectedCount(lines.unexpected);
+
       // Set initial progress
-      const progress =
-        data.audit.expectedAssetCount > 0
-          ? data.audit.foundAssetCount / data.audit.expectedAssetCount
-          : 0;
+      const progress = lines.expected > 0 ? lines.located / lines.expected : 0;
       progressAnim.setValue(Math.min(progress, 1));
 
       // ── Crash recovery ───────────────────────────────
@@ -265,8 +270,9 @@ export function useAuditInit({
         const serverScannedIds = new Set(
           data.existingScans.map((s) => s.assetId)
         );
-        const recoveredItems = persisted.scannedItems.filter(
-          (item) => !serverScannedIds.has(item.assetId)
+        const recoveredItems = unsyncedDraftRows(
+          persisted.scannedItems,
+          serverScannedIds
         );
         // Re-sync BOTH still-pending scans and scans that previously exhausted
         // their retries (failedQueue). Without the failedQueue, a scan dropped
@@ -331,29 +337,44 @@ export function useAuditInit({
                     !recoveredIds.has(e.assetId) &&
                     !serverScannedIds.has(e.assetId)
                 )
-                .map((e) => ({
-                  assetId: e.assetId,
-                  name:
-                    expectedAssetMapRef.current.get(e.assetId)?.name ??
-                    "Scanned asset",
-                  isExpected: e.isExpected,
-                  scannedAt: new Date().toISOString(),
-                  expectedQuantity:
-                    expectedAssetMapRef.current.get(e.assetId)
-                      ?.expectedQuantity ?? null,
-                  foundQuantity: e.foundQuantity ?? null,
-                  unitOfMeasure:
-                    expectedAssetMapRef.current.get(e.assetId)?.unitOfMeasure ??
-                    null,
-                  locationName:
-                    expectedAssetMapRef.current.get(e.assetId)?.locationName ??
-                    null,
-                  thumbnailImage:
-                    expectedAssetMapRef.current.get(e.assetId)
-                      ?.thumbnailImage ??
-                    expectedAssetMapRef.current.get(e.assetId)?.mainImage ??
-                    null,
-                }));
+                .map((e) => {
+                  // A saved row left out of the recovered rows (it got a
+                  // server row id) keeps its name and evidence when its
+                  // queued count rebuilds it.
+                  const draftRow = persisted.scannedItems.find(
+                    (row) => row.assetId === e.assetId
+                  );
+                  if (draftRow) {
+                    return {
+                      ...draftRow,
+                      foundQuantity:
+                        e.foundQuantity ?? draftRow.foundQuantity ?? null,
+                    };
+                  }
+                  return {
+                    assetId: e.assetId,
+                    name:
+                      expectedAssetMapRef.current.get(e.assetId)?.name ??
+                      "Scanned asset",
+                    isExpected: e.isExpected,
+                    scannedAt: new Date().toISOString(),
+                    expectedQuantity:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.expectedQuantity ?? null,
+                    foundQuantity: e.foundQuantity ?? null,
+                    unitOfMeasure:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.unitOfMeasure ?? null,
+                    locationName:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.locationName ?? null,
+                    thumbnailImage:
+                      expectedAssetMapRef.current.get(e.assetId)
+                        ?.thumbnailImage ??
+                      expectedAssetMapRef.current.get(e.assetId)?.mainImage ??
+                      null,
+                  };
+                });
               const allRecovered = [...recoveredItems, ...queuedOnlyItems];
 
               // Merge recovered items into state
@@ -393,20 +414,13 @@ export function useAuditInit({
                 setTimeout(() => processQueue(), 100);
               }
 
-              // Recalculate counters
-              let extraFound = 0;
-              let extraUnexpected = 0;
-              for (const item of allRecovered) {
-                if (item.isExpected) extraFound++;
-                else extraUnexpected++;
-              }
-              if (extraFound > 0) {
-                setFoundCount((prev) => prev + extraFound);
-                animateProgress(data.audit.foundAssetCount + extraFound);
-              }
-              if (extraUnexpected > 0) {
-                setUnexpectedCount((prev) => prev + extraUnexpected);
-              }
+              // Located again from the one source, now with the resumed rows:
+              // a resumed scan whose asset left the audit counts nowhere.
+              const resumedLines = scannerLineCounts(expectedIds, merged);
+              setExpectedTotal(resumedLines.expected);
+              setFoundCount(resumedLines.located);
+              animateProgress(resumedLines.located, resumedLines.expected);
+              setUnexpectedCount(resumedLines.unexpected);
 
               announce(
                 `Resumed ${allRecovered.length} scan${
@@ -461,6 +475,7 @@ export function useAuditInit({
     unexpectedCount,
     setUnexpectedCount,
     expectedTotal,
+    setExpectedTotal,
     scannedItems,
     setScannedItems,
     scannedItemsRef,

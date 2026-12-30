@@ -25,6 +25,46 @@ sign-in step, so a stolen or guessed password is not enough to get in.
 
 Shelf also offers this setup once, right after onboarding, with a clear skip.
 
+### The reminder after sign-in
+
+People who never open the Security tab would not learn two-factor exists, so
+the app asks them. A dialog ("Protect your account with two-factor") shows on
+the first page after sign-in to people who have no authenticator, whether they
+signed in with a password or an emailed code. SSO users are never asked, and it
+never shows on the Security tab itself.
+
+| Answer                  | What happens                                                       |
+| ----------------------- | ------------------------------------------------------------------ |
+| **Set up two-factor**   | Opens the Security tab. Asked again after a day if not finished.   |
+| **Not now** (or Escape) | Hidden for 7 days.                                                 |
+| **Don't ask again**     | Never shown again. Offered once the person has answered it before. |
+
+The dialog closes only once the answer is saved; if saving fails it says so and
+the person can try again. Skipping the onboarding step counts as **Not now**.
+
+The answers live in the `AccountSetupReminder` table, one row per user and kind
+(`TWO_FACTOR` today), so they apply on every browser. They are kept off the
+`User` row on purpose: other members' pages load whole user rows, and these
+answers say who has not set up two-factor. See
+`app/modules/auth/mfa/setup-prompt.server.ts`.
+
+The check runs in the app layout, so it is kept cheap:
+
+- Sessions that already passed the second step, and SSO sign-ins, are ruled
+  out from the session itself, with no lookup.
+- While the reminder is hidden, the `account-setup-reminder` cookie (HttpOnly,
+  signed with `SESSION_SECRET`, holding the user id and the date) tells the
+  layout to skip the database until that date. An edited cookie is ignored.
+  The table stays the source of truth: a browser without the cookie reads the
+  row once and gets the cookie.
+- Someone with an authenticator whose session predates it (opened before the
+  setup on another device) is found by the Supabase check below; that answer is
+  remembered in the cookie for one day only, so removing the authenticator
+  brings the reminder back within a day.
+- Only when the reminder would show does the app ask Supabase whether an
+  authenticator exists. That call gives up after 1.5 seconds and hides the
+  reminder for that page instead of holding it.
+
 The emailed code is asked for only when the user has no authenticator yet. It
 proves that the person adding the first authenticator can read the account's
 mailbox, so an unattended or copied browser session is not enough to take over
@@ -208,8 +248,10 @@ signs in once after the upgrade.
 
 Two database migrations ship with the release: `MfaBackupCode` and
 `MfaCodeLock`, then `AccountConfirmationCode` (with its enum
-`AccountConfirmationPurpose`). The normal startup migration step applies them,
-so there is nothing to run by hand.
+`AccountConfirmationPurpose`). A later release adds the `AccountSetupReminder`
+table (with its enum `AccountSetupReminderKind`) for
+[the reminder after sign-in](#the-reminder-after-sign-in). The normal
+startup migration step applies them, so there is nothing to run by hand.
 
 <!-- prettier-ignore -->
 > [!WARNING]

@@ -24,7 +24,42 @@ export function bulkSelectionKey(
   return item.bookingAssetId ?? item.id;
 }
 
-export const selectedBulkItemsAtom = atom<ListItemData[]>([]);
+/** The stored selection. Read and written only through `selectedBulkItemsAtom`. */
+const selectedBulkItemsStateAtom = atom<ListItemData[]>([]);
+
+/**
+ * What `selectedBulkItemsAtom` writes to itself when its first reader mounts.
+ * Not exported: nothing else may ask for the mount reset.
+ */
+const RESET_ON_MOUNT = Symbol("reset-selection-on-mount");
+
+/**
+ * The rows ticked in the list on screen.
+ *
+ * Reads and writes like a plain atom (a value or an updater function). It
+ * starts empty whenever its first reader mounts, so a selection never carries
+ * over from a page whose readers have all unmounted, except while the
+ * selection is form state (`selectionIsFormStateAtom`): a `manage-*` picker
+ * seeds its attached items during render, before any reader has mounted, and
+ * emptying that seed would submit every attached item as removed.
+ */
+export const selectedBulkItemsAtom = atom(
+  (get) => get(selectedBulkItemsStateAtom),
+  (
+    get,
+    set,
+    update:
+      | ListItemData[]
+      | ((prev: ListItemData[]) => ListItemData[])
+      | typeof RESET_ON_MOUNT
+  ) => {
+    if (update === RESET_ON_MOUNT) {
+      if (!get(selectionIsFormStateAtom)) set(selectedBulkItemsStateAtom, []);
+      return;
+    }
+    set(selectedBulkItemsStateAtom, update);
+  }
+);
 
 // This atom is used to keep track of the items that are disabled in the bulk actions
 export const disabledBulkItemsAtom = atom<ListItemData[]>([]);
@@ -51,12 +86,12 @@ export const disabledBulkItemsAtom = atom<ListItemData[]>([]);
 export const selectionIsFormStateAtom = atom<boolean>(false);
 
 /**
- * Reset the atom when it mounts
- * This item is also reset in the atoms-reset-handler.tsx file
- * This is just in case the atom is used in a component that does not change route
- * */
+ * Empties the selection when its first reader mounts, unless the selection is
+ * form state (see `selectedBulkItemsAtom`). `AtomsResetHandler` empties it on
+ * every route change as well; this covers a reader that mounts without one.
+ */
 selectedBulkItemsAtom.onMount = (setAtom) => {
-  setAtom([]);
+  setAtom(RESET_ON_MOUNT);
 };
 
 /* This atom is used to keep track of the number of selected items */

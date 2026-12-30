@@ -36,6 +36,7 @@ import {
   measureModelRequestsForBooking,
   lockAssetModelPoolsForShrink,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   materializeModelRequestForAsset,
   MAX_MODELS_PER_RESERVATION_BATCH,
   removeBookingModelRequest,
@@ -7535,6 +7536,29 @@ describe("lockAssetModelsForReservation", () => {
     await lockAssetModelsForReservation(tx, [], ORG_ID);
 
     expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("lockExistingAssetModelsForReservation", () => {
+  it("takes FOR UPDATE in id order and returns the models found, without refusing", async () => {
+    expect.assertions(3);
+    // why: the lock is raw SQL; model-gone was deleted after the caller read it.
+    const tx = {
+      $queryRaw: vitest.fn().mockResolvedValue([{ id: "model-a" }]),
+    };
+
+    const locked = await lockExistingAssetModelsForReservation(
+      tx,
+      ["model-gone", "model-a"],
+      ORG_ID
+    );
+
+    const [strings, ids] = tx.$queryRaw.mock.calls[0];
+    expect((strings as TemplateStringsArray).join("?")).toMatch(
+      /ORDER BY id COLLATE "C"\s+FOR UPDATE/
+    );
+    expect(joinedValues(ids)).toEqual(["model-a", "model-gone"]);
+    expect([...locked]).toEqual(["model-a"]);
   });
 });
 
