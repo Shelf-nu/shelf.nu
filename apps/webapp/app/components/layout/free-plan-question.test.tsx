@@ -222,6 +222,22 @@ describe("FreePlanQuestion", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("doesn't ask again when they leave before the answer is saved", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    let save: (value: unknown) => void = () => {};
+    reply = () => new Promise((resolve) => (save = resolve));
+    await press("The free plan does what we need");
+    fireEvent.click(screen.getByText("New asset"));
+    await pass(50);
+    save({ error: null, success: true });
+    await pass(50);
+
+    fireEvent.click(screen.getByText("Assets"));
+    await pass(WAIT_MS);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+  });
+
   it("tries a close that failed once more", async () => {
     renderCard();
     await pass(SETTLE_MS + 50);

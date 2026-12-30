@@ -141,6 +141,11 @@ function shuffledReasons() {
   return reasons;
 }
 
+/** Where saving the answer stands. */
+type AnswerState =
+  | { status: "idle" | "saving" | "saved" }
+  | { status: "failed"; message: string; error: ReportError };
+
 /** Props for {@link FreePlanQuestion}. */
 type FreePlanQuestionProps = {
   /** From the layout loader; null when this person is not asked. */
@@ -161,6 +166,10 @@ export function FreePlanQuestion({
 }: FreePlanQuestionProps) {
   const { pathname } = useLocation();
   const [step, dispatch] = useReducer(stepReducer, "waiting");
+  // Kept here, not in the card: the card leaves the screen on form pages, and
+  // an answer can still be on its way then.
+  const [answer, setAnswer] = useState<AnswerState>({ status: "idle" });
+  const answered = answer.status === "saved";
 
   // `askInMs` counts from when the loader ran, so it is pinned to a moment.
   // Otherwise every page change would start the wait again.
@@ -195,58 +204,11 @@ export function FreePlanQuestion({
     // `pathname` restarts the wait, so the card never greets a new page.
   }, [canShow, hasAsset, pathname, step]);
 
-  if (!canShow || step === "waiting" || step === "closed") return null;
-
-  return <QuestionCard step={step} dispatch={dispatch} hasAsset={hasAsset} />;
-}
-
-/** Where saving the answer stands. */
-type AnswerState =
-  | { status: "idle" | "saving" | "saved" }
-  | { status: "failed"; message: string; error: ReportError };
-
-/** Props for {@link QuestionCard}. */
-type QuestionCardProps = {
-  /** The visible step. */
-  step: Exclude<Step, "waiting" | "closed">;
-  /** Moves the card to another step. */
-  dispatch: (action: StepAction) => void;
-  /** Whether the workspace holds an asset, sent along with the answer. */
-  hasAsset: boolean;
-};
-
-/**
- * The card itself: the question, the typed answer, or the thank you.
- *
- * @param props - See {@link QuestionCardProps}
- */
-function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
-  const cardRef = useToastOffset<HTMLElement>();
-  const [reasons] = useState(shuffledReasons);
-  const [answer, setAnswer] = useState<AnswerState>({ status: "idle" });
-  const disabled = answer.status === "saving";
-  const answered = answer.status === "saved";
-  const failure = answer.status === "failed" ? answer : null;
-  const detailError = getValidationErrors<typeof freePlanQuestionSchema>(
-    failure?.error
-  )?.detail?.message;
-
-  const inputRef = useAutoFocus<HTMLInputElement>({ when: step === "other" });
-  // The pressed answer disappears, so focus moves to the thank you.
-  const thanksRef = useAutoFocus<HTMLDivElement>({ when: answered });
-
-  // Leaving the page ends the thank you: this card unmounts with the page, and
-  // must not greet the person when they come back.
-  const answeredRef = useRef(false);
+  // Leaving the page ends the thank you.
   useEffect(() => {
-    answeredRef.current = answered;
-  }, [answered]);
-  useEffect(
-    () => () => {
-      if (answeredRef.current) dispatch({ type: "close" });
-    },
-    [dispatch]
-  );
+    if (!answered) return;
+    return () => dispatch({ type: "close" });
+  }, [answered, pathname]);
 
   const submitAnswer = async (reason: string, detail?: string) => {
     setAnswer({ status: "saving" });
@@ -266,6 +228,58 @@ function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
       setAnswer({ status: "failed", message: UNREACHABLE, error: null });
     }
   };
+
+  if (!canShow || step === "waiting" || step === "closed") return null;
+
+  return (
+    <QuestionCard
+      step={step}
+      dispatch={dispatch}
+      hasAsset={hasAsset}
+      answer={answer}
+      submitAnswer={submitAnswer}
+    />
+  );
+}
+
+/** Props for {@link QuestionCard}. */
+type QuestionCardProps = {
+  /** The visible step. */
+  step: Exclude<Step, "waiting" | "closed">;
+  /** Moves the card to another step. */
+  dispatch: (action: StepAction) => void;
+  /** Whether the workspace holds an asset, sent along with a close. */
+  hasAsset: boolean;
+  /** Where saving the answer stands. */
+  answer: AnswerState;
+  /** Saves an answer; `detail` is what they typed under "Something else". */
+  submitAnswer: (reason: string, detail?: string) => Promise<void>;
+};
+
+/**
+ * The card itself: the question, the typed answer, or the thank you.
+ *
+ * @param props - See {@link QuestionCardProps}
+ */
+function QuestionCard({
+  step,
+  dispatch,
+  hasAsset,
+  answer,
+  submitAnswer,
+}: QuestionCardProps) {
+  const cardRef = useToastOffset<HTMLElement>();
+  const [reasons] = useState(shuffledReasons);
+  const disabled = answer.status === "saving";
+  const answered = answer.status === "saved";
+  const failure = answer.status === "failed" ? answer : null;
+  const detailError = getValidationErrors<typeof freePlanQuestionSchema>(
+    failure?.error
+  )?.detail?.message;
+
+  const inputRef = useAutoFocus<HTMLInputElement>({ when: step === "other" });
+  // The pressed answer disappears, so focus moves to the thank you.
+  const thanksRef = useAutoFocus<HTMLDivElement>({ when: answered });
 
   const submitOther = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
