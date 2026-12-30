@@ -1011,7 +1011,6 @@ function checkinsInput() {
 describe("PartialCheckinDrawer return location", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useRouteLoaderDataMock.mockReturnValue({ minimizedSidebar: false });
   });
 
   /** A standalone slice whose 4 units are out from ZZ Shelf. */
