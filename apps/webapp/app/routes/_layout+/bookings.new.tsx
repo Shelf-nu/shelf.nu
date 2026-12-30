@@ -380,7 +380,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
        * has zero standalone ids, so it never triggers this single-asset
        * shortcut and just lands on the overview.
        */
-      let redirectUrl = `/bookings/${booking.id}/overview`;
+      let adjustQtyQuery = "";
       if (standaloneAssetIds.length === 1) {
         const [singleAssetId] = standaloneAssetIds;
         const addedAsset = await db.asset.findFirst({
@@ -389,10 +389,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
           select: { id: true, type: true },
         });
         if (addedAsset && isQuantityTracked(addedAsset)) {
-          redirectUrl += `?adjustQty=${singleAssetId}`;
+          adjustQtyQuery = `?adjustQty=${singleAssetId}`;
         }
       }
-      return redirect(redirectUrl);
+      return redirect(`/bookings/${booking.id}/overview${adjustQtyQuery}`);
     } else {
       const manageAssetsUrl = `/bookings/${
         booking.id

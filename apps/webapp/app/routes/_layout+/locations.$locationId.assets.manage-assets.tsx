@@ -65,7 +65,13 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { AssetQuantitiesSchema } from "~/utils/asset-quantities-schema";
 import { ShelfError, makeShelfError } from "~/utils/error";
 import { isFormProcessing } from "~/utils/form";
-import { payload, error, getParams, parseData } from "~/utils/http.server";
+import {
+  payload,
+  error,
+  getParams,
+  parseData,
+  safeRedirect,
+} from "~/utils/http.server";
 import { isSelectingAllItems } from "~/utils/list";
 import { numberInputWheelGuard } from "~/utils/number-input-wheel-guard";
 import {
@@ -261,14 +267,14 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     /**
-     * If redirectTo is in form that means user has submitted the form through alert,
-     * so we have to redirect to manage-kits url
+     * A save made from the "unsaved changes" alert posts `redirectTo` with the
+     * Manage kits path, so the user carries on there. The field arrives with
+     * the request, so it is followed only where `safeRedirect` allows;
+     * anything else lands on the location's asset list.
      */
-    if (redirectTo) {
-      return redirect(redirectTo);
-    }
-
-    return redirect(`/locations/${locationId}/assets`);
+    return redirect(
+      safeRedirect(redirectTo, `/locations/${locationId}/assets`)
+    );
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, locationId });
     return data(error(reason), { status: reason.status });
