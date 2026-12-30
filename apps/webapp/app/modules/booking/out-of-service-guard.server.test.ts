@@ -242,6 +242,83 @@ describe("lockAndAssertBookingStartIsInService", () => {
 
     expect(steps).toEqual([]);
   });
+
+  describe("with a model lock cover", () => {
+    /**
+     * The recording client, with the covered assets' models as the read under
+     * the asset lock finds them.
+     */
+    function coverClient(modelsUnderLock: Array<string | null>) {
+      const recorded = recordingClient();
+      const raw = recorded.client.$queryRaw.getMockImplementation()!;
+      recorded.client.$queryRaw.mockImplementation(
+        (strings: TemplateStringsArray, ...values: unknown[]) => {
+          if (strings.join("?").includes('SELECT "assetModelId"')) {
+            recorded.steps.push("read covered models");
+            return Promise.resolve(
+              modelsUnderLock.map((assetModelId) => ({ assetModelId }))
+            );
+          }
+          return raw(strings, ...values);
+        }
+      );
+      return recorded;
+    }
+
+    const args = {
+      assetIds: ["body"],
+      organizationId: ORG,
+      action: "checkout" as const,
+      bookingId: "booking-1",
+    };
+
+    it("refuses with LockSetChangedError when a covered asset moved to a model it did not lock", async () => {
+      // why: a guard after this one measures the asset's model as read under
+      // the asset lock; m-new would be locked after the asset row, so the
+      // caller's transaction runs again and locks it first.
+      const { client, steps } = coverClient(["m-new"]);
+
+      await expect(
+        lockAndAssertBookingStartIsInService(client as never, args, {
+          lockModels: () =>
+            Promise.resolve({
+              assetIds: ["body"],
+              modelIds: new Set(["m-old"]),
+            }),
+        })
+      ).rejects.toBeInstanceOf(LockSetChangedError);
+      expect(steps).toEqual(["lock assets", "read covered models"]);
+    });
+
+    it("goes on when every covered asset is on a locked model or on none", async () => {
+      const { client, steps } = coverClient(["m-1", null]);
+
+      await lockAndAssertBookingStartIsInService(client as never, args, {
+        lockModels: () =>
+          Promise.resolve({
+            assetIds: ["body", "loose"],
+            modelIds: new Set(["m-1", "m-reserved"]),
+          }),
+      });
+
+      expect(steps).toEqual([
+        "lock assets",
+        "read covered models",
+        "asset guard read",
+      ]);
+    });
+
+    it("reads nothing more for a cover with no assets", async () => {
+      const { client, steps } = coverClient(["m-new"]);
+
+      await lockAndAssertBookingStartIsInService(client as never, args, {
+        lockModels: () =>
+          Promise.resolve({ assetIds: [], modelIds: new Set<string>() }),
+      });
+
+      expect(steps).not.toContain("read covered models");
+    });
+  });
 });
 
 describe("lockOrderedTransaction", () => {

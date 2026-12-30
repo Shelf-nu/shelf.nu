@@ -28,6 +28,7 @@ import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   lockModelsForOutstandingRequests,
 } from "~/modules/booking-model-request/service.server";
 import {
@@ -368,6 +369,9 @@ vitest.mock(
       ...actual,
       lockAssetModelsForReservation: vitest.fn(
         actual.lockAssetModelsForReservation
+      ),
+      lockExistingAssetModelsForReservation: vitest.fn(
+        actual.lockExistingAssetModelsForReservation
       ),
       assertModelUnitsNotReservedElsewhere: vitest.fn(
         actual.assertModelUnitsNotReservedElsewhere
@@ -2092,8 +2096,10 @@ describe("partialCheckoutBooking", () => {
 
       await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
 
+      // The lock that skips a model deleted since the read, so the units
+      // read under the asset lock decide instead of a 404.
       const locked = vitest
-        .mocked(lockAssetModelsForReservation)
+        .mocked(lockExistingAssetModelsForReservation)
         .mock.calls.flatMap(([, ids]) => ids);
       expect([...locked].sort()).toEqual(["am-camera", "am-lens"]);
     });
@@ -2144,7 +2150,7 @@ describe("partialCheckoutBooking", () => {
       expect(assertModelUnitsNotReservedElsewhere).not.toHaveBeenCalled();
       expect(
         vitest
-          .mocked(lockAssetModelsForReservation)
+          .mocked(lockExistingAssetModelsForReservation)
           .mock.calls.flatMap(([, ids]) => ids)
       ).toEqual([]);
     });

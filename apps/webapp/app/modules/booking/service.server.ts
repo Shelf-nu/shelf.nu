@@ -3357,12 +3357,16 @@ export async function reserveBooking({
           },
           {
             assetIds: sliceAssetIds,
-            lockModels: () =>
-              lockModelsForOutstandingRequests(tx, {
+            // No cover: the model guards below measure the units as read
+            // before the lock (`namedIndividualAssets`), the models locked
+            // here, so none is locked after the asset rows.
+            lockModels: async () => {
+              await lockModelsForOutstandingRequests(tx, {
                 bookingId: id,
                 organizationId,
                 alsoLockAssetModelIds: namedModelIds,
-              }),
+              });
+            },
           }
         );
 
@@ -4709,8 +4713,11 @@ async function checkoutBookingWritesWithinTx(
       assetIds: [...bookingAssetIds, ...poolLockIds],
       lockModels:
         measuresOpenModelRequests || earlyGap
-          ? async () =>
-              lockModelsForOutstandingRequests(tx, {
+          ? async () => ({
+              // The departing units' models are measured again, as read
+              // under the asset lock, when the check-out is ahead of the start.
+              assetIds: earlyGap ? bookingAssetIds : [],
+              modelIds: await lockModelsForOutstandingRequests(tx, {
                 bookingId,
                 organizationId,
                 // The check-out writer also measures every departing unit's
@@ -4721,7 +4728,8 @@ async function checkoutBookingWritesWithinTx(
                   departure: from,
                   plannedFrom,
                 }),
-              })
+              }),
+            })
           : undefined,
     }
   );
@@ -6040,7 +6048,10 @@ export async function checkoutBooking({
     let storedJobReference = bookingFound.activeSchedulerReference;
     let storedTo: Date | undefined;
 
-    await db.$transaction(
+    // Runs again when a unit it measures moved to a model it did not lock
+    // first (see lockAndAssertBookingStartIsInService); the values it sets
+    // outside are all overwritten by the run that commits.
+    await lockOrderedTransaction(
       async (tx) => {
         // Authoritative status check. The pre-transaction assert above is a
         // cheap early exit; THIS one is the one that holds, because it locks
@@ -6639,8 +6650,15 @@ export async function fulfilModelRequestsAndCheckout({
     /** The booking's job reference and end as the row lock holds them. */
     let storedJobReference = bookingFound.activeSchedulerReference;
     let storedTo: Date | undefined;
-    await db.$transaction(
+    // Runs again when a unit it measures moved to a model it did not lock
+    // first (see lockAndAssertBookingStartIsInService).
+    await lockOrderedTransaction(
       async (tx) => {
+        // A rerun starts from nothing: these are set only on some paths, so a
+        // value from a rolled-back run must not reach the notes after commit.
+        addedAssetIds = [];
+        claimedAssetIds = [];
+        unscannedSliceIds = new Set<string>();
         // Hold the booking and its model requests for the rest of the
         // transaction, so the assignment below cannot interleave with a
         // concurrent check-out or reservation edit on the same booking. The
@@ -6714,7 +6732,11 @@ export async function fulfilModelRequestsAndCheckout({
               ...scannedAssetIds,
             ],
             lockModels: async () => {
-              await lockModelsForOutstandingRequests(tx, {
+              const departingAssetIds = bookingFound.bookingAssets.map(
+                (ba) => ba.asset.id
+              );
+              const departure = departureStart(storedWindow.from);
+              const modelIds = await lockModelsForOutstandingRequests(tx, {
                 bookingId,
                 organizationId,
                 alsoLockAssetModelIds: [
@@ -6728,16 +6750,26 @@ export async function fulfilModelRequestsAndCheckout({
                   // added since the read above is refused below before any
                   // later lock, so the slices read then are the ones that go.
                   ...(await earlyDepartureModelIds(tx, {
-                    assetIds: bookingFound.bookingAssets.map(
-                      (ba) => ba.asset.id
-                    ),
+                    assetIds: departingAssetIds,
                     organizationId,
-                    departure: departureStart(storedWindow.from),
+                    departure,
                     plannedFrom: storedWindow.from,
                   })),
                 ],
               });
               await tx.$queryRaw`SELECT id FROM "BookingModelRequest" WHERE "bookingId" = ${bookingId} FOR UPDATE`;
+              // The scanned units' models, and the departing ones' when the
+              // check-out is ahead of the start, are measured again as read
+              // under the asset lock.
+              return {
+                assetIds: [
+                  ...scannedAssetIds,
+                  ...(earlyDepartureGap(storedWindow.from, departure)
+                    ? departingAssetIds
+                    : []),
+                ],
+                modelIds,
+              };
             },
           }
         );
@@ -12941,6 +12973,12 @@ function reservationsOverriddenOn<
  * Runs `body` in the caller's transaction when there is one, otherwise in a
  * transaction of its own with `options`.
  *
+ * A transaction of its own runs through `lockOrderedTransaction`, so a
+ * `LockSetChangedError` from `body` runs it again (up to three times). In the
+ * caller's transaction the error goes to the caller, whose own transaction
+ * runs again the same way. `body` must therefore change nothing outside the
+ * database that a rerun would repeat.
+ *
  * @param outerTx - The caller's transaction, if any
  * @param body - The work to run
  * @param options - Options for a transaction this opens
@@ -12951,7 +12989,7 @@ function runInBookingTransaction<T>(
   body: (tx: BookingTx) => Promise<T>,
   options: { timeout: number; maxWait?: number }
 ): Promise<T> {
-  return outerTx ? body(outerTx) : db.$transaction(body, options);
+  return outerTx ? body(outerTx) : lockOrderedTransaction(body, options);
 }
 
 /**
@@ -14070,19 +14108,25 @@ export async function partialCheckoutBooking({
                 departure: lockedScanFrom,
                 plannedFrom: locked.from,
               });
-              if (adjustedFrom) {
-                await lockModelsForOutstandingRequests(tx, {
-                  bookingId: id,
-                  organizationId,
-                  alsoLockAssetModelIds: earlyModelIds,
-                });
-              } else {
-                await lockAssetModelsForReservation(
-                  tx,
-                  earlyModelIds,
-                  organizationId
-                );
-              }
+              const modelIds = adjustedFrom
+                ? await lockModelsForOutstandingRequests(tx, {
+                    bookingId: id,
+                    organizationId,
+                    alsoLockAssetModelIds: earlyModelIds,
+                  })
+                : await lockExistingAssetModelsForReservation(
+                    tx,
+                    earlyModelIds,
+                    organizationId
+                  );
+              // The early model guard below measures the off-shelf units'
+              // models again, as read under the asset lock.
+              return {
+                assetIds: earlyDepartureGap(locked.from, lockedScanFrom)
+                  ? offShelfAssetIds
+                  : [],
+                modelIds,
+              };
             },
           }
         );
@@ -23654,8 +23698,11 @@ async function addScannedAssetsToBookingWithinTx(
         // The caller's further assets join the guard's one sorted asset
         // lock, so a later lock of theirs only re-takes a row already held.
         assetIds: alsoLockAssetIds,
-        lockModels: async () =>
-          lockAssetModelsForReservation(
+        // The model guard below measures the scanned units' models as read
+        // under the asset lock, so they are checked against the ones locked.
+        lockModels: async () => ({
+          assetIds: allScannedAssetIds,
+          modelIds: await lockExistingAssetModelsForReservation(
             tx,
             await findAssetModelIdsOfAssets(tx, {
               assetIds: allScannedAssetIds,
@@ -23663,6 +23710,7 @@ async function addScannedAssetsToBookingWithinTx(
             }),
             organizationId
           ),
+        }),
       }
     );
     await assertAssetsAreNotArchived(
