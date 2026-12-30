@@ -12,6 +12,7 @@ vi.mock("~/modules/location/descendants.server", () => locationDescendantsMock);
 
 import { db } from "~/database/db.server";
 import { getDateTimeFormat } from "~/utils/client-hints";
+import { wrapNameForNote } from "~/utils/markdoc-wrappers";
 import { requirePermission } from "~/utils/roles.server";
 
 // why: verifying CSV loader behavior without executing real permission checks
@@ -158,6 +159,33 @@ describe("app/routes/_layout+/assets.$assetId.activity[.csv] loader", () => {
       '"01/02/2024, 10:00 AM","Carlos Virreira","COMMENT","Line with ""quotes"" and newline"'
     );
     expect(rows[2]).toBe('"01/01/2024, 9:30 AM","","UPDATE","System note"');
+  });
+
+  it("keeps a row on one line when a name holds a line break of any kind", async () => {
+    dbMock.note.findMany.mockResolvedValue([
+      {
+        id: "note-4",
+        content: `Moved to ${wrapNameForNote("Shelf\rA\r\nB\nC")}.`,
+        type: "UPDATE",
+        createdAt: new Date("2024-01-02T10:00:00.000Z"),
+        user: null,
+      },
+    ]);
+
+    const response = await loader(
+      createLoaderArgs({
+        context,
+        request: new Request(
+          "https://example.com/assets/asset-123/activity.csv"
+        ),
+        params: { assetId: "asset-123" },
+      })
+    );
+
+    const csv = await (response as unknown as Response).text();
+    expect(csv.split("\n")[1]).toBe(
+      '"01/02/2024, 10:00 AM","","UPDATE","Moved to Shelf A B C."'
+    );
   });
 
   it("names the author by displayName when they have one", async () => {

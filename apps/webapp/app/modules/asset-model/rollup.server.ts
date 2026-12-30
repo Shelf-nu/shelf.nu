@@ -29,12 +29,7 @@ import type { Filter } from "~/components/assets/assets-index/advanced-filters/s
 import { db } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
 import type { BookableListScope } from "../asset/list-scope.server";
-import {
-  CUSTODY_AGG_JOIN,
-  generateWhereClause,
-  POOL_AGGREGATE_JOIN,
-  POOL_COLUMN_NAMES,
-} from "../asset/query.server";
+import { buildFilterJoins, generateWhereClause } from "../asset/query.server";
 import type { CustodySearchScope } from "../asset/search-union.server";
 import type { ArchivedFilter } from "../asset/types";
 
@@ -96,36 +91,6 @@ type AssetModelRollupQueryRow = AssetModelRollupRow & {
   totalGroups: number;
   totalRollupAssets: number;
 };
-
-/**
- * The joins a rollup query needs beyond its own three tables.
- *
- * Custody WHERE predicates test `jsonb_array_length(custody_agg.custody)`, an
- * alias that lives in a LATERAL join rather than a self-contained subquery, so
- * a custody filter without this join is a "missing FROM-clause entry" error
- * rather than a wrong result. Added only when such a filter is present: the
- * aggregation runs per asset row and is pure cost when nothing reads it.
- *
- * Free now, Reserved and Stock status filters test the `pool` LATERAL's
- * figures the same way, so they get that join on the same terms. The filter
- * popover stays mounted in the model view, so they can arrive here.
- *
- * @param filters - Parsed filters for this request.
- * @returns The join fragments, or `Prisma.empty` when no such filter applies.
- */
-function buildRollupFilterJoins(filters: Filter[]): Prisma.Sql {
-  const poolNames: readonly string[] = POOL_COLUMN_NAMES;
-  const joins = [
-    filters.some((filter) => filter.name === "custody")
-      ? CUSTODY_AGG_JOIN
-      : null,
-    filters.some((filter) => poolNames.includes(filter.name))
-      ? POOL_AGGREGATE_JOIN
-      : null,
-  ].filter((join): join is Prisma.Sql => join !== null);
-
-  return joins.length > 0 ? Prisma.join(joins, " ") : Prisma.empty;
-}
 
 /**
  * The "Available" predicate under the display rule: AVAILABLE and in
@@ -341,7 +306,7 @@ export async function getAssetModelRollup({
   const take = Math.min(Math.max(perPage, 1), 100);
   const skip = page > 1 ? (page - 1) * take : 0;
 
-  const filterJoins = buildRollupFilterJoins(filters);
+  const filterJoins = buildFilterJoins(filters, { lowStockOnly: false });
 
   const whereClause = generateWhereClause(
     organizationId,

@@ -322,6 +322,8 @@ export function AvailabilityBadge({
   variant = "warning",
   hasLinks = false,
   focusable = true,
+  open,
+  onOpenChange,
 }: {
   badgeText: string;
   tooltipTitle: string;
@@ -344,6 +346,16 @@ export function AvailabilityBadge({
    * one tab stop and not two. Defaults to `true`.
    */
   focusable?: boolean;
+  /**
+   * Whether the tooltip shows, for a caller that opens it itself: the
+   * control wrapping a chip that is not `focusable` takes the focus, so it
+   * is the one that knows when a keyboard reader has arrived. Pass it with
+   * `onOpenChange`; leave both out and the chip opens on its own hover and
+   * focus. Ignored with `hasLinks`.
+   */
+  open?: boolean;
+  /** Called when hover or Escape opens or closes the tooltip. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   // Variant → palette classes. Kept inline (rather than via `BADGE_COLORS`
   // style props) so it composes with the rest of the shell's Tailwind
@@ -395,7 +407,7 @@ export function AvailabilityBadge({
 
   return (
     <TooltipProvider delayDuration={100}>
-      <Tooltip>
+      <Tooltip open={open} onOpenChange={onOpenChange}>
         <TooltipTrigger asChild>
           {/* why: a tooltip trigger has to take focus for a keyboard user to
               read the explanation, and Radix opens the tooltip on focus. It

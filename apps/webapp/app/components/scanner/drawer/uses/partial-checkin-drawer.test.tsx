@@ -36,7 +36,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useActionData, useLoaderData, useRouteLoaderData } from "react-router";
+import { useActionData, useLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
@@ -48,6 +48,12 @@ import {
 import { partialCheckinAssetsSchema } from "./partial-checkin-drawer";
 
 import PartialCheckinDrawer from "./partial-checkin-drawer";
+
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
 
 // why: react-router's `useLoaderData` runs outside a real Remix route
 // context here — we stub it with deterministic data for each test.
@@ -117,7 +123,6 @@ vi.mock("~/components/list/list-header", () => ({
 }));
 
 const useLoaderDataMock = vi.mocked(useLoaderData);
-const useRouteLoaderDataMock = vi.mocked(useRouteLoaderData);
 
 /* ------------------------- fixture helpers ------------------------- */
 
@@ -360,7 +365,6 @@ function renderDrawer(store: ReturnType<typeof createStore>) {
 describe("PartialCheckinDrawer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useRouteLoaderDataMock.mockReturnValue({ minimizedSidebar: false });
   });
 
   it("exposes 'Check in without scanning' only on pending qty-tracked rows", () => {
@@ -1112,7 +1116,6 @@ describe("PartialCheckinDrawer return location", () => {
 describe("PartialCheckinDrawer after a save that got no answer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useRouteLoaderDataMock.mockReturnValue({ minimizedSidebar: false });
   });
 
   /**
