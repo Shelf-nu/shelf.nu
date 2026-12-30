@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { OrganizationRole } from "~/utils/permissions/role-access";
 import {
   announcementRole,
+  announcementTargetsRole,
   parseTargetRoles,
   targetRoleField,
 } from "./audience";
@@ -25,6 +26,17 @@ describe("announcementRole", () => {
   it("targets nothing for a membership with no roles", () => {
     expect(announcementRole([])).toBeNull();
     expect(announcementRole(undefined)).toBeNull();
+  });
+});
+
+describe("announcementTargetsRole", () => {
+  it("reaches every role when the list is empty", () => {
+    expect(announcementTargetsRole([], "BASE")).toBe(true);
+  });
+
+  it("reaches only the roles the list names", () => {
+    expect(announcementTargetsRole(["ADMIN"], "BASE")).toBe(false);
+    expect(announcementTargetsRole(["ADMIN"], "ADMIN")).toBe(true);
   });
 });
 

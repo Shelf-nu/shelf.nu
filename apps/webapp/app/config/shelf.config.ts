@@ -36,4 +36,8 @@ export const config: Config = {
   geocoding: {
     userAgent: GEOCODING_USER_AGENT || "Self-hosted Asset Management System",
   },
+  updates: {
+    source: "feed",
+    feedUrl: "https://www.shelf.nu/updates/feed.json",
+  },
 };
