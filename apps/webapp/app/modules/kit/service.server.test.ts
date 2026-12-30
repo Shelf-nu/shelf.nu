@@ -45,6 +45,7 @@ import {
   releaseUnattachedBarcodes,
   updateBarcodes,
 } from "../barcode/service.server";
+import { findAssetsHeldAgainstBookings } from "../booking/asset-conflicts.server";
 import { dispatchUnits } from "../booking/sources/booking-sources.server";
 import {
   createSystemBookingNote,
@@ -68,6 +69,13 @@ import { getQr } from "../qr/service.server";
 // the guard's own behaviour is what these suites assert on.
 vitest.mock("~/modules/asset/archive-lock.server", () => ({
   lockAssetsForArchiveGuard: vitest.fn(),
+}));
+
+// why: the conflict read is a real query over booking dates. No booking holds
+// a new member here unless a test says so; the query and the refusal run
+// against a real database in `test/db/add-items-overlap.db.test.ts`.
+vitest.mock("~/modules/booking/asset-conflicts.server", () => ({
+  findAssetsHeldAgainstBookings: vitest.fn().mockResolvedValue(new Map()),
 }));
 
 /**
@@ -9197,6 +9205,31 @@ describe("updateKitAssets - which bookings take a new member", () => {
     await submit(["sitting", "newcomer"]);
 
     expect(propagatedBookingIds()).toEqual(["booking-kept"]);
+  });
+
+  it("leaves the newcomer off a booking it clashes with once another booking took it after the membership committed", async () => {
+    const slices = [
+      sliceOf("sitting", "booking-free"),
+      sliceOf("sitting", "booking-clash"),
+    ];
+    arrange({
+      members: ["sitting"],
+      slicesReadBeforeLock: slices,
+      slicesUnderMembershipLock: slices,
+      slicesAtPropagation: slices,
+    });
+    // why: the membership transaction finds the newcomer free; by the
+    // propagation another booking has reserved it over one booking's dates.
+    vitest
+      .mocked(findAssetsHeldAgainstBookings)
+      .mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(
+        new Map([["booking-clash", [{ id: "newcomer", title: "Newcomer" }]]])
+      );
+
+    await submit(["sitting", "newcomer"]);
+
+    expect(propagatedBookingIds()).toEqual(["booking-free"]);
   });
 
   it("still gives the newcomer to a booking whose every kit slice was of a member this edit removed", async () => {

@@ -252,6 +252,7 @@ import {
 } from "~/utils/select-all-limit";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
+import { findAssetsBookedElsewhere } from "./asset-conflicts.server";
 import { planSliceNaming } from "./booking-slice-unit-counts.server";
 import { buildCalendarCustodian } from "./calendar-custodian";
 import { resolveSentUnits, unitsSentOnEarlierTrips } from "./checkin-receipt";
@@ -2857,69 +2858,6 @@ function reserveAssetConflictError(
     status: 400,
     shouldBeCaptured: false,
   });
-}
-
-/**
- * The individually tracked assets among `assetIds` that another booking holds
- * over the window, read inside the caller's transaction.
- *
- * Call it once the transaction has locked those asset rows. A conflict read
- * taken before the lock is not enough on its own: two bookings taking the
- * same asset both pass it, then wait for the same row. Read under the lock,
- * the second sees what the first one committed.
- *
- * Quantity-tracked assets never count as held here: their units are judged by
- * the pool guard, and a kit made of them by
- * {@link assertKitsNotBookedElsewhere}. Archived assets are left out: each
- * caller has its own rule for them.
- *
- * @param tx - The caller's transaction, holding the asset row locks
- * @param args.assetIds - The assets to judge
- * @param args.bookingId - The booking taking them; its own slices never conflict
- * @param args.organizationId - Its workspace
- * @param args.from - The window's start
- * @param args.to - The window's end
- * @returns The held assets, by title
- */
-async function findAssetsBookedElsewhere(
-  tx: Pick<ExtendedPrismaClient, "asset">,
-  {
-    assetIds,
-    bookingId,
-    organizationId,
-    from,
-    to,
-  }: {
-    assetIds: Asset["id"][];
-    bookingId: Booking["id"];
-    organizationId: Booking["organizationId"];
-    from: Date;
-    to: Date;
-  }
-): Promise<Array<{ id: string; title: string }>> {
-  const assets = await tx.asset.findMany({
-    where: { id: { in: assetIds }, organizationId, archivedAt: null },
-    select: {
-      id: true,
-      title: true,
-      status: true,
-      // why: `hasAssetBookingConflicts` exempts QUANTITY_TRACKED assets only
-      // when it can see the type. Without it, a pool another booking holds a
-      // few units of reads as booked.
-      type: true,
-      bookingAssets: {
-        ...createBookingConflictConditions({
-          currentBookingId: bookingId,
-          fromDate: from,
-          toDate: to,
-        }),
-        select: { booking: { select: { id: true, status: true } } },
-      },
-    },
-    orderBy: { title: "asc" },
-  });
-
-  return assets.filter((asset) => hasAssetBookingConflicts(asset, bookingId));
 }
 
 /**
@@ -16226,6 +16164,18 @@ export async function updateBookingAssets({
             : [];
 
         /**
+         * `AssetKit` ids already represented on this booking. Used only to tell a
+         * genuinely new kit slice from a re-submitted one, since the kit insert
+         * below is `ON CONFLICT DO NOTHING` and therefore creates nothing the
+         * second time.
+         */
+        const preExistingAssetKitIds = new Set<string>(
+          preExistingRows
+            .map((row) => row.assetKitId)
+            .filter((assetKitId): assetKitId is string => assetKitId !== null)
+        );
+
+        /**
          * An active booking holds its items from the moment they are added, so
          * an asset or kit another booking holds over the window is refused. A
          * draft holds nothing yet and may list it: `reserveBooking` judges the
@@ -16233,17 +16183,18 @@ export async function updateBookingAssets({
          *
          * Only what is new to the booking is judged. An item it already has
          * may clash too (a check-out settles that), and re-sending it with the
-         * rest of the selection must not block an unrelated edit.
+         * rest of the selection must not block an unrelated edit. A kit is on
+         * the booking as soon as one of its slices is: a member it gained
+         * since arrives as an asset, not as the kit.
          */
-        const rowsAlreadyOnBooking = {
-          assetIds: new Set(preExistingRows.map((row) => row.assetId)),
-          assetKitIds: new Set(preExistingRows.map((row) => row.assetKitId)),
-        };
-        const arrivingAssetIds = addedAssetIds.filter(
-          (assetId) => !rowsAlreadyOnBooking.assetIds.has(assetId)
+        const assetIdsOnBooking = new Set(
+          preExistingRows.map((row) => row.assetId)
         );
-        const arrivingKitSlices = effectiveSlices.filter(
-          (slice) => !rowsAlreadyOnBooking.assetKitIds.has(slice.assetKitId)
+        const arrivingAssetIds = addedAssetIds.filter(
+          (assetId) => !assetIdsOnBooking.has(assetId)
+        );
+        const newKitSlices = effectiveSlices.filter(
+          (slice) => !preExistingAssetKitIds.has(slice.assetKitId)
         );
         if (
           (ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]).includes(
@@ -16251,11 +16202,30 @@ export async function updateBookingAssets({
           ) &&
           locked.from &&
           locked.to &&
-          (arrivingAssetIds.length > 0 || arrivingKitSlices.length > 0)
+          (arrivingAssetIds.length > 0 || newKitSlices.length > 0)
         ) {
+          const kitIdsOnBooking = new Set(
+            newKitSlices.length > 0
+              ? (
+                  await tx.bookingAsset.findMany({
+                    where: {
+                      bookingId: id,
+                      sourceKitId: { in: [...kitIdByAssetKitId.values()] },
+                      assetKitId: { not: null },
+                    },
+                    select: { sourceKitId: true },
+                  })
+                ).map((row) => row.sourceKitId)
+              : []
+          );
           await assertAddedItemsNotBookedElsewhere(tx, {
             assetIds: arrivingAssetIds,
-            kitSlices: arrivingKitSlices,
+            kitSlices: newKitSlices.filter(
+              (slice) =>
+                !kitIdsOnBooking.has(
+                  kitIdByAssetKitId.get(slice.assetKitId) ?? null
+                )
+            ),
             bookingId: id,
             organizationId,
             from: locked.from,
@@ -16267,18 +16237,6 @@ export async function updateBookingAssets({
           preExistingRows
             .filter((row) => row.assetKitId === null)
             .map((row) => row.assetId)
-        );
-
-        /**
-         * `AssetKit` ids already represented on this booking. Used only to tell a
-         * genuinely new kit slice from a re-submitted one, since the kit insert
-         * below is `ON CONFLICT DO NOTHING` and therefore creates nothing the
-         * second time.
-         */
-        const preExistingAssetKitIds = new Set<string>(
-          preExistingRows
-            .map((row) => row.assetKitId)
-            .filter((assetKitId): assetKitId is string => assetKitId !== null)
         );
 
         /**

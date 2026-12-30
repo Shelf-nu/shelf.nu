@@ -27496,7 +27496,7 @@ describe("addScannedAssetsToBooking", () => {
       await expect(
         addScannedAssetsToBooking({ ...addArgs, departureFrom: now })
       ).rejects.toThrow(
-        /Cannot add to booking\. Some assets are already booked or checked out for an overlapping period: Projector\./
+        /Cannot add to booking\. Some assets are already booked or checked out for an overlapping period: Projector\. .*This check-out is before the booking's planned start/
       );
       // The add writes its rows through the booking; nothing reached it.
       expect(db.booking.update).not.toHaveBeenCalled();
