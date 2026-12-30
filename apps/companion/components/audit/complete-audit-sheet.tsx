@@ -41,6 +41,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { completeSheetLines } from "@/lib/audit-result";
 import {
   MAX_COMPLETION_NOTE_LENGTH,
   completionNoteFromInput,
@@ -53,6 +54,10 @@ type Props = {
   auditName: string;
   /** Expected assets nobody scanned. These become missing on completion. */
   pendingCount: number;
+  /** Located pools counted below what was expected; 0 when unknown. */
+  countedShort?: number;
+  /** Located pools without a count; 0 when unknown. */
+  notCounted?: number;
   /** True while the completion request is in flight. */
   isSubmitting: boolean;
   /** Dismiss without completing. */
@@ -66,7 +71,8 @@ type Props = {
  *
  * Completion is irreversible and turns every unscanned expected asset into a
  * missing one, so the sheet names the audit and that count before it will
- * confirm.
+ * confirm. Pools scanned without being found in full (counted short, not
+ * counted) are named too, so "all found" is never said of them.
  *
  * @param props - See {@link Props}.
  * @returns The modal sheet element.
@@ -75,6 +81,8 @@ export function CompleteAuditSheet({
   visible,
   auditName,
   pendingCount,
+  countedShort = 0,
+  notCounted = 0,
   isSubmitting,
   onClose,
   onConfirm,
@@ -84,6 +92,7 @@ export function CompleteAuditSheet({
   // Android shows the sheet full screen: hold it to the reading column there.
   const sheetColumn = useSheetColumnStyle();
   const [note, setNote] = useState("");
+  const lines = completeSheetLines({ pendingCount, countedShort, notCounted });
 
   return (
     <Modal
@@ -116,12 +125,13 @@ export function CompleteAuditSheet({
             <Text
               style={[styles.consequence, pendingCount > 0 && styles.warning]}
             >
-              {pendingCount > 0
-                ? `${pendingCount} unscanned ${
-                    pendingCount === 1 ? "asset" : "assets"
-                  } will be marked as missing.`
-                : "All expected assets have been found."}
+              {lines.consequence}
             </Text>
+            {lines.shortfall ? (
+              <Text style={[styles.consequence, styles.warning]}>
+                {lines.shortfall}
+              </Text>
+            ) : null}
 
             <Text style={styles.label}>Closing note (optional)</Text>
             <TextInput

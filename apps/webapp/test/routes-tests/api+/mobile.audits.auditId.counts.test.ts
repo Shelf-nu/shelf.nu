@@ -4,6 +4,8 @@
  * The phone asks for a count when it scans a row whose `expectedQuantity` is
  * set, and shows "8 of 14 pcs" from these fields. A row without them is treated
  * as an individual asset, so a dropped field silently turns counting off.
+ * The audit also carries its result split, so the phone's summary reads a
+ * pool counted short apart from one found.
  *
  * @see {@link file://../../../app/routes/api+/mobile+/audits.$auditId.ts}
  */
@@ -24,6 +26,7 @@ vi.mock("~/modules/api/mobile-auth.server", () => ({
 vi.mock("~/modules/audit/service.server", () => ({
   getAuditSessionDetails: vi.fn(),
   getAuditScans: vi.fn(),
+  getAuditResult: vi.fn(),
   requireAuditAssignee: vi.fn(async () => undefined),
 }));
 
@@ -34,12 +37,25 @@ vi.mock("~/database/db.server", () => ({
 
 import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
 import {
+  getAuditResult,
   getAuditScans,
   getAuditSessionDetails,
 } from "~/modules/audit/service.server";
 import { loader } from "~/routes/api+/mobile+/audits.$auditId";
 
 beforeEach(() => {
+  vi.mocked(getAuditResult).mockResolvedValue({
+    expected: 1,
+    located: 1,
+    found: 0,
+    countedShort: 1,
+    notCounted: 0,
+    missing: 0,
+    unexpected: 0,
+    units: null,
+    unitsAtCompletion: null,
+    isAuditCompleted: false,
+  });
   vi.mocked(getMobileUserContext).mockResolvedValue(
     mobileUserContext({ roles: ["ADMIN"] }) as never
   );
@@ -106,6 +122,7 @@ async function load() {
     context: {},
   } as never)) as unknown as {
     data: {
+      audit: Record<string, unknown>;
       expectedAssets: Record<string, unknown>[];
       existingScans: Record<string, unknown>[];
     };
@@ -122,6 +139,34 @@ describe("GET /api/mobile/audits/:auditId unit counts", () => {
       foundQuantity: 8,
       unitOfMeasure: "pcs",
     });
+  });
+
+  it("sends the audit's result split, read for this audit in this workspace", async () => {
+    const body = await load();
+
+    expect(body.audit.result).toEqual({
+      expected: 1,
+      located: 1,
+      found: 0,
+      countedShort: 1,
+      notCounted: 0,
+      missing: 0,
+      unexpected: 0,
+    });
+    expect(getAuditResult).toHaveBeenCalledWith("audit-1", {
+      organizationId: "org-1",
+    });
+  });
+
+  it("reads no result for an audit the workspace check refuses", async () => {
+    vi.mocked(getAuditSessionDetails).mockRejectedValueOnce(
+      new Error("Audit not found")
+    );
+    vi.mocked(getAuditResult).mockClear();
+
+    await load().catch(() => undefined);
+
+    expect(getAuditResult).not.toHaveBeenCalled();
   });
 
   it("sends the counts and unit on each scan", async () => {

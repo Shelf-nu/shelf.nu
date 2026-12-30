@@ -1,5 +1,6 @@
 import { AuditStatus } from "@prisma/client";
 import type { Prisma } from "@prisma/client";
+import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
@@ -3383,6 +3384,8 @@ describe("audit service", () => {
       mockDb.asset.findUnique.mockResolvedValue(null);
 
       await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        // The phone reads this exact text as "the asset is gone".
+        message: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
         status: 404,
         shouldBeCaptured: false,
       });
@@ -3398,6 +3401,8 @@ describe("audit service", () => {
       });
 
       await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        // The phone reads this exact text as "the asset is gone".
+        message: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
         status: 404,
         shouldBeCaptured: false,
       });
@@ -3419,6 +3424,8 @@ describe("audit service", () => {
       });
 
       await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        // The phone reads this exact text as "the asset is gone".
+        message: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
         status: 404,
         shouldBeCaptured: false,
       });
@@ -3526,6 +3533,8 @@ describe("audit service", () => {
       });
 
       await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        // The phone reads this exact text as "the asset is gone".
+        message: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
         status: 404,
         shouldBeCaptured: false,
       });
@@ -4626,6 +4635,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     const { include } = mockDb.auditSession.findFirst.mock.calls[0][0];
@@ -4653,6 +4663,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     expect(expectedAssets[0]).toMatchObject({
@@ -4668,6 +4679,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     expect(createSignedUrl).not.toHaveBeenCalled();
@@ -4678,6 +4690,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: true,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     expect(expectedAssets).toHaveLength(1);

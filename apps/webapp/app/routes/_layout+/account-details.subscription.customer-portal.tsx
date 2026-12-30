@@ -55,6 +55,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       customerId,
     });
 
+    // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: Stripe's billing portal URL, returned by the Stripe API
     return redirect(url);
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });

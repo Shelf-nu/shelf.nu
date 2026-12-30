@@ -558,6 +558,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       }));
 
     return redirect(
+      // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: `destination` is one of the fixed paths resolveOnboardingDestination returns
       offerSecureAccount
         ? `/secure-account?next=${encodeURIComponent(destination)}`
         : destination,

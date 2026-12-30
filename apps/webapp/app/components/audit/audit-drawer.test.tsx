@@ -58,6 +58,12 @@ vi.mock("react-router", async () => {
   };
 });
 
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
+
 // why: the scanner-mode hook reads the DOM for the live code scanner, which
 // this test does not render.
 vi.mock("~/components/scanner/code-scanner", () => ({

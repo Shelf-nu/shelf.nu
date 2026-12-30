@@ -15,10 +15,9 @@ import type { LastAuditDateAccess } from "./last-audit-date-access";
 import type { BookableListScope } from "./list-scope.server";
 import { getAssetListWhereForSelectAll } from "./list-where.server";
 import {
-  detectPoolKeys,
+  buildFilterJoins,
   generateWhereClause,
   parseFiltersWithHierarchy,
-  POOL_AGGREGATE_JOIN,
 } from "./query.server";
 import type { CustodySearchScope } from "./search-union.server";
 import type { AllowedCustodianFilterIds } from "./utils.server";
@@ -34,29 +33,28 @@ const label = "Assets";
  * guard (see `.claude/rules/raw-sql-respects-prisma-map.md` and the co-located
  * test).
  *
- * The joins mirror the main paginated query because {@link generateWhereClause}
- * may reference the joined aliases (c.name, l.name, t.id, tm.name, ...). Asset
- * placement lives on the `AssetLocation` pivot (there is no `Asset.locationId`
- * column), so location is joined via a LATERAL primary-pick (oldest pivot row),
- * exactly like the index query.
+ * The WHERE reads `a` and the aliases in `filterJoins`, nothing else: every
+ * other filter and the search carry their own subquery. The category, location,
+ * tag and holder joins are not read, and DISTINCT drops the rows they repeat.
  *
  * @param whereClause - The `Prisma.Sql` WHERE fragment from generateWhereClause.
- * @param options.withPool - Whether `whereClause` may reference the `pool`
- *   LATERAL (a Free now / Reserved / Stock status filter, or the low stock
- *   toggle). Adds {@link POOL_AGGREGATE_JOIN} when `true`.
+ * @param filterJoins - The aggregates `whereClause` reads, from
+ *   {@link buildFilterJoins} over the same filters.
  * @returns The composed `Prisma.Sql` SELECT query.
  */
 export function buildAdvancedFilteredAssetIdsQuery(
   whereClause: Prisma.Sql,
-  { withPool }: { withPool: boolean }
+  filterJoins: Prisma.Sql
 ): Prisma.Sql {
   return Prisma.sql`
     SELECT DISTINCT a.id
     FROM public."Asset" a
+    -- Before the tag and custody joins, which repeat an asset once per tag and
+    -- per holder: these aggregate per asset and must not run once per repeat.
+    ${filterJoins}
     LEFT JOIN public."Category" c ON a."categoryId" = c.id
     -- Placement lives on the AssetLocation pivot (no Asset.locationId FK).
-    -- LATERAL primary-pick yields one location per asset so the search
-    -- clause's l.name reference resolves without row fan-out.
+    -- LATERAL primary-pick: the oldest pivot row, one location per asset.
     LEFT JOIN LATERAL (
       SELECT l.id, l.name, l."parentId"
       FROM public."AssetLocation" al
@@ -70,11 +68,6 @@ export function buildAdvancedFilteredAssetIdsQuery(
     LEFT JOIN public."Custody" cu ON cu."assetId" = a.id
     LEFT JOIN public."TeamMember" tm ON cu."teamMemberId" = tm.id
     LEFT JOIN public."User" u ON tm."userId" = u.id
-    -- The pool aggregates the index query uses, required exactly when the
-    -- WHERE may reference pool.*: without them that WHERE fails with
-    -- "missing FROM-clause entry for table pool", and with them every asset
-    -- pays five correlated aggregates the WHERE never reads.
-    ${withPool ? POOL_AGGREGATE_JOIN : Prisma.empty}
     ${whereClause}
   `;
 }
@@ -83,10 +76,10 @@ export function buildAdvancedFilteredAssetIdsQuery(
  * Gets asset IDs matching advanced filters - optimized for bulk operations
  *
  * Uses the same filter parsing and where clause generation as the advanced
- * paginated query, but returns only IDs without expensive joins/aggregations.
+ * paginated query, but returns only IDs.
  *
- * NOTE: Still requires the same LEFT JOINs as main query because
- * generateWhereClause can reference joined tables (e.g., c.name, t.id, tm.name)
+ * The WHERE can read the `custody_agg` and `pool` aggregates, so those are joined
+ * when a filter needs them. See {@link buildFilterJoins}.
  *
  * @param organizationId - Organization to scope query
  * @param filters - URL search params string with advanced filters
@@ -178,14 +171,11 @@ async function getAdvancedFilteredAssetIds({
       honorArchivedView ? getArchivedFilterFromParams(searchParams) : "active"
     );
 
-    // Minimal query: only SELECT id, but include the same joins the main
-    // paginated query uses, because the WHERE clause may reference joined
-    // aliases (c.name, l.name, t.id, tm.name, etc.).
-    // Same gate as the index's cheap phase: the WHERE reads pool.* only for
-    // the low stock toggle or a pool column filter. No sort applies here.
-    const query = buildAdvancedFilteredAssetIdsQuery(whereClause, {
-      withPool: lowStockOnly || detectPoolKeys(parsedFilters, []),
-    });
+    // Minimal query: only SELECT id, with the aggregates these filters can read.
+    const query = buildAdvancedFilteredAssetIdsQuery(
+      whereClause,
+      buildFilterJoins(parsedFilters, { lowStockOnly })
+    );
 
     const results = await db.$queryRaw<Array<{ id: string }>>(
       take === null ? query : Prisma.sql`${query} LIMIT ${take}`

@@ -1,5 +1,5 @@
 /**
- * Tests for the asset list's filter chips.
+ * Tests for the filter chips of the asset list and the kits list.
  *
  * These run under Node's test runner via tsx, so this file and the module it
  * tests must not import React Native, Expo, or `@/`-aliased paths.
@@ -14,6 +14,7 @@ import {
   assetListFilters,
   keptFilterIndex,
 } from "./asset-list-filters";
+import { kitBadgeState } from "./out-of-service";
 
 test("a server without the state gets the five chips it always had", () => {
   assert.deepEqual(
@@ -35,6 +36,21 @@ test("a server that knows the state adds Out of service last, sending OUT_OF_SER
     label: "Out of service",
     status: "OUT_OF_SERVICE",
   });
+});
+
+test("on the kits list a chip says a state as the kit badge does", () => {
+  const badgeWords = [
+    kitBadgeState({ status: "AVAILABLE", hasOutOfServiceMember: false }),
+    kitBadgeState({ status: "IN_CUSTODY", hasOutOfServiceMember: false }),
+    kitBadgeState({ status: "CHECKED_OUT", hasOutOfServiceMember: false }),
+    kitBadgeState({ status: "AVAILABLE", hasOutOfServiceMember: true }),
+  ].map((badge) => badge.label);
+  assert.deepEqual(
+    assetListFilters(true)
+      .filter((filter) => filter.status)
+      .map((filter) => filter.label),
+    badgeWords
+  );
 });
 
 test("My custody keeps its index whichever chips show", () => {

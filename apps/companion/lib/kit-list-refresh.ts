@@ -1,9 +1,9 @@
 /**
  * Reload decision for the kits list when it comes back into view.
  *
- * A kit's "Has out-of-service asset" chip follows its members, so the list
- * reloads on return when another screen changed an asset since the rows on
- * screen loaded (see `asset-refresh.ts`). Kept free of React so it runs under
+ * A kit's out-of-service state follows its members, so the list reloads on
+ * return when another screen changed an asset since the rows on screen loaded
+ * (see `asset-refresh.ts`). Kept free of React so it runs under
  * the node test runner.
  *
  * @see {@link file://./../app/(tabs)/assets/kits/index.tsx} the only consumer

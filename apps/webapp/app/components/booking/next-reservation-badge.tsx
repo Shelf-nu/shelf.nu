@@ -10,6 +10,8 @@
  *
  * @see {@link file://../../modules/booking/next-reservations.server.ts}
  */
+import { useState } from "react";
+import type { FocusEvent } from "react";
 import { useLoaderData } from "react-router";
 import { useDateFormatter } from "~/hooks/use-date-formatter";
 import type {
@@ -69,10 +71,20 @@ function NeededBadge({
   // On an overdue booking the next reservation may already have started.
   const alreadyStarted = new Date(next.from).getTime() <= Date.now();
   const holder = next.bookingId ? next.bookingName : "Another booking";
+  // The chip's tooltip, opened from here when the chip sits in a link: the
+  // link takes the focus, so the chip cannot tell that a keyboard reader has
+  // arrived. Hover and Escape still reach it through `onOpenChange`.
+  const [explained, setExplained] = useState(false);
+  const linked = Boolean(next.bookingId);
   const badge = (
     <AvailabilityBadge
       badgeText={alreadyStarted ? `Needed since ${from}` : `Needed ${from}`}
       tooltipTitle="Reserved next by another booking"
+      // Wrapped in a link below when the booking can be opened: the link is
+      // the tab stop then, and its label says what the chip says.
+      focusable={!linked}
+      open={linked ? explained : undefined}
+      onOpenChange={linked ? setExplained : undefined}
       tooltipContent={
         alreadyStarted
           ? `${holder} has had this ${kind} reserved since ${from}. Check it in as soon as possible.`
@@ -81,17 +93,31 @@ function NeededBadge({
     />
   );
 
-  // The link is the badge itself, so a keyboard reaches the booking without
-  // opening the tooltip. Not a link when the reader may not see it.
+  // The link is the badge itself: one tab stop that opens the booking and,
+  // while it holds keyboard focus, shows the chip's explanation. Not a link
+  // when the reader may not see that booking.
   return next.bookingId ? (
     <Button
       to={`/bookings/${next.bookingId}`}
       target="_blank"
       variant="inherit"
       className="inline-block rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
+      // Only keyboard focus opens the explanation: a click focuses the link
+      // too, and the booking it opens in a new tab would come back to a
+      // tooltip left showing.
+      onFocus={(event: FocusEvent<HTMLElement>) => {
+        if (event.currentTarget.matches(":focus-visible")) setExplained(true);
+      }}
+      onBlur={() => setExplained(false)}
+      // The label carries the tooltip's instruction too: the tooltip is not
+      // tied to the link for a screen reader, so this is where it gets it.
       aria-label={`Needed ${alreadyStarted ? "since" : "from"} ${from} by ${
         next.bookingName
-      }, open that booking`}
+      }. ${
+        alreadyStarted
+          ? "Check it in as soon as possible"
+          : "It has to be checked in before then"
+      }. Open that booking`}
     >
       {badge}
     </Button>

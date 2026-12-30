@@ -19,6 +19,7 @@ import { ShelfError } from "~/utils/error";
 import {
   createStripeCheckoutSession,
   createTeamTrialSubscription,
+  generateReturnPath,
   getOrCreateCustomerId,
 } from "~/utils/stripe.server";
 
@@ -46,8 +47,9 @@ vi.mock("~/utils/stripe.server", () => ({
   createStripeCheckoutSession: vi.fn(),
   createTeamTrialSubscription: vi.fn(),
   getOrCreateCustomerId: vi.fn(),
-  getDomainUrl: vi.fn(() => "https://app.test"),
+  getDomainUrl: vi.fn(() => "https://request-host.test"),
   generateReturnUrl: vi.fn(),
+  generateReturnPath: vi.fn(),
 }));
 // why: the action reads the user through the service; no database here
 vi.mock("~/modules/user/service.server", () => ({
@@ -153,6 +155,35 @@ describe("account-details.subscription action: SSO purchase gate", () => {
       expect(response.status).toBe(403);
       expect(createTeamTrialSubscription).not.toHaveBeenCalled();
       expect(db.user.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("after a trial starts", () => {
+    beforeEach(() => {
+      vi.mocked(assertUserMayPurchase).mockResolvedValue(undefined);
+    });
+
+    it("redirects to a path inside the app, not to the request's host", async () => {
+      vi.mocked(generateReturnPath).mockResolvedValue(
+        "/account-details/workspace/new?success=true&team=true&trial=true"
+      );
+
+      const response = await submit("trial");
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get("Location")).toBe(
+        "/account-details/workspace/new?success=true&team=true&trial=true"
+      );
+    });
+
+    it("falls back to the subscription page when the path is not one of the app's", async () => {
+      vi.mocked(generateReturnPath).mockResolvedValue("//evil.example/x");
+
+      const response = await submit("trial");
+
+      expect(response.headers.get("Location")).toBe(
+        "/account-details/subscription"
+      );
     });
   });
 

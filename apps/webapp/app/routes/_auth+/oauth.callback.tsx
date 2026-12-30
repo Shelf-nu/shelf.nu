@@ -183,7 +183,7 @@ async function completeSsoSignIn({
     redirectTo: landing,
   });
 
-  return redirect(destination, {
+  return redirect(safeRedirect(destination), {
     headers: [...responseHeaders, ...landingHeaders],
   });
 }

@@ -8,6 +8,10 @@
  * `sliceAttribution`, which feeds the "Checked out on/by" and "Checked in
  * on/by" cells.
  *
+ * Also pins that the lifecycle progress it ships knows whether the booking
+ * has check-out sessions: with one and no departed slice, a never-scanned
+ * item stays Booked on a finished booking.
+ *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.tsx}
  */
 
@@ -99,10 +103,13 @@ vi.mock("~/database/db.server", () => ({
       findFirst: vi.fn(async () => null),
     },
     partialBookingCheckout: { findMany: vi.fn(async () => []) },
+    partialBookingCheckin: { findMany: vi.fn(async () => []) },
+    bookingAsset: { findMany: vi.fn(async () => []) },
     bookingSettings: { findUnique: vi.fn(async () => null) },
   },
 }));
 
+import { db } from "~/database/db.server";
 import { measureModelRequestsForBooking } from "~/modules/booking-model-request/service.server";
 import { loader } from "~/routes/_layout+/bookings.$bookingId.overview";
 
@@ -191,6 +198,78 @@ describe("booking overview loader: slice attribution", () => {
     const payload = await loadOverview();
 
     expect(payload.sliceAttribution).toEqual(ATTRIBUTION);
+  });
+});
+
+describe("booking overview loader: progress on a booking checked out by scan", () => {
+  /**
+   * A finished booking holding one camera that never left: its slice carries
+   * no check-out marker.
+   */
+  function finishedBookingWithUnscannedCamera() {
+    return {
+      ...draftBooking(),
+      status: "COMPLETE",
+      bookingAssets: [
+        {
+          id: "ba-zz-1",
+          assetId: "asset-zz-1",
+          quantity: 1,
+          assetKitId: null,
+          assetKit: null,
+          checkedOutAt: null,
+          checkedOutById: null,
+          checkedInAt: null,
+          checkedInById: null,
+          asset: {
+            id: "asset-zz-1",
+            title: "ZZ Test Camera",
+            status: "AVAILABLE",
+            type: "INDIVIDUAL",
+            availableToBook: true,
+            valuation: null,
+            quantity: null,
+            category: null,
+            assetKits: [],
+          },
+        },
+      ],
+    };
+  }
+
+  beforeEach(() => {
+    getBookingMock.mockResolvedValue(finishedBookingWithUnscannedCamera());
+    // No slice attribution entry: the camera's slice has no recorded move.
+    getBookingSliceAttributionMock.mockResolvedValue({ slices: {}, users: {} });
+  });
+
+  it("keeps a never-scanned item Booked when the scanned item has left the booking", async () => {
+    // The session of an item removed since: it names no asset on the booking.
+    vi.mocked(db.partialBookingCheckout.findMany).mockResolvedValue([
+      {
+        assetIds: ["asset-zz-removed"],
+        checkoutTimestamp: new Date("2026-12-20T10:00:00Z"),
+        checkedOutBy: null,
+      },
+    ] as never);
+
+    const payload = await loadOverview();
+
+    expect(payload.lifecycleProgress).toMatchObject({
+      bookedCount: 1,
+      returnedCount: 0,
+    });
+  });
+
+  it("reads the same booking as returned when it has no check-out session", async () => {
+    vi.mocked(db.partialBookingCheckout.findMany).mockResolvedValue([]);
+
+    const payload = await loadOverview();
+
+    expect(payload.lifecycleProgress).toMatchObject({
+      bookedCount: 0,
+      returnedCount: 1,
+    });
   });
 });
 

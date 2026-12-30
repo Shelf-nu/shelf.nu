@@ -16,7 +16,12 @@ import {
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
-import { assertIsPost, error, parseData } from "~/utils/http.server";
+import {
+  assertIsPost,
+  error,
+  parseData,
+  safeRedirect,
+} from "~/utils/http.server";
 import { Logger } from "~/utils/logger";
 import {
   PermissionAction,
@@ -180,17 +185,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
         hasPaymentMethod,
       });
 
-      // Redirect back to wherever the user came from
+      // Back to the page the trial was started from. Only the Referer's path
+      // is kept, and a path can still name another host ("//host"), so it
+      // goes through `safeRedirect` like any destination a request supplies.
       const referer = request.headers.get("Referer");
       let redirectPath = "/assets";
       if (referer) {
         try {
           redirectPath = new URL(referer).pathname;
         } catch {
-          // Malformed Referer header — fall back to /assets
+          // Malformed Referer header: keep the /assets fallback.
         }
       }
-      return redirect(redirectPath);
+      return redirect(safeRedirect(redirectPath, "/assets"));
     }
 
     // intent === "subscribe"
@@ -203,6 +210,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       organizationId,
     });
 
+    // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: Stripe's checkout URL, returned by the Stripe API
     return redirect(stripeRedirectUrl);
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });

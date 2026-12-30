@@ -23,7 +23,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useLoaderData, useRouteLoaderData } from "react-router";
+import { useLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -39,6 +39,12 @@ import type {
 } from "~/routes/api+/get-scanned-item.$qrId";
 
 import FulfilReservationsDrawer from "./fulfil-reservations-drawer";
+
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
 
 // why: react-router hooks run outside a data router here. `Link`/`Form` are
 // reduced to native equivalents so transitive components render standalone.
@@ -119,8 +125,6 @@ vi.mock("~/components/booking/checkout-dialog", () => ({
   },
   REVERT_TO_DRAFT_RESCHEDULE_HINT: "Revert the booking to draft.",
 }));
-
-const useRouteLoaderDataMock = vi.mocked(useRouteLoaderData);
 
 /** Builds `n` outstanding reservations, none of them fulfilled yet. */
 function makeExpectedModels(n: number): ExpectedModelRequest[] {
@@ -310,9 +314,6 @@ async function unfoldModels() {
 describe("FulfilReservationsDrawer layout", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useRouteLoaderDataMock.mockReturnValue({
-      minimizedSidebar: false,
-    } as never);
   });
 
   it("keeps the check-out form out of the scrolling item list", () => {
@@ -424,9 +425,6 @@ describe("FulfilReservationsDrawer layout", () => {
 describe("FulfilReservationsDrawer check-out rule", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useRouteLoaderDataMock.mockReturnValue({
-      minimizedSidebar: false,
-    } as never);
   });
 
   it("offers check-out while reserved units are unassigned, once an item would go out", () => {
@@ -512,9 +510,8 @@ describe("FulfilReservationsDrawer already-on-booking scans", () => {
   }
 
   it("counts a unit already on the booking whose row answered nothing", () => {
-    // The customer-reported case: the unit is in the booking's asset list, its
-    // model is reserved, and scanning it used to report only that it was
-    // already there.
+    // The unit is in the booking's asset list and its model is reserved, so a
+    // scan of it has to fill the reservation, not only say it is already there.
     renderDrawer(1, {
       alreadyIncluded: [CLAIMABLE_ON_BOOKING],
       scannedAssets: { "qr-claimable": scanOf("asset-claimable", "model-0") },
@@ -612,12 +609,6 @@ function submittedValues(field: "assetIds" | "kitIds"): string[] {
 describe("FulfilReservationsDrawer kit scans", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // why: the drawer renders inside the app shell, which reads the layout
-    // route's loader for the sidebar state. Nothing here exercises that, but
-    // without it the shell throws before any row is rendered.
-    useRouteLoaderDataMock.mockReturnValue({
-      minimizedSidebar: false,
-    } as never);
   });
 
   it("assigns a reserved unit from a scanned kit's member", () => {

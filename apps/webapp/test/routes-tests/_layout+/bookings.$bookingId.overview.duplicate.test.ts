@@ -130,9 +130,16 @@ describe("bookings.$bookingId.overview.duplicate loader", () => {
         custodianUserId: SOMEONE_ELSE,
       } as never);
 
-      const answer = (await load()) as { status?: number };
+      const answer = await load();
 
-      expect(answer.status).toBe(403);
+      expect(answer).toMatchObject({
+        init: { status: 403 },
+        data: {
+          error: {
+            message: "You are not authorized to duplicate this booking.",
+          },
+        },
+      });
       expect(JSON.stringify(answer)).not.toContain("Someone else's booking");
     }
   );

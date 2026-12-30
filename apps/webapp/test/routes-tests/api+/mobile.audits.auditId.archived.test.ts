@@ -28,6 +28,18 @@ vi.mock("~/modules/api/mobile-auth.server", () => ({
 vi.mock("~/modules/audit/service.server", () => ({
   getAuditSessionDetails: vi.fn(),
   getAuditScans: vi.fn(),
+  getAuditResult: vi.fn(async () => ({
+    expected: 0,
+    located: 0,
+    found: 0,
+    countedShort: 0,
+    notCounted: 0,
+    missing: 0,
+    unexpected: 0,
+    units: null,
+    unitsAtCompletion: null,
+    isAuditCompleted: false,
+  })),
   requireAuditAssignee: vi.fn(async () => undefined),
 }));
 

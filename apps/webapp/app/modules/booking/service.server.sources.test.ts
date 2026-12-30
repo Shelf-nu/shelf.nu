@@ -26,12 +26,16 @@ import {
 import { allocateSources } from "@shelf/quantity-control";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 import { accessFor } from "@helpers/role-access";
+import { withSliceAssetsKitGuard } from "@mocks/kit-membership-guard";
 
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import type * as availabilityModule from "~/modules/asset/availability.server";
-import { getAssetAvailabilityBatch } from "~/modules/asset/availability.server";
+import {
+  assertAssetQuantitiesAvailable,
+  getAssetAvailabilityBatch,
+} from "~/modules/asset/availability.server";
 import {
   attributeDispositionsByBookingAsset,
   checkoutSessionsToLogsByAsset,
@@ -151,6 +155,13 @@ function sliceMatches(
   if (or && !or.some((clause) => sliceMatches(slice, clause))) return false;
   return true;
 }
+
+// why: the db mock echoes AssetKit rows by id and cannot know each row's
+// asset; the wrapper runs the real kit membership guard with each row's asset
+// taken from the slices the call sent, unless the test returns one itself.
+vitest.mock("~/utils/org-validation.server", async (importOriginal) =>
+  withSliceAssetsKitGuard(await importOriginal())
+);
 
 // why: the database is the boundary for every writer here. The fake serves
 // the few reads each writer makes from `store`, and `$transaction` hands its
@@ -374,6 +385,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // why: the booking writes lock the models they measure before their asset
   // rows; the locks themselves are covered in the service's own suite.
   lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  // Answers that every model it is asked for exists.
+  lockExistingAssetModelsForReservation: vitest.fn(
+    (_tx: unknown, ids: string[]) => Promise.resolve(new Set(ids))
+  ),
   findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   loadActorBestEffort: vitest.fn().mockResolvedValue(null),
   reserveModelsUpToAvailability: vitest.fn().mockResolvedValue([]),
@@ -540,7 +555,13 @@ function fakeSliceFindMany(args: { where?: Record<string, unknown> }) {
       .filter((slice) => sliceMatches(slice, where))
       .map((slice) => ({
         ...slice,
-        asset: { id: slice.assetId, title: slice.assetId },
+        asset: {
+          id: slice.assetId,
+          title: slice.assetId,
+          type: store.assetTypes[slice.assetId] ?? AssetType.INDIVIDUAL,
+          unitOfMeasure: null,
+          assetModelId: null,
+        },
       }))
   );
 }
@@ -966,6 +987,11 @@ describe("reserveBooking", () => {
     await reserveBooking(params);
 
     expect(admitWindowChange).toHaveBeenCalledTimes(1);
+    // The pool-wide guard measures the joined slice as well.
+    expect(assertAssetQuantitiesAvailable).toHaveBeenCalledWith(
+      [expect.objectContaining({ assetId: "qt-1", requestedQuantity: 2 })],
+      expect.objectContaining({ tx })
+    );
     expect(bookingLockOrder()).toBeLessThan(
       firstCallOrder(db.bookingAsset.findMany)
     );

@@ -196,11 +196,13 @@ vi.mock("./bulk-operations-helper.server", () => ({
 
 // why: measuring model pools reads bookings and reservations, which has its
 // own tests; each case sets the shortfall it needs. The model lock is a raw
-// `FOR UPDATE` the in-memory table cannot run; its order is pinned in
-// `out-of-service-lock-order.test.ts`.
+// row lock the in-memory table cannot run, so it answers that every model
+// still exists; its order is pinned in `out-of-service-lock-order.test.ts`.
 vi.mock("~/modules/booking-model-request/service.server", () => ({
   findModelReservationsShortAfterArchive: vi.fn(() => Promise.resolve([])),
-  lockAssetModelsForReservation: vi.fn(() => Promise.resolve()),
+  lockAssetModelPoolsForShrink: vi.fn((_tx: unknown, ids: string[]) =>
+    Promise.resolve(new Set(ids))
+  ),
 }));
 
 // why: the note names the actor, read from the user table.

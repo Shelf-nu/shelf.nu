@@ -34,6 +34,7 @@ import {
 } from "~/modules/asset-model/defaults.server";
 import {
   findModelReservationsShortAfterArchive,
+  lockAssetModelPoolsForShrink,
   MODEL_SHORTFALL_BOOKING_STATUSES,
 } from "~/modules/booking-model-request/service.server";
 import { createSystemBookingNotes } from "~/modules/booking-note/service.server";
@@ -58,6 +59,7 @@ import {
   createNotesPerAsset,
 } from "~/modules/note/service.server";
 import { getQr } from "~/modules/qr/service.server";
+import { getUserByID } from "~/modules/user/service.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -341,6 +343,11 @@ vitest.mock(
   async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     findModelReservationsShortAfterArchive: vitest.fn().mockResolvedValue([]),
+    // why: the model lock is a raw row lock that a mocked tx cannot execute;
+    // the archive tests assert when it is taken. Default: every model exists.
+    lockAssetModelPoolsForShrink: vitest.fn((_tx: unknown, ids: string[]) =>
+      Promise.resolve(new Set(ids))
+    ),
   })
 );
 
@@ -1116,6 +1123,59 @@ describe("duplicateAsset", () => {
     expect(getSupabaseAdmin).not.toHaveBeenCalled();
   });
 
+  it("saves on each copy the signed URL of its own image file", async () => {
+    mockAssetCreate
+      .mockResolvedValueOnce({ id: "copy-1" })
+      .mockResolvedValueOnce({ id: "copy-2" });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    // why: no storage here; each upload answers with the path it was given.
+    vi.mocked(getSupabaseAdmin).mockReturnValue({
+      storage: {
+        from: () => ({
+          download: () =>
+            Promise.resolve({
+              data: { arrayBuffer: () => Promise.resolve(png) },
+              error: null,
+            }),
+          upload: (path: string) =>
+            Promise.resolve({ data: { path }, error: null }),
+        }),
+      },
+    } as unknown as ReturnType<typeof getSupabaseAdmin>);
+    vi.mocked(createSignedUrl).mockImplementation(({ filename }) =>
+      Promise.resolve(`https://files.example.com/${filename}?token=new`)
+    );
+
+    await duplicateAsset({
+      asset: makeSource({
+        mainImage:
+          "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-src/main-image-1?token=old",
+      }),
+      userId: "user-1",
+      amountOfDuplicates: 2,
+      organizationId: "org-1",
+    });
+
+    const savedImages = vi
+      .mocked(db.asset.update)
+      .mock.calls.filter(([{ data }]) => "mainImage" in data)
+      .map(([{ where, data }]) => [where.id, data.mainImage]);
+    expect(savedImages).toEqual([
+      [
+        "copy-1",
+        expect.stringMatching(
+          /^https:\/\/files\.example\.com\/user-1\/copy-1\/main-image-copy-\d+\?token=new$/
+        ),
+      ],
+      [
+        "copy-2",
+        expect.stringMatching(
+          /^https:\/\/files\.example\.com\/user-1\/copy-2\/main-image-copy-\d+\?token=new$/
+        ),
+      ],
+    ]);
+  });
+
   it("reports the original failure when deleting a copy also fails", async () => {
     mockAssetCreate
       .mockResolvedValueOnce({ id: "copy-1" })
@@ -1171,7 +1231,7 @@ describe("uploadDuplicateAssetMainImage", () => {
     vitest.clearAllMocks();
   });
 
-  it("uploads a valid image buffer and returns a signed URL", async () => {
+  it("uploads a valid image buffer and returns its signed URL and path", async () => {
     const pngHeader = Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]);
@@ -1187,11 +1247,11 @@ describe("uploadDuplicateAssetMainImage", () => {
       error: null,
     });
     const upload = vitest.fn().mockResolvedValue({
-      data: { path: "user-1/asset-1/main-image-123" },
+      data: { path: "user-1/asset-1/main-image-copy-123" },
       error: null,
     });
     const list = vitest.fn().mockResolvedValue({
-      data: [{ name: "main-image-123" }, { name: "main-image-122" }],
+      data: [{ name: "main-image-copy-123" }, { name: "main-image-122" }],
       error: null,
     });
     const remove = vitest.fn().mockResolvedValue({ data: null, error: null });
@@ -1213,22 +1273,26 @@ describe("uploadDuplicateAssetMainImage", () => {
     const result = await uploadDuplicateAssetMainImage(
       "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
       "asset-1",
-      "user-1",
-      "org-1"
+      "user-1"
     );
 
-    expect(result).toBe("signed-url");
+    expect(result).toEqual({
+      mainImage: "signed-url",
+      path: "user-1/asset-1/main-image-copy-123",
+    });
     expect(download).toHaveBeenCalledWith("user-1/asset-1/main-image-123");
+    // Never `main-image-<unix>`: a user's upload in the same second can have
+    // that name, and the copy replaces whatever has its own.
     expect(upload).toHaveBeenCalledWith(
-      expect.stringContaining("user-1/asset-1/main-image-"),
+      expect.stringMatching(/^user-1\/asset-1\/main-image-copy-\d+$/),
       expect.any(Buffer),
       { contentType: "image/png", upsert: true }
     );
     expect(createSignedUrl).toHaveBeenCalledWith({
-      filename: "user-1/asset-1/main-image-123",
+      filename: "user-1/asset-1/main-image-copy-123",
     });
-    expect(list).toHaveBeenCalled();
-    expect(remove).toHaveBeenCalled();
+    // The other file may be a photo someone is uploading to the new asset.
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it("rejects when the downloaded buffer is not a supported image", async () => {
@@ -1268,8 +1332,7 @@ describe("uploadDuplicateAssetMainImage", () => {
       uploadDuplicateAssetMainImage(
         "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
         "asset-1",
-        "user-1",
-        "org-1"
+        "user-1"
       )
     ).rejects.toBeInstanceOf(ShelfError);
 
@@ -8654,6 +8717,10 @@ describe("archiveAsset", () => {
       assetModelId: "model-1",
     });
     mockUpdateMany.mockResolvedValue({ count: 1 });
+    // The asset's model, read before the model lock.
+    vitest
+      .mocked(db.asset.findMany)
+      .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
     // why: the shortfall check reports one booking left short.
     vitest
       .mocked(findModelReservationsShortAfterArchive)
@@ -8850,6 +8917,10 @@ describe("archiveAsset", () => {
         assetModelId: "model-1",
       });
       mockUpdateMany.mockResolvedValue({ count: 1 });
+      // The asset's model, read before the model lock.
+      vitest
+        .mocked(db.asset.findMany)
+        .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
 
       await archiveAsset({ id: "a1", organizationId: "org-1" });
 
@@ -8857,6 +8928,128 @@ describe("archiveAsset", () => {
       expect(rawStatements().some((sql) => sql.includes('"Booking"'))).toBe(
         false
       );
+    });
+
+    it("locks the asset's model after the bookings and before the asset", async () => {
+      // why: a model reservation measures the pool under the model lock, so
+      // holding it while the shortfall is measured keeps a reservation from
+      // measuring the pool the archive is shrinking. Bookings, then models,
+      // then assets is the lock order every booking start takes.
+      arrangeConfirmedShortfall();
+      vitest
+        .mocked(db.bookingModelRequest.findMany)
+        .mockResolvedValue([
+          { bookingId: "b1", quantity: 1, fulfilledQuantity: 0 },
+        ] as never);
+      vitest
+        .mocked(db.$queryRaw)
+        .mockResolvedValue([{ id: "b1", status: "RESERVED" }] as never);
+
+      await archiveAsset({
+        id: "a1",
+        organizationId: "org-1",
+        actorUserId: "u1",
+        confirmModelShortfall: true,
+      });
+
+      const modelLock = vitest.mocked(lockAssetModelPoolsForShrink);
+      expect(modelLock).toHaveBeenCalledWith(
+        expect.anything(),
+        ["model-1"],
+        "org-1"
+      );
+      const bookingLock = rawStatements().findIndex((sql) =>
+        sql.includes('FROM "Booking"')
+      );
+      expect(
+        vitest.mocked(db.$queryRaw).mock.invocationCallOrder[bookingLock]
+      ).toBeLessThan(modelLock.mock.invocationCallOrder[0]);
+      expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("locks the asset's model for an unconfirmed archive too, which measures the shortfall it warns about", async () => {
+      mockFindFirst.mockResolvedValue({
+        id: "a1",
+        type: "INDIVIDUAL",
+        status: "AVAILABLE",
+        archivedAt: null,
+        assetModelId: "model-1",
+      });
+      mockUpdateMany.mockResolvedValue({ count: 1 });
+      vitest
+        .mocked(db.asset.findMany)
+        .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
+
+      await archiveAsset({ id: "a1", organizationId: "org-1" });
+
+      const modelLock = vitest.mocked(lockAssetModelPoolsForShrink);
+      expect(modelLock).toHaveBeenCalledWith(
+        expect.anything(),
+        ["model-1"],
+        "org-1"
+      );
+      expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("runs again when the asset moved to a model it did not lock, even with no shortfall", async () => {
+      // The first run reads the asset on model-old and locks that model; under
+      // the asset lock the asset is on model-1. Measuring model-1's pool
+      // without its lock is what the model lock exists to prevent, so the
+      // archive runs again and locks model-1.
+      mockFindFirst.mockResolvedValue({
+        id: "a1",
+        title: "Camera",
+        type: "INDIVIDUAL",
+        status: "AVAILABLE",
+        archivedAt: null,
+        assetModelId: "model-1",
+      });
+      mockUpdateMany.mockResolvedValue({ count: 1 });
+      vitest
+        .mocked(db.asset.findMany)
+        .mockResolvedValueOnce([{ assetModelId: "model-old" }] as never)
+        .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
+
+      await archiveAsset({ id: "a1", organizationId: "org-1" });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(2);
+      const modelLock = vitest.mocked(lockAssetModelPoolsForShrink);
+      expect(modelLock.mock.calls.map(([, ids]) => ids)).toEqual([
+        ["model-old"],
+        ["model-1"],
+      ]);
+    });
+
+    it("archives an asset whose model was deleted before the model lock", async () => {
+      // The model went between the read and the lock: the lock finds no row,
+      // the asset now has no model, and there is no pool left to fall short.
+      mockFindFirst
+        .mockResolvedValueOnce({
+          id: "a1",
+          title: "Camera",
+          type: "INDIVIDUAL",
+          status: "AVAILABLE",
+          archivedAt: null,
+          assetModelId: "model-1",
+        })
+        .mockResolvedValueOnce({ assetModelId: null });
+      mockUpdateMany.mockResolvedValue({ count: 1 });
+      vitest
+        .mocked(db.asset.findMany)
+        .mockResolvedValueOnce([{ assetModelId: "model-1" }] as never);
+      vitest
+        .mocked(lockAssetModelPoolsForShrink)
+        .mockResolvedValueOnce(new Set());
+
+      await expect(
+        archiveAsset({ id: "a1", organizationId: "org-1" })
+      ).resolves.toBeDefined();
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(findModelReservationsShortAfterArchive).not.toHaveBeenCalled();
     });
 
     it("locks no booking whose reservation is already fulfilled", async () => {
@@ -9518,16 +9711,79 @@ describe("bulkArchiveAssets", () => {
     vitest
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ id: "b1", status: "RESERVED" }] as never);
-    shootShortOn(2);
+    // Run 1 stops at the model check, before any shortfall is measured.
+    shootShortOn(1);
 
     await bulkArchiveAnyway();
 
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(db.bookingModelRequest.findMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ assetModelId: { in: ["model-1"] } }),
       })
     );
     expect(createSystemBookingNotes).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks the assets' models before the asset rows", async () => {
+    // why: same as the single archive: the shortfall is measured under the
+    // model locks a model reservation measures the pool under.
+    mockFindMany.mockResolvedValue([
+      { id: "a1", title: "Camera", assetModelId: "model-b" },
+      { id: "a2", title: "Lens", assetModelId: "model-a" },
+      { id: "a3", title: "Tripod", assetModelId: null },
+    ]);
+    mockUpdateMany.mockResolvedValue({ count: 3 });
+
+    await bulkArchiveAssets({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      organizationId: "org-1",
+      assetIds: ["a1", "a2", "a3"],
+      settings: {} as never,
+      actorUserId: "u1",
+    });
+
+    const modelLock = vitest.mocked(lockAssetModelPoolsForShrink);
+    expect(modelLock).toHaveBeenCalledTimes(1);
+    expect([...(modelLock.mock.calls[0][1] as string[])].sort()).toEqual([
+      "model-a",
+      "model-b",
+    ]);
+    expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+    );
+  });
+
+  it("runs again when an asset moved to a model it did not lock, even with no shortfall", async () => {
+    mockFindMany
+      .mockResolvedValueOnce([{ id: "a1" }]) // eligibility
+      .mockResolvedValueOnce([{ assetModelId: "model-old" }]) // run 1 models
+      .mockResolvedValueOnce([
+        { id: "a1", title: "Camera", assetModelId: "model-1" },
+      ]) // run 1 written
+      .mockResolvedValueOnce([{ assetModelId: "model-1" }]) // run 2 models
+      .mockResolvedValueOnce([
+        { id: "a1", title: "Camera", assetModelId: "model-1" },
+      ]); // run 2 written
+    mockUpdateMany.mockResolvedValue({ count: 1 });
+
+    const result = await bulkArchiveAssets({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      organizationId: "org-1",
+      assetIds: ["a1"],
+      settings: {} as never,
+      actorUserId: "u1",
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(
+      vitest
+        .mocked(lockAssetModelPoolsForShrink)
+        .mock.calls.map(([, ids]) => ids)
+    ).toEqual([["model-old"], ["model-1"]]);
+    expect(result.archivedCount).toBe(1);
   });
 
   it("locks no booking for an unconfirmed bulk archive", async () => {
@@ -9590,8 +9846,9 @@ describe("bulkArchiveAssets", () => {
     // why: every eligible row was raced away. No event, and the whole
     // selection is reported as skipped.
     mockFindMany
-      .mockResolvedValueOnce([{ id: "a1" }])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce([{ id: "a1" }]) // eligibility
+      .mockResolvedValueOnce([{ assetModelId: null }]) // models, before the locks
+      .mockResolvedValueOnce([]); // rows the write stamped
     mockUpdateMany.mockResolvedValue({ count: 0 });
 
     const result = await bulkArchiveAssets({
@@ -10486,6 +10743,98 @@ describe("bulk custody paths — kit-derived custody guard", () => {
       where: { assetId: { in: ["asset-1", "asset-2"] }, kitCustodyId: null },
     });
   });
+
+  it.each([
+    {
+      label: "an actor and a custodian with display names",
+      actor: { displayName: "Sam", firstName: "Samuel", lastName: "Stone" },
+      custodian: {
+        name: "Robin Reed",
+        user: {
+          id: "user-2",
+          displayName: "Rob",
+          firstName: "Robin",
+          lastName: "Reed",
+        },
+      },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released {% link to="/settings/team/users/user-2" text="Rob" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "an actor and a custodian without any name",
+      actor: { displayName: null, firstName: null, lastName: null },
+      custodian: {
+        name: "",
+        user: {
+          id: "user-2",
+          displayName: null,
+          firstName: null,
+          lastName: null,
+        },
+      },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Unknown User" /%} has released {% link to="/settings/team/users/user-2" text="Unknown User" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "a nameless account whose team member has a name",
+      actor: { displayName: "Sam", firstName: null, lastName: null },
+      custodian: {
+        name: "Robin Reed",
+        user: {
+          id: "user-2",
+          displayName: null,
+          firstName: null,
+          lastName: null,
+        },
+      },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released {% link to="/settings/team/users/user-2" text="Robin Reed" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "a custodian without an account",
+      actor: { displayName: "Sam", firstName: null, lastName: null },
+      custodian: { name: "Alice", user: null },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released {% name text="Alice" /%}\'s custody over {% name text="Drill" /%}',
+    },
+    {
+      label: "a custodian without an account or a name",
+      actor: { displayName: "Sam", firstName: null, lastName: null },
+      custodian: { name: " ", user: null },
+      expected:
+        '{% link to="/settings/team/users/user-1" text="Sam" /%} has released **Unknown Custodian**\'s custody over {% name text="Drill" /%}',
+    },
+  ])(
+    "names the people in the release note: $label",
+    async ({ actor, custodian, expected }) => {
+      (getUserByID as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+        id: "user-1",
+        ...actor,
+      });
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        {
+          ...IN_CUSTODY_ASSETS[0],
+          custody: [{ id: "cust-1", custodian }],
+        },
+      ]);
+
+      await bulkCheckInAssets({
+        custodySearchScope: "all",
+        lastAuditDateAccess: "hidden",
+        bookableScope: null,
+        userId: "user-1",
+        custodyAssign: "anyone",
+        assetIds: ["asset-1"],
+        organizationId: "org-1",
+        settings: ASSET_INDEX_SETTINGS,
+        allowedTeamMemberIds: "all" as const,
+      });
+
+      const [{ data }] = (db.note.createMany as ReturnType<typeof vitest.fn>)
+        .mock.calls[0];
+      expect(data[0].content).toBe(expected);
+    }
+  );
 
   it("refuses the whole release batch when any asset's custody came from a kit", async () => {
     (db.custody.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({

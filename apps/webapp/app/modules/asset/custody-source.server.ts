@@ -607,12 +607,38 @@ export async function createCustodyRehomeNote({
   }
 }
 
-/** Location names the dropdowns need, with the parent for disambiguation. */
-type SourceLocationRow = {
-  id: string;
-  name: string;
-  parent: { name: string } | null;
-};
+/**
+ * A pool's sources as the pickers list them: one option per placement, then
+ * "Unplaced" when there are unplaced units, each with what it has left. Reads
+ * the names of the placements' locations, with the parent for disambiguation.
+ *
+ * @param args.state - The pool's sources, from {@link loadCustodySources}
+ * @param args.organizationId - The pool's organization
+ */
+export async function loadCustodySourceOptions({
+  state,
+  organizationId,
+}: {
+  state: CustodySourceState;
+  organizationId: string;
+}): Promise<CustodySourceSummary["options"]> {
+  const locations = await db.location.findMany({
+    where: {
+      id: { in: state.placements.map((p) => p.locationId) },
+      organizationId,
+    },
+    select: { id: true, name: true, parent: { select: { name: true } } },
+  });
+
+  return buildCustodySourceOptions(
+    state,
+    locations.map((l) => ({
+      id: l.id,
+      name: l.name,
+      parentName: l.parent?.name ?? null,
+    }))
+  );
+}
 
 /**
  * Builds a pool's "From location" options: whether it is placed at two or
@@ -642,24 +668,9 @@ export async function getCustodySourceOptions({
     return { multiSource: false, options: [] };
   }
 
-  const locations: SourceLocationRow[] = await db.location.findMany({
-    where: {
-      id: { in: state.placements.map((p) => p.locationId) },
-      organizationId,
-    },
-    select: { id: true, name: true, parent: { select: { name: true } } },
-  });
-
   return {
     multiSource: true,
-    options: buildCustodySourceOptions(
-      state,
-      locations.map((l) => ({
-        id: l.id,
-        name: l.name,
-        parentName: l.parent?.name ?? null,
-      }))
-    ),
+    options: await loadCustodySourceOptions({ state, organizationId }),
   };
 }
 
@@ -699,12 +710,14 @@ export type CustodySourceNoteVerb =
   | "restocked"
   | "lost"
   | "added"
-  | "removed";
+  | "removed"
+  | "individualized";
 
 /**
  * Writes a note on a location's timeline when units of a pool leave it into
- * custody, are used up from it, or are restocked / lost there. Holders are
- * never named: the note says what happened to the location's units.
+ * custody, are used up from it, are restocked / lost there, or are made into
+ * individual assets there. Holders are never named: the note says what
+ * happened to the location's units.
  *
  * Only called for pools placed at two or more locations, so a pool at one location
  * adds nothing new to its location's timeline. Best-effort: the stock
@@ -754,6 +767,7 @@ export async function createCustodySourceLocationNote({
       lost: `${actor} recorded ${units} as lost at ${location}.`,
       added: `${actor} added ${units} at ${location} (adjustment).`,
       removed: `${actor} removed ${units} from ${location} (adjustment).`,
+      individualized: `${actor} created individual assets from ${units} at ${location}.`,
     }[verb];
 
     await createSystemLocationNote({ locationId, content, userId });

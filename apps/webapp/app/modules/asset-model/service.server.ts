@@ -1,4 +1,6 @@
-import type { AssetModel, Organization, Prisma, User } from "@prisma/client";
+import type { AssetModel, Organization, User } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import type { RecordEventTxClient } from "~/modules/activity-event/service.server";
@@ -491,7 +493,8 @@ type AssetLosingItsModel = {
 
 /**
  * Emit the activity trail for assets whose model link a delete is about to
- * clear.
+ * clear, in the delete's transaction before its `DELETE` (see
+ * {@link recordUnlinksUnderModelLock}).
  *
  * `Asset.assetModelId` is `ON DELETE SET NULL`, so the unlink happens in the
  * database with no application write to hang a history entry off. Without this
@@ -508,7 +511,8 @@ type AssetLosingItsModel = {
  * Notes are grouped by the model being left, since that is the only part of the
  * sentence that varies — one statement per model rather than one per asset.
  *
- * @param params.assets - Rows read BEFORE the delete; after it the link is gone
+ * @param params.assets - Rows read under the model lock, before the delete;
+ *   after it the link is gone
  * @param params.userLink - Rendered link to the acting user, resolved once
  * @param tx - The transaction the delete itself runs in
  */
@@ -611,6 +615,118 @@ export async function assertAssetModelDeleteConfirmed({
 }
 
 /**
+ * Locks the models a delete removes, before it touches any of their assets.
+ *
+ * The delete reaches every asset of the model: `ON DELETE SET NULL` rewrites
+ * each one, and the event and note written per asset take a key-share lock on
+ * it through the foreign key. Archiving and taking an asset out of service
+ * lock the asset's model and then the asset. Taking the model rows here,
+ * first, puts the delete in that same order: models, then assets. Without it,
+ * a delete holding one of those assets and waiting for the model would
+ * deadlock with an archive holding the model and waiting for the asset.
+ *
+ * `FOR NO KEY UPDATE`, as the archive takes: it waits for, and is waited on
+ * by, archives, out-of-service changes and reservations on the model, but not
+ * the key-share lock a row pointing at the model takes. Linking assets to the
+ * model locks those assets and then takes that key share, so with
+ * `FOR UPDATE` here a delete holding the model and waiting on one of them
+ * would deadlock with the link. The `DELETE` itself takes the full row lock
+ * once the trail is written.
+ *
+ * Ids are locked in the byte order every model locker uses, scoped to the
+ * workspace. A model already gone matches no row; the delete's own count
+ * reports it.
+ *
+ * @param tx - The delete transaction, before its first write
+ * @param assetModelIds - The models being deleted
+ * @param organizationId - The caller's workspace
+ */
+async function lockAssetModelsForDelete(
+  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+  assetModelIds: string[],
+  organizationId: string
+): Promise<void> {
+  const ids = [...new Set(assetModelIds)].sort();
+  if (ids.length === 0) return;
+  // Column names are literal: `AssetModel` declares no `@map`.
+  await tx.$queryRaw`
+    SELECT id FROM "AssetModel"
+    WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
+    ORDER BY id COLLATE "C"
+    FOR NO KEY UPDATE
+  `;
+}
+
+/**
+ * Writes the unlink trail for the assets a model delete's `ON DELETE SET NULL`
+ * is about to unlink, which nothing records once the model row is gone. It
+ * covers every asset that holds the model as of its second read; a link
+ * committing after that read and before the `DELETE` is not recorded (see
+ * "Read twice" below).
+ *
+ * Runs inside the delete's transaction, after {@link lockAssetModelsForDelete}
+ * and before the `DELETE`:
+ *
+ * - **Trail before the `DELETE`.** The trail's inserts take a key-share lock
+ *   on each asset, and wait for a link of assets to the model that holds one
+ *   of them, while the delete holds only `FOR NO KEY UPDATE` on the model,
+ *   which lets the link's own key share on the model through. So the link
+ *   finishes first. The `DELETE` takes the full model lock; run before the
+ *   trail, it would then wait on such an asset while the link waits on it.
+ * - **Read twice.** The model lock does not stop another asset being linked
+ *   to the model. The assets are read under the lock, their trail written,
+ *   then read again: an asset linked while the trail was written gets its
+ *   trail too. What remains is a link committing between the second read and
+ *   the `DELETE`, two statements apart.
+ *
+ * No image cleanup is needed on those assets: they never stored a copy of the
+ * model's image, so `resolveAssetImage` falls through to the placeholder.
+ *
+ * @param tx - The delete transaction, holding the model locks
+ * @param args.assetModelIds - The models being deleted
+ * @param args.organizationId - The caller's workspace
+ * @param args.userId - The actor the events and notes name
+ * @param args.userLink - Rendered link to the actor, resolved once
+ */
+async function recordUnlinksUnderModelLock(
+  tx: Pick<ExtendedPrismaClient, "asset"> & NotesTxClient & RecordEventTxClient,
+  {
+    assetModelIds,
+    organizationId,
+    userId,
+    userLink,
+  }: {
+    assetModelIds: string[];
+    organizationId: string;
+    userId: User["id"];
+    userLink: string;
+  }
+): Promise<void> {
+  if (assetModelIds.length === 0) return;
+  const readAssets = (): Promise<AssetLosingItsModel[]> =>
+    tx.asset.findMany({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: ON DELETE SET NULL unlinks archived assets too, so their unlink history must be recorded
+      where: { assetModelId: { in: assetModelIds }, organizationId },
+      select: { id: true, assetModel: { select: { id: true, name: true } } },
+    });
+
+  const first = await readAssets();
+  await recordAssetModelDeletionUnlinks(
+    { assets: first, userId, userLink, organizationId },
+    tx
+  );
+
+  const recorded = new Set(first.map((asset) => asset.id));
+  const joinedSince = (await readAssets()).filter(
+    (asset) => !recorded.has(asset.id)
+  );
+  await recordAssetModelDeletionUnlinks(
+    { assets: joinedSince, userId, userLink, organizationId },
+    tx
+  );
+}
+
+/**
  * Deletes an asset model by ID, scoped to the given organization.
  */
 export async function deleteAssetModel({
@@ -623,21 +739,6 @@ export async function deleteAssetModel({
   userId: User["id"];
 }) {
   try {
-    /**
-     * Read before the delete. `ON DELETE SET NULL` clears `assetModelId` on
-     * every asset this model holds, so once the row is gone nothing records
-     * which assets changed or what they left.
-     *
-     * No image cleanup is needed on those assets: they never stored a copy of
-     * the model's image, so `resolveAssetImage` falls through to the
-     * placeholder on its own.
-     */
-    const assetsLosingTheModel = await db.asset.findMany({
-      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: ON DELETE SET NULL unlinks archived assets too, so their unlink history must be recorded
-      where: { assetModelId: id, organizationId },
-      select: { id: true, assetModel: { select: { id: true, name: true } } },
-    });
-
     // Resolved outside the transaction: it can hit the user table, and every
     // note in this batch is written by the same person.
     const userLink = await resolveUserLink({
@@ -647,15 +748,13 @@ export async function deleteAssetModel({
 
     const result = await db.$transaction(
       async (tx) => {
-        await recordAssetModelDeletionUnlinks(
-          {
-            assets: assetsLosingTheModel,
-            userId,
-            userLink,
-            organizationId,
-          },
-          tx
-        );
+        await lockAssetModelsForDelete(tx, [id], organizationId);
+        await recordUnlinksUnderModelLock(tx, {
+          assetModelIds: [id],
+          organizationId,
+          userId,
+          userLink,
+        });
 
         const deleted = await tx.assetModel.deleteMany({
           where: { id, organizationId },
@@ -853,14 +952,10 @@ export async function bulkDeleteAssetModels({
         })
       : { id: { in: assetModelIds }, organizationId };
 
-    /**
-     * Resolved before the delete so the assets can be found by the models they
-     * hold — `where` may be a workspace-wide select-all, and after the delete
-     * `ON DELETE SET NULL` has already erased the links.
-     *
-     * No image cleanup is needed on those assets — they never stored a copy of
-     * their model's image. See {@link deleteAssetModel}.
-     */
+    // The models, resolved once so the count confirmed is the count removed;
+    // `where` may be a workspace-wide select-all. The assets that hold them
+    // are read inside the transaction, and the limits of that read are in
+    // recordUnlinksUnderModelLock.
     const modelsToDelete = await db.assetModel.findMany({
       where,
       select: { id: true },
@@ -875,21 +970,6 @@ export async function bulkDeleteAssetModels({
       label,
     });
 
-    const assetsLosingTheirModel =
-      modelsToDelete.length > 0
-        ? await db.asset.findMany({
-            // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: ON DELETE SET NULL unlinks archived assets too, so their unlink history must be recorded
-            where: {
-              assetModelId: { in: modelsToDelete.map((model) => model.id) },
-              organizationId,
-            },
-            select: {
-              id: true,
-              assetModel: { select: { id: true, name: true } },
-            },
-          })
-        : [];
-
     // Resolved outside the transaction: it can hit the user table, and every
     // note in this batch is written by the same person.
     const userLink = await resolveUserLink({
@@ -897,25 +977,21 @@ export async function bulkDeleteAssetModels({
       loadUserForNotes: createLoadUserForNotes(userId),
     });
 
+    const modelIds = modelsToDelete.map((model) => model.id);
     return await db.$transaction(
       async (tx) => {
-        await recordAssetModelDeletionUnlinks(
-          {
-            assets: assetsLosingTheirModel,
-            userId,
-            userLink,
-            organizationId,
-          },
-          tx
-        );
+        await lockAssetModelsForDelete(tx, modelIds, organizationId);
+        await recordUnlinksUnderModelLock(tx, {
+          assetModelIds: modelIds,
+          organizationId,
+          userId,
+          userLink,
+        });
 
         // Scoped to the ids read above, so the count confirmed is the count
         // removed even if a model matching the search is added meanwhile.
         return tx.assetModel.deleteMany({
-          where: {
-            id: { in: modelsToDelete.map((model) => model.id) },
-            organizationId,
-          },
+          where: { id: { in: modelIds }, organizationId },
         });
       },
       // A select-all spans the whole workspace, so this writes one event and

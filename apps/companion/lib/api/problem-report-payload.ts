@@ -16,6 +16,7 @@
  */
 import { PROBLEM_REPORT_MESSAGES } from "@shelf/labels";
 
+import { serverLacksRoute } from "../request-outcome";
 import type { ReportProblemResponse } from "./types";
 
 /** What the report call answers, in the shape `apiFetch` returns. */
@@ -91,16 +92,11 @@ export function reportProblemResult(answer: {
     };
   }
   if (answer.error !== null) {
-    // The route answers its own refusals, a 404 for an asset the member
-    // cannot open included, with an error body. A 404 or 405 without one
-    // comes from a server that does not have the route.
-    const serverLacksRoute =
-      (answer.status === 404 || answer.status === 405) && !answer.errorDetails;
     return {
       data: null,
       error: answer.error,
       status: answer.status,
-      ...(serverLacksRoute ? { serverLacksRoute: true } : {}),
+      ...(serverLacksRoute(answer) ? { serverLacksRoute: true } : {}),
     };
   }
   const data = readReportProblemAnswer(answer.data);

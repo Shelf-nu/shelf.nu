@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { Prisma } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import { MapPin } from "lucide-react";
@@ -51,9 +51,11 @@ import { Td, Th } from "~/components/table";
 import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
 import { db } from "~/database/db.server";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
+import { usePickerRemovals } from "~/hooks/use-picker-removals";
 import { useSeedFormSelection } from "~/hooks/use-seed-form-selection";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { hasSelectionChanges } from "~/modules/booking/picker-changes";
 import {
   KIT_MEMBER_OUT_OF_SERVICE_SELECT,
   outOfServiceKitMembers,
@@ -68,7 +70,13 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { isFormProcessing } from "~/utils/form";
-import { payload, error, getParams, parseData } from "~/utils/http.server";
+import {
+  payload,
+  error,
+  getParams,
+  parseData,
+  safeRedirect,
+} from "~/utils/http.server";
 import { isSelectingAllItems } from "~/utils/list";
 import {
   PermissionAction,
@@ -212,14 +220,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     /**
-     * If redirectTo is in form that means user has submitted the form through alert,
-     * so we have to redirect to manage-kits url
+     * A save made from the "unsaved changes" alert posts `redirectTo` with the
+     * Manage assets path, so the user carries on there. The field arrives with
+     * the request, so it is followed only where `safeRedirect` allows;
+     * anything else lands on the location's kit list.
      */
-    if (redirectTo) {
-      return redirect(redirectTo);
-    }
-
-    return redirect(`/locations/${locationId}/kits`);
+    return redirect(safeRedirect(redirectTo, `/locations/${locationId}/kits`));
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, locationId });
     return data(error(reason), { status: reason.status });
@@ -244,18 +250,18 @@ export default function ManageLocationKits() {
 
   const totalAssetsSelected = location.assetLocations.length;
   const locationKitsCount = location.kits.length;
-  const hasUnsavedChanges = selectedBulkItemsCount !== locationKitsCount;
 
   const manageAssetsUrl = `/locations/${location.id}/assets/manage-assets`;
 
-  const removedKits = useMemo(
-    () =>
-      location.kits.filter(
-        (kit) =>
-          !selectedBulkItems.some((selectedItem) => selectedItem.id === kit.id)
-      ),
-    [location.kits, selectedBulkItems]
-  );
+  // Only kits the user unticked: a kit someone else placed here while the
+  // picker is open gets ticked, never submitted as removed.
+  const removedKits = usePickerRemovals(location.kits);
+
+  const hasUnsavedChanges = hasSelectionChanges({
+    removedCount: removedKits.length,
+    selectedCount: selectedBulkItemsCount,
+    attachedCount: locationKitsCount,
+  });
 
   /**
    * Pre-tick the kits already at this location, once per location. The loader

@@ -395,6 +395,7 @@ export function switchWorkspaceFromLink() {
     }
     if (setCookie) c.header("Set-Cookie", setCookie, { append: true });
     if (noticeCookie) c.header("Set-Cookie", noticeCookie, { append: true });
+    // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: the request's own path, with leading slashes collapsed to one by workspaceSwitchTarget
     return c.redirect(target.location);
   });
 }
