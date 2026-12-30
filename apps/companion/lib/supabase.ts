@@ -29,7 +29,6 @@ import {
   createSessionStorage,
   type SecureKeyValueStore,
 } from "./session-storage";
-import { onBeforeSessionEnd } from "./server/session-end";
 import {
   createTokenRefreshFetch,
   type SessionEnding,
@@ -108,11 +107,6 @@ let clientAnonKey: string | null = null;
  */
 let sessionEnding: SessionEnding | null = null;
 
-// From the start of a sign-out, so an outage does not hold it up.
-onBeforeSessionEnd(async () => {
-  if (sessionEnding) sessionEnding.signingOut = true;
-});
-
 /**
  * Creates a client for one server, with the shared secure-storage adapter and
  * a fetch that keeps the session when a token refresh hits a server problem
@@ -138,6 +132,14 @@ function createForServer(
     },
     global: { fetch: createTokenRefreshFetch(ending) },
   });
+  // Every path that ends a session calls supabase-js's own sign-out last, after
+  // any before-session-end tasks (`./server/session-end.ts`). Those need a
+  // token, so until this call a failed refresh is still retried.
+  const signOut = created.auth.signOut.bind(created.auth);
+  created.auth.signOut = (options) => {
+    ending.signingOut = true;
+    return signOut(options);
+  };
 
   // Recorded only once construction has succeeded. `createClient` validates the
   // URL and throws on a malformed one; setting this first would leave

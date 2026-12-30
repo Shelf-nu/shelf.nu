@@ -49,7 +49,7 @@ function refused(): Response {
 
 /** How the stored session is being ended, if it is. */
 export type SessionEnding = {
-  /** A sign-out started: a refresh the server cannot answer is not retried. */
+  /** supabase-js's sign-out was called: an unanswered refresh is not retried. */
   signingOut: boolean;
   /** Aborted when a sign-in starts: no refresh is sent or waited for. */
   signingIn: AbortController;
@@ -67,8 +67,7 @@ export function createTokenRefreshFetch(ending: SessionEnding): typeof fetch {
   return async (input, init) => {
     if (!String(input).includes(TOKEN_REFRESH)) return fetch(input, init);
     const { signal } = ending.signingIn;
-    const notJudged = () =>
-      ending.signingOut || signal.aborted ? refused() : tryAgainLater();
+    const notJudged = () => (ending.signingOut ? refused() : tryAgainLater());
 
     // Below zero when the phone's clock was set back: that ends the pause,
     // which would otherwise last as long as the clock moved.

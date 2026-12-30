@@ -26,7 +26,7 @@ import {
   endSessionOnDevice,
   type SessionEndOutcome,
 } from "./server/end-session";
-import { runBeforeSessionEnd } from "./server/session-end";
+import { onBeforeSessionEnd, runBeforeSessionEnd } from "./server/session-end";
 import { userCheckShowsSessionEnded } from "./session-ended";
 import { createTokenRefreshFetch } from "./token-refresh-fetch";
 
@@ -634,6 +634,37 @@ describe("sign-out", () => {
     assert.ok(seconds <= 15, `took ${seconds} seconds`);
     assert.deepEqual([...keychain.keys()], []);
   });
+
+  for (const { how, end } of [
+    { how: "sign-out", end: () => signOut(supabase.getSupabase()) },
+    {
+      how: "server switch",
+      end: () => settled(activeServer.setActiveServer(DEDICATED)),
+    },
+  ]) {
+    it(`gets a token for the last requests of a ${how} when one refresh fails`, async () => {
+      storedServer = JSON.stringify(CLOUD);
+      storeSession(CLOUD_KEY, issuedSession("stored", 3600));
+      startApp();
+      await activeServer.hydrateActiveServer();
+      await pass(1);
+      mock.timers.setTime(Date.now() + 7_200_000);
+
+      let token: string | undefined;
+      const unregister = onBeforeSessionEnd(async () => {
+        const { data } = await supabase.getSupabase().auth.getSession();
+        token = data.session?.access_token;
+      });
+      nextRefreshAnswers = [refusal(503, "unavailable", "Try later")];
+      await end();
+      unregister();
+      watch(supabase.getSupabase());
+
+      assert.equal(token, "access-refreshed");
+      assert.ok(requests.some(({ sent }) => sent.includes("/logout")));
+      assert.deepEqual([...keychain.keys()], []);
+    });
+  }
 
   it("renews an expired token first, so the server can end the session too", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored", 3600));
