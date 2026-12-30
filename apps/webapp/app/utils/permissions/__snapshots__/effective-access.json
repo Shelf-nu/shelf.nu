@@ -23268,13 +23268,13 @@
     "(none)": {
       "audits": "denied:gate",
       "audits.complete": "denied:gate",
-      "audits.complete:shared": "denied:shared",
+      "audits.complete:shared": "denied:gate",
       "audits.record-scan": "denied:gate"
     },
     "UNKNOWN_ROLE": {
       "audits": "denied:gate",
       "audits.complete": "denied:gate",
-      "audits.complete:shared": "denied:shared",
+      "audits.complete:shared": "denied:gate",
       "audits.record-scan": "denied:gate"
     }
   },

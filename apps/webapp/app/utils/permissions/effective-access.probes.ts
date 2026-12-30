@@ -1346,15 +1346,18 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
     const scope = access.audits.seeAll ? "all" : "assigned";
     const gatedOn = (action: PermissionAction) =>
       can(roles, E.audit, action) ? scope : "denied:gate";
+    const mayCompleteShared = canCompleteAudit({
+      assigneeCount: 2,
+      canManageOthers: access.policy.audits.manageOthers,
+    });
     return {
       audits: gatedOn(A.read),
       "audits.complete": gatedOn(A.update),
-      "audits.complete:shared": canCompleteAudit({
-        assigneeCount: 2,
-        canManageOthers: access.policy.audits.manageOthers,
-      })
-        ? gatedOn(A.update)
-        : "denied:shared",
+      // The endpoint checks the grant before the shared rule.
+      "audits.complete:shared":
+        can(roles, E.audit, A.update) && !mayCompleteShared
+          ? "denied:shared"
+          : gatedOn(A.update),
       "audits.record-scan": gatedOn(A.update),
     };
   });
