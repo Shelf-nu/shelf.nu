@@ -506,7 +506,7 @@ function ScannerMode({
     // input and hint stay visible on every page whatever chrome sits above.
     <div
       className={tw(
-        "flex h-full flex-col items-center justify-start bg-slate-800 pt-[68px] text-center",
+        "flex h-full flex-col items-center justify-start bg-backdrop-slate pt-[68px] text-center",
         className
       )}
     >
@@ -857,7 +857,7 @@ function CameraMode({
       {/* Error State Overlay */}
       {error && error !== "" && (
         <InfoOverlay>
-          <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-white/30">
+          <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-always-white/30">
             <Camera className="size-12 text-white/50" />
           </div>
           <p className="mb-4">{error}</p>
@@ -921,7 +921,7 @@ function CameraMode({
 
 function InfoOverlay({ children }: { children: ReactNode }) {
   return (
-    <div className="info-overlay absolute inset-0 z-20 flex items-center justify-center bg-slate-800 px-5">
+    <div className="info-overlay absolute inset-0 z-20 flex items-center justify-center bg-backdrop-slate px-5">
       <RadialBg />
       <div className="z-10 text-center text-white">{children}</div>
     </div>
@@ -943,7 +943,7 @@ function Initializing() {
 
   return (
     <>
-      <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-white/30">
+      <div className="mx-auto mb-6 flex size-32 items-center justify-center rounded-lg border-2 border-dashed border-always-white/30">
         <Camera className="size-12 text-white/50" />
       </div>
       <Spinner className="mx-auto mb-2" />

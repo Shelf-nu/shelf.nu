@@ -3,9 +3,10 @@
  *
  * Shows how a category or tag badge will look while its color is being
  * chosen, with one line explaining why the badge is not the exact picked
- * color. Badges draw their background as the color at 20% and their text as
- * the color at half brightness, so the name stays readable on any color; the
- * picked color itself is what gets saved.
+ * color. Badges draw their background as the color at 20%, and their text as
+ * a darker shade of it on light pages and a lighter shade on dark pages (see
+ * `userColorChipStyle`), so the name stays readable on any color; the picked
+ * color itself is what gets saved.
  *
  * Rendered below a form's field row, not inside `ColorInput`: the category and
  * tag forms align their fields to the bottom of one row, and anything stacked
@@ -48,8 +49,9 @@ export function ColorBadgePreview({
       </div>
       {color ? (
         <p className="text-sm text-gray-600">
-          Badges use a light tint of your color with darker text, so the name
-          stays readable. Your exact color is still saved.
+          Badges show a soft tint of your color with the name in a matching
+          shade that stays readable on light and dark pages. Your exact color is
+          still saved.
         </p>
       ) : null}
     </div>

@@ -12,6 +12,7 @@ import {
   updateUpdate,
 } from "~/modules/update/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { BADGE_COLORS } from "~/utils/badge-colors";
 import { makeShelfError } from "~/utils/error";
 import { payload, error, parseData } from "~/utils/http.server";
 import { requireAdmin } from "~/utils/roles.server";
@@ -68,10 +69,19 @@ export default function Updates() {
 
   const getRoleBadges = (targetRoles: string[]) => {
     if (targetRoles.length === 0) {
-      return <Badge color="gray">All roles</Badge>;
+      return (
+        <Badge color={BADGE_COLORS.gray.bg} textColor={BADGE_COLORS.gray.text}>
+          All roles
+        </Badge>
+      );
     }
     return targetRoles.map((role) => (
-      <Badge key={role} color="blue" className="mr-1">
+      <Badge
+        key={role}
+        color={BADGE_COLORS.blue.bg}
+        textColor={BADGE_COLORS.blue.text}
+        className="mr-1"
+      >
         {role}
       </Badge>
     ));

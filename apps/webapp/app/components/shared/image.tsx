@@ -8,6 +8,9 @@
  * changes, which busts the browser cache on update and keeps it effective the
  * rest of the time.
  *
+ * A stored image sits on white on dark screens: these are uploaded logos, and
+ * a transparent one with dark lettering would vanish on the dark surface.
+ *
  * Always pass `updatedAt` (the image's own timestamp, or the owning entity's)
  * for images a user can replace — without it the browser may pin its
  * first-cached copy of the bare URL for up to a year.
@@ -48,7 +51,10 @@ export const Image = ({
           : `/static/images/asset-placeholder.jpg`
       }
       alt={alt}
-      className={tw(className)}
+      className={tw(
+        imageId && "[@media_screen]:dark:bg-always-white",
+        className
+      )}
       loading="lazy"
     />
   );

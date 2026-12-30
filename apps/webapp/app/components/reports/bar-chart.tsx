@@ -36,10 +36,13 @@ const SERIES_COLORS = [
   "#f59e0b", // amber-500
 ];
 
-/** Shelf's color palette for charts */
+/**
+ * Shelf's colour palette for charts. Each colour reads a theme variable
+ * (see app/config/theme-palette.ts), so the chart follows dark mode.
+ */
 const CHART_COLORS = {
-  grid: "#F2F4F7", // gray-100
-  axis: "#667085", // gray-500
+  grid: "rgb(var(--color-gray-100))",
+  axis: "rgb(var(--color-gray-500))",
 };
 
 export interface BarChartProps {

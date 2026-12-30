@@ -28,7 +28,6 @@ import {
   useTypeToConfirm,
 } from "~/components/shared/type-to-confirm";
 import { useDisabled } from "~/hooks/use-disabled";
-import { tw } from "~/utils/tw";
 import { Form } from "../custom-form";
 import { TrashIcon } from "../icons/library";
 
@@ -93,9 +92,7 @@ export const DeleteBooking = ({
 
             <Form id={formId} method="delete">
               <Button
-                className={tw(
-                  "border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
-                )}
+                variant="danger"
                 type="submit"
                 data-test-id="confirmDeleteBookingButton"
                 name="intent"

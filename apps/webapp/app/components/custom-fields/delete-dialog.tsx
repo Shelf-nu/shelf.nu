@@ -133,7 +133,7 @@ export function DeleteCustomFieldDialog({
               </Button>
             </AlertDialogCancel>
             <Button
-              className="border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
+              variant="danger"
               type="submit"
               disabled={disabled || !confirm.isConfirmed}
               name="intent"

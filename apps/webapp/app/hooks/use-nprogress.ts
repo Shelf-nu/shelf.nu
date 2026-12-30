@@ -24,6 +24,7 @@ const excludeFetchers = [
   "archive-audit",
   "cancel-audit",
   "sidebar-toggler",
+  "appearance",
   "team-upgrade-banner",
   "managersCanEditAssets",
 ];

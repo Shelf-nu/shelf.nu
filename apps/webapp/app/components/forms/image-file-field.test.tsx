@@ -98,6 +98,8 @@ describe("ImageFileField", () => {
     expect(preview).toHaveAttribute("src", "blob:mock-1");
     // Same size and shape as the saved pictures of every image form.
     expect(preview).toHaveClass("size-16", "rounded", "border", "object-cover");
+    // Only the workspace logo field asks for the white background.
+    expect(preview).not.toHaveClass("[@media_screen]:dark:bg-always-white");
     expect(
       screen.queryByRole("img", { name: "Saved logo" })
     ).not.toBeInTheDocument();

@@ -109,7 +109,7 @@ export function UpdateTimelineItem({ update }: UpdateTimelineItemProps) {
           </div>
         )}
 
-        <div className="prose prose-gray max-w-none text-[15px] leading-relaxed text-gray-700">
+        <div className="prose prose-gray max-w-none text-[15px] leading-relaxed text-gray-700 [@media_screen]:dark:prose-invert">
           {/* Changelog entries are authored behind `requireAdmin`, same as
               announcements — external links are intended here. */}
           <MarkdownViewer content={update.content} allowExternalLinks />

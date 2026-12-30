@@ -16,6 +16,7 @@
  * @see {@link file://../forms/image-file-field.tsx} Preview and validation
  * @see {@link file://../shared/image.tsx} Versioned `/api/image` URL contract
  */
+import { tw } from "~/utils/tw";
 import {
   IMAGE_FIELD_PICTURE_CLASSES,
   ImageFileField,
@@ -57,6 +58,12 @@ export function WorkspaceLogoField({
         />
       }
       previewAlt="Workspace logo"
+      // The saved logo sits on white on dark screens (see `Image`), so a
+      // picked logo previews the same way.
+      previewClassName={tw(
+        IMAGE_FIELD_PICTURE_CLASSES,
+        "[@media_screen]:dark:bg-always-white"
+      )}
       error={error}
     />
   );

@@ -157,7 +157,7 @@ const variants: Record<ButtonVariant, string> = {
   danger: tw(
     `border-error-600 bg-error-600 text-white focus:ring-2`,
     "disabled:border-error-300 disabled:bg-error-300",
-    "enabled:hover:bg-error-800",
+    "enabled:hover:bg-danger-hover",
     WHITE_LOADER
   ),
   info: tw(

@@ -19,7 +19,8 @@ export default function OnboardingLayout() {
         <img
           src="/static/images/bg-overlay1.png"
           alt="bg-overlay"
-          className="absolute right-0 top-0 -z-10 size-full object-cover"
+          // A near-white grid pattern: shown behind the light card only.
+          className="only-light-theme absolute right-0 top-0 -z-10 size-full object-cover"
         />
       </main>
     </div>

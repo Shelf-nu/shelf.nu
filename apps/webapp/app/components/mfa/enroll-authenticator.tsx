@@ -404,7 +404,7 @@ function ScanStep({
             alt="QR code to scan with your authenticator app"
             width={200}
             height={200}
-            className="rounded border border-gray-200 bg-white"
+            className="rounded border border-gray-200 bg-always-white"
           />
           <div className="text-sm text-gray-600">
             <p>Can&apos;t scan? Enter this key instead:</p>

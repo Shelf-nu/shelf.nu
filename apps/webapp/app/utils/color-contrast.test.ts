@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 import { describe, it, expect } from "vitest";
-import { BADGE_COLORS } from "./badge-colors";
+import { BADGE_PALETTE } from "./badge-colors";
+import type { BadgeColorName, BadgeColorScheme } from "./badge-colors";
 import {
   getContrastRatio,
   meetsWCAG_AA,
@@ -10,7 +11,14 @@ import {
   overlayColor,
   getAccessibleTextColor,
   darkenColor,
+  lightenColor,
+  userColorChipStyle,
 } from "./color-contrast";
+
+/** The light hex value of every badge pair, as the light theme draws it. */
+const BADGE_COLORS = Object.fromEntries(
+  Object.entries(BADGE_PALETTE).map(([name, pair]) => [name, pair.light])
+) as Record<BadgeColorName, BadgeColorScheme>;
 
 describe("Color Contrast Utilities", () => {
   describe("hexToRgb", () => {
@@ -142,6 +150,21 @@ describe("Color Contrast Utilities", () => {
             )}:1 — badge text needs 4.5:1. Darken \`text\`, not \`bg\`.`
           ).toBeGreaterThanOrEqual(4.5);
           expect(meetsWCAG_AA(text, bg)).toBe(true);
+        }
+      );
+    });
+
+    describe("Every badge pair in the dark theme", () => {
+      it.each(Object.entries(BADGE_PALETTE))(
+        "%s meets WCAG AA for normal text",
+        (name, { dark }) => {
+          const ratio = getContrastRatio(dark.text, dark.bg);
+          expect(
+            ratio,
+            `BADGE_PALETTE.${name}.dark is ${ratio.toFixed(
+              2
+            )}:1; badge text needs 4.5:1.`
+          ).toBeGreaterThanOrEqual(4.5);
         }
       );
     });
@@ -344,5 +367,31 @@ describe("Color Contrast Utilities", () => {
     it("should fail for moderate contrast", () => {
       expect(meetsWCAG_AAA("#666666", "#ffffff")).toBe(false);
     });
+  });
+});
+
+describe("chips in a user-chosen colour", () => {
+  it("lightenColor moves a colour toward white by the factor", () => {
+    expect(lightenColor("#000000", 0.5)).toBe("#808080");
+    expect(lightenColor("#1E88E5", 0)).toBe("#1e88e5");
+    expect(lightenColor("#1E88E5", 1)).toBe("#ffffff");
+  });
+
+  it("lightenColor returns input it cannot read unchanged", () => {
+    expect(lightenColor("not-a-colour")).toBe("not-a-colour");
+  });
+
+  it("userColorChipStyle gives a 20% tint and a readable text shade per theme", () => {
+    const style = userColorChipStyle("#1E88E5");
+
+    expect(style.backgroundColor).toBe("#1E88E533");
+    expect(style["--user-color-text-light"]).toBe(darkenColor("#1E88E5", 0.5));
+    expect(style["--user-color-text-dark"]).toBe(lightenColor("#1E88E5", 0.55));
+    // The dark-theme text is lighter than the colour, the light-theme text darker.
+    const lum = (hex: string) => getLuminance(hexToRgb(hex));
+    expect(lum(style["--user-color-text-dark"])).toBeGreaterThan(
+      lum("#1E88E5")
+    );
+    expect(lum(style["--user-color-text-light"])).toBeLessThan(lum("#1E88E5"));
   });
 });

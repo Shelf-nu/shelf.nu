@@ -215,4 +215,20 @@ describe("AuditStatistics", () => {
       within(container).getByText("Units: 8 of 14 found, 6 short.")
     ).toBeInTheDocument();
   });
+
+  it("puts surface-coloured text on the active card, whose fill turns pale in dark mode", () => {
+    render(
+      <AuditStatistics
+        result={POOL_SHORT}
+        isAuditCompleted={false}
+        currentFilter="COUNTED_SHORT"
+        // why: no card is clicked in this case; the prop is required.
+        onSelectFilter={vi.fn()}
+      />
+    );
+
+    const active = screen.getByRole("button", { name: /Counted short/ });
+    expect(active).toHaveClass("bg-gray-900", "text-surface");
+    expect(active).not.toHaveClass("text-white");
+  });
 });

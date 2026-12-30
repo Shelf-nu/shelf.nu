@@ -31,7 +31,7 @@ const CommandDialog = ({
 }: DialogPrimitive.DialogProps & { className?: string }) => (
   <DialogPrimitive.Root {...props}>
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-gray-900/40 backdrop-blur-sm" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-backdrop-deep/40 backdrop-blur-sm" />
       <DialogPrimitive.Content
         className={tw(
           "fixed left-1/2 top-1/2 z-50 w-full max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl",

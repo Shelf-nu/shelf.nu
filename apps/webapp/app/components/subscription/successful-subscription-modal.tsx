@@ -25,7 +25,7 @@ export default function SuccessfulSubscriptionModal() {
     <>
       <AnimatePresence>
         {success ? (
-          <div className="dialog-backdrop !bg-[#364054]/70">
+          <div className="dialog-backdrop !bg-backdrop/70">
             <dialog
               className="dialog m-auto h-auto w-[90%] sm:w-[400px]"
               open={true}
@@ -140,8 +140,8 @@ function AreYouSureModal({ shouldBlock }: { shouldBlock: boolean }) {
             </Button>
 
             <Button
+              variant="danger"
               type="button"
-              className="border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
               onClick={() => blocker.proceed()}
             >
               No, I will create it later

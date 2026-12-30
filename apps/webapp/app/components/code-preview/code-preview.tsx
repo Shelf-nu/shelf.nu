@@ -314,7 +314,7 @@ export const CodePreview = ({
       style={style}
     >
       {/* Code Selector */}
-      <div className="w-full border-b-[1.1px] border-[#E3E4E8] px-4 py-3">
+      <div className="w-full border-b-[1.1px] border-gray-200 px-4 py-3">
         <div className="flex items-center justify-center gap-2">
           <select
             id="code-selector"
@@ -401,7 +401,7 @@ export const CodePreview = ({
 
       {/* Actions */}
       <When truthy={!hideButton && !!selectedCode}>
-        <div className="mt-8 flex w-full items-center gap-3 border-t-[1.1px] border-[#E3E4E8] px-4 py-3">
+        <div className="mt-8 flex w-full items-center gap-3 border-t-[1.1px] border-gray-200 px-4 py-3">
           <Button
             type="button"
             icon="download"
@@ -461,7 +461,8 @@ export const QrLabel = React.forwardRef<HTMLDivElement, QrLabelProps>(
       showShelfBranding = true,
     } = props ?? {};
     return (
-      <div style={QR_LABEL_STYLE} ref={ref}>
+      // A printed label: always light, whatever the page theme.
+      <div className="theme-light" style={QR_LABEL_STYLE} ref={ref}>
         <div style={LABEL_TITLE_STYLE}>{title}</div>
         <figure className="qr-code flex justify-center">
           <img
@@ -504,7 +505,8 @@ export const BarcodeLabel = React.forwardRef<HTMLDivElement, BarcodeLabelProps>(
     if (!data) return null;
 
     return (
-      <div style={BARCODE_LABEL_STYLE} ref={ref}>
+      // A printed label: always light, whatever the page theme.
+      <div className="theme-light" style={BARCODE_LABEL_STYLE} ref={ref}>
         <div style={LABEL_TITLE_STYLE}>{title}</div>
         <div className="flex flex-1 items-center justify-center">
           <BarcodeDisplay

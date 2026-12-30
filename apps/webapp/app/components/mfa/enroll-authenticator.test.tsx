@@ -133,3 +133,23 @@ describe("EnrollAuthenticator: first step", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("EnrollAuthenticator: scan step", () => {
+  it("keeps the QR code on fixed white, so it scans in dark mode too", async () => {
+    renderFlow(false, () => ({
+      error: null,
+      factorId: "factor-1",
+      qrCodeImage: "data:image/gif;base64,AAAA",
+      secret: "TESTSECRET",
+    }));
+
+    await userEvent.type(screen.getByLabelText(/Email code/), "482913");
+    await userEvent.type(screen.getByLabelText(/Name/), "Phone");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const qrCode = await screen.findByRole("img", { name: /QR code/ });
+    expect(qrCode).toHaveClass("bg-always-white");
+    // `bg-white` is the page surface and turns dark with the theme.
+    expect(qrCode).not.toHaveClass("bg-white");
+  });
+});

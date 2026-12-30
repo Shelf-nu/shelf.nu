@@ -5,10 +5,15 @@
   /* float: left; */
   width: 52px;
   height: 52px;
-  background-color: #ccc;
+  background-color: rgb(var(--color-gray-300));
   border-radius: 25%;
   margin: 8px;
-  background-image: linear-gradient(90deg, #ddd 0px, #e8e8e8 40px, #ddd 80px);
+  background-image: linear-gradient(
+    90deg,
+    rgb(var(--color-gray-200)) 0px,
+    rgb(var(--color-gray-100)) 40px,
+    rgb(var(--color-gray-200)) 80px
+  );
   background-size: 600px;
   animation: shine-avatar 1.6s infinite linear;
 }
@@ -19,12 +24,17 @@
   margin-top: 18px;
   border-top-right-radius: 7px;
   border-bottom-right-radius: 7px;
-  background-image: linear-gradient(90deg, #ddd 0px, #e8e8e8 40px, #ddd 80px);
+  background-image: linear-gradient(
+    90deg,
+    rgb(var(--color-gray-200)) 0px,
+    rgb(var(--color-gray-100)) 40px,
+    rgb(var(--color-gray-200)) 80px
+  );
   background-size: 600px;
   animation: shine-lines 1.6s infinite linear;
 }
 .post .line ~ .line {
-  background-color: #ddd;
+  background-color: rgb(var(--color-gray-200));
 }
 
 @keyframes shine-lines {

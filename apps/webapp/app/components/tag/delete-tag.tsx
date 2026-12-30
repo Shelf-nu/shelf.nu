@@ -146,7 +146,7 @@ function DeleteTagContent({ tag }: { tag: Pick<Tag, "name" | "id"> }) {
         <Form id={formId} method="delete" action="/tags">
           <input type="hidden" name="id" value={tag.id} />
           <Button
-            className="border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
+            variant="danger"
             type="submit"
             data-test-id="confirmDeleteCategoryButton"
             disabled={disabled || (needsTypedConfirm && !confirm.isConfirmed)}

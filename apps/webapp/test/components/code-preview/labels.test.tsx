@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("lottie-react", () => ({
@@ -17,23 +18,22 @@ describe("QrLabel", () => {
         size: "small",
       },
     },
-  } as const;
+  } satisfies ComponentProps<typeof QrLabel>;
+
+  it("stays light on a dark page, so a downloaded or printed label is light", () => {
+    const { container } = render(<QrLabel {...baseProps} />);
+
+    expect(container.firstElementChild).toHaveClass("theme-light");
+  });
 
   it("shows Shelf branding by default", () => {
-    render(<QrLabel {...(baseProps as any)} />);
+    render(<QrLabel {...baseProps} />);
 
     expect(screen.getByText(/Powered by/i)).toBeInTheDocument();
   });
 
   it("hides Shelf branding when requested", () => {
-    render(
-      <QrLabel
-        {...({
-          ...baseProps,
-          showShelfBranding: false,
-        } as any)}
-      />
-    );
+    render(<QrLabel {...baseProps} showShelfBranding={false} />);
 
     expect(screen.queryByText(/Powered by/i)).not.toBeInTheDocument();
   });
@@ -46,23 +46,22 @@ describe("BarcodeLabel", () => {
       type: "EAN13",
       value: "1234567890123",
     },
-  } as const;
+  } satisfies ComponentProps<typeof BarcodeLabel>;
+
+  it("stays light on a dark page, so a downloaded or printed label is light", () => {
+    const { container } = render(<BarcodeLabel {...baseProps} />);
+
+    expect(container.firstElementChild).toHaveClass("theme-light");
+  });
 
   it("shows Shelf branding by default", () => {
-    render(<BarcodeLabel {...(baseProps as any)} />);
+    render(<BarcodeLabel {...baseProps} />);
 
     expect(screen.getByText(/Powered by/i)).toBeInTheDocument();
   });
 
   it("hides Shelf branding when requested", () => {
-    render(
-      <BarcodeLabel
-        {...({
-          ...baseProps,
-          showShelfBranding: false,
-        } as any)}
-      />
-    );
+    render(<BarcodeLabel {...baseProps} showShelfBranding={false} />);
 
     expect(screen.queryByText(/Powered by/i)).not.toBeInTheDocument();
   });

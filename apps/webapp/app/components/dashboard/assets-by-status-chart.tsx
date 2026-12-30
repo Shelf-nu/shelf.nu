@@ -83,7 +83,10 @@ export default function AssetsByStatusChart() {
                         className="hover:no-underline"
                         title={legendLinkTitle(id, status)}
                       >
-                        <Badge color={color} noBg>
+                        {/* `color` is a badge text colour from BADGE_COLORS,
+                            a theme variable, so it is passed as the text
+                            colour: only the legend dot shows it. */}
+                        <Badge color={color} textColor={color} noBg>
                           <span className="text-gray-600">
                             <strong className="text-gray-900 underline">
                               {assets}

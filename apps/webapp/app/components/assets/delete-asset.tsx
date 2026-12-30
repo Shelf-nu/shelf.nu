@@ -92,7 +92,7 @@ export const DeleteAsset = forwardRef<HTMLButtonElement, DeleteAssetProps>(
               <Form id={formId} method="delete" action={`/assets/${asset.id}`}>
                 <input type="hidden" value="delete" name="intent" />
                 <Button
-                  className="border-error-600 bg-error-600 hover:border-error-800 hover:!bg-error-800"
+                  variant="danger"
                   type="submit"
                   data-test-id="confirmdeleteAssetButton"
                   disabled={disabled || !confirm.isConfirmed}

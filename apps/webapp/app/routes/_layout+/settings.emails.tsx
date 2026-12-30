@@ -319,7 +319,8 @@ function EmailPreview({
 
   return (
     <div
-      className="overflow-hidden rounded-xl border border-gray-300 shadow-lg"
+      // An email preview: emails are always light, so it stays light on a dark page.
+      className="theme-light overflow-hidden rounded-xl border border-gray-300 shadow-lg"
       style={isMobile ? { maxWidth: "375px", margin: "0 auto" } : undefined}
     >
       {/* Title bar — macOS-style window chrome */}
