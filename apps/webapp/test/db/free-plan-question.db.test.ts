@@ -8,7 +8,6 @@ import type { Prisma } from "@prisma/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   ASK_WITHIN_MS,
-  ASK_WITHOUT_ASSET_AFTER_MS,
   getFreePlanQuestion,
   isInAskedHalf,
   recordFreePlanQuestion,
@@ -70,12 +69,10 @@ afterEach(async () => {
 afterAll(() => db.$disconnect());
 
 describe("getFreePlanQuestion", () => {
-  it("asks a new team on the free plan after a few minutes", async () => {
+  it("asks a new team on the free plan", async () => {
     const question = await getFreePlanQuestion(await seedPerson());
 
     expect(question?.hasAsset).toBe(false);
-    expect(question?.askInMs).toBeGreaterThan(0);
-    expect(question?.askInMs).toBeLessThanOrEqual(ASK_WITHOUT_ASSET_AFTER_MS);
     expect(question?.expiresInMs).toBeGreaterThan(0);
     expect(question?.expiresInMs).toBeLessThanOrEqual(ASK_WITHIN_MS);
   });

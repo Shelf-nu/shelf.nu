@@ -4,8 +4,9 @@
  *
  * It waits for a quiet moment: only on list pages, never on a form, and either
  * a few seconds after the first asset exists (when the "Asset created" toast,
- * which shares the corner, is gone) or a few minutes in without one. On a phone
- * or a low window it starts as a single button, so it doesn't cover the list.
+ * which shares the corner, is gone) or a few minutes in without one. It never
+ * appears behind a dialog or in a background tab. On a phone or a low window it
+ * starts as a single button, and the page can always be scrolled clear of it.
  *
  * Who is asked is decided on the server; this only picks the moment, shows the
  * answers and reports back.
@@ -27,6 +28,7 @@ import {
 } from "~/modules/free-plan-question/schema";
 import type { freePlanQuestionSchema } from "~/modules/free-plan-question/schema";
 import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
+import { readStorage, writeStorage } from "~/utils/browser-storage";
 import { getValidationErrors } from "~/utils/http";
 import type { DataOrErrorResponse } from "~/utils/http.server";
 import { tw } from "~/utils/tw";
@@ -36,6 +38,43 @@ import { Button } from "../shared/button";
 
 /** Shortest wait on a page, longer than the "Asset created" toast stays. */
 export const SETTLE_MS = 4_000;
+
+/** How long someone without an asset looks around before the question. */
+export const ASK_WITHOUT_ASSET_AFTER_MS = 3 * 60_000;
+
+/** How often the card looks whether its moment has come. */
+const CHECK_EVERY_MS = 1_000;
+
+/** An open dialog, sheet or popover of the app. Third-party widgets don't count. */
+const OPEN_DIALOG =
+  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+
+/**
+ * Whether something keeps the person from seeing the card: another tab, or a
+ * dialog on top of the page.
+ */
+function isInterrupted() {
+  return (
+    document.visibilityState !== "visible" ||
+    document.querySelector(OPEN_DIALOG) !== null
+  );
+}
+
+/**
+ * When this person first looked around in the app. Kept in the browser, so
+ * reloading the page doesn't start the wait again.
+ *
+ * @param userId - The signed-in user
+ * @returns The stored moment, or now the first time
+ */
+function lookingAroundSince(userId: string) {
+  const key = `freePlanQuestion:since:${userId}`;
+  const stored = Number(readStorage(key));
+  if (stored > 0) return stored;
+  const now = Date.now();
+  writeStorage(key, String(now));
+  return now;
+}
 
 /** Pages that only list things, where a question interrupts nothing. */
 const LIST_PAGES = new Set([
@@ -180,35 +219,42 @@ export function FreePlanQuestion({
   // an answer can still be on its way then.
   const [answer, setAnswer] = useState<AnswerState>({ status: "idle" });
   const answered = answer.status === "saved";
+  // Kept here too, so "Back" or a visit to a form page doesn't lose the text.
+  const [draft, setDraft] = useState("");
 
-  // The payload counts from when the loader ran, so it is pinned to moments.
-  // Otherwise every page change would start the wait again.
-  const askAtRef = useRef(0);
+  // `expiresInMs` counts from when the loader ran, so it is pinned to a moment.
   const expiresAtRef = useRef(0);
   useEffect(() => {
-    if (!question) return;
-    askAtRef.current = Date.now() + question.askInMs;
-    expiresAtRef.current = Date.now() + question.expiresInMs;
+    if (question) expiresAtRef.current = Date.now() + question.expiresInMs;
   }, [question]);
 
   // Once an answer is stored, the loader stops offering the question. The card
   // still has to say thank you.
   const eligible = question !== null || answer.status === "saving" || answered;
   const hasAsset = question?.hasAsset ?? false;
+  const userId = question?.userId;
+  // The browser's storage can be missing, so the moment is remembered here too.
+  const sinceRef = useRef<number | null>(null);
   const canShow =
     eligible && !cornerTaken && LIST_PAGES.has(pathname.replace(/\/$/, ""));
 
   useEffect(() => {
-    if (!canShow || step !== "waiting") return;
-    const wait = hasAsset
-      ? SETTLE_MS
-      : Math.max(SETTLE_MS, askAtRef.current - Date.now());
-    const appear = () => {
-      // In a background tab nobody sees it, so it waits for the person.
-      if (document.visibilityState !== "visible") return;
-      document.removeEventListener("visibilitychange", appear);
-      // A tab can stay in the background for days.
-      if (Date.now() > expiresAtRef.current) return;
+    if (!canShow || step !== "waiting" || !userId) return;
+    let calmSince = Date.now();
+    const check = () => {
+      const now = Date.now();
+      // A tab can stay open for days.
+      if (now > expiresAtRef.current) return;
+      if (isInterrupted()) {
+        calmSince = now;
+        return;
+      }
+      if (!hasAsset) {
+        sinceRef.current ??= lookingAroundSince(userId);
+        if (now - sinceRef.current < ASK_WITHOUT_ASSET_AFTER_MS) return;
+      }
+      if (now - calmSince < SETTLE_MS) return;
+      clearInterval(timer);
       dispatch({
         type: "appear",
         small:
@@ -220,16 +266,11 @@ export function FreePlanQuestion({
         afterFirstAsset: String(hasAsset),
       });
     };
-    const timer = setTimeout(() => {
-      document.addEventListener("visibilitychange", appear);
-      appear();
-    }, wait);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", appear);
-    };
+    const timer = setInterval(check, CHECK_EVERY_MS);
+    check();
+    return () => clearInterval(timer);
     // `pathname` restarts the wait, so the card never greets a new page.
-  }, [canShow, hasAsset, pathname, step]);
+  }, [canShow, hasAsset, pathname, step, userId]);
 
   // Leaving the page ends the thank you.
   useEffect(() => {
@@ -266,6 +307,8 @@ export function FreePlanQuestion({
       answer={answer}
       submitAnswer={submitAnswer}
       clearAnswer={() => setAnswer({ status: "idle" })}
+      draft={draft}
+      setDraft={setDraft}
     />
   );
 }
@@ -284,6 +327,10 @@ type QuestionCardProps = {
   submitAnswer: (reason: string, detail?: string) => Promise<void>;
   /** Forgets a failed answer and its message. */
   clearAnswer: () => void;
+  /** What they typed so far under "Something else". */
+  draft: string;
+  /** Keeps what they type. */
+  setDraft: (draft: string) => void;
 };
 
 /**
@@ -298,6 +345,8 @@ function QuestionCard({
   answer,
   submitAnswer,
   clearAnswer,
+  draft,
+  setDraft,
 }: QuestionCardProps) {
   const cardRef = useToastOffset<HTMLElement>();
   const [reasons] = useState(shuffledReasons);
@@ -311,7 +360,7 @@ function QuestionCard({
   // Focus follows the step, because the pressed button disappears or is
   // disabled. After a failed save it returns to what was pressed.
   const [pressed, setPressed] = useState<string | null>(null);
-  const inputRef = useAutoFocus<HTMLInputElement>({
+  const inputRef = useAutoFocus<HTMLTextAreaElement>({
     when: step === "other" && !disabled,
   });
   const answerRef = useAutoFocus<HTMLButtonElement>({
@@ -321,8 +370,7 @@ function QuestionCard({
 
   const submitOther = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const detail = new FormData(event.currentTarget).get("detail");
-    void submitAnswer(OTHER_REASON, String(detail ?? ""));
+    void submitAnswer(OTHER_REASON, draft);
   };
 
   const close = () => {
@@ -336,146 +384,164 @@ function QuestionCard({
   };
 
   return (
-    <section
-      ref={cardRef}
-      aria-label="One quick question"
-      className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom))] z-40 max-h-[calc(100dvh-50px)] overflow-y-auto rounded border border-gray-100 bg-white p-4 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
-    >
-      <div className="flex items-start justify-between gap-2">
-        {answered ? (
-          <div
-            ref={thanksRef}
-            tabIndex={-1}
-            role="status"
-            className="flex min-w-0 gap-2 focus:outline-none"
-          >
-            <CircleCheckIcon
-              aria-hidden="true"
-              className="size-5 shrink-0 text-success-600"
-            />
-            <div>
-              <p className="text-sm font-semibold text-gray-900">
-                Thanks, that helps
-              </p>
-              <p className="text-sm text-gray-600">We won't ask again.</p>
+    <>
+      {/* Room at the end of the page, as high as the card, so everything on it
+          can be scrolled clear of the card. See `useToastOffset`. */}
+      <div
+        aria-hidden="true"
+        className="h-[calc(var(--asset-import-card-offset,0px)+env(safe-area-inset-bottom))]"
+      />
+      <section
+        ref={cardRef}
+        aria-label="One quick question"
+        className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom))] z-40 max-h-[calc(100dvh-50px)] overflow-y-auto rounded border border-gray-100 bg-white p-4 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
+      >
+        <div className="flex items-start justify-between gap-2">
+          {answered ? (
+            <div
+              ref={thanksRef}
+              tabIndex={-1}
+              role="status"
+              className="flex min-w-0 gap-2 focus:outline-none"
+            >
+              <CircleCheckIcon
+                aria-hidden="true"
+                className="size-5 shrink-0 text-success-600"
+              />
+              <div>
+                <p className="text-sm font-semibold text-gray-900">
+                  Thanks, that helps
+                </p>
+                <p className="text-sm text-gray-600">We won't ask again.</p>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-gray-900">
-              What made you start on the free plan?
-            </p>
-            <p className="text-sm text-gray-600">
-              One tap. It helps us improve Shelf.
-            </p>
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={close}
-          // A close that lands first would throw the answer away.
-          disabled={disabled}
-          aria-label="Close question"
-          className={tw(
-            "-mr-2 -mt-1.5 flex size-8 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-60",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+          ) : (
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-gray-900">
+                What made you start on the free plan?
+              </p>
+              <p className="text-sm text-gray-600">
+                {step === "other"
+                  ? "It helps us improve Shelf."
+                  : "One tap. It helps us improve Shelf."}
+              </p>
+            </div>
           )}
-        >
-          <XIcon className="size-4" aria-hidden="true" />
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={close}
+            // A close that lands first would throw the answer away.
+            disabled={disabled}
+            aria-label="Close question"
+            className={tw(
+              "-mr-2 -mt-1.5 flex size-8 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-60",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+            )}
+          >
+            <XIcon className="size-4" aria-hidden="true" />
+          </button>
+        </div>
 
-      {answered ? (
-        isCrispEnabled() ? (
+        {answered ? (
+          isCrispEnabled() ? (
+            <Button
+              type="button"
+              variant="secondary"
+              width="full"
+              className="mt-3"
+              onClick={() => {
+                openCrispChat();
+                dispatch({ type: "close" });
+              }}
+            >
+              Want help setting this up?
+            </Button>
+          ) : null
+        ) : step === "small" ? (
           <Button
             type="button"
             variant="secondary"
             width="full"
             className="mt-3"
             onClick={() => {
-              openCrispChat();
-              dispatch({ type: "close" });
+              setPressed(reasons[0].value);
+              dispatch({ type: "open" });
             }}
           >
-            Want help setting this up?
+            Pick an answer
           </Button>
-        ) : null
-      ) : step === "small" ? (
-        <Button
-          type="button"
-          variant="secondary"
-          width="full"
-          className="mt-3"
-          onClick={() => {
-            setPressed(reasons[0].value);
-            dispatch({ type: "open" });
-          }}
-        >
-          Pick an answer
-        </Button>
-      ) : step === "answers" ? (
-        <div className="mt-3 flex flex-col gap-1.5">
-          {reasons.map(({ value, label }) => (
+        ) : step === "answers" ? (
+          <div className="mt-3 flex flex-col gap-1.5">
+            {reasons.map(({ value, label }) => (
+              <AnswerButton
+                key={value}
+                ref={value === pressed ? answerRef : undefined}
+                disabled={disabled}
+                onClick={() => {
+                  setPressed(value);
+                  void submitAnswer(value);
+                }}
+              >
+                {label}
+              </AnswerButton>
+            ))}
             <AnswerButton
-              key={value}
-              ref={value === pressed ? answerRef : undefined}
+              ref={pressed === OTHER_REASON ? answerRef : undefined}
               disabled={disabled}
               onClick={() => {
-                setPressed(value);
-                void submitAnswer(value);
-              }}
-            >
-              {label}
-            </AnswerButton>
-          ))}
-          <AnswerButton
-            ref={pressed === OTHER_REASON ? answerRef : undefined}
-            disabled={disabled}
-            onClick={() => {
-              setPressed(OTHER_REASON);
-              clearAnswer();
-              dispatch({ type: "choose_other" });
-            }}
-          >
-            Something else
-          </AnswerButton>
-        </div>
-      ) : (
-        <form onSubmit={submitOther} className="mt-3">
-          <Input
-            ref={inputRef}
-            name="detail"
-            label="Tell us in a few words"
-            maxLength={REASON_DETAIL_MAX_LENGTH}
-            required
-            autoComplete="off"
-            error={detailError}
-          />
-          <div className="mt-3 flex gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={disabled}
-              onClick={() => {
+                setPressed(OTHER_REASON);
                 clearAnswer();
-                dispatch({ type: "back" });
+                dispatch({ type: "choose_other" });
               }}
             >
-              Back
-            </Button>
-            <Button type="submit" disabled={disabled}>
-              {disabled ? "Sending..." : "Send"}
-            </Button>
+              Something else
+            </AnswerButton>
           </div>
-        </form>
-      )}
+        ) : (
+          <form onSubmit={submitOther} className="mt-3">
+            <Input
+              ref={inputRef}
+              name="detail"
+              label="Tell us in a few words"
+              inputType="textarea"
+              rows={3}
+              characterLimit={REASON_DETAIL_MAX_LENGTH}
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                // The message was about the text as it was.
+                if (failure) clearAnswer();
+              }}
+              required
+              autoComplete="off"
+              error={detailError}
+            />
+            <div className="mt-3 flex gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={disabled}
+                onClick={() => {
+                  clearAnswer();
+                  dispatch({ type: "back" });
+                }}
+              >
+                Back
+              </Button>
+              <Button type="submit" disabled={disabled}>
+                {disabled ? "Sending..." : "Send"}
+              </Button>
+            </div>
+          </form>
+        )}
 
-      {failure && !detailError ? (
-        <p role="alert" className="mt-2 text-sm text-error-600">
-          {failure.message}
-        </p>
-      ) : null}
-    </section>
+        {failure && !detailError ? (
+          <p role="alert" className="mt-2 text-sm text-error-600">
+            {failure.message}
+          </p>
+        ) : null}
+      </section>
+    </>
   );
 }
 

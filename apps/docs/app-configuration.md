@@ -81,9 +81,9 @@ collectBusinessIntel: true;
 
 ### Free plan question
 
-Asks people who said two or more will use Shelf, and who are on the free plan, one question: "What made you start on the free plan?". It is a small card in the corner of the list pages, shown in the first 24 hours after sign-up: right after the first asset is added, or a few minutes in without one. Half of the accounts are asked (split by user id), each person answers at most once, and closing the card ends it. Where Crisp chat is configured, the thank you offers a button that opens the chat.
+Asks people who said two or more will use Shelf, and who are on the free plan, one question: "What made you start on the free plan?". It is a small card in the corner of the list pages, shown in the first 24 hours after sign-up: right after the first asset is added, or three minutes in without one, counted from when they first look around in the app. It never appears behind a dialog. Half of the accounts are asked (split by user id), each person answers at most once, and closing the card ends it. Where Crisp chat is configured, the thank you offers a button that opens the chat.
 
-Left out are invited people, SSO accounts, anyone who used a trial, and team workspaces.
+Left out are invited people, SSO accounts, anyone who started a Team trial, and team workspaces. An add-on trial, or an invitation accepted after signing up, doesn't change who is asked: that person still started on the free plan by themselves.
 
 The `FreePlanQuestion` table holds one row per person who was shown the question, including those who ignored or closed it: count `answeredAt` for answers. What someone types under "Something else" is stored too, and is cleared when they delete their account.
 

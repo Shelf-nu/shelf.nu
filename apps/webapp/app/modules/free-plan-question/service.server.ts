@@ -3,8 +3,11 @@
  *
  * Decides who is asked "What made you start on the free plan?" and stores what
  * they do with it. Asked are people who signed up themselves, said two or more
- * will use Shelf, are on the free plan and never used a trial, during their
- * first day. Off unless `FREE_PLAN_QUESTION_ENABLED` is set.
+ * will use Shelf, are on the free plan and never started a Team trial, during
+ * their first day. Off unless `FREE_PLAN_QUESTION_ENABLED` is set.
+ *
+ * An add-on trial, or an invitation accepted after signing up, changes nothing:
+ * that person still started on the free plan by themselves.
  *
  * Only half of the accounts are asked, so the other half shows how many teams
  * start a trial without having seen the question. The half depends on the user
@@ -30,15 +33,12 @@ import { OTHER_REASON, type FreePlanQuestionReport } from "./schema";
 /** How long after sign-up the question may appear: the first visit. */
 export const ASK_WITHIN_MS = 24 * 60 * 60 * 1000;
 
-/** How long someone without an asset looks around before the question. */
-export const ASK_WITHOUT_ASSET_AFTER_MS = 3 * 60 * 1000;
-
 /** What the card needs to know to pick its moment. */
 export type FreePlanQuestionPayload = {
+  /** The signed-in user, so two accounts in one browser don't mix. */
+  userId: string;
   /** Whether the workspace holds an asset. */
   hasAsset: boolean;
-  /** Milliseconds from now until the question may appear without an asset. */
-  askInMs: number;
   /** Milliseconds from now until it is too late to start asking. */
   expiresInMs: number;
 };
@@ -90,7 +90,7 @@ export async function getFreePlanQuestion({
       select: {
         createdWithInvite: true,
         usedFreeTrial: true,
-        businessIntel: { select: { teamSize: true, createdAt: true } },
+        businessIntel: { select: { teamSize: true } },
         freePlanQuestion: { select: { answeredAt: true, closedAt: true } },
       },
     });
@@ -112,13 +112,7 @@ export async function getFreePlanQuestion({
       select: { id: true },
     });
 
-    // The onboarding answers are saved the moment the person enters the app.
-    const enteredAt = details.businessIntel.createdAt.getTime();
-    return {
-      hasAsset: !!asset,
-      askInMs: Math.max(0, enteredAt + ASK_WITHOUT_ASSET_AFTER_MS - now),
-      expiresInMs,
-    };
+    return { userId: user.id, hasAsset: !!asset, expiresInMs };
   } catch (cause) {
     Logger.error(
       new ShelfError({

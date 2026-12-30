@@ -6,6 +6,7 @@
  * @see {@link file://./../../components/layout/free-plan-question.tsx} the card
  */
 import { z } from "zod";
+import { countCharacters } from "~/utils/count-characters";
 
 /** Stored value of the answer that asks the person to type their own. */
 export const OTHER_REASON = "other";
@@ -50,9 +51,9 @@ export const freePlanQuestionSchema = z
     detail: z
       .string()
       .trim()
-      .max(
-        REASON_DETAIL_MAX_LENGTH,
-        `Please keep it under ${REASON_DETAIL_MAX_LENGTH} characters`
+      .refine(
+        (text) => countCharacters(text) <= REASON_DETAIL_MAX_LENGTH,
+        `Please keep it to ${REASON_DETAIL_MAX_LENGTH} characters`
       )
       .optional(),
   })

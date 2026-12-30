@@ -85,6 +85,16 @@ describe("user.free-plan-question action", () => {
     expect(sendNotification).not.toHaveBeenCalled();
   });
 
+  it("counts a line break as one character, like the counter does", async () => {
+    const { status } = await post({
+      intent: "answer",
+      afterFirstAsset: "true",
+      reason: "other",
+      detail: `${"x".repeat(298)}\r\nx`,
+    });
+    expect(status).toBe(200);
+  });
+
   it.each([
     ["an answer without a reason", {}],
     ["an unknown reason", { reason: "because" }],

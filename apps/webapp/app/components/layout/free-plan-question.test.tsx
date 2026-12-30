@@ -9,16 +9,26 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRoutesStub, Link, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "~/components/shared/modal";
 import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
 import {
+  ASK_WITHOUT_ASSET_AFTER_MS,
   FreePlanQuestion,
   REPORT_TIMEOUT_MS,
   SETTLE_MS,
 } from "./free-plan-question";
 
 const QUESTION = "What made you start on the free plan?";
-const WAIT_MS = 60_000;
+const WAIT_MS = ASK_WITHOUT_ASSET_AFTER_MS;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Someone who hasn't added an asset. */
+const NO_ASSET = { userId: "user-1", hasAsset: false, expiresInMs: DAY_MS };
 
 /** Reports the endpoint received, in order. */
 let reports: Record<string, FormDataEntryValue>[] = [];
@@ -33,7 +43,7 @@ const endpoint = vi.fn(async (_url: string, init: RequestInit) => {
 
 /** Renders the card in a router whose endpoint records the reports. */
 function renderCard({
-  question = { hasAsset: true, askInMs: WAIT_MS, expiresInMs: DAY_MS },
+  question = { userId: "user-1", hasAsset: true, expiresInMs: DAY_MS },
   cornerTaken = false,
   path = "/assets",
 }: {
@@ -88,6 +98,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  window.localStorage.clear();
 });
 
 describe("FreePlanQuestion", () => {
@@ -103,7 +114,7 @@ describe("FreePlanQuestion", () => {
 
   it("waits longer without an asset", async () => {
     renderCard({
-      question: { hasAsset: false, askInMs: WAIT_MS, expiresInMs: DAY_MS },
+      question: NO_ASSET,
     });
     await pass(WAIT_MS - 100);
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
@@ -309,10 +320,47 @@ describe("FreePlanQuestion", () => {
     expect(reports).toEqual([]);
 
     visibility = "visible";
-    fireEvent(document, new Event("visibilitychange"));
-    await pass(50);
+    await pass(SETTLE_MS + 1000);
     expect(screen.getByText(QUESTION)).toBeInTheDocument();
     expect(reports).toHaveLength(1);
+  });
+
+  it("waits until a dialog on top of the page is gone", async () => {
+    const Dialog = ({ open }: { open: boolean }) => (
+      <AlertDialog open={open}>
+        <AlertDialogContent>
+          <AlertDialogTitle>Turn on two-factor</AlertDialogTitle>
+          <AlertDialogDescription>Asks something else</AlertDialogDescription>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+    const { rerender } = render(<Dialog open />);
+    renderCard({ question: NO_ASSET });
+    await pass(WAIT_MS * 2);
+    expect(reports).toEqual([]);
+
+    // The three minutes start once they can look around.
+    rerender(<Dialog open={false} />);
+    await pass(WAIT_MS - 1000);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    await pass(2000);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
+    expect(reports).toHaveLength(1);
+  });
+
+  it("goes on with the wait after a reload, per person", async () => {
+    const { unmount } = renderCard({ question: NO_ASSET });
+    await pass(WAIT_MS - 1000);
+    unmount();
+
+    const other = renderCard({ question: { ...NO_ASSET, userId: "user-2" } });
+    await pass(SETTLE_MS + 1000);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    other.unmount();
+
+    renderCard({ question: NO_ASSET });
+    await pass(SETTLE_MS + 50);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
   });
 
   it("stays away when they come back to the tab too late", async () => {
@@ -325,8 +373,7 @@ describe("FreePlanQuestion", () => {
     vi.setSystemTime(Date.now() + 2 * DAY_MS);
 
     visibility = "visible";
-    fireEvent(document, new Event("visibilitychange"));
-    await pass(50);
+    await pass(SETTLE_MS * 2);
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
     expect(reports).toEqual([]);
   });
@@ -379,6 +426,31 @@ describe("FreePlanQuestion", () => {
     expect(
       screen.getByRole("button", { name: "The Team plan costs too much" })
     ).toHaveFocus();
+  });
+
+  it("clears the error while they type, and keeps the text after 'Back'", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    await press("Something else");
+    const message = "Please type your answer";
+    reply = () => ({
+      error: {
+        message,
+        additionalData: { validationErrors: { detail: { message } } },
+      },
+    });
+    const field = () => screen.getByLabelText(/Tell us in a few words/);
+    fireEvent.change(field(), { target: { value: "  " } });
+    await press("Send");
+    expect(screen.getByText(message)).toBeInTheDocument();
+
+    fireEvent.change(field(), { target: { value: "Only for a club" } });
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(screen.getByText("15 / 300")).toBeInTheDocument();
+
+    await press("Back");
+    await press("Something else");
+    expect(field()).toHaveValue("Only for a club");
   });
 
   it("drops an old error when they choose to type instead", async () => {
