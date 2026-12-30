@@ -41,6 +41,7 @@ import {
 } from "~/emails/mention-digest";
 import type { MentionEmailProps } from "~/emails/mention-digest";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
+import { delay } from "~/utils/delay";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { isMentionRole, mentionRoleLabel } from "~/utils/mention-markdoc";
@@ -163,13 +164,13 @@ export async function deliverMentionEmail(
         })
       ) {
         sent += 1;
-        await pause(MENTION_EMAIL_SEND_INTERVAL_MS);
+        await delay(MENTION_EMAIL_SEND_INTERVAL_MS);
       }
     } catch (cause) {
       failure ??= cause;
       // A refused send pauses too: a mail server failing fast must not be
       // sent the rest of the run at once.
-      await pause(MENTION_EMAIL_SEND_INTERVAL_MS);
+      await delay(MENTION_EMAIL_SEND_INTERVAL_MS);
     }
   }
 
@@ -190,11 +191,6 @@ export async function deliverMentionEmail(
     sent,
   });
   return sent;
-}
-
-/** Waits `ms` milliseconds. */
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**

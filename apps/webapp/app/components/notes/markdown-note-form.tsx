@@ -1,5 +1,5 @@
 import type { ChangeEvent, FocusEvent } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue, type PrimitiveAtom } from "jotai";
 import type { FetcherWithComponents } from "react-router";
 import { useZorm } from "react-zorm";
@@ -158,9 +158,8 @@ export function MarkdownNoteForm({
   const [formElement, setFormElement] = useState<HTMLFormElement | null>(null);
   /** The answer to this opening's save: a refusal carries the server's words. */
   const outcome = useFetcherOutcomeSinceOpen(fetcher, isEditing);
-  // A refused mention names each person as their chip does: the server only
-  // names people the author may look up, and a member who left is no longer
-  // one, but the author picked them by that name.
+  // A refused mention names each person as their chip does: the server sends
+  // only their ids, and the author picked them by that name.
   const pickedNames = useAtomValue(pickedMentionNamesAtom);
   const refusalMessage =
     refusedMentionMessage(
@@ -220,19 +219,25 @@ export function MarkdownNoteForm({
    * Cmd+Enter (Mac) or Ctrl+Enter (Windows/Linux) submits the form
    * Returns true when the event is handled to prevent default behavior
    */
+  const shortcutSending = useRef(false);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent): boolean => {
       // Check for Cmd+Enter or Ctrl+Enter
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        // Submit the form; the editor closes once the save is accepted
-        if (formElement) {
-          void fetcher.submit(formElement);
+        // Submit the form; the editor closes once the save is accepted. One
+        // save at a time: `disabled` follows the request, and the ref covers a
+        // second press before the page has rendered it.
+        if (formElement && !disabled && !shortcutSending.current) {
+          shortcutSending.current = true;
+          void Promise.resolve(fetcher.submit(formElement)).finally(() => {
+            shortcutSending.current = false;
+          });
         }
         return true; // Event handled, prevent default
       }
       return false; // Event not handled
     },
-    [fetcher, formElement]
+    [disabled, fetcher, formElement]
   );
 
   // The editor never closes on submit, only on the answer: the server can

@@ -293,6 +293,33 @@ describe("MarkdownViewer", () => {
       );
     };
 
+    it("shows a member's chip as plain text inside a link, which cannot hold another", () => {
+      vi.mocked(useOrganizationRoles).mockReturnValue([
+        OrganizationRoles.MANAGER,
+      ] as never);
+      const { container } = render(
+        <MemoryRouter>
+          <MentionNamesProvider
+            value={{ names: { "user-sam": "Sam" }, memberIds: ["user-sam"] }}
+          >
+            <MarkdownViewer
+              content={
+                '[ask **{% mention id="user-sam" /%}** here](https://example.com)'
+              }
+              allowExternalLinks
+            />
+          </MentionNamesProvider>
+        </MemoryRouter>
+      );
+
+      const links = [...container.querySelectorAll("a")];
+      expect(links.map((link) => link.getAttribute("href"))).toEqual([
+        "https://example.com",
+      ]);
+      expect(links[0].textContent).toBe("ask @Sam here");
+      expect(links[0].querySelector("strong span.mention-chip")).not.toBeNull();
+    });
+
     it("links a member's chip to their team member page for a reader who may open it", () => {
       const { container } = renderAs([OrganizationRoles.MANAGER]);
 

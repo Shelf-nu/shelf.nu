@@ -217,7 +217,8 @@ const MAX_SUBMITTED_MENTION_IDS = 50;
  * Every id is checked against what this author's picker offers on this
  * booking, so an id sent by hand mentions someone only if the picker would
  * have offered them. A chip for someone the picker no longer offers is
- * refused with a 400 that names them, and nothing is written.
+ * refused with a 400 that carries their id and names nobody, and nothing is
+ * written.
  *
  * A role is accepted only from an author whose role may mention roles
  * (`canMentionRoles`); anyone else's role chip is refused as a field error.
@@ -242,8 +243,8 @@ const MAX_SUBMITTED_MENTION_IDS = 50;
  * @param args.bookingId - The booking the comment is on
  * @param args.organizationId - The author's (validated) workspace
  * @returns The created note
- * @throws {ShelfError} 400 naming who can no longer be mentioned, when a
- *   submitted chip is for someone the picker no longer offers
+ * @throws {ShelfError} 400 with the ids in `refusedUserIds`, when a submitted
+ *   chip is for someone the picker no longer offers
  * @throws {ShelfError} 400 with a field error on `content`, for more than ten
  *   people, a role twice, or a role the author may not mention
  * @throws {ShelfError} 404 if the booking is not in `organizationId`
