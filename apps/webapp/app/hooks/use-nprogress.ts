@@ -23,7 +23,6 @@ const excludeFetchers = [
   "sidebar-toggler",
   "team-upgrade-banner",
   "managersCanEditAssets",
-  "mark-record-notifications-read",
 ];
 
 /**
