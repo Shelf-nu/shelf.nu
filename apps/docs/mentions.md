@@ -16,6 +16,7 @@ gets one email ten minutes later if they still have not read it.
 | Delayed email job                                     | `apps/webapp/app/modules/notification/mention-email.server.ts`                    |
 | The `mention-queue` and `mention-email-queue` workers | `apps/webapp/app/modules/notification/worker.server.ts`                           |
 | Saving a booking comment                              | `apps/webapp/app/modules/booking-note/service.server.ts` (`createBookingComment`) |
+| The phone's comments, with the names to show          | `apps/webapp/app/routes/api+/mobile+/bookings.$bookingId.activity.ts`             |
 | Picker matching                                       | `packages/labels/index.js` (`matchMentionTerms`)                                  |
 | Who may mention a role                                | `packages/permissions/src/policies.ts` (`notifications.mentionRoleGroups`)        |
 
@@ -39,6 +40,10 @@ gets one email ten minutes later if they still have not read it.
    `emailQueuedAt`, and hands the email to the mail server itself, at once.
    It never uses the shared `email-queue`, so booking and invite emails
    waiting there for a retry never wait behind mention emails.
+
+In the phone app, tapping the push opens the booking's comments at that
+comment. Reading it there does not mark the notification read: the count stays
+until it is read on the web, and the email still goes out.
 
 A job that fails to queue is logged to Sentry with its ids. A job whose last
 attempt fails is logged with its ids; an attempt that expires is retried or

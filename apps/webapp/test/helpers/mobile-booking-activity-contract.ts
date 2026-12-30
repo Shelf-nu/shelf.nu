@@ -42,6 +42,11 @@ export type MobileBookingActivityContract = {
   firstPage: ContractPage;
   /** The page after the last comment. */
   lastPage: ContractPage;
+  /**
+   * A page with more after it: a comment that mentions a member and a role,
+   * one that mentions someone who left, and one without a mention.
+   */
+  mentionsPage: ContractPage;
   /** The refusal for a booking the caller may not see. */
   refused: { error: { message: string } };
   /** The refusal for a booking the caller cannot open in this workspace. */

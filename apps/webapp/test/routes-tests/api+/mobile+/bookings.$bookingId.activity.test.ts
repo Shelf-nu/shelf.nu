@@ -27,6 +27,7 @@ import {
 import { bookingDraftVisibilityClause } from "~/modules/booking/draft-visibility";
 import { loader } from "~/routes/api+/mobile+/bookings.$bookingId.activity";
 import { ShelfError } from "~/utils/error";
+import { buildMentionRoleTag, buildMentionTag } from "~/utils/mention-markdoc";
 import {
   PermissionAction,
   PermissionEntity,
@@ -39,12 +40,13 @@ import { mobileUserContext } from "@helpers/mobile-user-context";
 // @vitest-environment node
 
 // why: the module instantiates a real Prisma client at load and would try to
-// connect; the suite runs with no database. Both reads are spies so the tests
+// connect; the suite runs with no database. The reads are spies so the tests
 // can assert what was queried and, for a refusal, that no note was read.
 vi.mock("~/database/db.server", () => ({
   db: {
     booking: { findFirst: vi.fn() },
     bookingNote: { findMany: vi.fn() },
+    userOrganization: { findMany: vi.fn() },
   },
 }));
 
@@ -70,6 +72,7 @@ const SOMEONE_ELSE = "user-9";
 
 const findBookingMock = vi.mocked(db.booking.findFirst);
 const findNotesMock = vi.mocked(db.bookingNote.findMany);
+const findMembersMock = vi.mocked(db.userOrganization.findMany);
 const contextMock = vi.mocked(getMobileUserContext);
 
 /** The booking row as the route selects it. */
@@ -155,6 +158,7 @@ beforeEach(() => {
   );
   findBookingMock.mockResolvedValue(bookingRow());
   findNotesMock.mockResolvedValue([]);
+  findMembersMock.mockResolvedValue([]);
 });
 
 describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
@@ -166,6 +170,8 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
     const answer = await get("&limit=2");
 
     expect(answer).toEqual({ status: 200, body: contract.firstPage });
+    // Nobody is mentioned on this page, so no member is looked up.
+    expect(findMembersMock).not.toHaveBeenCalled();
     // The author is named by their display name, so it must be read.
     expect(lastNotesQuery()?.select?.user).toMatchObject({
       select: {
@@ -210,6 +216,57 @@ describe("GET /api/mobile/bookings/:bookingId/activity: the answer", () => {
       { createdAt: { lt: after } },
       { createdAt: after, id: { lt: "note-1" } },
     ]);
+  });
+
+  it("answers a page with mentions with exactly the mentionsPage sample", async () => {
+    // The tags are written as the web writes them, so the sample the phone
+    // reads holds the stored tag format.
+    findNotesMock.mockResolvedValue([
+      {
+        id: "note-3",
+        content: `Ask ${buildMentionTag("user-3")} or ${buildMentionRoleTag(
+          OrganizationRoles.MANAGER
+        )} for the key.`,
+        createdAt: new Date("2026-12-03T10:00:00.000Z"),
+        user: null,
+      },
+      {
+        id: "note-2",
+        content: `${buildMentionTag("user-left")} has the lens.`,
+        createdAt: new Date("2026-12-02T10:00:00.000Z"),
+        user: null,
+      },
+      {
+        id: "note-1",
+        content: "Picked up early.",
+        createdAt: new Date("2026-12-01T09:00:00.000Z"),
+        user: null,
+      },
+      // The row past the page: read to know that more follows, never sent.
+      {
+        id: "note-0",
+        content: `Thanks ${buildMentionTag("user-later")}`,
+        createdAt: new Date("2026-11-30T09:00:00.000Z"),
+        user: null,
+      },
+    ] as never);
+    // user-left has no membership in this workspace.
+    findMembersMock.mockResolvedValue([
+      {
+        userId: "user-3",
+        user: { firstName: "Legal", lastName: "Name", displayName: "ZZ Third" },
+      },
+    ] as never);
+
+    const answer = await get("&limit=3");
+
+    expect(answer).toEqual({ status: 200, body: contract.mentionsPage });
+    // Members of this workspace only, and only the people this page mentions.
+    expect(findMembersMock).toHaveBeenCalledTimes(1);
+    expect(findMembersMock.mock.calls[0]?.[0]?.where).toEqual({
+      organizationId: "org-1",
+      userId: { in: ["user-3", "user-left"] },
+    });
   });
 
   it("sends no next cursor when the page is exactly full and nothing follows", async () => {

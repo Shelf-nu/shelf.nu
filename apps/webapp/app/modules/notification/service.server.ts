@@ -907,7 +907,7 @@ function mentionedIdsInComments(
 
 /**
  * Resolves the names of everyone mentioned in a list of notes, for the
- * exports and emails that print them.
+ * exports, the emails and the phone's comments that show them.
  *
  * @param args.organizationId - The workspace the notes belong to
  * @param args.notes - The notes about to be shown, with their type

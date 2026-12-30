@@ -1,5 +1,5 @@
 {
-  "$comment": "Samples of GET /api/mobile/bookings/:bookingId/activity. Both sides read this file: the webapp route test feeds the route the comments behind `firstPage` and checks it emits `firstPage`, `lastPage` and `refused` exactly, and the companion tests read the answers with the code the app uses. Change the route's answer and this file together.",
+  "$comment": "Samples of GET /api/mobile/bookings/:bookingId/activity. Both sides read this file: the webapp route test feeds the route the comments behind `firstPage` and `mentionsPage` and checks it emits every sample exactly, and the companion tests read the answers with the code the app uses. Change the route's answer and this file together.",
   "firstPage": {
     "booking": { "id": "booking-1", "name": "ZZ Test Shoot" },
     "comments": [
@@ -24,6 +24,31 @@
     "comments": [],
     "nextCursor": null,
     "mentionNames": {}
+  },
+  "mentionsPage": {
+    "booking": { "id": "booking-1", "name": "ZZ Test Shoot" },
+    "comments": [
+      {
+        "id": "note-3",
+        "content": "Ask {% mention id=\"user-3\" /%} or {% mention role=\"MANAGER\" /%} for the key.",
+        "createdAt": "2026-12-03T10:00:00.000Z",
+        "author": null
+      },
+      {
+        "id": "note-2",
+        "content": "{% mention id=\"user-left\" /%} has the lens.",
+        "createdAt": "2026-12-02T10:00:00.000Z",
+        "author": null
+      },
+      {
+        "id": "note-1",
+        "content": "Picked up early.",
+        "createdAt": "2026-12-01T09:00:00.000Z",
+        "author": null
+      }
+    ],
+    "nextCursor": "eyJjcmVhdGVkQXQiOiIyMDI2LTEyLTAxVDA5OjAwOjAwLjAwMFoiLCJpZCI6Im5vdGUtMSJ9",
+    "mentionNames": { "user-3": "ZZ Third", "user-left": "Former member" }
   },
   "notFound": { "error": { "message": "Booking not found" } },
   "refused": {
