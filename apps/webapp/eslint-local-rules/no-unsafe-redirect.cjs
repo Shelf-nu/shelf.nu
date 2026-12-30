@@ -8,15 +8,18 @@
  * this rule makes skipping it a lint error.
  *
  * Checked calls: `redirect`, `redirectDocument` and `replace` imported from
- * "react-router", and any `<object>.redirect(...)` (Hono's `c.redirect`).
+ * "react-router" by name or through a namespace import, and any
+ * `<object>.redirect(...)` (Hono's `c.redirect`).
  *
  * A destination passes when it is one of:
  * - a string literal, or a template or `+` join that starts with a fixed path
  *   segment (`/locations/${id}/assets`, `"/login?email=" + encoded`);
- * - a `safeRedirect(...)` call;
- * - a `const` whose value passes, or a constant named in SCREAMING_SNAKE_CASE
- *   (an imported path constant), or a field read off such a constant
- *   (`ROLE_POLICIES[role].ui.landing`);
+ * - a call to `safeRedirect` imported from `~/utils/http.server`, whose
+ *   fallback, when given, passes too;
+ * - a `const` whose value passes, or an imported constant named in
+ *   SCREAMING_SNAKE_CASE (a path constant);
+ * - a field read off an imported or module-level SCREAMING_SNAKE_CASE
+ *   constant (`ROLE_POLICIES[role].ui.landing`);
  * - a ternary, `??` or `||` whose every branch passes.
  *
  * ❌ Bad:
@@ -49,6 +52,9 @@ const CONSTANT_NAME = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
  * second slash or a backslash (browsers read `//host` and `/\host` as a host).
  */
 const LOCAL_PATH_START = /^\/(?![/\\])/;
+
+/** The module that exports `safeRedirect`, by alias or by relative path. */
+const SAFE_REDIRECT_MODULE = /^(~|\.{1,2}(\/.*)?)\/utils\/http\.server$/;
 
 /** How many `const` hops are followed before giving up on a destination. */
 const MAX_CONST_HOPS = 5;
@@ -89,6 +95,27 @@ function findVariable(scope, name) {
   return null;
 }
 
+/**
+ * Whether `callee` is the shared `safeRedirect`, under any local name: an
+ * import of that export from `~/utils/http.server` (or a relative path to
+ * it). A function that merely carries the name does not count.
+ *
+ * @param {any} callee
+ * @param {any} scope
+ * @returns {boolean}
+ */
+function isSafeRedirectHelper(callee, scope) {
+  if (callee.type !== "Identifier") return false;
+  const variable = findVariable(scope, callee.name);
+  const def = variable?.defs.length === 1 ? variable.defs[0] : null;
+  return (
+    def?.type === "ImportBinding" &&
+    def.node.type === "ImportSpecifier" &&
+    def.node.imported.name === "safeRedirect" &&
+    SAFE_REDIRECT_MODULE.test(String(def.parent.source.value))
+  );
+}
+
 module.exports = {
   meta: {
     type: "problem",
@@ -112,6 +139,9 @@ module.exports = {
 
     /** Local names of the checked "react-router" imports in this file. */
     const routerRedirectNames = new Set();
+
+    /** Local names of `import * as x from "react-router"` in this file. */
+    const routerNamespaceNames = new Set();
 
     /**
      * Whether `node` is a destination the rule can vouch for.
@@ -155,13 +185,29 @@ module.exports = {
           // A field of a constant table: ROLE_POLICIES[role].ui.landing
           let root = node;
           while (root.type === "MemberExpression") root = unwrap(root.object);
-          return root.type === "Identifier" && CONSTANT_NAME.test(root.name);
+          if (root.type !== "Identifier" || !CONSTANT_NAME.test(root.name)) {
+            return false;
+          }
+          // The name alone is not enough: a `const QUERY` inside an action
+          // can hold the request. An import or a module-level const is
+          // evaluated outside any request.
+          const variable = findVariable(scope, root.name);
+          const def = variable?.defs.length === 1 ? variable.defs[0] : null;
+          return (
+            def?.type === "ImportBinding" ||
+            (def?.type === "Variable" &&
+              def.parent?.kind === "const" &&
+              variable.scope.type === "module")
+          );
         }
 
         case "CallExpression":
+          // `safeRedirect(to, fallback)` returns the fallback unchecked, so
+          // the fallback has to pass as well.
           return (
-            node.callee.type === "Identifier" &&
-            node.callee.name === "safeRedirect"
+            isSafeRedirectHelper(node.callee, scope) &&
+            (node.arguments.length < 2 ||
+              isSafeDestination(node.arguments[1], scope, hops))
           );
 
         case "ConditionalExpression":
@@ -210,6 +256,9 @@ module.exports = {
           ) {
             routerRedirectNames.add(specifier.local.name);
           }
+          if (specifier.type === "ImportNamespaceSpecifier") {
+            routerNamespaceNames.add(specifier.local.name);
+          }
         }
       },
 
@@ -217,15 +266,26 @@ module.exports = {
         const callee = node.callee;
         const isRouterRedirect =
           callee.type === "Identifier" && routerRedirectNames.has(callee.name);
-        const isMemberRedirect =
+        const memberName =
           callee.type === "MemberExpression" &&
           !callee.computed &&
-          callee.property.type === "Identifier" &&
-          callee.property.name === "redirect";
+          callee.property.type === "Identifier"
+            ? callee.property.name
+            : null;
+        // `.redirect(...)` on any object; `.replace` and `.redirectDocument`
+        // only on a react-router namespace (`"a".replace(...)` is a string).
+        const isMemberRedirect =
+          memberName === "redirect" ||
+          (memberName !== null &&
+            ROUTER_REDIRECTS.has(memberName) &&
+            callee.object.type === "Identifier" &&
+            routerNamespaceNames.has(callee.object.name));
         if (!isRouterRedirect && !isMemberRedirect) return;
 
         const destination = node.arguments[0];
-        if (!destination || destination.type === "SpreadElement") return;
+        // A spread destination cannot be read, so it is reported like any
+        // other value the rule cannot vouch for.
+        if (!destination) return;
 
         const scope = sourceCode.getScope
           ? sourceCode.getScope(node)

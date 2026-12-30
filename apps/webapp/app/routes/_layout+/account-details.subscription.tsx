@@ -323,7 +323,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         hasBarcodeAddon: !!barcodePriceId,
       });
 
-      // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: generateReturnUrl builds a fixed path on this deployment's own domain
+      // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: generateReturnUrl appends a fixed path to getDomainUrl(request), the origin this request was served on; safeRedirect would refuse it on a host that differs from SERVER_URL
       return redirect(returnUrl);
     }
 

@@ -185,11 +185,12 @@ db.asset.findFirst({ where: { id, organizationId } });
 
 **Problem**: `redirect()` takes any string. A destination read from the request (a form field, a query param, a header) type-checks and passes every test, while sending a signed-in user to whatever site the request names.
 
-**Solution**: `redirect`, `redirectDocument` and `replace` from `react-router`, and any `<object>.redirect(...)` (Hono's `c.redirect`), must be given a destination that is one of:
+**Solution**: `redirect`, `redirectDocument` and `replace` from `react-router` (imported by name or through a namespace import), and any `<object>.redirect(...)` (Hono's `c.redirect`), must be given a destination that is one of:
 
 - a string literal, or a template or `+` join that starts with a fixed path segment;
-- a `safeRedirect(...)` call (`~/utils/http.server`);
-- a `const` whose value passes, a constant named in `SCREAMING_SNAKE_CASE`, or a field read off such a constant;
+- a call to `safeRedirect` imported from `~/utils/http.server` (under any local name), whose fallback, when given, passes too;
+- a `const` whose value passes, or an imported constant named in `SCREAMING_SNAKE_CASE`;
+- a field read off an imported or module-level `SCREAMING_SNAKE_CASE` constant;
 - a ternary, `??` or `||` whose every branch passes.
 
 #### Examples
@@ -214,7 +215,7 @@ return redirect(MFA_CHALLENGE_PATH);
 return redirect(stripeRedirectUrl);
 ```
 
-**Not checked**: where a value came from. The rule reads the shape of the argument, so a destination returned by a helper or read off an object is reported because it cannot be vouched for at the call, not because it is known to be unsafe. A `let` is always reported: wrap it in `safeRedirect` at the call. A redirect sent another way (a hand-written `Location` or `X-Remix-Redirect` header) is not covered.
+**Not checked**: where a value came from. The rule reads the shape of the argument, so a destination returned by a helper or read off an object is reported because it cannot be vouched for at the call, not because it is known to be unsafe. A `let` and a spread argument are always reported: wrap the value in `safeRedirect` at the call. An imported constant is trusted by its name, because the rule reads one file at a time. A redirect sent another way (a hand-written `Location` or `X-Remix-Redirect` header) is not covered.
 
 ### `require-button-type`
 

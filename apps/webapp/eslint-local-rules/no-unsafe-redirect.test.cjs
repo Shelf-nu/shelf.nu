@@ -16,9 +16,13 @@ const ruleTester = new RuleTester({
 
 const error = { messageId: "unsafeRedirect" };
 
-/** Prefixes `code` with the import that makes `redirect` a checked call. */
+/**
+ * Prefixes `code` with the imports a route has: the checked "react-router"
+ * calls and the shared `safeRedirect`.
+ */
 const withImport = (code) =>
-  `import { redirect, redirectDocument, replace } from "react-router";\n${code}`;
+  `import { redirect, redirectDocument, replace } from "react-router";\n` +
+  `import { safeRedirect } from "~/utils/http.server";\n${code}`;
 
 ruleTester.run("no-unsafe-redirect", rule, {
   valid: [
@@ -42,13 +46,27 @@ ruleTester.run("no-unsafe-redirect", rule, {
     ),
     // A `+` join that starts with a fixed path segment.
     withImport('redirect("/forgot-password?email=" + encodeURIComponent(e))'),
-    // A field read off a constant table.
-    withImport("redirect(ROLE_POLICIES[resolveRole(roles)].ui.landing)"),
+    // A field read off a constant table that is imported, or module-level.
+    withImport(
+      'import { ROLE_POLICIES } from "~/utils/permissions/role-access"; redirect(ROLE_POLICIES[resolveRole(roles)].ui.landing)'
+    ),
+    withImport(
+      'const PATHS = { home: "/assets" }; function loader() { return redirect(PATHS.home); }'
+    ),
+    // A fallback that passes.
+    withImport('redirect(safeRedirect(redirectTo, "/assets"))'),
     // Every branch passes.
     withImport('redirect(isNew ? "/assets/new" : `/assets/${id}`)'),
     withImport('redirect(safeRedirect(next) ?? "/assets")'),
+    // A namespace import, with a fixed path.
+    'import * as router from "react-router"; router.replace("/assets")',
+    // `.replace` on anything else is not a redirect.
+    'import * as router from "react-router"; title.replace(a, b)',
     // Hono's `c.redirect`, with a checked value.
-    "c.redirect(safeRedirect(redirectUrl), 301)",
+    'import { safeRedirect } from "~/utils/http.server"; c.redirect(safeRedirect(redirectUrl), 301)',
+    // The shared helper under another name, or by a relative path.
+    'import { redirect } from "react-router"; import { safeRedirect as checked } from "~/utils/http.server"; redirect(checked(next))',
+    'import { redirect } from "react-router"; import { safeRedirect } from "../utils/http.server"; redirect(safeRedirect(next))',
     // A `redirect` that is not React Router's is not checked.
     "redirect(anything)",
     'import { redirect } from "./my-own"; redirect(anything)',
@@ -89,6 +107,43 @@ ruleTester.run("no-unsafe-redirect", rule, {
     },
     { code: withImport("redirect(target.location)"), errors: [error] },
     { code: withImport("redirect(buildUrl(id))"), errors: [error] },
+    // `safeRedirect` hands back its fallback unchecked.
+    {
+      code: withImport("redirect(safeRedirect(next, fallback))"),
+      errors: [error],
+    },
+    {
+      code: withImport(
+        "function action() { const to = safeRedirect(next, params.next); return redirect(to); }"
+      ),
+      errors: [error],
+    },
+    // A function that only carries the helper's name is not the helper.
+    {
+      code: 'import { redirect } from "react-router"; const safeRedirect = (to) => to; redirect(safeRedirect(next))',
+      errors: [error],
+    },
+    {
+      code: 'import { redirect } from "react-router"; import { safeRedirect } from "./my-own"; redirect(safeRedirect(next))',
+      errors: [error],
+    },
+    {
+      code: withImport(
+        "function action(safeRedirect) { return redirect(safeRedirect(next)); }"
+      ),
+      errors: [error],
+    },
+    // A spread cannot be read.
+    { code: withImport("redirect(...args)"), errors: [error] },
+    // A constant-looking name declared inside a function can hold the request.
+    {
+      code: withImport(
+        "function action() { const QUERY = Object.fromEntries(new URL(request.url).searchParams); return redirect(QUERY.next); }"
+      ),
+      errors: [error],
+    },
+    // A constant table that is not declared anywhere in the file.
+    { code: withImport("redirect(UNKNOWN_TABLE.landing)"), errors: [error] },
     // One unchecked branch is enough.
     {
       code: withImport('redirect(redirectTo ?? "/assets")'),
@@ -108,6 +163,19 @@ ruleTester.run("no-unsafe-redirect", rule, {
     { code: withImport("replace(url)"), errors: [error] },
     {
       code: 'import { redirect as go } from "react-router"; go(url)',
+      errors: [error],
+    },
+    // A namespace import covers all three.
+    {
+      code: 'import * as router from "react-router"; router.redirect(url)',
+      errors: [error],
+    },
+    {
+      code: 'import * as router from "react-router"; router.replace(url)',
+      errors: [error],
+    },
+    {
+      code: 'import * as router from "react-router"; router.redirectDocument(url)',
       errors: [error],
     },
     // Hono's `c.redirect`.
