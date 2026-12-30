@@ -183,6 +183,37 @@ describe("recordFreePlanQuestion", () => {
     expect(await getFreePlanQuestion(person)).toBeNull();
   });
 
+  it("stores nothing typed when the account is deleted meanwhile", async () => {
+    const { user } = await seedPerson();
+    const userId = user.id;
+    await recordFreePlanQuestion({
+      userId,
+      report: { intent: "shown", afterFirstAsset: false },
+    });
+
+    let answer: Promise<void> | undefined;
+    await db.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { deletedAt: new Date() },
+      });
+      // Arrives while the deletion is still open.
+      answer = recordFreePlanQuestion({
+        userId,
+        report: {
+          intent: "answer",
+          afterFirstAsset: false,
+          reason: "other",
+          detail: "personal text",
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await answer;
+
+    expect(await stored(userId)).toMatchObject({ reason: null, detail: null });
+  });
+
   it("keeps typed text only with the answer it belongs to", async () => {
     const { user } = await seedPerson();
     await recordFreePlanQuestion({

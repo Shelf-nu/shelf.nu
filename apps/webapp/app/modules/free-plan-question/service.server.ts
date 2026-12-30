@@ -154,16 +154,26 @@ export async function recordFreePlanQuestion({
     });
     if (intent === "shown") return;
 
-    await db.freePlanAnswer.updateMany({
-      where: { userId, answeredAt: null, closedAt: null },
-      data:
-        intent === "answer"
-          ? {
-              reason,
-              detail: reason === OTHER_REASON ? detail : null,
-              answeredAt: new Date(),
-            }
-          : { closedAt: new Date() },
+    await db.$transaction(async (tx) => {
+      // Holds off an account deletion until this commits, so a late answer
+      // can't leave typed text behind on a deleted account.
+      const [active] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "User"
+        WHERE id = ${userId} AND "deletedAt" IS NULL
+        FOR SHARE`;
+      if (!active) return;
+
+      await tx.freePlanAnswer.updateMany({
+        where: { userId, answeredAt: null, closedAt: null },
+        data:
+          intent === "answer"
+            ? {
+                reason,
+                detail: reason === OTHER_REASON ? detail : null,
+                answeredAt: new Date(),
+              }
+            : { closedAt: new Date() },
+      });
     });
   } catch (cause) {
     throw new ShelfError({

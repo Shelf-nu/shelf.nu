@@ -17,9 +17,8 @@
 import type { FormEvent } from "react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { CircleCheckIcon, XIcon } from "lucide-react";
-import { useFetcher, useLocation } from "react-router";
+import { useLocation } from "react-router";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
-import { useDisabled } from "~/hooks/use-disabled";
 import { useToastOffset } from "~/hooks/use-toast-offset";
 import {
   FREE_PLAN_REASONS,
@@ -28,8 +27,8 @@ import {
 } from "~/modules/free-plan-question/schema";
 import type { freePlanQuestionSchema } from "~/modules/free-plan-question/schema";
 import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
-import type { action } from "~/routes/api+/user.free-plan-question";
 import { getValidationErrors } from "~/utils/http";
+import type { DataOrErrorResponse } from "~/utils/http.server";
 import { tw } from "~/utils/tw";
 import Input from "../forms/input";
 import { isCrispEnabled, openCrispChat } from "../marketing/crisp";
@@ -51,6 +50,50 @@ const LIST_PAGES = new Set([
 
 /** Where the card posts its reports. */
 const ACTION_URL = "/api/user/free-plan-question";
+
+/** What the endpoint says when an answer could not be saved. */
+type ReportError = DataOrErrorResponse["error"];
+
+/** Shown when the answer never reached the server. */
+const UNREACHABLE = "We couldn't send your answer. Please try again.";
+
+/**
+ * Posts one report. Plain `fetch` rather than a fetcher: a dropped connection
+ * in a fetcher replaces the whole page with the error screen, and a side
+ * question must never do that. It also leaves the page's data alone.
+ *
+ * @param fields - The report, see `freePlanQuestionSchema`
+ * @returns The endpoint's error, or null once it is stored
+ * @throws When the server can't be reached or doesn't answer with JSON
+ */
+async function sendReport(
+  fields: Record<string, string>
+): Promise<ReportError> {
+  const body = new FormData();
+  for (const [name, value] of Object.entries(fields)) body.set(name, value);
+  const response = await fetch(ACTION_URL, {
+    method: "POST",
+    body,
+    // Lets the report finish when the person leaves right after it.
+    keepalive: true,
+  });
+  const result = (await response.json()) as DataOrErrorResponse;
+  return result.error ?? null;
+}
+
+/**
+ * Posts a report nobody waits for, trying a second time when the first fails.
+ * After that it gives up quietly: at worst the question shows once more.
+ */
+async function sendQuietly(fields: Record<string, string>) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (!(await sendReport(fields))) return;
+    } catch {
+      // Try again, or give up.
+    }
+  }
+}
 
 /** Below this the open card would cover most of the list behind it. */
 const ROOMY_WINDOW = { width: 768, height: 800 };
@@ -118,8 +161,6 @@ export function FreePlanQuestion({
 }: FreePlanQuestionProps) {
   const { pathname } = useLocation();
   const [step, dispatch] = useReducer(stepReducer, "waiting");
-  const shownReport = useFetcher<typeof action>({ key: "free-plan-question" });
-  const submitShown = shownReport.submit;
 
   // `askInMs` counts from when the loader ran, so it is pinned to a moment.
   // Otherwise every page change would start the wait again.
@@ -145,24 +186,24 @@ export function FreePlanQuestion({
           window.innerWidth < ROOMY_WINDOW.width ||
           window.innerHeight < ROOMY_WINDOW.height,
       });
-      void submitShown(
-        { intent: "shown", afterFirstAsset: String(hasAsset) },
-        {
-          method: "POST",
-          action: ACTION_URL,
-          // Nothing on the page depends on it.
-          defaultShouldRevalidate: false,
-        }
-      );
+      void sendQuietly({
+        intent: "shown",
+        afterFirstAsset: String(hasAsset),
+      });
     }, wait);
     return () => clearTimeout(timer);
     // `pathname` restarts the wait, so the card never greets a new page.
-  }, [canShow, hasAsset, pathname, step, submitShown]);
+  }, [canShow, hasAsset, pathname, step]);
 
   if (!canShow || step === "waiting" || step === "closed") return null;
 
   return <QuestionCard step={step} dispatch={dispatch} hasAsset={hasAsset} />;
 }
+
+/** Where saving the answer stands. */
+type AnswerState =
+  | { status: "idle" | "saving" | "saved" }
+  | { status: "failed"; message: string; error: ReportError };
 
 /** Props for {@link QuestionCard}. */
 type QuestionCardProps = {
@@ -182,17 +223,13 @@ type QuestionCardProps = {
 function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
   const cardRef = useToastOffset<HTMLElement>();
   const [reasons] = useState(shuffledReasons);
-  const answer = useFetcher<typeof action>({
-    key: "free-plan-question-answer",
-  });
-  const closeReport = useFetcher<typeof action>({ key: "free-plan-question" });
-  const disabled = useDisabled(answer);
-
-  const answered = !!answer.data && !answer.data.error;
-  const failure = answer.data?.error;
-  const detailError =
-    getValidationErrors<typeof freePlanQuestionSchema>(failure)?.detail
-      ?.message;
+  const [answer, setAnswer] = useState<AnswerState>({ status: "idle" });
+  const disabled = answer.status === "saving";
+  const answered = answer.status === "saved";
+  const failure = answer.status === "failed" ? answer : null;
+  const detailError = getValidationErrors<typeof freePlanQuestionSchema>(
+    failure?.error
+  )?.detail?.message;
 
   const inputRef = useAutoFocus<HTMLInputElement>({ when: step === "other" });
   // The pressed answer disappears, so focus moves to the thank you.
@@ -211,29 +248,37 @@ function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
     [dispatch]
   );
 
-  const submitAnswer = (reason: string, detail?: string) =>
-    void answer.submit(
-      {
+  const submitAnswer = async (reason: string, detail?: string) => {
+    setAnswer({ status: "saving" });
+    try {
+      const error = await sendReport({
         intent: "answer",
         afterFirstAsset: String(hasAsset),
         reason,
         ...(detail === undefined ? {} : { detail }),
-      },
-      { method: "POST", action: ACTION_URL, defaultShouldRevalidate: false }
-    );
+      });
+      setAnswer(
+        error
+          ? { status: "failed", message: error.message, error }
+          : { status: "saved" }
+      );
+    } catch {
+      setAnswer({ status: "failed", message: UNREACHABLE, error: null });
+    }
+  };
 
   const submitOther = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const detail = new FormData(event.currentTarget).get("detail");
-    submitAnswer(OTHER_REASON, String(detail ?? ""));
+    void submitAnswer(OTHER_REASON, String(detail ?? ""));
   };
 
   const close = () => {
     if (!answered) {
-      void closeReport.submit(
-        { intent: "close", afterFirstAsset: String(hasAsset) },
-        { method: "POST", action: ACTION_URL, defaultShouldRevalidate: false }
-      );
+      void sendQuietly({
+        intent: "close",
+        afterFirstAsset: String(hasAsset),
+      });
     }
     dispatch({ type: "close" });
   };
@@ -276,9 +321,11 @@ function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
         <button
           type="button"
           onClick={close}
+          // A close that lands first would throw the answer away.
+          disabled={disabled}
           aria-label="Close question"
           className={tw(
-            "-mr-2 -mt-1.5 flex size-8 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700",
+            "-mr-2 -mt-1.5 flex size-8 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-60",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
           )}
         >
@@ -317,7 +364,7 @@ function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
             <AnswerButton
               key={value}
               disabled={disabled}
-              onClick={() => submitAnswer(value)}
+              onClick={() => void submitAnswer(value)}
             >
               {label}
             </AnswerButton>
@@ -356,7 +403,7 @@ function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
         </form>
       )}
 
-      {failure && !detailError && !disabled ? (
+      {failure && !detailError ? (
         <p role="alert" className="mt-2 text-sm text-error-600">
           {failure.message}
         </p>

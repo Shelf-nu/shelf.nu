@@ -20,6 +20,12 @@ let reports: Record<string, FormDataEntryValue>[] = [];
 /** What the endpoint answers. */
 let reply: () => unknown = () => ({ error: null, success: true });
 
+/** Stands in for the endpoint: records the report, then replies. */
+const endpoint = vi.fn(async (_url: string, init: RequestInit) => {
+  reports.push(Object.fromEntries(init.body as FormData));
+  return Response.json(await reply());
+});
+
 /** Renders the card in a router whose endpoint records the reports. */
 function renderCard({
   question = { hasAsset: true, askInMs: WAIT_MS },
@@ -31,13 +37,6 @@ function renderCard({
   path?: string;
 } = {}) {
   const Stub = createRoutesStub([
-    {
-      path: "/api/user/free-plan-question",
-      action: async ({ request }) => {
-        reports.push(Object.fromEntries(await request.formData()));
-        return reply();
-      },
-    },
     {
       path: "*",
       Component: () => (
@@ -72,8 +71,13 @@ beforeEach(() => {
   reports = [];
   reply = () => ({ error: null, success: true });
   resize(1440, 900);
+  // why: the card posts over the network
+  vi.stubGlobal("fetch", endpoint);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("FreePlanQuestion", () => {
   it("appears a few seconds after the first asset and reports it once", async () => {
@@ -198,5 +202,48 @@ describe("FreePlanQuestion", () => {
     expect(
       screen.getByRole("button", { name: "The free plan does what we need" })
     ).toBeEnabled();
+  });
+
+  it("leaves the page alone when the connection drops, and lets them retry", async () => {
+    const offline = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    reply = offline;
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    // Reported twice, then left alone.
+    expect(reports).toHaveLength(2);
+    await press("The free plan does what we need");
+    expect(screen.getByRole("alert")).toHaveTextContent("try again");
+
+    reply = () => ({ error: null, success: true });
+    await press("The free plan does what we need");
+    expect(screen.getByText("Thanks, that helps")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("tries a close that failed once more", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    reply = () => ({ error: { message: "No" } });
+    await press("Close question");
+
+    expect(reports.map(({ intent }) => intent)).toEqual([
+      "shown",
+      "close",
+      "close",
+    ]);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+  });
+
+  it("can't be closed while an answer is being saved", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    reply = () => new Promise(() => {});
+    await press("The free plan does what we need");
+
+    expect(
+      screen.getByRole("button", { name: "Close question" })
+    ).toBeDisabled();
   });
 });
