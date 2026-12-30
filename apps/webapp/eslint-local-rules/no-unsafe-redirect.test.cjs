@@ -59,6 +59,9 @@ ruleTester.run("no-unsafe-redirect", rule, {
     // Every branch passes.
     withImport('redirect(isNew ? "/assets/new" : `/assets/${id}`)'),
     withImport('redirect(safeRedirect(next) ?? "/assets")'),
+    // A parameter that shadows the import is not the import, called or not.
+    withImport("function run(replace, value) { return replace(value); }"),
+    'import * as router from "react-router"; function run(router, value) { return router.replace(value); }',
     // A test asserting on the mocked import is not a way to call it.
     withImport('expect(vi.mocked(redirect)).toHaveBeenCalledWith("/assets")'),
     // A local that shadows the import is not the import.
@@ -210,6 +213,18 @@ ruleTester.run("no-unsafe-redirect", rule, {
     {
       code: 'import * as router from "react-router"; router["redirect"](next)',
       errors: [indirect],
+    },
+    // URL parsers strip a tab or newline, so "/\t" + "/host" is "//host".
+    { code: withImport("redirect(`/\\t${next}`)"), errors: [error] },
+    { code: withImport('redirect("/\\t" + next)'), errors: [error] },
+    { code: withImport("redirect(`/\\n${next}`)"), errors: [error] },
+    { code: withImport('redirect("/\\r" + next)'), errors: [error] },
+    // The import is found from inside a nested function.
+    {
+      code: withImport(
+        "function outer() { return function inner() { return redirect(next); }; }"
+      ),
+      errors: [error],
     },
     // A namespace import handed onward takes its redirects out of sight.
     {

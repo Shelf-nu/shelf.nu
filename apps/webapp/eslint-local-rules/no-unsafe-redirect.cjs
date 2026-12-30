@@ -54,10 +54,12 @@ const ROUTER_REDIRECTS = new Set(["redirect", "redirectDocument", "replace"]);
 const CONSTANT_NAME = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
 
 /**
- * A path that stays on this origin: one leading slash, then anything but a
- * second slash or a backslash (browsers read `//host` and `/\host` as a host).
+ * A fixed start that keeps a path on this origin: one leading slash, then a
+ * letter, digit, `_` or `-`. Browsers read `//host` and `/\host` as a host,
+ * and URL parsers strip a tab or newline, so `/\t` followed by `/host` is one
+ * too. `/` alone is not a fixed segment either.
  */
-const LOCAL_PATH_START = /^\/(?![/\\])/;
+const LOCAL_PATH_START = /^\/[A-Za-z0-9_-]/;
 
 /** The module that exports `safeRedirect`, by alias or by relative path. */
 const SAFE_REDIRECT_MODULE = /^(~|\.{1,2}(\/.*)?)\/utils\/http\.server$/;
@@ -174,6 +176,37 @@ function isIndirectNamespaceUse(identifier) {
   return !(call.type === "CallExpression" && call.callee === parent);
 }
 
+/**
+ * The "react-router" import specifier `identifier` is bound to in `scope`,
+ * or null when it is bound to anything else (a parameter, a local, another
+ * module's export).
+ *
+ * @param {any} identifier
+ * @param {any} scope
+ * @returns {any | null}
+ */
+function routerSpecifier(identifier, scope) {
+  const variable = findVariable(scope, identifier.name);
+  const def = variable?.defs.length === 1 ? variable.defs[0] : null;
+  return def?.type === "ImportBinding" &&
+    def.parent.source.value === "react-router"
+    ? def.node
+    : null;
+}
+
+/**
+ * Whether an import specifier names one of the react-router redirects.
+ *
+ * @param {any | null} specifier
+ * @returns {boolean}
+ */
+function isRouterRedirectImport(specifier) {
+  return (
+    specifier?.type === "ImportSpecifier" &&
+    ROUTER_REDIRECTS.has(specifier.imported.name)
+  );
+}
+
 module.exports = {
   meta: {
     type: "problem",
@@ -197,12 +230,6 @@ module.exports = {
 
   create(context) {
     const sourceCode = context.sourceCode ?? context.getSourceCode();
-
-    /** Local names of the checked "react-router" imports in this file. */
-    const routerRedirectNames = new Set();
-
-    /** Local names of `import * as x from "react-router"` in this file. */
-    const routerNamespaceNames = new Set();
 
     /**
      * Whether `node` is a destination the rule can vouch for.
@@ -321,9 +348,6 @@ module.exports = {
           const isNamespace = specifier.type === "ImportNamespaceSpecifier";
           if (!isRedirectImport && !isNamespace) continue;
 
-          if (isRedirectImport) routerRedirectNames.add(specifier.local.name);
-          if (isNamespace) routerNamespaceNames.add(specifier.local.name);
-
           // Every use of the binding must be a direct call, or the
           // destination of the eventual call is out of this rule's sight.
           const declared = sourceCode.getDeclaredVariables
@@ -347,22 +371,37 @@ module.exports = {
 
       CallExpression(node) {
         const callee = node.callee;
-        const isRouterRedirect =
-          callee.type === "Identifier" && routerRedirectNames.has(callee.name);
         const memberName =
           callee.type === "MemberExpression" &&
           !callee.computed &&
           callee.property.type === "Identifier"
             ? callee.property.name
             : null;
+        // Cheap exit before any scope lookup: most calls are neither.
+        if (
+          callee.type !== "Identifier" &&
+          (memberName === null || !ROUTER_REDIRECTS.has(memberName))
+        ) {
+          return;
+        }
+
+        const scope = sourceCode.getScope
+          ? sourceCode.getScope(node)
+          : context.getScope();
+
+        // The callee is resolved to its binding, so a parameter or local
+        // that shadows the import is not taken for it.
+        const isRouterRedirect =
+          callee.type === "Identifier" &&
+          isRouterRedirectImport(routerSpecifier(callee, scope));
         // `.redirect(...)` on any object; `.replace` and `.redirectDocument`
         // only on a react-router namespace (`"a".replace(...)` is a string).
         const isMemberRedirect =
           memberName === "redirect" ||
           (memberName !== null &&
-            ROUTER_REDIRECTS.has(memberName) &&
             callee.object.type === "Identifier" &&
-            routerNamespaceNames.has(callee.object.name));
+            routerSpecifier(callee.object, scope)?.type ===
+              "ImportNamespaceSpecifier");
         if (!isRouterRedirect && !isMemberRedirect) return;
 
         const destination = node.arguments[0];
@@ -370,9 +409,6 @@ module.exports = {
         // other value the rule cannot vouch for.
         if (!destination) return;
 
-        const scope = sourceCode.getScope
-          ? sourceCode.getScope(node)
-          : context.getScope();
         if (!isSafeDestination(destination, scope, MAX_CONST_HOPS)) {
           context.report({ node: destination, messageId: "unsafeRedirect" });
         }
