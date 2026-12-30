@@ -108,3 +108,95 @@ describe("SourceLocationPicker disabled options", () => {
     expect(onChange).toHaveBeenCalledWith("loc-wh");
   });
 });
+
+describe("SourceLocationPicker search", () => {
+  const options = [
+    { value: "", label: "ZZ Shelf (where they came from)" },
+    { value: "loc-a", label: "ZZ Annex" },
+    { value: "loc-w", label: "ZZ Warehouse" },
+  ];
+
+  /** Renders a searchable picker and opens it. */
+  function openSearchable(onChange = vi.fn()) {
+    render(
+      <SourceLocationPicker
+        id="return"
+        options={options}
+        value=""
+        onChange={onChange}
+        listLabel="Return to"
+        triggerAriaLabel="Return to"
+        searchLabel="Search locations"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Return to" }));
+    return onChange;
+  }
+
+  it("narrows the list to the options whose label matches, ignoring case", () => {
+    openSearchable();
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search locations" }),
+      {
+        target: { value: "WARE" },
+      }
+    );
+
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "ZZ Warehouse",
+    ]);
+  });
+
+  it("says so when nothing matches", () => {
+    openSearchable();
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search locations" }),
+      {
+        target: { value: "nowhere" },
+      }
+    );
+
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("No locations found")).toBeInTheDocument();
+  });
+
+  it("picks the first match on Enter in the search box", () => {
+    const onChange = openSearchable();
+    const search = screen.getByRole("searchbox", { name: "Search locations" });
+    fireEvent.change(search, { target: { value: "annex" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(onChange).toHaveBeenCalledWith("loc-a");
+  });
+
+  it("leaves Enter and the arrows to an input method that is composing", () => {
+    const onChange = openSearchable();
+    const search = screen.getByRole("searchbox", { name: "Search locations" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "ware" } });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(search, { key: "ArrowDown", isComposing: true });
+    // Safari reports composition keys as keyCode 229 instead.
+    fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(search).toHaveFocus();
+    expect(screen.getByRole("option", { name: "ZZ Warehouse" })).toBeVisible();
+  });
+
+  it("shows no search box when the caller asks for none", () => {
+    render(
+      <SourceLocationPicker
+        id="source"
+        options={options}
+        value=""
+        onChange={() => {}}
+        listLabel="From location"
+        triggerAriaLabel="From location"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "From location" }));
+
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+});

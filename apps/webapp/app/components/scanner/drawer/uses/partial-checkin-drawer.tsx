@@ -14,9 +14,10 @@
  * seeding, blockers, submit payload) treats it identically to a real
  * scan.
  *
- * Submit payload is byte-identical to the pre-refactor drawer — this
- * is a UX-only change on the client. Server contract
- * (`partialCheckinBooking`) is unchanged.
+ * A standalone quantity-tracked row with returned units also shows a
+ * "Return to" picker (for a caller who may move units): its first option
+ * is where the units came from, and any other pick is posted as a
+ * `returnLocation[<bookingAssetId>]` field inside the drawer's form.
  *
  * @see {@link file://./../../../audit/audit-drawer.tsx} — gold-standard
  *   pattern being mirrored.
@@ -57,6 +58,11 @@ import {
 } from "~/atoms/qr-scanner";
 import { AvailabilityBadge } from "~/components/booking/availability-label";
 import CheckinDialog from "~/components/booking/checkin-dialog";
+import {
+  RETURN_TO_ORIGIN,
+  ReturnLocationFields,
+  ReturnLocationSelect,
+} from "~/components/booking/return-location-select";
 import { Form } from "~/components/custom-form";
 import { CheckIcon } from "~/components/icons/library";
 import ImageWithPreview from "~/components/image-with-preview/image-with-preview";
@@ -70,6 +76,7 @@ import {
   TooltipTrigger,
 } from "~/components/shared/tooltip";
 import { isBookingEarlyCheckin } from "~/modules/booking/helpers";
+import type { ReturnOrigin } from "~/modules/booking/return-location";
 import type { loader } from "~/routes/_layout+/bookings.$bookingId.overview.checkin-assets";
 import type {
   AssetFromQr,
@@ -96,6 +103,7 @@ import { buildPartialCheckinBlockers } from "./partial-checkin-blockers";
 import {
   isFinalScannerCheckin,
   parseDispositionState,
+  returnedUnitsEntered,
 } from "./partial-checkin-final";
 import {
   hasUnitsOut,
@@ -173,6 +181,12 @@ type QtyDispositionState = {
   returned: string;
   lost: string;
   damaged: string;
+  /**
+   * Where the returned units go: a location id, or {@link RETURN_TO_ORIGIN}
+   * for back where they came from. Lives with the quantities because it
+   * resets to the origin whenever the returned units drop to 0.
+   */
+  returnTo: string;
 };
 
 /** Keyed by `bookingAssetId` (the slice), not `asset.id`. */
@@ -218,6 +232,16 @@ type DispositionContextValue = {
    * re-renders don't keep stealing focus.
    */
   recentlyAddedBookingAssetId: string | null;
+  /**
+   * The "Return to" picker's data. `originBySliceId` holds only standalone
+   * slices, so a kit slice never shows the picker; `canChoose` is false for a
+   * caller who may not move units, and then nothing is offered.
+   */
+  returnLocation: {
+    canChoose: boolean;
+    options: ReadonlyArray<{ id: string; name: string }>;
+    originBySliceId: ReadonlyMap<string, ReturnOrigin>;
+  };
 };
 
 const DispositionContext = createContext<DispositionContextValue | null>(null);
@@ -361,6 +385,8 @@ export default function PartialCheckinDrawer({
     qtyUnitsOutByAssetId,
     assetIdsStillOut,
     expectedKits,
+    canChooseReturnLocation,
+    returnLocationOptions,
   } = useLoaderData<typeof loader>();
 
   // Get the scanned items from jotai
@@ -409,18 +435,27 @@ export default function PartialCheckinDrawer({
       field: keyof QtyDispositionState,
       value: string
     ) => {
-      setDispositions((prev) => ({
-        ...prev,
-        [bookingAssetId]: {
+      setDispositions((prev) => {
+        const next: QtyDispositionState = {
           primary: prev[bookingAssetId]?.primary ?? "",
           returned: prev[bookingAssetId]?.returned ?? "",
           lost: prev[bookingAssetId]?.lost ?? "",
           damaged: prev[bookingAssetId]?.damaged ?? "",
+          returnTo: prev[bookingAssetId]?.returnTo ?? RETURN_TO_ORIGIN,
           [field]: value,
-        },
-      }));
+        };
+        // With nothing returned there is nothing to send anywhere: the pick
+        // goes back to the origin, so it is never posted stale.
+        const consumptionType =
+          qtyRemainingByBookingAssetId?.[bookingAssetId]?.consumptionType ??
+          null;
+        if (returnedUnitsEntered(next, consumptionType) <= 0) {
+          next.returnTo = RETURN_TO_ORIGIN;
+        }
+        return { ...prev, [bookingAssetId]: next };
+      });
     },
-    []
+    [qtyRemainingByBookingAssetId]
   );
 
   // Filter and prepare data for component rendering
@@ -635,6 +670,7 @@ export default function PartialCheckinDrawer({
             returned: "",
             lost: "",
             damaged: "",
+            returnTo: RETURN_TO_ORIGIN,
           },
         };
         changed = true;
@@ -973,18 +1009,67 @@ export default function PartialCheckinDrawer({
     assetIdByBookingAssetId,
   ]);
 
+  /** Standalone slices' origins, the picker's first option. */
+  const returnOriginBySliceId = useMemo(() => {
+    const map = new Map<string, ReturnOrigin>();
+    for (const a of expectedAssets) {
+      if (a.kind === "QUANTITY_TRACKED" && a.returnOrigin) {
+        map.set(a.bookingAssetId, a.returnOrigin);
+      }
+    }
+    return map;
+  }, [expectedAssets]);
+
+  const returnLocation = useMemo(
+    () => ({
+      canChoose: Boolean(canChooseReturnLocation),
+      options: returnLocationOptions ?? [],
+      originBySliceId: returnOriginBySliceId,
+    }),
+    [canChooseReturnLocation, returnLocationOptions, returnOriginBySliceId]
+  );
+
+  /**
+   * The rows sent somewhere other than their origin, posted as
+   * `returnLocation[<slice>]` fields. Only slices in this batch, with
+   * returned units, that offer the picker.
+   */
+  const returnLocationChoices = useMemo(() => {
+    if (!returnLocation.canChoose) return [];
+    return [...activatedQtyBookingAssetIds].flatMap((baId) => {
+      const state = dispositions[baId];
+      const consumptionType =
+        qtyRemainingByBookingAssetId?.[baId]?.consumptionType ?? null;
+      if (
+        !state?.returnTo ||
+        !returnLocation.originBySliceId.has(baId) ||
+        returnedUnitsEntered(state, consumptionType) <= 0
+      ) {
+        return [];
+      }
+      return [{ sliceId: baId, locationId: state.returnTo }];
+    });
+  }, [
+    returnLocation,
+    activatedQtyBookingAssetIds,
+    dispositions,
+    qtyRemainingByBookingAssetId,
+  ]);
+
   const dispositionCtxValue = useMemo<DispositionContextValue>(
     () => ({
       dispositions,
       qtyRemainingByBookingAssetId: qtyRemainingByBookingAssetId ?? {},
       updateField,
       recentlyAddedBookingAssetId,
+      returnLocation,
     }),
     [
       dispositions,
       qtyRemainingByBookingAssetId,
       updateField,
       recentlyAddedBookingAssetId,
+      returnLocation,
     ]
   );
 
@@ -1429,6 +1514,7 @@ export default function PartialCheckinDrawer({
             isLoading={isLoading}
             hasBlockers={hasBlockers}
             checkinsJson={checkinsJson}
+            returnLocationChoices={returnLocationChoices}
           />
         }
         title={progressLabel}
@@ -2009,8 +2095,12 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
  *     consumable units back to the pool (real-life case: 20
  *     batteries booked, 5 consumed, 15 returned unused).
  *
+ * Under the inputs, a standalone slice with returned units shows the
+ * "Return to" picker when the caller may move units. It unmounts when the
+ * returned units drop to 0, and the pick resets to the origin then.
+ *
  * Renders nothing for INDIVIDUAL assets, assets not in the booking, and
- * assets already fully reconciled — the caller guards on `showQtyControls`.
+ * assets already fully reconciled: the caller guards on `showQtyControls`.
  *
  * When `shouldFocusOnMount` is true, the primary input auto-focuses and
  * scrolls into view. Used by the quick-checkin flow to draw the
@@ -2028,12 +2118,13 @@ function QuantityDispositionBlock({
   >;
   shouldFocusOnMount?: boolean;
 }) {
-  const { dispositions, updateField } = useDispositionContext();
+  const { dispositions, updateField, returnLocation } = useDispositionContext();
   const state = dispositions[bookingAssetId] ?? {
     primary: "",
     returned: "",
     lost: "",
     damaged: "",
+    returnTo: RETURN_TO_ORIGIN,
   };
   const parsed = parseDispositionState(state);
   const total = parsed.primary + parsed.returned + parsed.lost + parsed.damaged;
@@ -2048,6 +2139,14 @@ function QuantityDispositionBlock({
     parsed.damaged > 0;
 
   const primaryLabel = isOneWay ? "Consumed" : "Returned";
+
+  // The "Return to" row: a standalone slice, a caller who may move units,
+  // and units actually being returned in this batch.
+  const returnOrigin = returnLocation.originBySliceId.get(bookingAssetId);
+  const showReturnTo =
+    returnLocation.canChoose &&
+    Boolean(returnOrigin) &&
+    returnedUnitsEntered(state, info.consumptionType) > 0;
 
   const primaryInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -2192,6 +2291,16 @@ function QuantityDispositionBlock({
             pending
           </span>
         </div>
+      ) : null}
+
+      {showReturnTo && returnOrigin ? (
+        <ReturnLocationSelect
+          sliceId={bookingAssetId}
+          origin={returnOrigin}
+          options={returnLocation.options}
+          value={state.returnTo}
+          onChange={(value) => updateField(bookingAssetId, "returnTo", value)}
+        />
       ) : null}
     </div>
   );
@@ -2391,6 +2500,8 @@ type CustomFormProps = {
    * array.
    */
   checkinsJson: string;
+  /** Rows sent somewhere other than their origin; posted as hidden fields. */
+  returnLocationChoices: ReadonlyArray<{ sliceId: string; locationId: string }>;
 };
 
 const CustomForm = ({
@@ -2401,6 +2512,7 @@ const CustomForm = ({
   isLoading,
   hasBlockers,
   checkinsJson,
+  returnLocationChoices,
 }: CustomFormProps) => {
   /** Use state instead of ref so the component re-renders once the form
    * mounts — this guarantees portalContainer is always the real DOM node
@@ -2428,6 +2540,8 @@ const CustomForm = ({
         {checkinsJson ? (
           <input type="hidden" name="checkins" value={checkinsJson} />
         ) : null}
+
+        <ReturnLocationFields choices={returnLocationChoices} />
 
         {selectedBookingAssetIds.map((bookingAssetId, index) => (
           <input

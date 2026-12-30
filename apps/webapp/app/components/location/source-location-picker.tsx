@@ -15,8 +15,14 @@
  * the list, focusable and read out as unavailable, so the operator learns why
  * it cannot be chosen, but neither a click nor a key picks it.
  *
+ * A caller with a long list (every workspace location) passes `searchLabel`:
+ * the popover then opens on a search box that narrows the options by label.
+ * ArrowDown moves from the box into the list, ArrowUp on the first option
+ * moves back, and Enter in the box picks the first enabled match.
+ *
  * @see {@link file://../assets/custody-source-select.tsx}
  * @see {@link file://../booking/checkout-source-select.tsx}
+ * @see {@link file://../booking/return-location-select.tsx}
  */
 
 import type { KeyboardEvent } from "react";
@@ -65,7 +71,24 @@ export type SourceLocationPickerProps = {
   compact?: boolean;
   /** Classes for the trigger's box, to fit it to the row it sits in. */
   triggerClassName?: string;
+  /**
+   * Accessible name of a search box at the top of the list. Set it to show
+   * the box; leave unset for a short list.
+   */
+  searchLabel?: string;
 };
+
+/**
+ * True while an input method (Japanese, Chinese, Korean) composes text: Enter
+ * and the arrows then pick its candidates and must not move or pick an option.
+ * Safari reports those keys as keyCode 229 instead of `isComposing`.
+ *
+ * @param event - The key event from the search box or the list
+ * @returns Whether the key belongs to the input method
+ */
+function isComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
+}
 
 /**
  * A single-choice popover list of a pool's locations.
@@ -83,10 +106,19 @@ export function SourceLocationPicker({
   disabled = false,
   compact = false,
   triggerClassName,
+  searchLabel,
 }: SourceLocationPickerProps) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [query, setQuery] = useState("");
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const searchable = Boolean(searchLabel);
+  /** The options the search leaves; every option when there is no search. */
+  const needle = query.trim().toLowerCase();
+  const visible = needle
+    ? options.filter((option) => option.label.toLowerCase().includes(needle))
+    : options;
   /** One entry per option, so the arrow keys can move focus with the highlight. */
   const itemRefs = useRef<(HTMLLIElement | null)[]>([]);
 
@@ -108,11 +140,20 @@ export function SourceLocationPicker({
    * one choice.
    */
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(event)) return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
+    if (event.target === searchRef.current) {
+      if (event.key === "ArrowDown") itemRefs.current[0]?.focus();
+      return;
+    }
+    if (event.key === "ArrowUp" && highlightedIndex === 0 && searchable) {
+      searchRef.current?.focus();
+      return;
+    }
     const next =
       event.key === "ArrowDown"
-        ? Math.min(highlightedIndex + 1, options.length - 1)
+        ? Math.min(highlightedIndex + 1, visible.length - 1)
         : Math.max(highlightedIndex - 1, 0);
     itemRefs.current[next]?.focus();
   };
@@ -124,6 +165,7 @@ export function SourceLocationPicker({
         if (disabled && next) return;
         setOpen(next);
         if (next) {
+          setQuery("");
           const index = options.findIndex((o) => o.value === value);
           setHighlightedIndex(index >= 0 ? index : 0);
         }
@@ -179,13 +221,42 @@ export function SourceLocationPicker({
           }}
           // Open on the selected option (set in `onOpenChange`), not on the
           // first one the popover would focus by default.
+          // A searchable list opens on its search box instead.
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            itemRefs.current[highlightedIndex]?.focus();
+            if (searchable) searchRef.current?.focus();
+            else itemRefs.current[highlightedIndex]?.focus();
           }}
         >
+          {searchable ? (
+            <div className="sticky top-0 border-b border-gray-100 bg-white p-2">
+              <input
+                ref={searchRef}
+                type="search"
+                aria-label={searchLabel}
+                placeholder="Search"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setHighlightedIndex(0);
+                }}
+                onKeyDown={(event) => {
+                  if (isComposing(event) || event.key !== "Enter") return;
+                  event.preventDefault();
+                  const first = visible.find((option) => !option.disabled);
+                  if (first) choose(first);
+                }}
+                className="w-full rounded border border-gray-300 px-2 py-1 text-sm text-gray-900 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+              />
+            </div>
+          ) : null}
+          {visible.length === 0 ? (
+            <p className="px-4 py-2 text-sm text-gray-500">
+              No locations found
+            </p>
+          ) : null}
           <ul role="listbox" aria-label={listLabel} className="py-1">
-            {options.map((option, index) => {
+            {visible.map((option, index) => {
               const isSelected = option.value === value;
               return (
                 <li

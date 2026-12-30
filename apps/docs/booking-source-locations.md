@@ -83,6 +83,46 @@ same order as a booking without sources: the standalone slice first, then kit
 slices. Each slice takes at most what it has out, and every log is tagged with
 the slice it came back to.
 
+### Return location
+
+At check-in the operator can pick, per row, where the returned units go. The
+choice is one location per standalone quantity-tracked slice; a row's units
+never split across locations. The default, "Where they came from", moves
+nothing.
+
+- **What moves.** Only returned units. Consumed, lost and damaged units still
+  come off the location they left from. A location other than the origin
+  becomes the units' new home: the manual placement moves there, recorded in
+  the stock ledger as a pure move. The RETURN log keeps recording the origin.
+- **Where they leave from.** Each settled return piece leaves its LOCATION
+  row's location. Units out from Unplaced, an UNKNOWN row, or a LEGACY slice
+  with no recorded source leave Unplaced, capped by what is unplaced. A
+  location row is capped the same way when its placement shrank while the
+  units were out. Anything past the cap stays put and the check-in still
+  succeeds.
+- **Short moves are reported.** When a chosen location receives fewer units
+  than were returned to it, the operator is told, one sentence per asset and
+  location: `Only 2 of 10 pcs of "ZZ Boards" moved to ZZ Warehouse. The rest
+stay where they were.` The web adds it to the check-in toast; the phone
+  adds it to its "Checked In" alert, from the partial check-in response's
+  `returnMoveShortfalls` (`{ assetId, assetTitle, toLocationName, requested,
+moved, message }`, empty when every unit moved, absent on an older server).
+- **Never moved.** Kit slices (their units follow the kit) and INDIVIDUAL
+  assets get no picker, and the server ignores choices for them.
+- **When.** The moves run in the check-in transaction, after the settlement is
+  committed (so this booking's own returned units no longer read as out), under
+  the asset locks the check-in already holds. Asset and location notes are
+  written after the transaction.
+- **Who.** Choosing needs `booking: checkin` plus `asset: update`, resolved by
+  `canChooseReturnLocation` (`modules/booking/return-location.server.ts`).
+  Without it the picker is hidden; a request that sends choices anyway is a
+  403, and a destination outside the workspace is a 400 naming the asset.
+- **Where it shows.** The web scan check-in drawer and, on the phone, the
+  check-in sheet and the scanner's check-in list. Requests carry
+  `returnLocation[<sliceId>]` form fields (web) or a `returnLocations` record
+  keyed by slice or asset id (mobile). Header and bulk check-in have no rows and
+  keep the default.
+
 ### Location page
 
 For a pool, the location page reads, for example, "8 here · 2 out on bookings ·

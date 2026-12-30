@@ -29,6 +29,7 @@ import {
 import type * as BookingServiceServer from "~/modules/booking/service.server";
 import type * as CapacityModule from "~/modules/booking/sources/capacity.server";
 
+import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { loader } from "~/routes/api+/mobile+/bookings.$bookingId";
 
 import { assertIsDataWithResponseInit } from "@helpers/assertions";
@@ -246,9 +247,11 @@ async function getBooking(headers?: Record<string, string>) {
         slices: Array<{
           bookingAssetId: string;
           sourceLocation: { id: string; name: string } | null;
+          returnOrigin?: { locationId: string | null; label: string };
         }>;
       }>;
     };
+    canChooseReturnLocation: boolean;
     checkoutSourceQuestions: Array<{
       sliceId: string;
       defaultLocationId: string | null;
@@ -493,5 +496,76 @@ describe("GET /api/mobile/bookings/:bookingId source locations", () => {
 
     expect(body.checkoutSourceQuestions).toEqual([]);
     expect(db.asset.findMany).not.toHaveBeenCalled();
+  });
+
+  describe("return origins", () => {
+    /** A live booking with a standalone pool slice, a kit slice and a camera. */
+    function liveBooking() {
+      vi.mocked(db.booking.findFirst).mockResolvedValue(
+        bookingRow("ONGOING", [
+          {
+            id: "ba-pool",
+            quantity: 10,
+            assetKitId: null,
+            sourceLocationId: "loc-studio",
+            sourceAllocation: "LEGACY",
+            asset: POOL,
+          },
+          {
+            id: "ba-pool-kit",
+            quantity: 2,
+            assetKitId: "ak-1",
+            sourceLocationId: null,
+            sourceAllocation: "KIT",
+            asset: POOL,
+          },
+          {
+            id: "ba-cam",
+            quantity: 1,
+            assetKitId: null,
+            sourceLocationId: null,
+            sourceAllocation: "LEGACY",
+            asset: CAMERA,
+          },
+        ]) as never
+      );
+      vi.mocked(db.location.findMany).mockResolvedValue([
+        { id: "loc-studio", name: "Studio" },
+      ] as never);
+    }
+
+    const sliceOf = (
+      body: Awaited<ReturnType<typeof getBooking>>,
+      id: string
+    ) =>
+      body.booking.assets
+        .flatMap((asset) => asset.slices)
+        .find((s) => s.bookingAssetId === id);
+
+    it("names where a standalone pool slice came from, for a caller who may update assets", async () => {
+      liveBooking();
+      vi.mocked(hasPermission).mockResolvedValue(true);
+
+      const body = await getBooking();
+
+      expect(body.canChooseReturnLocation).toBe(true);
+      expect(sliceOf(body, "ba-pool")?.returnOrigin).toEqual({
+        locationId: "loc-studio",
+        label: "Studio",
+      });
+      // Kit slices and individual assets get no picker, so no origin.
+      expect(sliceOf(body, "ba-pool-kit")?.returnOrigin).toBeUndefined();
+      expect(sliceOf(body, "ba-cam")?.returnOrigin).toBeUndefined();
+    });
+
+    it("sends no origins and a false flag to a caller who may not update assets", async () => {
+      liveBooking();
+      vi.mocked(hasPermission).mockResolvedValue(false);
+
+      const body = await getBooking();
+
+      expect(body.canChooseReturnLocation).toBe(false);
+      expect(sliceOf(body, "ba-pool")?.returnOrigin).toBeUndefined();
+    });
   });
 });

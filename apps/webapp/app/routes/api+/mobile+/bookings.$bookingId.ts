@@ -57,6 +57,11 @@ import {
 } from "~/modules/booking/extend-eligibility";
 import { isBookingArchivable } from "~/modules/booking/helpers";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
+import type { ReturnOrigin } from "~/modules/booking/return-location";
+import {
+  canChooseReturnLocation,
+  loadReturnOrigins,
+} from "~/modules/booking/return-location.server";
 import {
   bookingDraftVisibilityClause,
   computeBookingAssetsRemainingToCheckOut,
@@ -426,6 +431,27 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       (ba) =>
         ba.asset.type === AssetType.QUANTITY_TRACKED && isManualSourceSlice(ba)
     );
+    /**
+     * Whether the caller may choose where returned units go (`asset: update`,
+     * the right `partial-checkin` re-checks). Origins feed only that picker,
+     * so they are read only for such a caller, and only while a check-in can
+     * still happen.
+     */
+    const canChooseReturn = await canChooseReturnLocation({
+      userId: user.id,
+      organizationId,
+      access,
+      roles,
+    });
+    const returnOrigins =
+      canChooseReturn &&
+      (booking.status === "ONGOING" || booking.status === "OVERDUE")
+        ? await loadReturnOrigins({
+            organizationId,
+            bookingId: booking.id,
+            slices: booking.bookingAssets,
+          })
+        : new Map<string, ReturnOrigin>();
     const [
       sourceLocationsById,
       multiPlacedPoolIds,
@@ -491,6 +517,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
           ? ba.asset.assetKits.find((ak) => ak.id === ba.assetKitId)?.kit ??
             null
           : null;
+      // Sent only on a standalone pool slice, to a caller who may choose.
+      const returnOrigin = returnOrigins.get(ba.id);
       const slice: SliceRow = {
         bookingAssetId: ba.id,
         quantity: ba.quantity,
@@ -509,6 +537,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             hasPlacements: placedPoolIds.has(ba.asset.id),
           })?.parts ?? [],
         sourceAllocation: ba.sourceAllocation,
+        ...(returnOrigin
+          ? {
+              returnOrigin: {
+                locationId: returnOrigin.locationId,
+                label: returnOrigin.label,
+              },
+            }
+          : {}),
       };
       const existing = byAssetId.get(ba.asset.id);
       if (existing) {
@@ -1305,6 +1341,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       hasCheckoutSessions,
       canCheckout,
       canCheckin,
+      // Whether the check-in may send `returnLocations`; gates the picker.
+      canChooseReturnLocation: canChooseReturn,
       canQuickCheckin,
       canCheckinAll,
       canQuickCheckout,

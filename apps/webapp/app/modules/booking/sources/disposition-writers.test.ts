@@ -100,6 +100,11 @@ const CALLERS: Record<string, CallerEntry> = {
     assetLock: "lockAssetRowsForQuantityUpdate",
     bookingLock: "lockForKitSliceRemoval",
   },
+  "modules/booking/sources/apply-return-moves.server.ts#applyReturnMoves": {
+    writesBookingDispositions: false,
+    lock: "none of its own: runs inside a check-in transaction that already holds the booking lock and every moved asset's lock (MOVE rows, no booking)",
+    mustCall: [],
+  },
   "modules/asset-import/chunk-writer.server.ts#writeImportChunk": {
     writesBookingDispositions: false,
     lock: "none needed: the imported assets are created in the same transaction (INITIAL stock)",

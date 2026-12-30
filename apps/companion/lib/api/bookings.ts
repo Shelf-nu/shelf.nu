@@ -1,6 +1,7 @@
 import type { ApproveBookingBody } from "../booking-approval-view";
 import type { BookingMethod } from "../booking-method";
 import { withBookingMethod } from "../booking-method";
+import { buildPartialCheckinBody } from "../checkin-return-location";
 import {
   bookingActivityResult,
   type BookingActivityResult,
@@ -269,6 +270,10 @@ export const bookingsApi = {
    * Partial check-in: check in specific assets. `method` says how the app
    * collected them (scanned or selected); the server records it on the
    * booking's activity and prints it on the receipt. See `lib/booking-method`.
+   * `returnLocations` sends returned units somewhere other than where they
+   * came from, keyed by `bookingAssetId` or `assetId`; build it with
+   * `buildReturnLocations` (`lib/checkin-return-location`), which leaves it
+   * undefined when nothing was chosen.
    */
   partialCheckinBooking: (
     orgId: string,
@@ -276,14 +281,22 @@ export const bookingsApi = {
     assetIds: string[],
     timeZone?: string,
     checkins?: CheckinDisposition[],
-    method?: BookingMethod
+    method?: BookingMethod,
+    returnLocations?: Record<string, string>
   ) =>
     apiFetch<PartialCheckinResponse>(
       `/api/mobile/bookings/partial-checkin?orgId=${orgId}`,
       {
         method: "POST",
         body: JSON.stringify(
-          withBookingMethod({ bookingId, assetIds, checkins, timeZone }, method)
+          buildPartialCheckinBody({
+            bookingId,
+            assetIds,
+            checkins,
+            returnLocations,
+            timeZone,
+            method,
+          })
         ),
         // why: non-idempotent — per-unit dispositions carry no request key, so
         // a timed-out-but-landed request re-sent would return the units twice.

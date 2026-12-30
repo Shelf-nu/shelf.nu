@@ -2,6 +2,7 @@ import type { BookingStatus } from "@prisma/client";
 import { atom } from "jotai";
 import type { Getter, Setter } from "jotai";
 import { getPrimaryLocation } from "~/modules/asset/utils";
+import type { ReturnOrigin } from "~/modules/booking/return-location";
 import type {
   AssetFromQr,
   KitFromQr,
@@ -651,6 +652,13 @@ export type BookingExpectedAsset =
         damaged: number;
       };
       consumptionType: "ONE_WAY" | "TWO_WAY" | null;
+      /**
+       * Where the slice's returned units go when the operator picks nothing,
+       * for the check-in drawer's "Return to" picker. Set only on standalone
+       * slices (kit units follow the kit's location, so kit slices get no
+       * picker), and only for a caller who may choose a return location.
+       */
+      returnOrigin?: ReturnOrigin;
     });
 
 export type BookingCheckinSessionInfo = {

@@ -29,6 +29,13 @@ import { markAssetChanged } from "@/lib/asset-refresh";
 import { markKitChanged } from "@/lib/kit-refresh";
 import { api, getApiBaseUrl } from "@/lib/api";
 import { BOOKING_METHOD } from "@/lib/booking-method";
+import {
+  describeReturnOriginOption,
+  scannedReturnLocations,
+  scannerReturnOriginFor,
+  setReturnChoice,
+  withReturnMoveShortfalls,
+} from "@/lib/checkin-return-location";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
 import {
   BOOKING_SCAN_SENT,
@@ -46,6 +53,10 @@ import { openQrWebPage } from "@/lib/deep-links";
 import { resolveSelfTeamMember } from "@/lib/self-team-member";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
+import {
+  ReturnLocationPicker,
+  type ReturnLocationChoice,
+} from "@/components/return-location-picker";
 import { QuantityInputSheet } from "@/components/quantity-input-sheet";
 import { CheckoutSourceSheet } from "@/components/checkout-source-sheet";
 import { questionsForCheckouts } from "@/lib/custody-source-options";
@@ -351,6 +362,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // RESERVED, ONGOING and OVERDUE bookings, so an operator can keep taking the
   // rest after a first batch has flipped the booking to ONGOING.
   const isBookingCheckoutMode = isBookingMode && bookingAction === "checkout";
+  // Scan-to-check-in: scanned rows go back in whole, and a standalone pool
+  // row can be sent to another location ("Return to").
+  const isBookingCheckinMode = isBookingMode && bookingAction === "checkin";
 
   // Filter scanner actions based on the user's role in the current org
   const availableActions = useMemo(
@@ -451,6 +465,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     []
   );
   const [isBookingSubmitting, setIsBookingSubmitting] = useState(false);
+  // Check-in "Return to" choices by asset id (the scanner names no slice), and
+  // the row whose picker is open. A row sent back where it came from has no
+  // entry; a choice for a row no longer in the list is never sent.
+  const [returnChoices, setReturnChoices] = useState<
+    Record<string, ReturnLocationChoice>
+  >({});
+  const [returnPickerAssetId, setReturnPickerAssetId] = useState<string | null>(
+    null
+  );
   // The booking scanner is a stack screen: back, the back swipe, Android back
   // and a Bookings tab re-tap remove it, and its scan list with it. For those
   // (BOOKING_SCAN_BACK_ACTIONS) it stays put with a notice while a request is
@@ -558,6 +581,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // out yet: a check-out reaching one asks where its units come from. Empty
     // when nothing needs asking, or from a server that does not send it.
     checkoutSourceQuestions: CheckoutSourceQuestion[];
+    // Whether a check-in may choose where returned units go; gates the
+    // "Return to" line. False from a server that does not send it.
+    canChooseReturnLocation: boolean;
   } | null>(null);
   const bookingName = bookingCtx?.name;
   // Decides which booking read may be stored: one that started after the last
@@ -603,6 +629,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         ),
         requireExplicitCheckout: !canOfferQuickCheckout(data),
         checkoutSourceQuestions: data.checkoutSourceQuestions ?? [],
+        canChooseReturnLocation: data.canChooseReturnLocation ?? false,
       };
       if (!bookingCtxWrites.accept(ticket)) return null;
       setBookingCtx(ctx);
@@ -779,6 +806,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     lastScanRef.current = "";
     setScannedItems([]);
     setBookingCheckinItems([]);
+    setReturnChoices({});
+    setReturnPickerAssetId(null);
     // The booking belongs to the workspace that was open. Its refetch bails
     // on failure, so without this a stale context would survive the switch.
     // Not counted as a write: a read made for the workspace left behind is
@@ -2532,10 +2561,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCheckinItems((prev) =>
       prev.filter((i) => i.targetId !== targetId)
     );
+    // A row scanned again starts back at "where they came from".
+    setReturnChoices((prev) =>
+      targetId in prev
+        ? setReturnChoice<ReturnLocationChoice>(prev, targetId, null)
+        : prev
+    );
   };
 
   const clearBookingItems = () => {
     setBookingCheckinItems([]);
+    setReturnChoices({});
     lastScanRef.current = "";
   };
 
@@ -2977,7 +3013,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               timeZone,
               undefined,
               // Every row here was scanned.
-              BOOKING_METHOD.scanned
+              BOOKING_METHOD.scanned,
+              // Keyed by asset id; only rows in this submit that still offer
+              // a choice are sent.
+              scannedReturnLocations(
+                returnChoices,
+                assetIds,
+                (assetId) => returnOriginOfAsset(assetId) != null
+              )
             );
             setIsBookingSubmitting(false);
 
@@ -3002,17 +3045,23 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   }
                 : prev
             );
-            const msg = describeBatchResult({
-              direction: "checkin",
-              counts: batch,
-              isComplete: result?.isComplete,
-              bookingName,
-            });
+            // Return locations that received fewer units than were
+            // returned follow the batch summary, one line each.
+            const msg = withReturnMoveShortfalls(
+              describeBatchResult({
+                direction: "checkin",
+                counts: batch,
+                isComplete: result?.isComplete,
+                bookingName,
+              }),
+              result?.returnMoveShortfalls
+            );
             Alert.alert("Checked In", msg, [
               {
                 text: "OK",
                 onPress: () => {
                   setBookingCheckinItems([]);
+                  setReturnChoices({});
                   lastScanRef.current = "";
                   // The check-in mutated the booking — flag the detail to
                   // refetch past its freshness gate on next focus.
@@ -3333,11 +3382,37 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     ? batchDrawerItems.find((item) => item.qrId === quantityEditQrId) ?? null
     : null;
   const showBookingDrawer = isBookingMode && bookingCheckinItems.length > 0;
+  /**
+   * The "Return to" line of a scanned check-in row: shown for a standalone
+   * two-way pool row when the caller may choose, naming the picked location
+   * or the origin. Submit sends a choice only while its row still offers one.
+   */
+  const returnOriginOfAsset = (assetId: string) => {
+    if (!isBookingCheckinMode || !bookingCtx?.canChooseReturnLocation) {
+      return null;
+    }
+    const row = bookingCtx.bookedAssets.find((a) => a.id === assetId);
+    return row ? scannerReturnOriginFor(row) : null;
+  };
+  const returnToFor = (item: ScannedItem) => {
+    if (item.type !== "asset") return undefined;
+    const origin = returnOriginOfAsset(item.targetId);
+    if (!origin) return undefined;
+    const choice = returnChoices[item.targetId];
+    return choice
+      ? { label: choice.name, moved: true }
+      : { label: describeReturnOriginOption(origin), moved: false };
+  };
+  const returnPickerOrigin = returnPickerAssetId
+    ? returnOriginOfAsset(returnPickerAssetId)
+    : null;
+
   // The booking list as its drawer shows it: an archived or out-of-service
   // row says so, a row the last submit refused carries the reason, and a
   // quantity-tracked row being added carries its units and cap.
   const bookingDrawerItems = bookingCheckinItems.map((item) => ({
     ...item,
+    returnTo: returnToFor(item),
     statusLabel: scanRowStateWords(item).join(" \u2022 "),
     quantity:
       isBookingQuantityMode && item.bookingQuantity != null
@@ -3799,6 +3874,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               onEditQuantity={
                 isBookingQuantityMode ? editBookingItemQuantity : undefined
               }
+              onEditReturnTo={
+                isBookingCheckinMode ? setReturnPickerAssetId : undefined
+              }
               title={
                 isBookingAddMode
                   ? `${bookingCheckinItems.length} unit${
@@ -3885,6 +3963,24 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             onSelect={performBulkUpdateLocation}
             onClose={() => setShowLocationPicker(false)}
           />
+
+          {/* "Return to" for one scanned check-in row */}
+          {returnPickerAssetId && returnPickerOrigin ? (
+            <ReturnLocationPicker
+              visible
+              orgId={currentOrg.id}
+              origin={returnPickerOrigin}
+              value={returnChoices[returnPickerAssetId] ?? null}
+              onChange={(next) => {
+                const assetId = returnPickerAssetId;
+                setReturnChoices((prev) =>
+                  setReturnChoice(prev, assetId, next)
+                );
+                setReturnPickerAssetId(null);
+              }}
+              onClose={() => setReturnPickerAssetId(null)}
+            />
+          ) : null}
 
           {/* Quantity sheet for a quantity-tracked asset scanned into a booking */}
           {qtyPrompt && (

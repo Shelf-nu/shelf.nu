@@ -97,6 +97,14 @@ import {
 import { buildExtendPayload, canOfferExtend } from "@/lib/booking-extend";
 import { BOOKING_METHOD } from "@/lib/booking-method";
 import {
+  buildReturnLocations,
+  checkinSliceIdFor,
+  hasKitSlices,
+  returnOriginFor,
+  setReturnChoice,
+  withReturnMoveShortfalls,
+} from "@/lib/checkin-return-location";
+import {
   bookingScanHref,
   takeScannerOpening,
   type BookingScanAction,
@@ -229,6 +237,9 @@ function BookingDetailScreen({ id }: { id: string }) {
   // completes the booking whatever went out. The workspace's explicit-check-in
   // policy is already folded in by the server.
   const [canCheckinAll, setCanCheckinAll] = useState(false);
+  // Whether a check-in may choose where returned units go; gates the
+  // disposition sheet's "Return to" row. The server refuses choices without it.
+  const [canChooseReturnLocation, setCanChooseReturnLocation] = useState(false);
   // Whether the workspace allows this role the quick check-in at all. Kept
   // apart from `canCheckinAll` (which also folds in the booking's state and
   // the permission) so the screen can say WHY "Check In All" is missing when
@@ -354,10 +365,13 @@ function BookingDetailScreen({ id }: { id: string }) {
 
   // Sequential disposition picker for checking IN quantity-tracked assets:
   // walk each QT asset asking returned/consumed/lost/damaged, then submit.
+  // `returnLocations` holds each row's "Return to" choice by slice id; a row
+  // sent back where it came from has no entry.
   const [checkinQueue, setCheckinQueue] = useState<{
     queue: BookingAsset[];
     index: number;
     collected: CheckinDisposition[];
+    returnLocations: Record<string, string>;
     individualIds: string[];
     batch: SelectionCounts;
   } | null>(null);
@@ -387,6 +401,7 @@ function BookingDetailScreen({ id }: { id: string }) {
         data.canCheckinAll ?? (data.canCheckin && data.canQuickCheckin)
       );
       setCanQuickCheckin(data.canQuickCheckin ?? true);
+      setCanChooseReturnLocation(data.canChooseReturnLocation ?? false);
       setCanQuickCheckout(canOfferQuickCheckout(data));
       setBookingActions(data.bookingActions);
       setSourceQuestions(data.checkoutSourceQuestions ?? []);
@@ -647,12 +662,14 @@ function BookingDetailScreen({ id }: { id: string }) {
   // `batch` = the selection as the confirm and the button counted it, which the
   // success message names. `closeSheet` runs only once the server accepts, so a
   // refused check-in keeps the disposition sheet open with every collected
-  // disposition intact.
+  // disposition intact. `returnLocations` = each row's "Return to" choice by
+  // slice id; empty sends every returned unit back where it came from.
   const submitCheckin = async (
     assetIds: string[],
     checkins: CheckinDisposition[],
     batch: SelectionCounts,
-    closeSheet?: () => void
+    closeSheet?: () => void,
+    returnLocations: Record<string, string> = {}
   ) => {
     if (!booking || !currentOrg) return;
     const orgId = currentOrg.id;
@@ -668,19 +685,25 @@ function BookingDetailScreen({ id }: { id: string }) {
           getTimeZone(),
           checkins.length > 0 ? checkins : undefined,
           // Rows ticked in this screen's list, never scanned.
-          BOOKING_METHOD.selected
+          BOOKING_METHOD.selected,
+          buildReturnLocations(returnLocations)
         ),
       onAccepted: ({ data }) => {
         closeSheet?.();
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         // Mutation changed this booking — force the list to refetch.
         markBookingsListDirty();
-        const msg = describeBatchResult({
-          direction: "checkin",
-          counts: batch,
-          isComplete: data?.isComplete,
-          bookingName,
-        });
+        // Return locations that received fewer units than were returned
+        // follow the batch summary, one line each.
+        const msg = withReturnMoveShortfalls(
+          describeBatchResult({
+            direction: "checkin",
+            counts: batch,
+            isComplete: data?.isComplete,
+            bookingName,
+          }),
+          data?.returnMoveShortfalls
+        );
         Alert.alert("Checked In", msg, [
           {
             text: "OK",
@@ -733,6 +756,7 @@ function BookingDetailScreen({ id }: { id: string }) {
       queue: qtAssets,
       index: 0,
       collected: [],
+      returnLocations: {},
       individualIds,
       batch,
     });
@@ -3324,23 +3348,44 @@ function BookingDetailScreen({ id }: { id: string }) {
           unitOfMeasure={checkinQueue.queue[checkinQueue.index].unitOfMeasure}
           isLast={checkinQueue.index + 1 >= checkinQueue.queue.length}
           isSubmitting={isActioning}
-          onSubmit={(value: CheckinDispositionValue) => {
+          orgId={currentOrg?.id}
+          canChooseReturnLocation={canChooseReturnLocation}
+          returnOrigin={returnOriginFor(checkinQueue.queue[checkinQueue.index])}
+          hasKitUnits={hasKitSlices(checkinQueue.queue[checkinQueue.index])}
+          onSubmit={(
+            value: CheckinDispositionValue,
+            returnLocationId: string | null
+          ) => {
             const cur = checkinQueue.queue[checkinQueue.index];
             const collected = [
               ...checkinQueue.collected,
               {
                 assetId: cur.id,
+                // Names the slice only when the row has exactly one; a row
+                // across several slices lets the server spread the units.
+                bookingAssetId: checkinSliceIdFor(cur),
                 returned: value.returned,
                 consumed: value.consumed,
                 lost: value.lost,
                 damaged: value.damaged,
               },
             ];
+            // The choice is keyed by the slice that carries the origin, so it
+            // applies whether or not the disposition names a slice.
+            const origin = returnOriginFor(cur);
+            const returnLocations = origin
+              ? setReturnChoice(
+                  checkinQueue.returnLocations,
+                  origin.sliceId,
+                  returnLocationId
+                )
+              : checkinQueue.returnLocations;
             if (checkinQueue.index + 1 < checkinQueue.queue.length) {
               setCheckinQueue({
                 ...checkinQueue,
                 index: checkinQueue.index + 1,
                 collected,
+                returnLocations,
               });
             } else {
               // The last asset submits with the sheet still open. The queue
@@ -3350,7 +3395,8 @@ function BookingDetailScreen({ id }: { id: string }) {
                 checkinQueue.individualIds,
                 collected,
                 checkinQueue.batch,
-                () => setCheckinQueue(null)
+                () => setCheckinQueue(null),
+                returnLocations
               );
             }
           }}

@@ -1030,6 +1030,22 @@ export type BookingAssetSlice = {
    * {@link AdjustBookingSourcesInput}. Absent on older servers.
    */
   sourceAllocation?: "LEGACY" | "KIT" | "AUTO" | "MANUAL";
+  /**
+   * Where this slice's returned units go when the operator picks nothing at
+   * check-in: the "Return to" picker's first option. Sent only for a
+   * standalone pool slice, only to a caller who may choose
+   * (`canChooseReturnLocation`), and only while the booking can be checked
+   * in. Absent otherwise and on older servers.
+   */
+  returnOrigin?: ReturnOrigin;
+};
+
+/** A standalone pool slice's check-in origin, as the booking payload sends it. */
+export type ReturnOrigin = {
+  /** The origin location; null for Unplaced or an origin with no single name. */
+  locationId: string | null;
+  /** The origin's name, "Unplaced", or "Where they came from". */
+  label: string;
 };
 
 /**
@@ -1422,6 +1438,12 @@ export type BookingDetailResponse = {
    */
   canQuickCheckin: boolean;
   /**
+   * Whether a check-in may send `returnLocations` (the caller may move
+   * placements). The "Return to" picker shows only when true; the server
+   * refuses choices without the right. Absent on an older server: no picker.
+   */
+  canChooseReturnLocation?: boolean;
+  /**
    * Whether the quick "Check In All" is offered: an active booking, the
    * permission, and a workspace that allows quick check-in. It completes the
    * booking whatever went out, so unlike {@link canCheckin} it does not ask
@@ -1496,11 +1518,32 @@ export type FulfilAndCheckoutResponse = BookingActionResponse & {
   remainingCount?: number;
 };
 
+/**
+ * A chosen return location that received fewer units than were returned to
+ * it: the place they left from holds fewer now. The check-in still succeeded.
+ */
+export type ReturnMoveShortfall = {
+  assetId: string;
+  assetTitle: string;
+  toLocationName: string;
+  /** Returned units the check-in asked to move there. */
+  requested: number;
+  /** Units that moved there; less than `requested`. */
+  moved: number;
+  /** The sentence to show the operator. */
+  message: string;
+};
+
 export type PartialCheckinResponse = {
   success: boolean;
   checkedInCount: number;
   remainingCount: number;
   isComplete: boolean;
+  /**
+   * Return moves that came up short, one per asset and location. Absent on
+   * an older server.
+   */
+  returnMoveShortfalls?: ReturnMoveShortfall[];
   booking: {
     id: string;
     name: string;

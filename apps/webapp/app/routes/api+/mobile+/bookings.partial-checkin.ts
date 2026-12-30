@@ -11,6 +11,11 @@ import {
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { CLIENT_DECLARED_BOOKING_METHODS } from "~/modules/booking/checkout-method";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import {
+  mobileReturnLocationsSchema,
+  returnLocationChoicesFromRecord,
+} from "~/modules/booking/return-location";
+import { canChooseReturnLocation } from "~/modules/booking/return-location.server";
 import { partialCheckinBooking } from "~/modules/booking/service.server";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -34,7 +39,14 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
  * an ONGOING/OVERDUE booking the caller is the custodian of.
  *
  * Body: { bookingId: string, assetIds: string[], checkins?: [...],
+ *   returnLocations?: Record<string, string>,
  *   method?: "scanned" | "selected", timeZone?: string }
+ *
+ * Response: { success, checkedInCount, remainingCount, isComplete,
+ *   returnMoveShortfalls: [{ assetId, assetTitle, toLocationName, requested,
+ *   moved, message }], booking }. `returnMoveShortfalls` lists the chosen
+ *   return locations that received fewer units than were returned to them
+ *   (the check-in still succeeds); empty when every unit moved.
  *
  * `method` says how the app collected the rows. The server cannot tell a scan
  * from a tick on this route, so a bundle that sends nothing is recorded with
@@ -58,7 +70,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     await assertMobileCanUseBookings(organizationId);
 
-    const { bookingId, assetIds, checkins, method, timeZone } =
+    const { bookingId, assetIds, checkins, returnLocations, method, timeZone } =
       await parseMobileBody(
         z.object({
           bookingId: z.string().min(1),
@@ -84,6 +96,13 @@ export async function action({ request }: ActionFunctionArgs) {
             )
             .max(MAX_LIST_ITEMS)
             .optional(),
+          /**
+           * Where each standalone pool row's returned units go:
+           * `{ [bookingAssetId or assetId]: locationId }`. Optional: without
+           * it every unit returns to its origin. Moving placements takes
+           * `asset: update` on top of the check-in right.
+           */
+          returnLocations: mobileReturnLocationsSchema,
           /**
            * How the app collected the rows: Scan to Check In sends `"scanned"`,
            * Select to Check In sends `"selected"`. Optional so older bundles
@@ -120,7 +139,10 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    const { access } = await getMobileUserContext(user.id, organizationId);
+    const { access, roles } = await getMobileUserContext(
+      user.id,
+      organizationId
+    );
 
     // Someone else's draft is out of reach for every role.
     const canCheckin =
@@ -157,11 +179,23 @@ export async function action({ request }: ActionFunctionArgs) {
       ...(timeZone ? { timeZone } : {}),
     };
 
+    // Choosing a destination moves placements: it takes the right to update
+    // assets, which the service re-checks (fail closed) before it honours any
+    // choice.
+    const canMovePlacements = await canChooseReturnLocation({
+      userId: user.id,
+      organizationId,
+      access,
+      roles,
+    });
+
     const result = await partialCheckinBooking({
       id: bookingId,
       organizationId,
       assetIds,
       checkins,
+      returnLocations: returnLocationChoicesFromRecord(returnLocations),
+      canMovePlacements,
       userId: user.id,
       hints,
       // Never guessed: a bundle that declared no method is recorded as null.
@@ -173,6 +207,9 @@ export async function action({ request }: ActionFunctionArgs) {
       checkedInCount: result.checkedInAssetCount,
       remainingCount: result.remainingAssetCount,
       isComplete: result.isComplete,
+      // Chosen return locations that received fewer units than were returned
+      // to them; the app shows each `message` with its success feedback.
+      returnMoveShortfalls: result.returnMoveShortfalls,
       booking: {
         id: result.booking.id,
         name: result.booking.name,

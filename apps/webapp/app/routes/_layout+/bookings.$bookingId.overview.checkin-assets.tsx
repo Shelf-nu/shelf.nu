@@ -29,6 +29,13 @@ import {
   computeUnitsStillOutByAsset,
 } from "~/modules/booking/checkout-attribution";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import type { ReturnOrigin } from "~/modules/booking/return-location";
+import type { ReturnLocationOption } from "~/modules/booking/return-location.server";
+import {
+  canChooseReturnLocation,
+  loadReturnLocationOptions,
+  loadReturnOrigins,
+} from "~/modules/booking/return-location.server";
 import {
   checkinAssets,
   getBooking,
@@ -364,10 +371,38 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     });
 
     /**
-     * Drawer "expected assets" list — one entry per BookingAsset row.
-     * Polish-6 multi-row slices get separate entries so the user can
-     * see "kit-driven slice done" alongside "standalone slice still
-     * pending" instead of an aggregated half-truth.
+     * The "Return to" picker's data: each standalone slice's origin (the
+     * picker's first option) and the workspace locations. Both feed only the
+     * picker, which a caller who may not move units (`asset: update`, the
+     * right the action checks) never sees, so neither is read for them.
+     */
+    const canChooseReturn = await canChooseReturnLocation({
+      userId,
+      organizationId,
+      access,
+      // The membership requirePermission already read.
+      roles: userOrganizations.find((o) => o.organization.id === organizationId)
+        ?.roles,
+    });
+    const returnOrigins = canChooseReturn
+      ? await loadReturnOrigins({
+          organizationId,
+          bookingId: booking.id,
+          slices: booking.bookingAssets,
+        })
+      : new Map<string, ReturnOrigin>();
+    // Only a row with an origin shows the picker, so the workspace's
+    // locations are read only when at least one row has one.
+    const returnLocationOptions: ReturnLocationOption[] =
+      returnOrigins.size > 0
+        ? await loadReturnLocationOptions({ organizationId })
+        : [];
+
+    /**
+     * Drawer "expected assets" list: one entry per BookingAsset row. An
+     * asset on several slices gets one entry per slice, so the user can see
+     * "kit-driven slice done" alongside "standalone slice still pending"
+     * instead of an aggregated half-truth.
      */
     const expectedAssets: BookingExpectedAsset[] = booking.bookingAssets.map(
       (ba) => {
@@ -427,6 +462,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
               damaged: 0,
             },
             consumptionType: qty?.consumptionType ?? null,
+            ...(returnOrigins.has(ba.id)
+              ? { returnOrigin: returnOrigins.get(ba.id) }
+              : {}),
           };
         }
 
@@ -490,6 +528,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       assetIdsStillOut,
       expectedAssets,
       expectedKits,
+      canChooseReturnLocation: canChooseReturn,
+      returnLocationOptions,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
@@ -526,6 +566,18 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
     const formData = await request.formData();
 
+    // Choosing where returned units go moves their placements, so it takes
+    // the right to update assets on top of the right to check in. The roles
+    // are the membership `requirePermission` already read.
+    const canMovePlacements = await canChooseReturnLocation({
+      userId,
+      organizationId,
+      access,
+      // The membership requirePermission already read.
+      roles: userOrganizations.find((o) => o.organization.id === organizationId)
+        ?.roles,
+    });
+
     // Everything on this page went through the scanner, except the slices the
     // drawer names in `selectedBookingAssetIds`: those were checked "without
     // scanning" and are recorded as selected.
@@ -537,6 +589,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       userId,
       authSession,
       provenance: { surface: "web", method: "scanned" },
+      canMovePlacements,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
