@@ -50,10 +50,11 @@ vi.mock("~/hooks/use-date-formatter", () => ({
 /** The message for the default DD_MM_YYYY pref. */
 const UNREADABLE_MESSAGE = "Please enter a valid date, like 24/07/2026";
 
-// Reset to the default DD_MM_YYYY pref between tests so a token override in one
-// test can't leak into the next.
+// Reset to the default DD_MM_YYYY pref and the real clock between tests so an
+// override in one test can't leak into the next.
 afterEach(() => {
   mockPrefs.current.dateFormat = "DD_MM_YYYY";
+  vi.useRealTimers();
 });
 
 describe("wire helpers", () => {
@@ -328,12 +329,19 @@ describe("DateTimePicker", () => {
 
     it("does not submit unreadable text from a noValidate form", async () => {
       const { user, input, save } = renderForm({ noValidate: true });
+      const onSubmitEvent = vi.fn<(event: Event) => void>();
+      document.addEventListener("submit", onSubmitEvent, {
+        capture: true,
+        once: true,
+      });
 
       await user.clear(input);
       await user.type(input, "nonsense");
       await user.click(save);
 
       expect(submitted).not.toHaveBeenCalled();
+      // Uncancelled, the browser posts the form itself, whatever React heard.
+      expect(onSubmitEvent.mock.lastCall?.[0].defaultPrevented).toBe(true);
       expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
     });
 
@@ -421,6 +429,61 @@ describe("DateTimePicker", () => {
       await user.click(save);
 
       expect(submitted.mock.calls).toEqual([["2026-07-25"]]);
+    });
+
+    it("submits the day picked in the calendar after a refused Save", async () => {
+      // The calendar opens on the current month: the emptied field has no date.
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 6, 1) });
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.type(input, "nonsense");
+      await user.click(save);
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Open calendar" }));
+      await user.click(
+        screen.getByRole("button", { name: "Wednesday, July 15th, 2026" })
+      );
+
+      expect(input.value).toBe("15/07/2026");
+      expect(screen.queryByText(UNREADABLE_MESSAGE)).toBeNull();
+
+      await user.click(save);
+
+      expect(submitted.mock.calls).toEqual([["2026-07-15"]]);
+    });
+
+    it("keeps the calendar closed over the message until its button is pressed", async () => {
+      const { user, input, save } = renderForm();
+
+      await user.clear(input);
+      await user.type(input, "nonsense");
+      await user.click(save);
+      // A browser focuses the field it refuses to submit, happy-dom does not.
+      await user.click(input);
+
+      expect(document.activeElement).toBe(input);
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByRole("grid")).toBeNull();
+
+      await user.click(screen.getByRole("button", { name: "Open calendar" }));
+
+      expect(screen.getByRole("grid")).toBeInTheDocument();
+    });
+
+    it("leaves an empty required date to the form's own error", async () => {
+      const { user, save } = renderForm({
+        defaultValue: "",
+        required: true,
+        error: "Date is required",
+      });
+
+      await user.click(save);
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(screen.getByText("Date is required")).toBeInTheDocument();
+      expect(screen.queryByText(/Please enter a valid date/)).toBeNull();
     });
 
     it("submits an emptied optional field as empty", async () => {
@@ -587,10 +650,15 @@ describe("DateTimePicker", () => {
       render(<Controlled />);
 
       await user.type(textInput(), "x");
+      await user.tab();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeInTheDocument();
+
       await user.click(
         screen.getByRole("button", { name: "Set another date" })
       );
 
+      expect(screen.queryByText(UNREADABLE_MESSAGE)).toBeNull();
+      expect(textInput().validity.customError).toBe(false);
       expect(textInput().value).toBe("02/01/2031");
       expect(timeInput().value).toBe("");
       expect(wire()).toBe("2031-01-02T00:00");
