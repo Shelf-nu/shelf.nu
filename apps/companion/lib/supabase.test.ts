@@ -719,24 +719,42 @@ describe("a restart with a stored server", () => {
 });
 
 describe("a server switch", () => {
-  it("keeps the next session after the server moved to another address", async () => {
-    storedServer = JSON.stringify(CLOUD);
-    storeSession(CLOUD_KEY, issuedSession("stored"));
-    const client = startApp();
-    await activeServer.hydrateActiveServer();
+  for (const { what, change, keepsClient } of [
+    {
+      what: "another address",
+      change: { baseUrl: "https://moved.shelf.test" },
+      keepsClient: true,
+    },
+    {
+      what: "another key",
+      change: { supabaseAnonKey: "anon-rotated" },
+      keepsClient: false,
+    },
+  ]) {
+    it(`keeps the next session after the server got ${what}`, async () => {
+      storedServer = JSON.stringify(CLOUD);
+      storeSession(CLOUD_KEY, issuedSession("stored", -60));
+      answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+      const before = startApp();
+      await activeServer.hydrateActiveServer();
+      await pass(5);
 
-    const moved = { ...CLOUD, baseUrl: "https://moved.shelf.test" };
-    await settled(activeServer.setActiveServer(moved));
-    assert.equal(supabase.getSupabase(), client);
-    assert.deepEqual([...keychain.keys()], []);
+      await settled(activeServer.setActiveServer({ ...CLOUD, ...change }));
+      assert.deepEqual([...keychain.keys()], []);
+      const client = watch(supabase.getSupabase());
+      assert.equal(client === before, keepsClient);
 
-    await signInAsNext(client);
-    storeSession(CLOUD_KEY, issuedSession("next", -60));
-    answers.refresh = refusal(500, "unexpected_failure", "Database is down");
-    await pass(60);
-    assert.ok(refreshesSentTo(CLOUD) > 0);
-    assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
-  });
+      await signInAsNext(client);
+      answers.refresh = { status: 200, body: issuedSession("refreshed") };
+      await pass(60);
+      assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+
+      storeSession(CLOUD_KEY, issuedSession("next", -60));
+      answers.refresh = refusal(500, "unexpected_failure", "Database is down");
+      await pass(60);
+      assert.equal(storedRefreshToken(CLOUD_KEY), "refresh-next");
+    });
+  }
 
   it("stops refreshing for a server it left while still starting", async () => {
     startApp();
