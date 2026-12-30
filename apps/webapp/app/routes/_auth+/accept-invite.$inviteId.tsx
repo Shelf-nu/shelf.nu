@@ -245,7 +245,7 @@ export async function action({ context, params, request }: LoaderFunctionArgs) {
       ),
     });
 
-    return redirect(destination, {
+    return redirect(safeRedirect(destination), {
       headers: [
         // A new session: whatever lists this browser remembers belong to
         // whoever used it last.

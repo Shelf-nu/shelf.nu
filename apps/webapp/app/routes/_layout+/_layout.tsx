@@ -28,6 +28,10 @@ import {
   CommandPaletteRoot,
 } from "~/components/layout/command-palette";
 import { FlashNoticeToast } from "~/components/layout/flash-notice";
+import {
+  MfaSetupPrompt,
+  type MfaSetupPromptDecision,
+} from "~/components/layout/mfa-setup-prompt";
 import { NewVersionPrompt } from "~/components/layout/new-version-prompt";
 import AppSidebar from "~/components/layout/sidebar/app-sidebar";
 import {
@@ -55,6 +59,7 @@ import {
   isFullImportPayload,
   shapeActiveImportForViewer,
 } from "~/modules/asset-import/viewer-payload";
+import { getMfaSetupPrompt } from "~/modules/auth/mfa/setup-prompt.server";
 import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { getPendingApprovalCount } from "~/modules/booking/service.server";
@@ -97,6 +102,7 @@ import {
 } from "~/utils/stripe.server";
 import { canUseAudits, canUseBookings } from "~/utils/subscription.server";
 import { tw } from "~/utils/tw";
+import { resolveUserGreetingName } from "~/utils/user";
 
 export const links: LinksFunction = () => [{ rel: "stylesheet", href: styles }];
 
@@ -351,9 +357,23 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       ),
     ]);
 
+    // The "turn on two-factor" ask. Not stacked on top of the sequential-id
+    // migration dialog, which needs the screen to itself.
+    const mfaSetup = needsSequentialIdMigration
+      ? { prompt: { show: false } as MfaSetupPromptDecision, headers: [] }
+      : await getMfaSetupPrompt({
+          request,
+          userId,
+          accessToken: authSession.accessToken,
+          sso: user.sso,
+          now: new Date(),
+        });
+    const mfaSetupPrompt: MfaSetupPromptDecision = mfaSetup.prompt;
+
     return data(
       payload({
         user,
+        mfaSetupPrompt,
         organizations,
         currentOrganizationId: organizationId,
         bookingSettings,
@@ -396,6 +416,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           ...(cookieRefreshNeeded
             ? [setCookie(await setSelectedOrganizationIdCookie(organizationId))]
             : []),
+          ...mfaSetup.headers.map(setCookie),
         ],
       }
     );
@@ -438,6 +459,7 @@ export default function App() {
     currentOrganizationId,
     activeAssetImport,
     user,
+    mfaSetupPrompt,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
@@ -525,6 +547,12 @@ export default function App() {
               organizationId={currentOrganizationId}
             />
           ) : null}
+
+          <MfaSetupPrompt
+            prompt={mfaSetupPrompt}
+            greetingName={resolveUserGreetingName(user)}
+            waiting={workspaceSwitching}
+          />
 
           <FeedbackModal
             open={feedbackModalOpen}

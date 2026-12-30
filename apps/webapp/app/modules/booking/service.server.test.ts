@@ -40,7 +40,10 @@ import {
   assertKitsCustodyAssignable,
 } from "~/modules/booking/kit-holds.server";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
-import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import {
+  LockSetChangedError,
+  lockAndAssertBookingStartIsInService,
+} from "~/modules/booking/out-of-service-guard.server";
 import * as bookingSources from "~/modules/booking/sources/booking-sources.server";
 import type {
   WorkingGroup,
@@ -54,6 +57,7 @@ import {
   findAssetModelIdsOfAssets,
   fulfilModelRequestsForAssets,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   lockModelsForOutstandingRequests,
   RESERVATION_BATCH_TX_TIMEOUT_MS,
   reserveModelsUpToAvailability,
@@ -838,6 +842,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // why: the booking writes lock the models they measure before their asset
   // rows; the locks themselves are covered in the service's own suite.
   lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  // Answers that every model it is asked for exists.
+  lockExistingAssetModelsForReservation: vitest.fn(
+    (_tx: unknown, ids: string[]) => Promise.resolve(new Set(ids))
+  ),
   findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   // why: `createBooking` bounds its reservation batch on every call, so the
   // symbol has to exist even though no case in this file reserves anything.
@@ -4121,6 +4129,113 @@ describe("updateBookingAssets", () => {
     expect(result).toEqual(mockBooking);
   });
 
+  /** Stages a draft whose one asset, asset-1, is on model-1. */
+  function stageDraftWithModelUnit() {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      name: "Test Booking",
+      status: BookingStatus.DRAFT,
+    });
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: "asset-1",
+        title: "Asset 1",
+        type: "INDIVIDUAL",
+        assetModelId: "model-1",
+      },
+    ]);
+  }
+
+  it("asks the guard to check the added assets' models under the asset lock", async () => {
+    // why: the model guard below measures the assets' models as read under
+    // the asset lock, so the booking-start guard checks them against the
+    // models locked before it (its own suite pins that check).
+    stageDraftWithModelUnit();
+    vitest.mocked(findAssetModelIdsOfAssets).mockResolvedValueOnce(["model-1"]);
+    const covers: unknown[] = [];
+    restoreMockImplementationAfterTest(
+      lockAndAssertBookingStartIsInService
+    ).fn.mockImplementation(
+      async (
+        _tx: unknown,
+        _args: unknown,
+        locks?: { lockModels?: () => Promise<unknown> }
+      ) => {
+        covers.push(await locks?.lockModels?.());
+      }
+    );
+
+    await updateBookingAssets({
+      ...mockUpdateBookingAssetsParams,
+      assetIds: ["asset-1"],
+    });
+
+    expect(covers).toEqual([
+      { assetIds: ["asset-1"], modelIds: new Set(["model-1"]) },
+    ]);
+  });
+
+  it("runs again when an asset moved to a model it did not lock before the asset rows", async () => {
+    // why: the guard finds, under the asset lock, a model the write did not
+    // lock first, once; the write's own transaction runs again.
+    stageDraftWithModelUnit();
+    restoreMockImplementationAfterTest(
+      lockAndAssertBookingStartIsInService
+    ).fn.mockImplementationOnce(() =>
+      Promise.reject(new LockSetChangedError())
+    );
+
+    await updateBookingAssets({
+      ...mockUpdateBookingAssetsParams,
+      assetIds: ["asset-1"],
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("adds an asset whose model was deleted before the model lock, in one run", async () => {
+    // The model went between the read and the lock: the lock finds no row
+    // and the asset now has no model, so there is nothing to start over for
+    // and no "model not found" to refuse with.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      name: "Test Booking",
+      status: BookingStatus.DRAFT,
+    });
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: "asset-1",
+        title: "Asset 1",
+        type: "INDIVIDUAL",
+        assetModelId: null,
+      },
+    ]);
+    vitest
+      .mocked(findAssetModelIdsOfAssets)
+      .mockResolvedValueOnce(["model-gone"]);
+    vitest
+      .mocked(lockExistingAssetModelsForReservation)
+      .mockResolvedValueOnce(new Set());
+
+    await expect(
+      updateBookingAssets({
+        ...mockUpdateBookingAssetsParams,
+        assetIds: ["asset-1"],
+      })
+    ).resolves.toBeDefined();
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+  });
+
   it("does NOT flip asset status to CHECKED_OUT for ONGOING booking (progressive checkout)", async () => {
     // Progressive checkout: assets added to an ONGOING booking join it as line
     // items but stay AVAILABLE until purposefully checked out. Adding must not
@@ -5956,6 +6071,41 @@ describe("reserveBooking", () => {
       );
     });
 
+    it("asks the guard to check no models under the asset lock", async () => {
+      // why: a reservation's model guards measure the units as read before
+      // the lock, the models it locks, so none is locked after the asset rows;
+      // a cover would only rerun the reservation for nothing.
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(healthyOuterRead);
+      installTxEligibility({
+        slices: healthyOuterRead.bookingAssets,
+        unavailableSlice: null,
+        modelRequestCount: 0,
+      });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({
+        ...healthyOuterRead,
+        status: BookingStatus.RESERVED,
+      });
+      const covers: unknown[] = [];
+      restoreMockImplementationAfterTest(
+        lockAndAssertBookingStartIsInService
+      ).fn.mockImplementation(
+        async (
+          _tx: unknown,
+          _args: unknown,
+          locks?: { lockModels?: () => Promise<unknown> }
+        ) => {
+          covers.push(await locks?.lockModels?.());
+        }
+      );
+
+      await reserveBooking(mockReserveParams);
+
+      expect(covers.length).toBeGreaterThan(0);
+      expect(covers.every((cover) => cover === undefined)).toBe(true);
+    });
+
     it("reads eligibility through the transaction client, not the outer one", async () => {
       expect.assertions(3);
       const ownSliceRead = expect.objectContaining({
@@ -7699,6 +7849,45 @@ describe("checkoutBooking", () => {
       const { from } = vitest.mocked(assertOutstandingModelRequestsFit).mock
         .calls[0][0] as { from: Date };
       expect(from).toEqual(now);
+    });
+
+    it("asks the guard to check the departing units' models under the asset lock when leaving ahead of the start", async () => {
+      // why: the early model guard measures those units' models as read under
+      // the asset lock, so the guard checks them against the models locked.
+      bookingToCheckOut(BookingStatus.RESERVED, futureFromDate);
+      const covers: unknown[] = [];
+      restoreMockImplementationAfterTest(
+        lockAndAssertBookingStartIsInService
+      ).fn.mockImplementation(
+        async (
+          _tx: unknown,
+          _args: unknown,
+          locks?: { lockModels?: () => Promise<unknown> }
+        ) => {
+          covers.push(await locks?.lockModels?.());
+        }
+      );
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(covers).toContainEqual(
+        expect.objectContaining({ assetIds: ["asset-1"] })
+      );
+    });
+
+    it("runs the check-out again when a departing unit moved to a model it did not lock", async () => {
+      bookingToCheckOut(BookingStatus.RESERVED, futureFromDate);
+      // why: the guard finds, under the asset lock, a model it did not lock
+      // first, once; the check-out's transaction runs again.
+      restoreMockImplementationAfterTest(
+        lockAndAssertBookingStartIsInService
+      ).fn.mockImplementationOnce(() =>
+        Promise.reject(new LockSetChangedError())
+      );
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(db.$transaction).toHaveBeenCalledTimes(2);
     });
 
     it("locks the models of the departing units when a reservation leaves ahead of its start", async () => {
@@ -10515,6 +10704,51 @@ describe("fulfilModelRequestsAndCheckout", () => {
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
   }
+
+  it("runs the check-out again from a clean slate when a scanned unit moved to a model it did not lock", async () => {
+    queueSingleUnitScan();
+    // why: a second run reads the slices again, so each read is answered by
+    // its shape rather than by a queue the first run would already have used:
+    // the post-scan snapshot holds the scanned unit, every other read nothing.
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockImplementation(
+        (args?: { select?: { sourceKitId?: true; quantity?: true } }) =>
+          Promise.resolve(
+            args?.select?.sourceKitId && args.select.quantity
+              ? [
+                  {
+                    id: "ba-dell-1",
+                    sourceKitId: null,
+                    quantity: 1,
+                    assetKitId: null,
+                    asset: {
+                      id: "dell-1",
+                      title: "Dell #1",
+                      type: AssetType.INDIVIDUAL,
+                    },
+                  },
+                ]
+              : []
+          )
+      );
+    // why: the guard finds, under the asset lock, a model it did not lock
+    // first, once; the whole check-out runs again.
+    restoreMockImplementationAfterTest(
+      lockAndAssertBookingStartIsInService
+    ).fn.mockImplementationOnce(() =>
+      Promise.reject(new LockSetChangedError())
+    );
+
+    await fulfilModelRequestsAndCheckout({
+      ...mockFulfilParams,
+      assetIds: ["dell-1"],
+    });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    // The run that committed checked the booking out.
+    expect(hasStatusUpdate()).toBe(true);
+  });
 
   it("formats a pool refusal for the caller and keeps other bookings unnamed by default", async () => {
     expect.assertions(1);
@@ -27780,6 +28014,40 @@ describe("addScannedAssetsToBooking", () => {
       userId: "user-1",
       access: accessFor([OrganizationRoles.ADMIN]),
     };
+
+    it("hands a caller's transaction the lock-set change unwrapped, for its own rerun", async () => {
+      // why: scan-to-check-out runs the add inside its own transaction and
+      // retries only on LockSetChangedError itself; a wrapped error would
+      // reach the operator as a generic failure instead of a rerun.
+      restoreMockImplementationAfterTest(
+        lockAndAssertBookingStartIsInService
+      ).fn.mockImplementationOnce(() =>
+        Promise.reject(new LockSetChangedError())
+      );
+
+      await expect(
+        addScannedAssetsToBooking({ ...scan, tx: db as never })
+      ).rejects.toBeInstanceOf(LockSetChangedError);
+      // The caller's transaction, not one of the add's own.
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("runs the add again, hook included, when a scanned unit moved to a model it did not lock", async () => {
+      // why: the guard finds, under the asset lock, a model it did not lock
+      // first, once; the add's own transaction runs again from the start.
+      restoreMockImplementationAfterTest(
+        lockAndAssertBookingStartIsInService
+      ).fn.mockImplementationOnce(() =>
+        Promise.reject(new LockSetChangedError())
+      );
+      const hook = vitest.fn().mockResolvedValue(undefined);
+
+      await addScannedAssetsToBooking({ ...scan, inSameTransaction: hook });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(2);
+      // The first run stopped at the guard, before the hook.
+      expect(hook).toHaveBeenCalledTimes(1);
+    });
 
     it("runs after the add's writes, inside the same transaction", async () => {
       const hook = vitest.fn().mockResolvedValue(undefined);

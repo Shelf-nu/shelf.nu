@@ -746,8 +746,38 @@ export async function lockAssetModelsForReservation(
   assetModelIds: string[],
   organizationId: string
 ): Promise<void> {
+  const ids = [...new Set(assetModelIds)];
+  const locked = await lockExistingAssetModelsForReservation(
+    tx,
+    ids,
+    organizationId
+  );
+  if (locked.size < ids.length) throw assetModelNotFound();
+}
+
+/**
+ * {@link lockAssetModelsForReservation} without the refusal: takes the same
+ * `FOR UPDATE` locks, in the same order and workspace scope, and returns the
+ * models it found instead of throwing when one is missing.
+ *
+ * For a caller that read the model ids off assets before locking them, where a
+ * missing model was deleted in between and its assets now have none. Such a
+ * caller re-reads the assets under their lock and checks their models against
+ * the returned set, rather than failing on a model nobody holds any more.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param assetModelIds - Models whose pools are being claimed; duplicates are
+ *   ignored, and an empty list issues no query
+ * @param organizationId - The caller's authenticated organization id
+ * @returns The models locked: those that exist in the workspace
+ */
+export async function lockExistingAssetModelsForReservation(
+  tx: RawQueryClient,
+  assetModelIds: string[],
+  organizationId: string
+): Promise<Set<string>> {
   const ids = [...new Set(assetModelIds)].sort();
-  if (ids.length === 0) return;
+  if (ids.length === 0) return new Set();
 
   // Column names are literal: `AssetModel` declares no `@map`.
   // @see {@link file://./../../../../../.claude/rules/raw-sql-respects-prisma-map.md}
@@ -757,8 +787,7 @@ export async function lockAssetModelsForReservation(
     ORDER BY id COLLATE "C"
     FOR UPDATE
   `;
-
-  if (!rows || rows.length < ids.length) throw assetModelNotFound();
+  return new Set((rows ?? []).map((row) => row.id));
 }
 
 /**
@@ -2541,7 +2570,11 @@ export async function measureModelRequestsForBooking({
  * @param args.organizationId - Workspace the booking must belong to.
  * @param args.alsoLockAssetModelIds - Other models the transaction measures
  *   later, locked in the same sorted pass, as
- *   {@link assertOutstandingModelRequestsFit} takes them.
+ *   {@link assertOutstandingModelRequestsFit} takes them. Read off assets
+ *   before their lock, so one may have been deleted since: it is skipped,
+ *   not refused (see {@link lockExistingAssetModelsForReservation}).
+ * @returns Every model locked, for the caller to check the models it reads
+ *   under its asset lock against
  */
 export async function lockModelsForOutstandingRequests(
   tx: ModelReservationGuardClient,
@@ -2554,7 +2587,7 @@ export async function lockModelsForOutstandingRequests(
     organizationId: string;
     alsoLockAssetModelIds?: string[];
   }
-): Promise<void> {
+): Promise<Set<string>> {
   // Workspace-scoped as well as booking-scoped: `bookingId` reaches this from
   // request input, same rule as the guard's own read.
   // The select matches `ModelReservationGuardClient`, which pins this read's
@@ -2565,7 +2598,7 @@ export async function lockModelsForOutstandingRequests(
     select: { assetModelId: true, quantity: true, fulfilledQuantity: true },
   });
 
-  await lockAssetModelsForReservation(
+  return lockExistingAssetModelsForReservation(
     tx,
     [
       ...requests.map((request) => request.assetModelId),
@@ -2577,9 +2610,11 @@ export async function lockModelsForOutstandingRequests(
 
 /**
  * The models the given assets belong to, for a transaction that has to lock
- * them before it locks the asset rows. Read without the asset rows' lock: a
- * model the asset moves to in between is locked later by the guard that
- * measures it.
+ * them before it locks the asset rows. Read without the asset rows' lock, so
+ * an asset can move to another model in between: return the models locked as
+ * the `lockModels` cover of `lockAndAssertBookingStartIsInService`, which
+ * reruns the transaction rather than let a later guard lock that model after
+ * the asset.
  *
  * @param client - The transaction client
  * @param args.assetIds - The assets; an empty list reads nothing

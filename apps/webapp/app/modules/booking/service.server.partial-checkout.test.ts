@@ -28,6 +28,7 @@ import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   lockModelsForOutstandingRequests,
 } from "~/modules/booking-model-request/service.server";
 import {
@@ -368,6 +369,9 @@ vitest.mock(
       ...actual,
       lockAssetModelsForReservation: vitest.fn(
         actual.lockAssetModelsForReservation
+      ),
+      lockExistingAssetModelsForReservation: vitest.fn(
+        actual.lockExistingAssetModelsForReservation
       ),
       assertModelUnitsNotReservedElsewhere: vitest.fn(
         actual.assertModelUnitsNotReservedElsewhere
@@ -2084,6 +2088,90 @@ describe("partialCheckoutBooking", () => {
       ]);
     });
 
+    /** What each guard call's `lockModels` returned, in call order. */
+    function captureCovers(): unknown[] {
+      const covers: unknown[] = [];
+      vitest
+        .mocked(lockAndAssertBookingStartIsInService)
+        .mockImplementation(
+          async (
+            _tx: unknown,
+            _args: unknown,
+            locks?: { lockModels?: () => Promise<unknown> }
+          ) => {
+            covers.push(await locks?.lockModels?.());
+          }
+        );
+      onTestFinished(() => {
+        vitest
+          .mocked(lockAndAssertBookingStartIsInService)
+          .mockImplementation(
+            async (
+              _tx: unknown,
+              _args: unknown,
+              locks?: { lockModels?: () => Promise<unknown> }
+            ) => {
+              await locks?.lockModels?.();
+            }
+          );
+      });
+      return covers;
+    }
+
+    it("asks the guard to check the off-shelf units' models under the asset lock", async () => {
+      // why: the early model guard measures those units' models as read
+      // under the asset lock, so the guard checks them against the ones locked.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(bookingStartingAt(futureFrom));
+      const covers = captureCovers();
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      const cover = covers.find(Boolean) as { assetIds: string[] };
+      expect([...cover.assetIds].sort()).toEqual(["asset-1", "asset-2"]);
+    });
+
+    it("asks the guard to check nothing for a scan at or after the planned start", async () => {
+      // A scan once the booking has started has no stretch before the start,
+      // so no unit's model is measured under the asset lock.
+      const startedAt = new Date(now.getTime() - 60 * 60 * 1000);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(bookingStartingAt(startedAt));
+      // why: the booking row lock answers with the start the guard judges by
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.ONGOING, {
+          from: startedAt,
+          to: new Date(startedAt.getTime() + 24 * 60 * 60 * 1000),
+        }),
+      ]);
+      const covers = captureCovers();
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      for (const cover of covers.filter(Boolean)) {
+        expect((cover as { assetIds: string[] }).assetIds).toEqual([]);
+      }
+    });
+
+    it("runs the scan again when an off-shelf unit moved to a model it did not lock", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(bookingStartingAt(futureFrom));
+      // why: the guard finds, under the asset lock, a model it did not lock
+      // first, once; the scan's own transaction runs again.
+      vitest
+        .mocked(lockAndAssertBookingStartIsInService)
+        .mockImplementationOnce(() =>
+          Promise.reject(new LockSetChangedError())
+        );
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(2);
+    });
+
     it("locks the models of those units before measuring them", async () => {
       expect.assertions(1);
       (
@@ -2092,8 +2180,10 @@ describe("partialCheckoutBooking", () => {
 
       await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
 
+      // The lock that skips a model deleted since the read, so the units
+      // read under the asset lock decide instead of a 404.
       const locked = vitest
-        .mocked(lockAssetModelsForReservation)
+        .mocked(lockExistingAssetModelsForReservation)
         .mock.calls.flatMap(([, ids]) => ids);
       expect([...locked].sort()).toEqual(["am-camera", "am-lens"]);
     });
@@ -2144,7 +2234,7 @@ describe("partialCheckoutBooking", () => {
       expect(assertModelUnitsNotReservedElsewhere).not.toHaveBeenCalled();
       expect(
         vitest
-          .mocked(lockAssetModelsForReservation)
+          .mocked(lockExistingAssetModelsForReservation)
           .mock.calls.flatMap(([, ids]) => ids)
       ).toEqual([]);
     });

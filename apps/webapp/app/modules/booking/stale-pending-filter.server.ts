@@ -25,6 +25,7 @@ import {
   serializeFilterCookieForUrl,
   setCookie,
 } from "~/utils/cookies.server";
+import { safeRedirect } from "~/utils/http.server";
 import { getParamsValues } from "~/utils/list";
 import { PENDING_APPROVAL_BOOKINGS_FILTER } from "./constants";
 
@@ -75,7 +76,11 @@ export async function redirectFromStalePendingApprovalFilter({
   const query = cleaned.toString();
 
   const { pathname } = new URL(request.url);
-  const location = query ? `${pathname}?${query}` : pathname;
+  // The request's own path, which a caller cannot be assumed to have checked.
+  const location = safeRedirect(
+    query ? `${pathname}?${query}` : pathname,
+    "/bookings"
+  );
   if (!rewriteBookingsFilterCookie) return redirect(location);
 
   const rewrittenFilterCookie = await serializeFilterCookieForUrl(

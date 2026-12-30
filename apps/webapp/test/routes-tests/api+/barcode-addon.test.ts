@@ -123,11 +123,17 @@ function callerHolds(roles: OrganizationRoles[]) {
   });
 }
 
-/** POSTs to the add-on route with the given intent. */
-function post(intent: "trial" | "subscribe") {
+/**
+ * POSTs to the add-on route with the given intent.
+ *
+ * @param intent - Which of the route's two flows to run
+ * @param referer - The `Referer` header to send, when the test needs one
+ */
+function post(intent: "trial" | "subscribe", referer?: string) {
   return action({
     request: new Request("https://app.shelf.nu/api/barcode-addon", {
       method: "POST",
+      headers: referer ? { Referer: referer } : undefined,
       body: new URLSearchParams({
         priceId: "price_1",
         intent,
@@ -175,6 +181,39 @@ describe("POST /api/barcode-addon", () => {
 
     expect(createBarcodeAddonTrialSubscription).toHaveBeenCalledTimes(1);
     expect(mockOrgUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  describe("where a started trial sends the owner", () => {
+    beforeEach(() => {
+      callerHolds([OrganizationRoles.OWNER]);
+    });
+
+    /** Starts the trial and returns the `Location` header of the redirect. */
+    async function trialDestination(referer?: string) {
+      const response = (await post("trial", referer)) as unknown as Response;
+      expect(response.status).toBe(302);
+      return response.headers.get("location");
+    }
+
+    it("returns to the page the trial was started from", async () => {
+      expect(
+        await trialDestination("https://app.shelf.nu/settings/general?tab=1")
+      ).toBe("/settings/general");
+    });
+
+    it("goes to the asset list when there is no referer", async () => {
+      expect(await trialDestination()).toBe("/assets");
+    });
+
+    it.each([
+      "https://app.shelf.nu//evil.example/login",
+      "https://app.shelf.nu/\\evil.example/login",
+    ])(
+      "goes to the asset list when the referer path would leave the app: %s",
+      async (referer) => {
+        expect(await trialDestination(referer)).toBe("/assets");
+      }
+    );
   });
 
   describe("one trial per workspace", () => {

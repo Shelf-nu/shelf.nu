@@ -52,8 +52,9 @@ export const meta = () => [{ title: appendToMetaTitle("Duplicate audit") }];
  *
  * @param args - React Router loader args (request, context, params).
  * @returns Payload with the audit name + asset counts for the dialog.
- * @throws {ShelfError} 404 if the audit isn't found, 400 if it's not in a
- *   terminal status, or whatever {@link requirePermission} throws on auth.
+ * @throws An error response the error page can show: 404 if the audit isn't
+ *   found, 400 if it's not in a terminal status, or the status
+ *   {@link requirePermission} refuses with.
  */
 export async function loader({ request, context, params }: LoaderFunctionArgs) {
   const { userId } = context.getSession();
@@ -133,7 +134,7 @@ export async function loader({ request, context, params }: LoaderFunctionArgs) {
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
-    throw reason;
+    throw data(error(reason), { status: reason.status });
   }
 }
 
