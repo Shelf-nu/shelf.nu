@@ -32,6 +32,7 @@ import { readStorage, writeStorage } from "~/utils/browser-storage";
 import { getValidationErrors } from "~/utils/http";
 import type { DataOrErrorResponse } from "~/utils/http.server";
 import { tw } from "~/utils/tw";
+import { CornerCardRoom } from "./corner-card-room";
 import Input from "../forms/input";
 import { isCrispEnabled, openCrispChat } from "../marketing/crisp";
 import { Button } from "../shared/button";
@@ -390,12 +391,7 @@ function QuestionCard({
 
   return (
     <>
-      {/* Room at the end of the page, as high as the card, so everything on it
-          can be scrolled clear of the card. See `useToastOffset`. */}
-      <div
-        aria-hidden="true"
-        className="h-[calc(var(--asset-import-card-offset,0px)+env(safe-area-inset-bottom))]"
-      />
+      <CornerCardRoom />
       <section
         ref={cardRef}
         aria-label="One quick question"
@@ -527,6 +523,7 @@ function QuestionCard({
                 variant="secondary"
                 disabled={disabled}
                 onClick={() => {
+                  setPressed(OTHER_REASON);
                   clearAnswer();
                   dispatch({ type: "back" });
                 }}

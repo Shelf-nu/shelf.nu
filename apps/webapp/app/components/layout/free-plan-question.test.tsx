@@ -375,6 +375,11 @@ describe("FreePlanQuestion", () => {
     await pass(50);
 
     expect(screen.getByLabelText(/Tell us in a few words/)).not.toHaveFocus();
+
+    await press("Back");
+    expect(
+      screen.getByRole("button", { name: "Something else" })
+    ).toHaveFocus();
   });
 
   it("waits until a dialog on top of the page is gone", async () => {
