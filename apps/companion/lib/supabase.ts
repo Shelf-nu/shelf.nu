@@ -19,13 +19,21 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import type { ServerConfig } from "./server/contract";
+import {
+  isSessionServerMismatched,
+  type ServerConfig,
+} from "./server/contract";
 import { sessionStorageKey } from "./session-storage-keys";
 import { createSessionBlock } from "./session-block";
 import {
   createSessionStorage,
   type SecureKeyValueStore,
 } from "./session-storage";
+import { onBeforeSessionEnd } from "./server/session-end";
+import {
+  createTokenRefreshFetch,
+  type SessionEnding,
+} from "./token-refresh-fetch";
 
 /**
  * Sessions a sign-out could not delete. Reads of their keys answer "nothing
@@ -73,7 +81,7 @@ const sessionStorage = createSessionStorage({
 const secureStoreAdapter = sessionStorage.adapter;
 
 /**
- * The live client. Replaced wholesale on every server switch, which is why
+ * The live client. Replaced on a switch to another server or key, which is why
  * nothing outside this module may hold a reference to it.
  */
 let client: SupabaseClient | null = null;
@@ -95,7 +103,22 @@ let clientStorageKey: string | null = null;
 let clientAnonKey: string | null = null;
 
 /**
- * Creates a client for one server, with the shared secure-storage adapter.
+ * Tells the live client's token refreshes that its session is being ended.
+ * Each client has its own, set together with {@link clientUrl}.
+ */
+let sessionEnding: SessionEnding | null = null;
+
+// Reading the session renews an expired token, and at this point a failed
+// refresh is still retried. Without a valid token supabase-js cannot ask the
+// server to end the session.
+onBeforeSessionEnd(async () => {
+  await getSupabase().auth.getSession();
+});
+
+/**
+ * Creates a client for one server, with the shared secure-storage adapter and
+ * a fetch that keeps the session when a token refresh hits a server problem
+ * (see `./token-refresh-fetch.ts`).
  *
  * @param supabaseUrl - The server's Supabase project URL.
  * @param supabaseAnonKey - That project's public anon key.
@@ -106,6 +129,7 @@ function createForServer(
   supabaseAnonKey: string
 ): SupabaseClient {
   const storageKey = sessionStorageKey(supabaseUrl);
+  const ending = { signingOut: false, signingIn: new AbortController() };
   const created = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       storage: secureStoreAdapter,
@@ -114,7 +138,16 @@ function createForServer(
       persistSession: true,
       detectSessionInUrl: false,
     },
+    global: { fetch: createTokenRefreshFetch(ending) },
   });
+  // Every path that ends a session calls supabase-js's own sign-out last, after
+  // any before-session-end tasks (`./server/session-end.ts`). Those need a
+  // token, so until this call a failed refresh is still retried.
+  const signOut = created.auth.signOut.bind(created.auth);
+  created.auth.signOut = (options) => {
+    ending.signingOut = true;
+    return signOut(options);
+  };
 
   // Recorded only once construction has succeeded. `createClient` validates the
   // URL and throws on a malformed one; setting this first would leave
@@ -124,6 +157,7 @@ function createForServer(
   clientUrl = supabaseUrl;
   clientStorageKey = storageKey;
   clientAnonKey = supabaseAnonKey;
+  sessionEnding = ending;
   return created;
 }
 
@@ -260,11 +294,20 @@ export async function blockStoredSession(storageKey: string): Promise<boolean> {
  * once the removal is verified, so the previous person's session is never
  * readable while the sign-in runs. Never rejects; on failure the block stays.
  *
+ * A session whose refresh keeps failing is still stored. It is ended first, so
+ * that a late answer to its refresh cannot touch the session of this sign-in.
+ *
  * @returns False when the key is still blocked: the sign-in must not run
  */
 export async function prepareStoredSessionForSignIn(): Promise<boolean> {
-  if (!clientStorageKey) return true;
-  return sessionStorage.prepareSignIn(clientStorageKey);
+  const storageKey = clientStorageKey;
+  const ending = sessionEnding;
+  if (!client || !storageKey || !ending) return true;
+  ending.signingIn.abort();
+  await client.auth.signOut({ scope: "local" }).catch(() => {});
+  ending.signingIn = new AbortController();
+  ending.signingOut = false;
+  return sessionStorage.prepareSignIn(storageKey);
 }
 
 /**
@@ -278,17 +321,27 @@ export function getSupabaseClientUrl(): string | null {
 }
 
 /**
- * Replaces the live client with one pointed at `config`'s Supabase project, and
- * stops the outgoing client's token auto-refresh.
+ * Points the live client at `config`'s Supabase project. A client already built
+ * for that project and key is kept, so the app has one client per server.
+ * Otherwise a new one replaces it, and the outgoing client's token auto-refresh
+ * stops.
  *
  * Callers are responsible for signing out of the previous client BEFORE calling
  * this, and for rearming anything subscribed to the old client's auth events —
  * see `setActiveServer`.
  *
  * @param config - The server being switched to.
- * @returns The newly created client.
+ * @returns The live client.
  */
 export function rebuildSupabase(config: ServerConfig): SupabaseClient {
+  if (
+    client &&
+    clientAnonKey === config.supabaseAnonKey &&
+    !isSessionServerMismatched(clientUrl, config.supabaseUrl)
+  ) {
+    return client;
+  }
+
   const previous = client;
   // A throw from `createForServer` leaves BOTH `client` and `clientUrl` on the
   // previous server, which is the safe pairing: the two still agree, so the
@@ -300,10 +353,13 @@ export function rebuildSupabase(config: ServerConfig): SupabaseClient {
   // GoTrueClient unconditionally starts a setInterval ticker that ONLY
   // stopAutoRefresh() clears. Dropping the reference alone strands it for the
   // process lifetime, still refreshing the previous server's session every 30s.
-  // Fire-and-forget: clearInterval happens synchronously inside, and a
-  // rejection must never block the switch. (`dispose()` does not exist in the
+  // After `initialize`, which starts the ticker when it finishes. Not awaited:
+  // a rejection must never block the switch. (`dispose()` does not exist in the
   // pinned auth-js version.)
-  void previous?.auth.stopAutoRefresh().catch(() => {});
+  void previous?.auth
+    .initialize()
+    .then(() => previous.auth.stopAutoRefresh())
+    .catch(() => {});
 
   return client;
 }

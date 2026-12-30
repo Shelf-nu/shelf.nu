@@ -188,9 +188,9 @@ export async function hydrateActiveServer(): Promise<void> {
       activeServer = CLOUD_SERVER;
       return;
     }
-    // Notify so `api/client.ts` rearms its auth listener against the client we
-    // just built. No consumer has read a token yet at this point, but the
-    // subscription must still point at the live client.
+    // Notify so `api/client.ts` re-attaches its auth listener if
+    // `rebuildSupabase` replaced the client. No consumer has read a token yet
+    // at this point, but the subscription must still point at the live client.
     notifyServerChange();
   } catch (e) {
     if (__DEV__) console.error("[Server] hydrate failed:", e);

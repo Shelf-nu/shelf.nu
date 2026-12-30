@@ -19,7 +19,10 @@
  */
 
 import { countExpectation, countPromptDefault } from "@shelf/quantity-control";
-import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
+import {
+  AUDIT_CLOSED_TO_SCANS_MESSAGE,
+  AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+} from "@shelf/labels";
 
 import { scanToastKind } from "./audit-result";
 
@@ -435,9 +438,10 @@ export type DrainScanQueueArgs<
    * A scan exhausted its retries and moved to `failed`. `gone` is true when
    * the last answer was the save's "asset not found" 404: the asset no longer
    * exists, so the scan can never land. Other 404s (the audit not found) are
-   * not `gone`.
+   * not `gone`. `closed` is true when the server refused because the audit is
+   * completed or cancelled: refused at once, never retried.
    */
-  onFailed?: (entry: E, info: { gone: boolean }) => void;
+  onFailed?: (entry: E, info: { gone: boolean; closed?: boolean }) => void;
   /**
    * Checked before every send; false stops the drain with the rest of the
    * queue left in place (no backoff). The hook uses it to stop once the queue
@@ -456,6 +460,9 @@ export type DrainScanQueueArgs<
  * - a failed scan with a newer count for the same asset queued is dropped, not
  *   retried, so it can never land after that count; when it was the asset's
  *   first scan, the newer counts carry the first scan (`carryFirstScan`);
+ * - a scan the server refused because the audit is completed or cancelled
+ *   leaves the queue for good, with its row marked not synced: it can never
+ *   land, so it is neither retried nor kept in `failed`;
  * - any other failed scan goes to the back of the queue with one more retry,
  *   and the loop stops so the caller can wait before the next attempt;
  * - a scan out of retries moves to `failed` and its row is marked, never
@@ -538,6 +545,23 @@ export async function drainScanQueue<
           list[index] = carryFirstScan(other, [entry]);
         });
       }
+      persist(entry);
+      continue;
+    }
+
+    // The audit is completed or cancelled: its figures are final and the
+    // server refuses every scan, so retrying waits for nothing and the failed
+    // queue would offer it back forever. It leaves the queue for good and its
+    // row reads not synced.
+    if (
+      answer?.status === 400 &&
+      answer?.error === AUDIT_CLOSED_TO_SCANS_MESSAGE
+    ) {
+      queue.current.shift();
+      const rows = items.current;
+      const index = rows.findIndex((item) => item.assetId === entry.assetId);
+      if (index !== -1) rows[index] = { ...rows[index], syncFailed: true };
+      onFailed?.(entry, { gone: false, closed: true });
       persist(entry);
       continue;
     }

@@ -8,7 +8,10 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE } from "@shelf/labels";
+import {
+  AUDIT_CLOSED_TO_SCANS_MESSAGE,
+  AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+} from "@shelf/labels";
 
 import {
   auditScanDecision,
@@ -497,6 +500,7 @@ describe("drainScanQueue", () => {
     const synced: unknown[][] = [];
     const failures: string[] = [];
     const gone: boolean[] = [];
+    const closed: boolean[] = [];
     let persisted = 0;
     const refs = {
       queue: { current: queue },
@@ -520,9 +524,10 @@ describe("drainScanQueue", () => {
       onFailed: (entry, info) => {
         failures.push(entry.assetId);
         gone.push(info.gone);
+        closed.push(info.closed === true);
       },
     });
-    return { result, refs, sent, synced, failures, gone, persisted };
+    return { result, refs, sent, synced, failures, gone, closed, persisted };
   }
 
   it("sends every scan in order and gives each row its server row and count", async () => {
@@ -680,6 +685,37 @@ describe("drainScanQueue", () => {
     assert.deepEqual(run.refs.failed.current, []);
     assert.equal(run.refs.items.current[0].assetDeleted, true);
     assert.equal(run.persisted, 1);
+  });
+
+  it("drops a scan the audit refused as completed or cancelled at once, without retrying", async () => {
+    const run = await replay({
+      queue: [queued({}), queued({ assetId: "camera-1", qrId: "qr-2" })],
+      items: [{ assetId: "pool-1" }, { assetId: "camera-1" }],
+      answers: [
+        { data: null, error: AUDIT_CLOSED_TO_SCANS_MESSAGE, status: 400 },
+        { data: { auditAssetId: "aa-camera" } },
+      ],
+    });
+    // Refused on its first attempt: the audit's figures are final, so no
+    // retry could land it and the failed list would offer it back forever.
+    assert.deepEqual(run.failures, ["pool-1"]);
+    assert.deepEqual(run.closed, [true]);
+    assert.deepEqual(run.gone, [false]);
+    assert.deepEqual(run.refs.failed.current, []);
+    assert.equal(run.refs.items.current[0].syncFailed, true);
+    // The queue goes on without backing off.
+    assert.deepEqual(run.result, { backoffAttempt: null });
+    assert.deepEqual(run.refs.queue.current, []);
+    assert.equal(run.sent.length, 2);
+  });
+
+  it("retries a 400 that is not the closed-audit refusal", async () => {
+    const run = await replay({
+      queue: [queued({})],
+      answers: [{ data: null, error: "Bad request", status: 400 }],
+    });
+    assert.deepEqual(run.result, { backoffAttempt: 1 });
+    assert.deepEqual(run.failures, []);
   });
 
   it("does not take any other 404 (the audit not found) for a gone asset", async () => {
