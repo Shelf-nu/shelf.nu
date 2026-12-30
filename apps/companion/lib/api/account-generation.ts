@@ -39,13 +39,16 @@ export type AccountGeneration = {
  *
  * @param options.subscribeAuth - Listens to the live client's auth events,
  *   reporting each event's user id (null when signed out); returns an
- *   unsubscribe function. Called again after every server switch.
+ *   unsubscribe function. Called again when a server switch replaces the
+ *   client.
  * @param options.onSessionEnd - Registers a task for the end of any session
  * @param options.onServerChange - Registers a task for a server change
  *   notice, which also fires when only the server's display details change
  * @param options.currentClient - The live Supabase client; a server change
- *   that leaves it in place (a rename, a refreshed sign-in option) is not an
- *   account change
+ *   that leaves it in place is not an account change of its own: a rename and a
+ *   refreshed sign-in option change no session, and before a switch to another
+ *   address on the same Supabase project `setActiveServer` has ended it, which
+ *   `onSessionEnd` reports
  * @returns The counter
  */
 export function createAccountGeneration({

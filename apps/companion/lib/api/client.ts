@@ -60,8 +60,8 @@ function resetAccessTokenCache(): void {
  * The app's one account-change counter (`./account-generation.ts`), shared by
  * the token cache here, the response cache and the audit scan queue.
  *
- * It follows the CURRENT Supabase client's auth events and re-attaches after
- * every server switch: otherwise it keeps listening to the discarded client.
+ * It follows the CURRENT Supabase client's auth events and re-attaches when a
+ * server switch replaces it: otherwise it keeps listening to the discarded one.
  * Every auth event, a token refresh included, also clears the cached token.
  *
  * why: this module owns the auth subscription, so it (not active-server.ts)
@@ -170,7 +170,7 @@ async function readAccessToken(): Promise<
   if (getServerVersion() !== versionAtStart) return { changed: true };
   if (accountGeneration.current() !== generationAtStart) {
     // A read that failed and left no session ended the session itself (a
-    // refresh that fails signs out): an expired session. Any other move is a
+    // refused refresh signs out): an expired session. Any other move is a
     // sign-out or another account landing during the read.
     if (!session && error) return { token: null };
     return { changed: true };
