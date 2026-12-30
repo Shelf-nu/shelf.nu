@@ -1858,10 +1858,9 @@ export async function recordAuditScan(
       auditSessionId,
       organizationId,
     });
-    // A completed or cancelled audit is refused under the session lock below,
-    // where a new scan would write. A recount of an asset already scanned
-    // answers with the count the audit kept instead (`updateAuditScanCount`
-    // writes nothing on a closed audit), so it is not refused here.
+    // A completed or cancelled audit refuses only a new scan (see below). A
+    // recount of an asset already scanned answers with the count the audit
+    // kept instead (`updateAuditScanCount` writes nothing on a closed audit).
 
     // Pre-fetch user and asset data for note creation outside the transaction.
     const [scannerUser, scannedAsset] = await Promise.all([
@@ -1957,6 +1956,16 @@ export async function recordAuditScan(
       },
     });
 
+    // A new scan of an audit already closed is refused here, before the count
+    // prompt, so nobody types a count only to be refused. The check under the
+    // session lock below covers an audit that closes after this read.
+    if (!existingScan) {
+      assertAuditAcceptsScans(session.status, {
+        auditSessionId,
+        organizationId,
+      });
+    }
+
     if (
       !existingScan &&
       isQuantityAsset &&
@@ -2022,8 +2031,8 @@ export async function recordAuditScan(
         // The status checked before this transaction can predate a change
         // that committed since, so it is checked again on the locked row. An
         // audit gone by now was archived and then deleted: refused like one
-        // that was never there. Archived, completed and cancelled audits are
-        // refused: a scan that waited on a completion writes nothing.
+        // that was never there. Archived audits are refused here; completed
+        // and cancelled ones below, once a scan already held is answered.
         if (!lockedStatus) {
           throw new ShelfError({
             cause: null,
@@ -2035,10 +2044,6 @@ export async function recordAuditScan(
           });
         }
         assertAuditNotArchived(lockedStatus, {
-          auditSessionId,
-          organizationId,
-        });
-        assertAuditAcceptsScans(lockedStatus, {
           auditSessionId,
           organizationId,
         });
@@ -2081,6 +2086,13 @@ export async function recordAuditScan(
               : null,
           };
         }
+
+        // Only a scan that would write is refused on a closed audit: one
+        // that waited on a completion or cancellation writes nothing.
+        assertAuditAcceptsScans(lockedStatus, {
+          auditSessionId,
+          organizationId,
+        });
 
         // Activate a PENDING audit on its first scan.
         //

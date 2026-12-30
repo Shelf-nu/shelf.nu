@@ -22,6 +22,7 @@ import * as Haptics from "expo-haptics";
 import { useRouter, useLocalSearchParams, useIsFocused } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Ionicons } from "@expo/vector-icons";
+import { AUDIT_CLOSED_TO_SCANS_MESSAGE } from "@shelf/labels";
 import { api, type AuditExpectedAsset } from "@/lib/api";
 import { reportAuditDurabilityEvent } from "@/lib/sentry";
 import { useOrg } from "@/lib/org-context";
@@ -345,10 +346,20 @@ function AuditScannerContent() {
   // Callback for when a scan exhausts its retries — surface it in the list so
   // the worker sees it never reached the server (and completion is blocked).
   // A 404 means the asset is gone: the row is marked deleted and counts
-  // nowhere (`rowAfterScanAnswer`).
-  const handleScanFailed = useCallback((assetId: string, gone: boolean) => {
-    applyScanAnswerRef.current?.(assetId, { kind: "failed", gone });
-  }, []);
+  // nowhere (`rowAfterScanAnswer`). A completed or cancelled audit refusing
+  // the scan is said so, since a colleague may have closed it meanwhile.
+  const handleScanFailed = useCallback(
+    (assetId: string, gone: boolean, closed: boolean) => {
+      applyScanAnswerRef.current?.(assetId, { kind: "failed", gone });
+      if (!closed || !screenOpenRef.current) return;
+      const name =
+        stableScannedItemsRef.current
+          .find((item) => item.assetId === assetId)
+          ?.name?.trim() || "Scan not saved";
+      showToast("error", name, AUDIT_CLOSED_TO_SCANS_MESSAGE);
+    },
+    [showToast]
+  );
 
   const {
     scanQueueRef,
