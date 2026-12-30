@@ -318,11 +318,18 @@ describe("the count fetched when the stream connects", () => {
   ])(
     "offers no button for the newest notification of %s",
     async (_n, whose) => {
-      answer(3, 4_000, whose);
-      renderInbox();
+      // Stored before this page was loaded for the current reader.
+      const store = createStore();
+      store.set(liveUnreadNotificationCountAtom, {
+        count: 3,
+        userId: READER,
+        organizationId: ORG,
+        countedAt: 5_000,
+        newestAt: 4_000,
+        ...whose,
+      });
+      renderInbox({ store });
       await screen.findByText("Comment n-1");
-
-      act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
       await settle();
 
       expect(
@@ -361,6 +368,19 @@ describe("Mark all as read", () => {
     for (const form of forms) {
       expect(new FormData(form).get("intent")).toBe("markAll");
       expect(new FormData(form).get("listedAt")).toBe("1000");
+    }
+  });
+});
+
+describe("Mark all as read when the count could not be read", () => {
+  it("can be used while an unread row is on screen", async () => {
+    renderInbox({ layoutCount: { count: 0, countedAt: 0 } });
+    await screen.findByText("Comment n-1");
+
+    for (const button of screen.getAllByRole("button", {
+      name: "Mark all as read",
+    })) {
+      expect(button).toBeEnabled();
     }
   });
 });

@@ -434,7 +434,9 @@ function MarkAllReadButton() {
       <Button
         type="submit"
         variant="secondary"
-        disabled={disabled || unread === 0}
+        // The count can be 0 because it could not be read, so an unread row
+        // on screen keeps the button usable.
+        disabled={disabled || (unread === 0 && shownIds === "")}
       >
         {disabled ? "Marking..." : "Mark all as read"}
       </Button>

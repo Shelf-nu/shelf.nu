@@ -74,7 +74,6 @@ export const MENTION_EMAIL_SEND_INTERVAL_MS = 250;
 /** One unread, not yet emailed mention, as the job reads it. */
 type PendingMention = {
   id: string;
-  createdAt: Date;
   mention: {
     authorUserId: string;
     bookingNoteId: string | null;
@@ -226,12 +225,10 @@ async function emailRecipient({
     },
     select: {
       id: true,
-      createdAt: true,
       mention: {
         select: { authorUserId: true, bookingNoteId: true, viaRole: true },
       },
     },
-    orderBy: { createdAt: "asc" },
   });
   if (pending.length === 0) return false;
 
@@ -307,8 +304,10 @@ async function renderMentionEmail({
   recipientUserId: string;
   rows: PendingMention[];
 }) {
-  const noteIds = rows.flatMap(({ mention }) =>
-    mention?.bookingNoteId ? [mention.bookingNoteId] : []
+  const mentionByNoteId = new Map(
+    rows.flatMap(({ mention }) =>
+      mention?.bookingNoteId ? [[mention.bookingNoteId, mention] as const] : []
+    )
   );
   const [recipient, booking, notes] = await Promise.all([
     db.user.findUnique({
@@ -323,15 +322,19 @@ async function renderMentionEmail({
       },
     }),
     db.bookingNote.findMany({
-      where: { id: { in: noteIds }, bookingId, booking: { organizationId } },
+      where: {
+        id: { in: [...mentionByNoteId.keys()] },
+        bookingId,
+        booking: { organizationId },
+      },
       select: { id: true, content: true, type: true },
+      // By the comment's time, not the notification's: a role mention's
+      // notifications can be written after those of a newer comment.
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     }),
   ]);
   if (!recipient || !booking) return null;
 
-  const contentByNoteId = new Map(
-    notes.map(({ id, content }) => [id, content])
-  );
   const [prefs, mentionNames, authorNames] = await Promise.all([
     resolveUserFormatPrefsById(recipientUserId, null),
     getMentionNamesForNotes({ organizationId, notes }),
@@ -343,10 +346,9 @@ async function renderMentionEmail({
     }),
   ]);
 
-  const comments = rows.flatMap(({ mention }) => {
-    const noteId = mention?.bookingNoteId;
-    const content = noteId && contentByNoteId.get(noteId);
-    if (!mention || !noteId || !content) return [];
+  const comments = notes.flatMap(({ id: noteId, content }) => {
+    const mention = mentionByNoteId.get(noteId);
+    if (!mention || !content) return [];
     return [
       {
         noteId,

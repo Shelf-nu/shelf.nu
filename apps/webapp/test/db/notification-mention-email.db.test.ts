@@ -111,6 +111,11 @@ describe("mention email (real database)", () => {
   it("sends several comments on one booking as one email, and the later jobs send nothing", async () => {
     const first = await commentFor(world.users.admin, "ZZ first comment");
     const second = await commentFor(world.users.admin, "ZZ second comment");
+    // As a role mention can leave it: the older comment's notification last.
+    await world.db.notification.updateMany({
+      where: { mention: { bookingNoteId: first.bookingNoteId } },
+      data: { createdAt: new Date(Date.now() + 60_000) },
+    });
     const job = (bookingNoteId: string) => ({
       organizationId: world.organizationId,
       bookingNoteId,
@@ -127,6 +132,9 @@ describe("mention email (real database)", () => {
     const [email] = triggerEmail.mock.calls[0];
     expect(email.text).toContain("ZZ first comment");
     expect(email.text).toContain("ZZ second comment");
+    expect(email.text.indexOf("ZZ first comment")).toBeLessThan(
+      email.text.indexOf("ZZ second comment")
+    );
   });
 
   it("emails nobody who read the mention first", async () => {

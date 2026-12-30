@@ -97,7 +97,6 @@ const pending = (
   { authorUserId = "user-author", viaRole = null as string | null } = {}
 ) => ({
   id,
-  createdAt: new Date("2026-12-01T10:00:00.000Z"),
   mention: { authorUserId, bookingNoteId: noteId, viaRole },
 });
 
@@ -252,6 +251,23 @@ describe("deliverMentionEmail", () => {
         emailQueuedAt: null,
         mention: { bookingId: "booking-1" },
       },
+    });
+  });
+
+  it("lists the comments oldest first, also when the older one's notification was written last", async () => {
+    // The rows as a role mention leaves them: the newer comment's came first.
+    arrange({ rows: [pending("n-2", "note-2"), pending("n-1", "note-1")] });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    const [email] = vi.mocked(triggerEmail).mock.calls[0];
+    const text = email.text ?? "";
+    expect(text.indexOf("first comment")).toBeGreaterThan(-1);
+    expect(text.indexOf("first comment")).toBeLessThan(
+      text.indexOf("second, for")
+    );
+    expect(vi.mocked(db.bookingNote.findMany).mock.calls[0][0]).toMatchObject({
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
   });
 
