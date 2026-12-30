@@ -54,6 +54,7 @@ import {
   findAssetModelIdsOfAssets,
   fulfilModelRequestsForAssets,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   lockModelsForOutstandingRequests,
   RESERVATION_BATCH_TX_TIMEOUT_MS,
   reserveModelsUpToAvailability,
@@ -838,6 +839,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // why: the booking writes lock the models they measure before their asset
   // rows; the locks themselves are covered in the service's own suite.
   lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  // Answers that every model it is asked for exists.
+  lockExistingAssetModelsForReservation: vitest.fn(
+    (_tx: unknown, ids: string[]) => Promise.resolve(new Set(ids))
+  ),
   findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   // why: `createBooking` bounds its reservation batch on every call, so the
   // symbol has to exist even though no case in this file reserves anything.
@@ -4160,9 +4165,47 @@ describe("updateBookingAssets", () => {
     expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(
       vitest
-        .mocked(lockAssetModelsForReservation)
+        .mocked(lockExistingAssetModelsForReservation)
         .mock.calls.map(([, ids]) => ids)
     ).toEqual([["model-old"], ["model-1"]]);
+  });
+
+  it("adds an asset whose model was deleted before the model lock, in one run", async () => {
+    // The model went between the read and the lock: the lock finds no row
+    // and the asset now has no model, so there is nothing to start over for
+    // and no "model not found" to refuse with.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      name: "Test Booking",
+      status: BookingStatus.DRAFT,
+    });
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: "asset-1",
+        title: "Asset 1",
+        type: "INDIVIDUAL",
+        assetModelId: null,
+      },
+    ]);
+    vitest
+      .mocked(findAssetModelIdsOfAssets)
+      .mockResolvedValueOnce(["model-gone"]);
+    vitest
+      .mocked(lockExistingAssetModelsForReservation)
+      .mockResolvedValueOnce(new Set());
+
+    await expect(
+      updateBookingAssets({
+        ...mockUpdateBookingAssetsParams,
+        assetIds: ["asset-1"],
+      })
+    ).resolves.toBeDefined();
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it("does NOT flip asset status to CHECKED_OUT for ONGOING booking (progressive checkout)", async () => {

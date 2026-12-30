@@ -161,6 +161,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // why: the booking writes lock the models they measure before their asset
   // rows; the locks themselves are covered in the service's own suite.
   lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  // Answers that every model it is asked for exists.
+  lockExistingAssetModelsForReservation: vitest.fn(
+    (_tx: unknown, ids: string[]) => Promise.resolve(new Set(ids))
+  ),
   findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   claimUnstampedBookingRows: vitest.fn().mockResolvedValue(new Map()),
   fulfilModelRequestsForAssets: vitest.fn().mockResolvedValue(new Map()),
