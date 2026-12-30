@@ -15,6 +15,7 @@ const ruleTester = new RuleTester({
 });
 
 const error = { messageId: "unsafeRedirect" };
+const indirect = { messageId: "indirectRedirect" };
 
 /**
  * Prefixes `code` with the imports a route has: the checked "react-router"
@@ -58,6 +59,14 @@ ruleTester.run("no-unsafe-redirect", rule, {
     // Every branch passes.
     withImport('redirect(isNew ? "/assets/new" : `/assets/${id}`)'),
     withImport('redirect(safeRedirect(next) ?? "/assets")'),
+    // A test asserting on the mocked import is not a way to call it.
+    withImport('expect(vi.mocked(redirect)).toHaveBeenCalledWith("/assets")'),
+    // A local that shadows the import is not the import.
+    withImport(
+      "function build() { const redirect = new Response(null); return wrap(redirect); }"
+    ),
+    // Other members of a namespace import are left alone.
+    'import * as router from "react-router"; const body = router.data({ ok: true })',
     // A namespace import, with a fixed path.
     'import * as router from "react-router"; router.replace("/assets")',
     // `.replace` on anything else is not a redirect.
@@ -173,6 +182,34 @@ ruleTester.run("no-unsafe-redirect", rule, {
     {
       code: 'import { redirect as go } from "react-router"; go(url)',
       errors: [error],
+    },
+    // Any use of the import other than a direct call hides the destination.
+    {
+      code: withImport("const go = redirect; go(next)"),
+      errors: [indirect],
+    },
+    { code: withImport("redirect.call(null, next)"), errors: [indirect] },
+    {
+      code: withImport("Reflect.apply(redirect, null, [next])"),
+      errors: [indirect],
+    },
+    { code: withImport("(0, redirect)(next)"), errors: [indirect] },
+    { code: withImport("run(replace, next)"), errors: [indirect] },
+    {
+      code: 'import * as router from "react-router"; const r = router; r.redirectDocument(next)',
+      errors: [indirect],
+    },
+    {
+      code: 'import * as router from "react-router"; const { redirect } = router; redirect(next)',
+      errors: [indirect],
+    },
+    {
+      code: 'import * as router from "react-router"; const go = router.replace; go(next)',
+      errors: [indirect],
+    },
+    {
+      code: 'import * as router from "react-router"; router["redirect"](next)',
+      errors: [indirect],
     },
     // A namespace import covers all three.
     {

@@ -40,8 +40,11 @@
  * destination returned by a helper or read off an object is reported because
  * it cannot be vouched for here, not because it is known to be unsafe.
  *
- * A redirect function called through another variable (`const go = redirect`,
- * `const { redirect } = router`) is not followed: call the import directly.
+ * The react-router redirects must be called directly. Any other use of the
+ * import (`const go = redirect`, `redirect.call(...)`, passing it as an
+ * argument, `const { redirect } = router`) is reported, because the
+ * destination of the eventual call cannot be read. `vi.mocked(redirect)` in a
+ * test is the one allowed reference.
  */
 
 /** The "react-router" exports that send the browser to a destination. */
@@ -119,6 +122,51 @@ function isSafeRedirectHelper(callee, scope) {
   );
 }
 
+/**
+ * Whether a reference to an imported react-router redirect is anything other
+ * than a direct call. A type query and `vi.mocked(redirect)` are not calls
+ * and are left alone.
+ *
+ * @param {any} identifier - The referencing Identifier node
+ * @returns {boolean}
+ */
+function isIndirectUse(identifier) {
+  const parent = identifier.parent;
+  if (parent.type === "TSTypeQuery") return false;
+  if (parent.type !== "CallExpression") return true;
+  if (parent.callee === identifier) return false;
+  const callee = parent.callee;
+  return !(
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "vi" &&
+    callee.property.name === "mocked"
+  );
+}
+
+/**
+ * Whether a reference to a react-router namespace import can reach one of
+ * its redirects without a direct `ns.redirect(...)` call: the namespace
+ * copied or destructured into a variable, a computed member, or a redirect
+ * member that is read but not called. Other members (`ns.data`, `<ns.Form>`)
+ * are left alone.
+ *
+ * @param {any} identifier - The referencing Identifier node
+ * @returns {boolean}
+ */
+function isIndirectNamespaceUse(identifier) {
+  const parent = identifier.parent;
+  if (parent.type === "VariableDeclarator") return parent.init === identifier;
+  if (parent.type !== "MemberExpression" || parent.object !== identifier) {
+    return false;
+  }
+  if (parent.computed) return true;
+  if (!ROUTER_REDIRECTS.has(parent.property.name)) return false;
+  const call = parent.parent;
+  return !(call.type === "CallExpression" && call.callee === parent);
+}
+
 module.exports = {
   meta: {
     type: "problem",
@@ -133,6 +181,9 @@ module.exports = {
         "This redirect destination cannot be vouched for. Pass it through `safeRedirect(value, fallback)` " +
         "from ~/utils/http.server, or use a fixed path. If it is deliberately another site, or built by " +
         "code that already checks it, disable this rule on the line with a `-- why:` reason.",
+      indirectRedirect:
+        "Call this react-router redirect directly (`redirect(destination)`), so its destination can be " +
+        "checked. Through an alias, `.call`/`.apply` or as a passed function, the destination is not read.",
     },
     schema: [],
   },
@@ -257,14 +308,32 @@ module.exports = {
       ImportDeclaration(node) {
         if (node.source.value !== "react-router") return;
         for (const specifier of node.specifiers) {
-          if (
+          const isRedirectImport =
             specifier.type === "ImportSpecifier" &&
-            ROUTER_REDIRECTS.has(specifier.imported.name)
-          ) {
-            routerRedirectNames.add(specifier.local.name);
-          }
-          if (specifier.type === "ImportNamespaceSpecifier") {
-            routerNamespaceNames.add(specifier.local.name);
+            ROUTER_REDIRECTS.has(specifier.imported.name);
+          const isNamespace = specifier.type === "ImportNamespaceSpecifier";
+          if (!isRedirectImport && !isNamespace) continue;
+
+          if (isRedirectImport) routerRedirectNames.add(specifier.local.name);
+          if (isNamespace) routerNamespaceNames.add(specifier.local.name);
+
+          // Every use of the binding must be a direct call, or the
+          // destination of the eventual call is out of this rule's sight.
+          const declared = sourceCode.getDeclaredVariables
+            ? sourceCode.getDeclaredVariables(specifier)
+            : context.getDeclaredVariables(specifier);
+          for (const variable of declared) {
+            for (const { identifier } of variable.references) {
+              const indirect = isRedirectImport
+                ? isIndirectUse(identifier)
+                : isIndirectNamespaceUse(identifier);
+              if (indirect) {
+                context.report({
+                  node: identifier,
+                  messageId: "indirectRedirect",
+                });
+              }
+            }
           }
         }
       },

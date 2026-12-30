@@ -215,7 +215,9 @@ return redirect(MFA_CHALLENGE_PATH);
 return redirect(stripeRedirectUrl);
 ```
 
-**Not checked**: where a value came from. The rule reads the shape of the argument, so a destination returned by a helper or read off an object is reported because it cannot be vouched for at the call, not because it is known to be unsafe. A `let` and a spread argument are always reported: wrap the value in `safeRedirect` at the call. An imported constant is trusted by its name, because the rule reads one file at a time. A redirect sent another way (a hand-written `Location` or `X-Remix-Redirect` header) is not covered. Nor is a redirect function called through another variable (`const go = redirect`, `const { redirect } = router`): call the import directly.
+**Not checked**: where a value came from. The rule reads the shape of the argument, so a destination returned by a helper or read off an object is reported because it cannot be vouched for at the call, not because it is known to be unsafe. A `let` and a spread argument are always reported: wrap the value in `safeRedirect` at the call. An imported constant is trusted by its name, because the rule reads one file at a time. A redirect sent another way (a hand-written `Location` or `X-Remix-Redirect` header) is not covered.
+
+**Call the import directly.** Any other use of a `react-router` redirect import is reported too (`const go = redirect`, `redirect.call(...)`, passing it as an argument, `const { redirect } = router`), because the destination of the eventual call cannot be read. `vi.mocked(redirect)` in a test is allowed. A re-export (`export { redirect } from "react-router"`) and an aliased Hono `c.redirect` are not covered.
 
 ### `require-button-type`
 
