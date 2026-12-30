@@ -264,12 +264,17 @@ const SCANNER_PATH = /\/audits\/[^/]+\/scan(\/|$)/;
  * When this layout's loader runs again.
  *
  * A scan save (`/api/audits/record-scan`) that answers while the scanner is
- * open does not re-run it: on the scanner this layout renders a bare outlet, and the only data the
- * scanner reads from it is the audit's result for the drawer's Complete Audit
- * dialog, which refreshes when the dialog opens (another auditor's scans
- * included). The loader reads every row of the audit, so skipping it saves a
- * full read per scan. Leaving the scanner re-runs it, so the overview does
- * not show figures from before the scans made there.
+ * open does not re-run it: on the scanner this layout renders a bare outlet,
+ * and the scanner reads from it only what the drawer needs to complete the
+ * audit. That is the audit's result, `canComplete`, `isShared` and
+ * `assigneesWithoutScans`, all read again when the Complete Audit dialog opens
+ * (another auditor's scans included). A member who may not complete has no
+ * dialog to open, so a change of the assignees made elsewhere shows on their
+ * scanner only at the next load.
+ *
+ * The loader reads every row of the audit, so skipping it saves a full read
+ * per scan. Leaving the scanner re-runs it, so the overview does not show
+ * figures from before the scans made there.
  *
  * @param args - React Router's revalidation arguments
  * @returns whether the loader runs again
