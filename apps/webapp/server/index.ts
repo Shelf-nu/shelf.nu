@@ -16,6 +16,7 @@ import { logger } from "./logger";
 import {
   applyForwardedProto,
   ensureHostHeaders,
+  noStoreForGeneratedFiles,
   protect,
   refreshSession,
   urlShortener,
@@ -81,6 +82,9 @@ export default createHonoServer<ServerEnv>({
     // Measure total request duration (dev/staging only, skipped in production).
     // Registered first so it captures time spent in all downstream middleware.
     server.use("*", serverTiming());
+
+    // Before everything that can answer, so no generated file is reused.
+    server.use("*", noStoreForGeneratedFiles());
 
     /**
      * Give the request URL the scheme the browser used (X-Forwarded-Proto), so

@@ -31,6 +31,10 @@ export default defineConfig({
     // default. Tests keep the default `testTimeout`, so a slow test body still
     // fails fast.
     hookTimeout: 30_000,
+    // `react-router-hono-server` imports the virtual React Router build and
+    // reads `import.meta.env`, so Vite has to process it before a test can
+    // import `server/index.ts`.
+    server: { deps: { inline: ["react-router-hono-server"] } },
     // Persists transformed modules under node_modules so later runs and
     // other Vitest processes reuse them instead of re-transforming.
     fsModuleCache: true,
