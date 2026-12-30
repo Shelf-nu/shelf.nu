@@ -7,13 +7,15 @@
 -- Locks: the ADD COLUMN on "NotificationPreference" takes an ACCESS EXCLUSIVE
 -- lock on it, which blocks every read and write of the table while it waits
 -- and runs (the defaults are constants, so the table is not rewritten). Each
--- foreign key takes a brief SHARE ROW EXCLUSIVE lock on the table it
--- references ("User", "BookingNote", "Note", "AuditNote", "LocationNote"),
--- which blocks writes to that table until the key is added. Run it by hand,
--- off-peak, as one transaction, so a timeout leaves nothing half applied:
--- `psql --single-transaction -v ON_ERROR_STOP=1` with `SET lock_timeout =
--- '5s';` at the top of the session. When it times out, the transaction
--- rolls back; run the whole file again. A psql run writes no
+-- foreign key takes a SHARE ROW EXCLUSIVE lock on the table it references
+-- ("User", "BookingNote", "Note", "AuditNote", "LocationNote"), which blocks
+-- writes to that table. In one transaction every lock is held until the
+-- commit, and with the timeout below each wait for a lock can add up to five
+-- seconds to that, so check for long-running writes before the run. Run it by
+-- hand, off-peak, as one transaction, so a timeout leaves nothing half
+-- applied: `psql --single-transaction -v ON_ERROR_STOP=1` with `SET
+-- lock_timeout = '5s';` at the top of the session. When it times out, the
+-- transaction rolls back; run the whole file again. A psql run writes no
 -- "_prisma_migrations" row, so the next `prisma migrate deploy` would try to
 -- apply this file again and fail: once it has committed, run
 -- `prisma migrate resolve --applied 20261214120000_add_mentions_and_notifications`.
