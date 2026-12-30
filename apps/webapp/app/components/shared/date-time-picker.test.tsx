@@ -13,7 +13,12 @@
  *
  * @see {@link file://./date-time-picker.tsx}
  */
-import type { ComponentProps, FormEvent } from "react";
+import type {
+  ComponentProps,
+  ComponentType,
+  FormEvent,
+  ReactNode,
+} from "react";
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,6 +28,12 @@ import {
   parseWireToParts,
   partsToWire,
 } from "./date-time-picker";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "./modal";
 
 // why: useDateFormatter reads useRequestInfo(), which needs the root loader's
 // RequestInfo context (unavailable in a unit test). We stub the hook with a
@@ -274,9 +285,13 @@ describe("DateTimePicker", () => {
 
     function renderForm({
       noValidate,
+      earlierField,
+      wrapper,
       ...field
     }: Partial<ComponentProps<typeof DateTimePicker>> & {
       noValidate?: boolean;
+      earlierField?: ReactNode;
+      wrapper?: ComponentType<{ children: ReactNode }>;
     } = {}) {
       submitted.mockClear();
       const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -285,6 +300,7 @@ describe("DateTimePicker", () => {
       };
       render(
         <form onSubmit={onSubmit} noValidate={noValidate}>
+          {earlierField}
           <DateTimePicker
             name="due"
             label="Due"
@@ -292,7 +308,8 @@ describe("DateTimePicker", () => {
             {...field}
           />
           <button type="submit">Save</button>
-        </form>
+        </form>,
+        { wrapper }
       );
       return {
         user: userEvent.setup(),
@@ -323,6 +340,55 @@ describe("DateTimePicker", () => {
       // The calendar opens below the field on focus, over the message.
       expect(screen.queryByRole("grid")).toBeNull();
       expect(document.activeElement).toBe(input);
+    });
+
+    it("leaves the focus on an earlier field that Enter in the date refuses too", async () => {
+      const { user, input } = renderForm({
+        earlierField: (
+          <input
+            aria-label="Name"
+            required
+            // happy-dom does not focus the first field it refuses. A browser
+            // does, after every field has had its `invalid` event, so when the
+            // date has already closed its calendar.
+            onInvalid={({ currentTarget }) =>
+              setTimeout(() => currentTarget.focus())
+            }
+          />
+        ),
+      });
+
+      await user.type(input, "x{Enter}");
+
+      expect(submitted).not.toHaveBeenCalled();
+      expect(screen.getByText(UNREADABLE_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByRole("grid")).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    });
+
+    it("moves the focus from the calendar to its button inside a dialog", async () => {
+      const { user, input } = renderForm({
+        wrapper: ({ children }) => (
+          <AlertDialog open>
+            <AlertDialogContent>
+              <AlertDialogTitle>Extend</AlertDialogTitle>
+              <AlertDialogDescription>Pick a date.</AlertDialogDescription>
+              {children}
+            </AlertDialogContent>
+          </AlertDialog>
+        ),
+      });
+
+      // Picking a day removes the message, and a dialog that loses a node takes
+      // the focus itself while nothing else has it.
+      await user.type(input, "x{Enter}");
+      await user.click(screen.getByRole("button", { name: "Open calendar" }));
+      await user.click(screen.getByRole("button", { name: /15th/ }));
+
+      expect(screen.queryByText(UNREADABLE_MESSAGE)).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Open calendar" })
+      ).toHaveFocus();
     });
 
     it("does not submit unreadable text from a noValidate form", async () => {

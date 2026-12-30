@@ -702,11 +702,13 @@ export function DateTimePicker({
             // focus). Without this, Radix moves focus into the day grid, which
             // would blur the input and stop the user from typing a date.
             onOpenAutoFocus={(e) => e.preventDefault()}
-            // Radix moves focus to the calendar icon on close. Leave it in the
-            // text input when it is there: a submit refused from the keyboard
-            // closes the calendar and must keep the field to correct focused.
+            // On close, Radix moves the focus to the calendar button. That is
+            // right when the focus was in the calendar, which leaves it on the
+            // body or on the dialog around this field. A control that has the
+            // focus keeps it: the text input, or an earlier field the browser
+            // points at when it refuses a submit for both.
             onCloseAutoFocus={(e) => {
-              if (document.activeElement === inputRef.current) {
+              if (!document.activeElement?.contains(fieldRef.current)) {
                 e.preventDefault();
               }
             }}
