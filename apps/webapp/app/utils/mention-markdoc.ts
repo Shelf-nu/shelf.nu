@@ -187,6 +187,41 @@ export function buildMentionRoleTag(role: MentionRole): string {
   return `{% ${MENTION_TAG_NAME} role="${role}" /%}`;
 }
 
+/** A line that holds only a mention, in a quote or list item too. */
+const LONE_MENTION_LINE = /^[ \t>]*\{% mention [^%]*%\}\s*$/;
+/** A line with no text, in a quote or list item too. */
+const EMPTY_LINE = /^[ \t>]*\r?$/;
+
+/**
+ * Drops the line-break backslashes (Shift+Enter) right above a line that holds
+ * only a mention. Markdoc ends the paragraph at such a line, so the backslash
+ * would break nothing and show as text. In a code block it is code, and stays.
+ *
+ * @param content - Note content with its mention tags in place
+ * @returns The content without those backslashes
+ */
+function dropBreaksAboveLoneMentions(content: string): string {
+  const codeLines = new Set<number>();
+  for (const node of Markdoc.parse(content).walk()) {
+    if (node.type !== "fence") continue;
+    const [start, end] = node.lines;
+    for (let line = start; line < end; line += 1) codeLines.add(line);
+  }
+  const lines = content.split("\n");
+  let aboveMention = false;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (codeLines.has(index)) {
+      aboveMention = false;
+      continue;
+    }
+    if (aboveMention) lines[index] = lines[index].replace(/\\\r?$/, "");
+    aboveMention =
+      LONE_MENTION_LINE.test(lines[index]) ||
+      (aboveMention && EMPTY_LINE.test(lines[index]));
+  }
+  return lines.join("\n");
+}
+
 /** Note content with its mention tags in place, and who they mention. */
 export type NoteContentWithMentions = {
   ok: true;
@@ -315,9 +350,8 @@ export function buildNoteContentWithMentions({
   const written: ParsedMention[] = [];
   let roleTwice = false;
   position = 0;
-  const swapped = stripped.replace(
-    PLACEHOLDER,
-    (placeholder, index: string) => {
+  const swapped = dropBreaksAboveLoneMentions(
+    stripped.replace(PLACEHOLDER, (placeholder, index: string) => {
       const here = `${PROBE_ID_PREFIX}${position}`;
       position += 1;
 
@@ -332,7 +366,7 @@ export function buildNoteContentWithMentions({
       }
       written.push(mention);
       return tagFor(mention);
-    }
+    })
   );
 
   if (people.size > MAX_MENTIONS_PER_NOTE) {

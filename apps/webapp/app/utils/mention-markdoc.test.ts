@@ -389,6 +389,71 @@ describe("a placeholder where Markdoc reads no tag", () => {
   });
 });
 
+describe("a mention alone on a line after a line break (Shift+Enter)", () => {
+  /** The stored content, and the note as it renders. */
+  const store = (content: string) => {
+    const stored = buildOk({
+      content,
+      mentionUserIds: [ALICE, BOB],
+      allowedUserIds: [ALICE, BOB],
+    }).content;
+    const html = Markdoc.renderers.html(
+      Markdoc.transform(Markdoc.parse(stored), {
+        ...markdocConfig,
+        variables: { mentionNames: { [ALICE]: "Alice", [BOB]: "Bob" } },
+      })
+    );
+    return { stored, html };
+  };
+  const chip = (name: string) => `<span class="mention-chip">@${name}</span>`;
+
+  it("stores no backslash, and shows the mention on its own line", () => {
+    const { stored, html } = store("please check\\\n@[0] ");
+
+    expect(stored).toBe(`please check\n${buildMentionTag(ALICE)}`);
+    expect(html).toBe(
+      `<article><p>please check</p><p>${chip("Alice")}</p></article>`
+    );
+  });
+
+  it.each([
+    ["more text after it", "check\\\n@[0]\n\nthanks"],
+    ["two breaks before it", "check\\\n\\\n@[0]"],
+    ["Windows line ends", "check\\\r\n@[0]\r\n"],
+    ["a quote around it", "> check\\\n> @[0]"],
+    ["a list item around it", "1. check\\\n   @[0]"],
+  ])("shows no backslash with %s", (_name, content) => {
+    const { html } = store(content);
+
+    expect(html).not.toContain("\\");
+    expect(html).toContain(chip("Alice"));
+  });
+
+  it("keeps mentions on lines of their own apart", () => {
+    expect(store("@[0]\\\n@[1]").html).toBe(
+      `<article><p>${chip("Alice")}</p><p>${chip("Bob")}</p></article>`
+    );
+  });
+
+  it.each([
+    ["text follows the mention", "check\\\n@[0], please"],
+    ["the mention's line breaks again", "check\\\n@[0]\\\nthanks"],
+  ])("keeps the line break when %s", (_name, content) => {
+    const { stored, html } = store(content);
+
+    expect(stored).toContain("check\\\n");
+    expect(html).toContain(`check<br>${chip("Alice")}`);
+  });
+
+  it("keeps a backslash in a code block, which is code", () => {
+    const code = "```\nrun \\\n@[0]\n```";
+
+    expect(store(`${code}\n\nand\\\n@[0]`).stored).toBe(
+      `${code}\n\nand\n@[0]`.replaceAll("@[0]", buildMentionTag(ALICE))
+    );
+  });
+});
+
 describe("extractMentionedUserIds", () => {
   it("returns distinct ids in order and ignores other tags", () => {
     const content = `${buildMentionTag(

@@ -1,5 +1,5 @@
 import Markdoc from "@markdoc/markdoc";
-import type { Config, Node } from "@markdoc/markdoc";
+import type { Config, Node, Tag } from "@markdoc/markdoc";
 import {
   isMentionRole,
   MENTION_TAG_NAME,
@@ -243,11 +243,17 @@ export const markdocConfig = {
       },
       selfClosing: true,
       transform(node, config) {
+        // A mention alone on its line is a block to Markdoc: its own paragraph
+        // keeps it apart from the text and mentions on the lines around it.
+        const place = (chip: Tag) =>
+          node.inline ? chip : new Markdoc.Tag("p", {}, [chip]);
         const role: unknown = node.attributes.role;
         if (isMentionRole(role)) {
-          return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
-            `@${mentionRoleLabel(role)}`,
-          ]);
+          return place(
+            new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
+              `@${mentionRoleLabel(role)}`,
+            ])
+          );
         }
         const id: unknown = node.attributes.id;
         const names: unknown = config.variables?.mentionNames;
@@ -268,11 +274,13 @@ export const markdocConfig = {
           Array.isArray(memberIds) &&
           memberIds.includes(id)
         ) {
-          return new Markdoc.Tag("MentionComponent", { id, name: shown });
+          return place(
+            new Markdoc.Tag("MentionComponent", { id, name: shown })
+          );
         }
-        return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
-          `@${shown}`,
-        ]);
+        return place(
+          new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [`@${shown}`])
+        );
       },
     },
     audit_images: {
