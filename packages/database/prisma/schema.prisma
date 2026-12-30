@@ -2959,8 +2959,8 @@ model UserFeedUpdateRead {
 
   readAt DateTime @default(now())
 
+  /// Also serves lookups by `userId` alone (its leading column).
   @@unique([userId, feedItemId])
-  @@index([userId])
 }
 
 enum AuditStatus {
