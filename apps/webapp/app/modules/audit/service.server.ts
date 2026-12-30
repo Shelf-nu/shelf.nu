@@ -36,6 +36,7 @@ import {
 import { recordAuditScanNonFatal } from "~/modules/scan/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import type { ClientHint } from "~/utils/client-hints";
+import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import type { RawFormatPrefs } from "~/utils/date-format";
 import { assertBulkDeleteConfirmed } from "~/utils/delete-confirmation.server";
 import type { ErrorLabel } from "~/utils/error";
@@ -95,6 +96,7 @@ import {
   MAX_AUDIT_FOUND_QUANTITY,
   scopedExpectedUnits,
   summarizeAudit,
+  withoutScopeCustodian,
 } from "./quantity";
 import type { AuditSchedulerData } from "./types";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
@@ -354,7 +356,8 @@ export type AuditExpectedAsset = {
   /**
    * Display name of the team member holding the asset (custody.custodian).
    * Prefers User.displayName → first+last → TeamMember.name. Null if the
-   * asset isn't currently in custody, or on paths that don't load it.
+   * asset isn't currently in custody, if the viewer may not see who holds it,
+   * or on paths that don't load it.
    */
   custodianName?: string | null;
 };
@@ -1083,6 +1086,7 @@ export async function getAuditSessionDetails({
   userOrganizations,
   request,
   refreshExpectedAssetImages,
+  custodyVisibility,
 }: {
   id: AuditSession["id"];
   organizationId: string;
@@ -1095,6 +1099,12 @@ export async function getAuditSessionDetails({
    * which one it is.
    */
   refreshExpectedAssetImages: boolean;
+  /**
+   * The viewer and their `access.custody.seeAll`. The returned `session`
+   * carries every audited asset with its custody, and callers send it to the
+   * client whole, so the custodians the viewer may not see are emptied here.
+   */
+  custodyVisibility: { canSeeAllCustody: boolean; userId: string };
 }): Promise<GetAuditSessionResult> {
   try {
     const otherOrganizationIds = userOrganizations?.map(
@@ -1178,6 +1188,9 @@ export async function getAuditSessionDetails({
                   select: {
                     custodian: {
                       select: {
+                        // Required by `redactCustodianForViewer` to recognise
+                        // the viewer's own custody.
+                        userId: true,
                         name: true,
                         user: {
                           select: {
@@ -1244,7 +1257,19 @@ export async function getAuditSessionDetails({
       });
     }
 
-    const expectedAuditAssets = session.assets.flatMap((auditAsset) =>
+    // Everything below reads this copy, `custodianName` included.
+    const visibleSession = {
+      ...withoutScopeCustodian(session),
+      assets: session.assets.map((auditAsset) => ({
+        ...auditAsset,
+        asset: redactCustodianForViewer(
+          [auditAsset.asset],
+          custodyVisibility
+        )[0],
+      })),
+    };
+
+    const expectedAuditAssets = visibleSession.assets.flatMap((auditAsset) =>
       auditAsset.expected && auditAsset.asset
         ? [{ auditAsset, asset: auditAsset.asset }]
         : []
@@ -1268,9 +1293,17 @@ export async function getAuditSessionDetails({
         // shared `resolveUserDisplayName` helper so the precedence
         // (displayName → first+last) stays in one place.
         // `custody` is an array on the quantities data model (an asset can
-        // be split across multiple custodians); surface the primary row's
-        // custodian for the audit detail row.
-        const custodian = auditAsset.asset?.custody?.[0]?.custodian;
+        // be split across multiple custodians); surface the first row the
+        // viewer may see. For a viewer limited to their own custody that is
+        // their own row, wherever it sits in the list.
+        const custody = auditAsset.asset?.custody;
+        const custodian = (
+          custodyVisibility.canSeeAllCustody
+            ? custody?.[0]
+            : custody?.find(
+                (row) => row.custodian.userId === custodyVisibility.userId
+              )
+        )?.custodian;
         const custodianName =
           (custodian?.user && resolveUserDisplayName(custodian.user)) ||
           custodian?.name ||
@@ -1318,7 +1351,7 @@ export async function getAuditSessionDetails({
     );
 
     return {
-      session,
+      session: visibleSession,
       expectedAssets,
     };
   } catch (cause) {
@@ -3703,7 +3736,7 @@ export async function getAuditsForOrganization(params: {
       db.auditSession.count({ where }),
     ]);
 
-    return { audits, totalAudits };
+    return { audits: audits.map(withoutScopeCustodian), totalAudits };
   } catch (cause) {
     throw new ShelfError({
       cause,

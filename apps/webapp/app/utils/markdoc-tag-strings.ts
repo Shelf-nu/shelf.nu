@@ -1,14 +1,15 @@
 /**
  * Encoding of raw attribute values in stored Markdoc note content.
  *
- * The note wrappers in `~/utils/markdoc-wrappers` splice user text into quoted
- * tag attributes as-is: line breaks, tabs and backslashes are stored raw, and
- * only `"` is escaped (as `&quot;`). Markdoc's string grammar refuses that
- * text. A string may not contain a control character (`\n`, `\r`, `\t`), and a
- * backslash must start one of its escapes (`\\`, `\"`, `\n`, `\r`, `\t`). A
- * tag holding either does not parse at all, so the note renders with a hole
- * where the tag should be: "updated the asset description ." for any
- * multi-line description, or a missing user link for a name like
+ * The note wrappers in `~/utils/markdoc-wrappers` put user text into quoted
+ * tag attributes: Markdoc delimiters are removed, the ends are trimmed and `"`
+ * is escaped (as `&quot;`), but line breaks, tabs and backslashes inside the
+ * text are stored raw. Markdoc's string grammar refuses that text. A string
+ * may not contain a control character (`\n`, `\r`, `\t`), and a backslash must
+ * start one of its escapes (`\\`, `\"`, `\n`, `\r`, `\t`). A tag holding
+ * either does not parse at all, so the note renders with a hole where the tag
+ * should be: "updated the asset description ." for any multi-line description,
+ * or a missing user link for a name like
  * `Customer\Barbara`. And Markdoc does not decode HTML entities, so a stored
  * `&quot;` would reach the page as those six characters.
  *

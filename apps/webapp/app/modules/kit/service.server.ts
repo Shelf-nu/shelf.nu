@@ -5681,7 +5681,7 @@ export async function getAvailableKitAssetForBooking(
  * @param asset - The member, with its placements
  * @param kitLocation - Where the kit was before the move, or `null`
  */
-function kitMemberMoveOrigin<TLoc extends { id: string; name: string }>(
+export function kitMemberMoveOrigin<TLoc extends { id: string; name: string }>(
   asset: {
     type: AssetType;
     assetLocations?: Array<{ location?: TLoc | null }>;
@@ -5736,7 +5736,7 @@ function kitMemberMoveOrigin<TLoc extends { id: string; name: string }>(
  * @returns Ids of the assets that actually got a new placement, so callers
  *   emit events/notes matching the persisted state
  */
-async function cascadeKitLocationToAssets(
+export async function cascadeKitLocationToAssets(
   {
     kitIds,
     newLocationId,
@@ -5752,8 +5752,11 @@ async function cascadeKitLocationToAssets(
 ): Promise<Set<string>> {
   if (kitIds.length === 0 || assetIds?.length === 0) return new Set();
 
+  // Archived members are frozen (issue #382): their placement stays where it
+  // was, whichever shape its row has.
   const memberScope = {
     kitId: { in: kitIds },
+    asset: { archivedAt: null },
     ...(assetIds ? { assetId: { in: assetIds } } : {}),
   };
 
@@ -5764,11 +5767,8 @@ async function cascadeKitLocationToAssets(
     where: { assetKit: memberScope },
   });
 
-  // Archived members are frozen (issue #382): their placement stays where it
-  // was. Only quantity-tracked rows are kit-driven, and those cannot be
-  // archived, so the delete above never touches an archived member's row.
   const assetKits = await tx.assetKit.findMany({
-    where: { ...memberScope, asset: { archivedAt: null } },
+    where: memberScope,
     select: {
       id: true,
       assetId: true,

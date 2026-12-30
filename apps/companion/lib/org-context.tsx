@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   resolveFormatPrefs,
@@ -35,11 +36,13 @@ import { pickLandingOrg, refreshOpenOrg } from "./workspace-access";
 const SELECTED_ORG_KEY = "shelf_selected_org_id_v2";
 
 /**
- * Shortest gap between two `/me` re-reads set off by refused requests. A
- * screen that loads several things at once can collect several 403s; one
- * re-read (plus at most one at the end of the gap) answers them all.
+ * Shortest gap between two quiet `/me` re-reads, set off by refused requests
+ * or by the app coming back to the foreground. A screen that loads several
+ * things at once can collect several 403s, and a person can switch apps
+ * several times a minute; one re-read (plus at most one at the end of the
+ * gap) answers them all.
  */
-const FORBIDDEN_RECHECK_GAP_MS = 15_000;
+const RECHECK_GAP_MS = 15_000;
 
 /** User profile data returned by the /me endpoint */
 export type UserProfile = {
@@ -221,18 +224,26 @@ export function OrgProvider({ children }: { children: ReactNode }) {
     fetchOrgs();
   }, [fetchOrgs]);
 
-  // A refused request may mean the open workspace became inactive while the
-  // app was open: re-read `/me` quietly, so the inactive screen replaces the
-  // screen's own error. The throttle runs at most once per gap and keeps one
-  // trailing re-read, so a refusal inside the gap is never lost.
+  // Re-read `/me` quietly when the workspace may have changed under the app:
+  // - a refused request may mean the open workspace became inactive or an
+  //   add-on was switched off, so the inactive screen or the greyed-out
+  //   action replaces the screen's own error;
+  // - coming back to the foreground is the only moment a change that refuses
+  //   nothing shows up, such as an add-on switched on from the web.
+  // Both share one throttle: at most one re-read per gap, plus one trailing
+  // re-read, so a request inside the gap is never lost.
   useEffect(() => {
     const recheck = createRecheckThrottle({
-      gapMs: FORBIDDEN_RECHECK_GAP_MS,
+      gapMs: RECHECK_GAP_MS,
       run: () => void fetchOrgs({ silent: true }),
     });
     const unsubscribe = onWorkspaceRefusal(recheck.request);
+    const appState = AppState.addEventListener("change", (state) => {
+      if (state === "active") recheck.request();
+    });
     return () => {
       unsubscribe();
+      appState.remove();
       recheck.cancel();
     };
   }, [fetchOrgs]);

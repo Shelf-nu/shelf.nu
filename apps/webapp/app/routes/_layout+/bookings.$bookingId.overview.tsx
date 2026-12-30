@@ -1368,6 +1368,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       }),
       checkedInAssetIds,
       checkedOutAssetIds: sliceCheckedOutAssetIds,
+      // With no departed slice left, the sessions are what tells a booking
+      // checked out by scan from one that went out all at once.
+      hasCheckoutSessions,
       bookingStatus: booking.status,
       archivedWithoutCheckin: booking.archivedWithoutCheckin,
       countKitsAsSingleUnit,

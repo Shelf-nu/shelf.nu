@@ -1190,6 +1190,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // so the calculation's legacy collapse for record-less bookings stays
     // reachable — `false` means "this row was verifiably never dispatched".
     const bookingHasSliceMarkers = checkedOutAssetIds.length > 0;
+    // Whether the booking checked out by scan at all. Sessions outlive the
+    // slices they sent out, so this can be true with no departed slice left,
+    // and then nothing went out all at once.
+    const hasCheckoutSessions = checkoutSessionRows.length > 0;
     const lifecycleProgress = calculateBookingLifecycleProgress({
       bookingAssets: assets.map((a) => {
         const isQty = a.type === AssetType.QUANTITY_TRACKED;
@@ -1224,6 +1228,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       }),
       checkedInAssetIds,
       checkedOutAssetIds,
+      hasCheckoutSessions,
       bookingStatus: booking.status,
       archivedWithoutCheckin: booking.archivedWithoutCheckin,
       countKitsAsSingleUnit: bookingSettings.countKitsAsSingleUnit ?? false,
@@ -1330,6 +1335,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       // finished booking this is the one field that separates a kit that went
       // out and came back from one that never left.
       checkedOutAssetIds,
+      // Whether the booking has any progressive check-out session. With one,
+      // an asset absent from `checkedOutAssetIds` never left; with none, the
+      // booking went out all at once.
+      hasCheckoutSessions,
       canCheckout,
       canCheckin,
       // Whether the check-in may send `returnLocations`; gates the picker.

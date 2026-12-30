@@ -23,6 +23,7 @@
  * @see {@link file://./../../../../modules/booking-model-request/service.server.ts} — the transactional guard the hint anticipates
  */
 import { useId, useState } from "react";
+import { reservationNeedsLateUnits } from "@shelf/labels";
 import {
   ModelUnitsNotReturnedNote,
   type ModelUnitsNotReturned,
@@ -198,10 +199,13 @@ function ModelQuantityRowItem({
    * colours the note and disables nothing.
    */
   const needsLateUnits =
-    lateUnits > 0 &&
     row.available !== undefined &&
-    (row.poolFootprint ?? row.alreadyReserved ?? 0) + quantity >
-      row.available - lateUnits;
+    reservationNeedsLateUnits({
+      available: row.available,
+      lateUnits,
+      footprint: row.poolFootprint ?? row.alreadyReserved ?? 0,
+      quantity,
+    });
   const describedBy = [nameId, hint ? hintId : null, lateUnits ? lateId : null]
     .filter(Boolean)
     .join(" ");

@@ -181,8 +181,8 @@ describe("GET /api/mobile/kits: member count", () => {
 /**
  * The kit list names each row's out-of-service members, the same items the
  * booking kit picker sends (`OutOfServiceKitMember` in
- * `apps/companion/lib/api/types.ts`), so the phone draws its "Has
- * out-of-service asset" chip on the row.
+ * `apps/companion/lib/api/types.ts`), so the phone's row badge can take the
+ * kit's out-of-service state from them.
  */
 describe("GET /api/mobile/kits: out-of-service members", () => {
   it("lists each kit's out-of-service members, the expected-back date bare", async () => {
@@ -242,5 +242,91 @@ describe("GET /api/mobile/kits: out-of-service members", () => {
       organizationId: FAKE_ORG_ID,
       asset: { archivedAt: null, outOfServiceAt: { not: null } },
     });
+  });
+});
+
+/**
+ * The status filter follows the display rule the web kit lists use
+ * (`~/modules/kit/status-filter`), so both apps list the same kits under a
+ * status.
+ */
+describe("GET /api/mobile/kits: status filter", () => {
+  const OUT_OF_SERVICE_MEMBER = {
+    asset: { archivedAt: null, outOfServiceAt: { not: null } },
+  };
+
+  async function listWithStatus(status: string) {
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request(
+          `http://localhost:3000/api/mobile/kits?${new URLSearchParams({
+            status,
+          })}`
+        ),
+      })
+    );
+    assertIsDataWithResponseInit(response);
+    return response;
+  }
+
+  it.each([
+    [
+      "AVAILABLE",
+      { status: "AVAILABLE", assetKits: { none: OUT_OF_SERVICE_MEMBER } },
+    ],
+    ["IN_CUSTODY", { status: "IN_CUSTODY" }],
+    ["OUT_OF_SERVICE", { assetKits: { some: OUT_OF_SERVICE_MEMBER } }],
+  ])("lists %s kits by the display rule", async (status, statusWhere) => {
+    findManyMock.mockResolvedValueOnce([]);
+    countMock.mockResolvedValueOnce(0);
+
+    await listWithStatus(status);
+
+    const where = { organizationId: FAKE_ORG_ID, ...statusWhere };
+    expect(findManyMock.mock.calls[0][0]?.where).toEqual(where);
+    // The count must agree with the page, or pagination drifts.
+    expect(countMock.mock.calls[0][0]?.where).toEqual(where);
+  });
+
+  it("names the statuses it accepts, which the app reads to offer Out of service", async () => {
+    findManyMock.mockResolvedValueOnce([]);
+    countMock.mockResolvedValueOnce(0);
+
+    const response = await listWithStatus("AVAILABLE");
+
+    expect(response.data).toMatchObject({
+      statusFilters: [
+        "AVAILABLE",
+        "IN_CUSTODY",
+        "CHECKED_OUT",
+        "OUT_OF_SERVICE",
+      ],
+    });
+  });
+
+  it("keeps the kit filter and My custody together", async () => {
+    findManyMock.mockResolvedValueOnce([]);
+    countMock.mockResolvedValueOnce(0);
+
+    await loader(
+      createLoaderArgs({
+        request: new Request(
+          "http://localhost:3000/api/mobile/kits?status=OUT_OF_SERVICE&myCustody=true"
+        ),
+      })
+    );
+
+    expect(findManyMock.mock.calls[0][0]?.where).toEqual({
+      organizationId: FAKE_ORG_ID,
+      assetKits: { some: OUT_OF_SERVICE_MEMBER },
+      custody: { custodian: { userId: FAKE_USER_ID } },
+    });
+  });
+
+  it("refuses an unknown status rather than list every kit", async () => {
+    const response = await listWithStatus("BROKEN");
+
+    expect(response.init?.status).toBe(400);
+    expect(findManyMock).not.toHaveBeenCalled();
   });
 });

@@ -373,6 +373,64 @@ describe("calculateBookingLifecycleProgress (asset mode)", () => {
     expect(p.returnedCount).toBe(1);
     expect(p.bookedCount).toBe(0);
   });
+
+  describe("a booking checked out by scan with no departed slice left", () => {
+    // One item was scanned out and then removed from the booking. Its session
+    // stays, no remaining slice carries a departure marker, and the callers
+    // pass no markers and an empty `checkedOutAssetIds`.
+    const neverScanned = [
+      A("a", AssetStatus.AVAILABLE),
+      A("b", AssetStatus.AVAILABLE),
+    ];
+    const cables = {
+      ...A("cables", AssetStatus.AVAILABLE),
+      assetType: AssetType.QUANTITY_TRACKED,
+      bookedQuantity: 5,
+      checkedOutQuantity: 0,
+      dispositionedQuantity: 0,
+    };
+
+    it.each([BookingStatus.COMPLETE, BookingStatus.ARCHIVED])(
+      "%s: items that were never scanned stay Booked",
+      (bookingStatus) => {
+        const p = calculateBookingLifecycleProgress({
+          bookingAssets: [...neverScanned, cables],
+          checkedInAssetIds: [],
+          checkedOutAssetIds: [],
+          hasCheckoutSessions: true,
+          bookingStatus,
+        });
+        expect(p.bookedCount).toBe(3);
+        expect(p.returnedCount).toBe(0);
+        expect(p.checkinProgressPercentage).toBe(0);
+      }
+    );
+
+    it("ONGOING: a quantity row that was never scanned stays Booked", () => {
+      const p = calculateBookingLifecycleProgress({
+        bookingAssets: [cables],
+        checkedInAssetIds: [],
+        checkedOutAssetIds: [],
+        hasCheckoutSessions: true,
+        bookingStatus: BookingStatus.ONGOING,
+      });
+      expect(p.bookedCount).toBe(1);
+      expect(p.checkedOutCount).toBe(0);
+      expect(p.hasItemsToCheckOut).toBe(true);
+    });
+
+    it("without check-out sessions the same inputs read as checked out all at once", () => {
+      const p = calculateBookingLifecycleProgress({
+        bookingAssets: [...neverScanned, cables],
+        checkedInAssetIds: [],
+        checkedOutAssetIds: [],
+        hasCheckoutSessions: false,
+        bookingStatus: BookingStatus.COMPLETE,
+      });
+      expect(p.returnedCount).toBe(3);
+      expect(p.bookedCount).toBe(0);
+    });
+  });
 });
 
 describe("calculateBookingLifecycleProgress (unit mode)", () => {
