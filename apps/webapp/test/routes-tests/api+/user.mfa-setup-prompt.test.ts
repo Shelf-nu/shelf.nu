@@ -82,6 +82,19 @@ describe("api/user/mfa-setup-prompt", () => {
     expect(result).toBeInstanceOf(Response);
     expect((result as Response).status).toBe(302);
     expect((result as Response).headers.get("Location")).toBe("/assets");
+    expect((result as Response).headers.get("Set-Cookie")).toMatch(
+      /^account-setup-reminder=/
+    );
+  });
+
+  it("sets the reminder cookie on a plain answer too", async () => {
+    const result = (await post({ answer: "snooze" })) as {
+      init?: { headers?: [string, string][] };
+    };
+
+    expect(result.init?.headers).toEqual([
+      ["Set-Cookie", expect.stringMatching(/^account-setup-reminder=/)],
+    ]);
   });
 
   it("never redirects off the site", async () => {

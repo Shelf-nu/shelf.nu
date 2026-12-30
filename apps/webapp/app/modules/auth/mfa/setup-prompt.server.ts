@@ -15,6 +15,12 @@
  * - "Don't ask again": never shown again. Offered once the person has
  *   answered the prompt before. Settings > Security still offers the setup.
  *
+ * The layout runs on almost every page load, so the decision costs as little
+ * as possible: the session's own claims rule out most people with no lookup
+ * at all, the `account-setup-reminder` cookie rules out anyone this browser
+ * already knows is hidden, and only then is the row read and, if the prompt
+ * would show, Supabase asked whether an authenticator exists.
+ *
  * The answers live in their own table, never on `User`: whole User rows reach
  * other members' browsers, and these answers say who has not set up
  * two-factor. Read them only for the signed-in user.
@@ -25,6 +31,7 @@
  */
 import { AccountSetupReminderKind } from "@prisma/client";
 import { db } from "~/database/db.server";
+import { accountSetupReminderCookie } from "~/utils/cookies.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { readAccessTokenClaims, SSO_SAML_AMR_METHOD } from "./assurance.server";
@@ -33,10 +40,17 @@ import { hasVerifiedFactor } from "./factors.server";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Days "Not now" hides the prompt for. */
-export const MFA_PROMPT_SNOOZE_DAYS = 30;
+export const MFA_PROMPT_SNOOZE_DAYS = 7;
 
 /** How long "Set up two-factor" hides the prompt for: one day. */
 export const MFA_PROMPT_SETUP_GRACE_MS = DAY_MS;
+
+/**
+ * How long the browser cookie keeps the prompt hidden for someone who will
+ * never see it again (declined, or already has an authenticator). The row
+ * still says so after the cookie lapses; the cookie only saves the read.
+ */
+const LASTING_HIDE_MS = 365 * DAY_MS;
 
 /**
  * How long the layout waits for the authenticator lookup before giving up and
@@ -58,96 +72,133 @@ export type MfaPromptReminder = {
   declinedAt: Date | null;
 };
 
-/** The `select` that reads `MfaPromptReminder` from the user's reminders. */
-export const MFA_PROMPT_REMINDER_SELECT = {
-  where: { kind: AccountSetupReminderKind.TWO_FACTOR },
-  select: { snoozedUntil: true, snoozeCount: true, declinedAt: true },
-  take: 1,
-} as const;
-
 /** Whether to show the prompt, and whether it offers "Don't ask again". */
 export type MfaSetupPrompt =
   | { show: false }
   | { show: true; canDecline: boolean };
 
-/** Arguments of `decideMfaSetupPrompt`. */
-type DecideArgs = {
-  /** The session's access token, issued by Supabase to the server */
-  accessToken: string;
-  /** Whether the user signs in with single sign-on */
-  sso: boolean;
-  /** The stored answers; null when the person never answered */
-  reminder: MfaPromptReminder | null;
-  /** The current time */
-  now: Date;
+/** What `getMfaSetupPrompt` decides, with the cookie to send, if any. */
+export type MfaSetupPromptResult = {
+  prompt: MfaSetupPrompt;
+  /** `Set-Cookie` values for the response; empty when nothing changes */
+  headers: string[];
 };
 
+const HIDDEN: MfaSetupPrompt = { show: false };
+
 /**
- * The part of the decision that needs no lookup: the person's stored answers
- * and how this session signed in.
+ * Whether this session could be asked at all, from its own claims.
  *
  * An `aal2` session completed the second step, so its user has an
  * authenticator. An `aal1` session usually means none, but not always: a
- * session opened before the person set up two-factor elsewhere stays `aal1`.
- * `getMfaSetupPrompt` confirms with a factor lookup. Single sign-on users are
- * never asked: their identity provider owns the second step.
+ * session opened before the person set up two-factor elsewhere stays `aal1`,
+ * which `getMfaSetupPrompt` settles with a factor lookup. Single sign-on users
+ * are never asked: their identity provider owns the second step. An
+ * unreadable token reads as `aal1` with no methods, and without a method we
+ * cannot tell how the person signed in, so they are not asked either.
  *
- * @returns `{ show: false }`, or `{ show: true, canDecline }` pending the lookup
+ * @param accessToken - The session's access token, issued by Supabase to the server
+ * @param sso - Whether the user signs in with single sign-on
  */
-export function decideMfaSetupPrompt({
-  accessToken,
-  sso,
-  reminder,
-  now,
-}: DecideArgs): MfaSetupPrompt {
-  const hidden: MfaSetupPrompt = { show: false };
-  if (sso || reminder?.declinedAt) return hidden;
-  if (reminder?.snoozedUntil && reminder.snoozedUntil > now) return hidden;
-
+export function sessionMayBeAskedForMfa(
+  accessToken: string,
+  sso: boolean
+): boolean {
+  if (sso) return false;
   const { aal, methods } = readAccessTokenClaims(accessToken);
-  // An unreadable token reads as `aal1` with no methods: without a method we
-  // cannot tell how the person signed in, so stay quiet.
   if (methods.length === 0 || methods.includes(SSO_SAML_AMR_METHOD)) {
-    return hidden;
+    return false;
   }
-  if (aal !== "aal1") return hidden;
-
-  // A row exists only once the person answered, so any row is an earlier ask.
-  return { show: true, canDecline: reminder !== null };
+  return aal === "aal1";
 }
 
 /**
- * Decides whether the signed-in person is asked to turn on two-factor.
+ * Until when the stored answers hide the prompt, or null when they do not.
  *
- * Runs `decideMfaSetupPrompt`, then, only when it would show, looks up the
- * person's authenticators so someone who already has one is never asked. If
- * that lookup fails, or takes longer than `MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS`,
- * the prompt stays hidden: a reminder is not worth an error or a slow page.
- *
- * @param args.userId - The signed-in user
- * @returns `{ show: false }`, or `{ show: true, canDecline }`
+ * @param reminder - The stored answers; null when the person never answered
+ * @param now - The current time
  */
-export async function getMfaSetupPrompt({
-  userId,
-  ...args
-}: DecideArgs & { userId: string }): Promise<MfaSetupPrompt> {
-  const decision = decideMfaSetupPrompt(args);
-  if (!decision.show) return decision;
+export function mfaPromptHiddenUntil(
+  reminder: MfaPromptReminder | null,
+  now: Date
+): Date | null {
+  if (reminder?.declinedAt) return new Date(now.getTime() + LASTING_HIDE_MS);
+  if (reminder?.snoozedUntil && reminder.snoozedUntil > now) {
+    return reminder.snoozedUntil;
+  }
+  return null;
+}
 
+/**
+ * The `Set-Cookie` value that keeps this browser from reading the row until
+ * `hiddenUntil`.
+ *
+ * @param userId - The signed-in user the cookie belongs to
+ * @param hiddenUntil - Until when the prompt stays hidden
+ * @param now - The current time
+ */
+export function serializeMfaPromptCookie(
+  userId: string,
+  hiddenUntil: Date,
+  now: Date
+): Promise<string> {
+  const maxAge = Math.max(
+    1,
+    Math.ceil((hiddenUntil.getTime() - now.getTime()) / 1000)
+  );
+  return accountSetupReminderCookie.serialize(
+    { userId, hiddenUntil: hiddenUntil.toISOString() },
+    { maxAge }
+  );
+}
+
+/**
+ * Whether this browser's cookie already says the prompt is hidden for `userId`.
+ * A cookie for another user, an expired date or an unreadable value says no.
+ */
+async function cookieHidesPrompt(
+  cookieHeader: string | null,
+  userId: string,
+  now: Date
+): Promise<boolean> {
+  const value: unknown = await accountSetupReminderCookie
+    .parse(cookieHeader)
+    .catch(() => null);
+  if (!value || typeof value !== "object") return false;
+  const { userId: owner, hiddenUntil } = value as Record<string, unknown>;
+  if (owner !== userId || typeof hiddenUntil !== "string") return false;
+  const until = new Date(hiddenUntil);
+  return !Number.isNaN(until.getTime()) && until > now;
+}
+
+/** Reads the person's stored answers, null when they never answered. */
+function readReminder(userId: string): Promise<MfaPromptReminder | null> {
+  return db.accountSetupReminder.findUnique({
+    where: {
+      userId_kind: { userId, kind: AccountSetupReminderKind.TWO_FACTOR },
+    },
+    select: { snoozedUntil: true, snoozeCount: true, declinedAt: true },
+  });
+}
+
+/**
+ * Whether the person has an authenticator, or `"unknown"` when Supabase fails
+ * or does not answer within `MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS`.
+ */
+async function lookUpFactor(userId: string): Promise<boolean | "unknown"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // The SDK takes no abort signal, so the lookup is raced, not cancelled:
     // a late answer is simply ignored.
-    const outcome = await Promise.race([
-      hasVerifiedFactor(userId).then((has) => (has ? "has" : "none")),
-      new Promise<"timeout">((resolve) => {
+    return await Promise.race([
+      hasVerifiedFactor(userId),
+      new Promise<"unknown">((resolve) => {
         timer = setTimeout(
-          () => resolve("timeout"),
+          () => resolve("unknown"),
           MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS
         );
       }),
     ]);
-    return outcome === "none" ? decision : { show: false };
   } catch (cause) {
     Logger.error(
       new ShelfError({
@@ -158,10 +209,78 @@ export async function getMfaSetupPrompt({
         shouldBeCaptured: false,
       })
     );
-    return { show: false };
+    return "unknown";
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Decides whether the signed-in person is asked to turn on two-factor, doing
+ * the cheapest check first (see the file JSDoc). A lookup that fails or is
+ * slow hides the prompt for this page only: a reminder is not worth an error
+ * or a slow page.
+ *
+ * @param args.request - The page request, for the reminder cookie
+ * @param args.userId - The signed-in user
+ * @param args.accessToken - The session's access token
+ * @param args.sso - Whether the user signs in with single sign-on
+ * @param args.now - The current time
+ * @returns The decision, and the `Set-Cookie` values to send with the page
+ */
+export async function getMfaSetupPrompt({
+  request,
+  userId,
+  accessToken,
+  sso,
+  now,
+}: {
+  request: Request;
+  userId: string;
+  accessToken: string;
+  sso: boolean;
+  now: Date;
+}): Promise<MfaSetupPromptResult> {
+  const hiddenNoCookie = { prompt: HIDDEN, headers: [] };
+  if (!sessionMayBeAskedForMfa(accessToken, sso)) return hiddenNoCookie;
+  if (await cookieHidesPrompt(request.headers.get("Cookie"), userId, now)) {
+    return hiddenNoCookie;
+  }
+
+  /** Hides the prompt and tells this browser not to look again until `until`. */
+  const hideUntil = async (until: Date) => ({
+    prompt: HIDDEN,
+    headers: [await serializeMfaPromptCookie(userId, until, now)],
+  });
+
+  let reminder: MfaPromptReminder | null;
+  try {
+    reminder = await readReminder(userId);
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Could not read the two-factor prompt answers.",
+        additionalData: { userId },
+        label: "Auth",
+        shouldBeCaptured: false,
+      })
+    );
+    return hiddenNoCookie;
+  }
+
+  const hiddenUntil = mfaPromptHiddenUntil(reminder, now);
+  if (hiddenUntil) return hideUntil(hiddenUntil);
+
+  const hasFactor = await lookUpFactor(userId);
+  if (hasFactor === "unknown") return hiddenNoCookie;
+  if (hasFactor) return hideUntil(new Date(now.getTime() + LASTING_HIDE_MS));
+
+  // A row exists only once the person answered, so any row is an earlier ask.
+  return {
+    prompt: { show: true, canDecline: reminder !== null },
+    headers: [],
+  };
 }
 
 /**
@@ -171,6 +290,8 @@ export async function getMfaSetupPrompt({
  * @param args.userId - The signed-in user; never an id read from the form
  * @param args.answer - The answer picked in the prompt
  * @param args.now - The current time
+ * @returns The `Set-Cookie` value that keeps this browser from reading the row
+ *   until the answer runs out
  * @throws {ShelfError} 500 when the answer cannot be stored
  */
 export async function answerMfaSetupPrompt({
@@ -181,15 +302,16 @@ export async function answerMfaSetupPrompt({
   userId: string;
   answer: MfaPromptAnswer;
   now?: Date;
-}): Promise<void> {
+}): Promise<string> {
   const snoozedUntil = {
     setup: new Date(now.getTime() + MFA_PROMPT_SETUP_GRACE_MS),
     snooze: new Date(now.getTime() + MFA_PROMPT_SNOOZE_DAYS * DAY_MS),
   };
-  const { create, update } = {
+  const { create, update, hiddenUntil } = {
     setup: {
       create: { snoozedUntil: snoozedUntil.setup },
       update: { snoozedUntil: snoozedUntil.setup },
+      hiddenUntil: snoozedUntil.setup,
     },
     snooze: {
       create: { snoozedUntil: snoozedUntil.snooze, snoozeCount: 1 },
@@ -197,10 +319,12 @@ export async function answerMfaSetupPrompt({
         snoozedUntil: snoozedUntil.snooze,
         snoozeCount: { increment: 1 },
       },
+      hiddenUntil: snoozedUntil.snooze,
     },
     decline: {
       create: { declinedAt: now },
       update: { declinedAt: now },
+      hiddenUntil: new Date(now.getTime() + LASTING_HIDE_MS),
     },
   }[answer];
 
@@ -221,4 +345,6 @@ export async function answerMfaSetupPrompt({
       label: "Auth",
     });
   }
+
+  return serializeMfaPromptCookie(userId, hiddenUntil, now);
 }

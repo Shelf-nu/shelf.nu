@@ -133,6 +133,27 @@ describe("MfaSetupPrompt", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
+  it("hands focus back to what had it before the dialog opened", async () => {
+    const link = document.createElement("a");
+    link.href = "/assets";
+    link.textContent = "Assets";
+    document.body.appendChild(link);
+    link.focus();
+    try {
+      const rerender = renderPrompt();
+      await vi.waitFor(() =>
+        expect(screen.getByRole("button", { name: "Not now" })).toHaveFocus()
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      serverAnswers(rerender, { success: true, error: null });
+
+      await vi.waitFor(() => expect(link).toHaveFocus());
+    } finally {
+      link.remove();
+    }
+  });
+
   it("closing with Escape counts as 'Not now'", () => {
     renderPrompt();
 

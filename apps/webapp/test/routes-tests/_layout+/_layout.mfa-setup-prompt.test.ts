@@ -3,9 +3,10 @@
  * App layout loader: the "turn on two-factor" prompt.
  *
  * Pins the wiring: the loader hands the page `getMfaSetupPrompt`'s decision
- * for the session's token and the stored answers, keeps the stored answers
- * themselves off the page, and holds the prompt back while the sequential id
- * migration dialog needs the screen. Who is asked is covered in
+ * for the session's token and the stored answers, sends the reminder cookie it
+ * asks for, keeps the stored answers themselves off the page, and holds the
+ * prompt back while the sequential id migration dialog needs the screen. Who
+ * is asked, and when the cookie skips the read, is covered in
  * `setup-prompt.server.test.ts`.
  *
  * @see {@link file://./../../../app/routes/_layout+/_layout.tsx}
@@ -16,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { createLoaderArgs } from "@mocks/remix";
 
+import { db } from "~/database/db.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
@@ -32,8 +34,10 @@ vi.mock("~/modules/organization/context.server", () => ({
   setSelectedOrganizationIdCookie: vi.fn(async () => "org=org-1"),
 }));
 
-// why: no database runs in unit tests; nothing here reaches a query.
-vi.mock("~/database/db.server", () => ({ db: {} }));
+// why: no database runs in unit tests; only the reminder row is read here.
+vi.mock("~/database/db.server", () => ({
+  db: { accountSetupReminder: { findUnique: vi.fn() } },
+}));
 
 // why: the single sign-on guard has its own tests; every user here may stay.
 vi.mock("~/modules/auth/sso-enforcement.server", () => ({
@@ -89,13 +93,23 @@ function token(claims: Record<string, unknown>) {
 const PASSWORD_AAL1 = token({ aal: "aal1", amr: [{ method: "password" }] });
 
 /**
- * Signs in an Administrator of a workspace, with the user row's stored
- * prompt answers set by `overrides`.
+ * Signs in an Administrator of a workspace whose stored prompt answers are
+ * `reminder` (null: never answered).
  */
 function signIn({
   hasSequentialIdsMigrated = true,
-  ...overrides
-}: Record<string, unknown> & { hasSequentialIdsMigrated?: boolean } = {}) {
+  reminder = null,
+}: {
+  hasSequentialIdsMigrated?: boolean;
+  reminder?: {
+    snoozedUntil: Date | null;
+    snoozeCount: number;
+    declinedAt: Date | null;
+  } | null;
+} = {}) {
+  vi.mocked(db.accountSetupReminder.findUnique).mockResolvedValue(
+    reminder as never
+  );
   const workspace = {
     id: ORG_ID,
     name: "Acme",
@@ -126,7 +140,6 @@ function signIn({
     sso: false,
     hasUnpaidInvoice: false,
     warnForNoPaymentMethod: false,
-    accountSetupReminders: [],
     roles: [],
     userOrganizations: [
       {
@@ -135,11 +148,13 @@ function signIn({
         organization: { id: ORG_ID },
       },
     ],
-    ...overrides,
   } as never);
 }
 
-/** Runs the layout loader with `accessToken` and returns its payload. */
+/**
+ * Runs the layout loader with `accessToken` and returns its payload, plus the
+ * `Set-Cookie` values it sends.
+ */
 async function load(accessToken = PASSWORD_AAL1) {
   const result = (await loader(
     createLoaderArgs({
@@ -148,11 +163,23 @@ async function load(accessToken = PASSWORD_AAL1) {
         getSession: () => ({ userId: USER_ID, accessToken }),
       } as never,
     }) as never
-  )) as { data: Record<string, unknown> };
-  return result.data as {
+  )) as {
+    data: Record<string, unknown>;
+    init?: { headers?: [string, string][] };
+  };
+  const page = result.data as {
     mfaSetupPrompt: unknown;
     user: Record<string, unknown>;
   };
+  const cookies = (result.init?.headers ?? [])
+    .filter(([name]) => name.toLowerCase() === "set-cookie")
+    .map(([, value]) => value);
+  return { ...page, cookies };
+}
+
+/** Whether `cookies` include the two-factor reminder cookie. */
+function setsReminderCookie(cookies: string[]) {
+  return cookies.some((c) => c.startsWith("account-setup-reminder="));
 }
 
 beforeEach(() => {
@@ -166,13 +193,11 @@ beforeEach(() => {
 describe("_layout loader: the two-factor setup prompt", () => {
   it("asks a password user without an authenticator, and keeps the stored answers off the page", async () => {
     signIn({
-      accountSetupReminders: [
-        {
-          snoozedUntil: new Date("2026-01-01"),
-          snoozeCount: 2,
-          declinedAt: null,
-        },
-      ],
+      reminder: {
+        snoozedUntil: new Date("2026-01-01"),
+        snoozeCount: 2,
+        declinedAt: null,
+      },
     });
 
     const page = await load();
@@ -180,7 +205,24 @@ describe("_layout loader: the two-factor setup prompt", () => {
     expect(page.mfaSetupPrompt).toEqual({ show: true, canDecline: true });
     expect(hasVerifiedFactor).toHaveBeenCalledWith(USER_ID);
     expect(page.user.firstName).toBe("Sam");
-    expect(page.user).not.toHaveProperty("accountSetupReminders");
+    expect(JSON.stringify(page)).not.toContain("snoozeCount");
+    expect(setsReminderCookie(page.cookies)).toBe(false);
+  });
+
+  it("sends the reminder cookie while the prompt is snoozed", async () => {
+    signIn({
+      reminder: {
+        snoozedUntil: new Date(Date.now() + 60_000),
+        snoozeCount: 1,
+        declinedAt: null,
+      },
+    });
+
+    const page = await load();
+
+    expect(page.mfaSetupPrompt).toEqual({ show: false });
+    expect(setsReminderCookie(page.cookies)).toBe(true);
+    expect(hasVerifiedFactor).not.toHaveBeenCalled();
   });
 
   it("does not ask someone who already has an authenticator in an older session", async () => {
@@ -198,17 +240,16 @@ describe("_layout loader: the two-factor setup prompt", () => {
     const page = await load(token({ aal: "aal2", amr: [{ method: "totp" }] }));
 
     expect(page.mfaSetupPrompt).toEqual({ show: false });
+    expect(db.accountSetupReminder.findUnique).not.toHaveBeenCalled();
   });
 
   it("does not ask someone who said 'Don't ask again'", async () => {
     signIn({
-      accountSetupReminders: [
-        {
-          snoozedUntil: null,
-          snoozeCount: 0,
-          declinedAt: new Date("2026-12-01"),
-        },
-      ],
+      reminder: {
+        snoozedUntil: null,
+        snoozeCount: 0,
+        declinedAt: new Date("2026-12-01"),
+      },
     });
 
     const page = await load();

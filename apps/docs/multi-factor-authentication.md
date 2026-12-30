@@ -36,7 +36,7 @@ never shows on the Security tab itself.
 | Answer                  | What happens                                                       |
 | ----------------------- | ------------------------------------------------------------------ |
 | **Set up two-factor**   | Opens the Security tab. Asked again after a day if not finished.   |
-| **Not now** (or Escape) | Hidden for 30 days.                                                |
+| **Not now** (or Escape) | Hidden for 7 days.                                                 |
 | **Don't ask again**     | Never shown again. Offered once the person has answered it before. |
 
 The dialog closes only once the answer is saved; if saving fails it says so and
@@ -47,6 +47,18 @@ The answers live in the `AccountSetupReminder` table, one row per user and kind
 `User` row on purpose: other members' pages load whole user rows, and these
 answers say who has not set up two-factor. See
 `app/modules/auth/mfa/setup-prompt.server.ts`.
+
+The check runs in the app layout, so it is kept cheap:
+
+- Sessions that already passed the second step, and SSO sign-ins, are ruled
+  out from the session itself, with no lookup.
+- While the reminder is hidden, the `account-setup-reminder` cookie (HttpOnly,
+  holding the user id and the date) tells the layout to skip the database until
+  that date. The table stays the source of truth: a browser without the cookie
+  reads the row once and gets the cookie.
+- Only when the reminder would show does the app ask Supabase whether an
+  authenticator exists. That call gives up after 1.5 seconds and hides the
+  reminder for that page instead of holding it.
 
 The emailed code is asked for only when the user has no authenticator yet. It
 proves that the person adding the first authenticator can read the account's

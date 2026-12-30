@@ -59,10 +59,7 @@ import {
   isFullImportPayload,
   shapeActiveImportForViewer,
 } from "~/modules/asset-import/viewer-payload";
-import {
-  getMfaSetupPrompt,
-  MFA_PROMPT_REMINDER_SELECT,
-} from "~/modules/auth/mfa/setup-prompt.server";
+import { getMfaSetupPrompt } from "~/modules/auth/mfa/setup-prompt.server";
 import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { getPendingApprovalCount } from "~/modules/booking/service.server";
@@ -173,9 +170,6 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           tierId: true,
           hasUnpaidInvoice: true,
           warnForNoPaymentMethod: true,
-          // The signed-in user's own reminder answers; stripped from `user`
-          // before it reaches the page.
-          accountSetupReminders: MFA_PROMPT_REMINDER_SELECT,
           roles: { select: { id: true, name: true } },
           userOrganizations: {
             where: {
@@ -362,20 +356,20 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 
     // The "turn on two-factor" ask. Not stacked on top of the sequential-id
     // migration dialog, which needs the screen to itself.
-    const { accountSetupReminders, ...userForPage } = user;
-    const mfaSetupPrompt: MfaSetupPromptDecision = needsSequentialIdMigration
-      ? { show: false }
+    const mfaSetup = needsSequentialIdMigration
+      ? { prompt: { show: false } as MfaSetupPromptDecision, headers: [] }
       : await getMfaSetupPrompt({
+          request,
           userId,
           accessToken: authSession.accessToken,
           sso: user.sso,
-          reminder: accountSetupReminders[0] ?? null,
           now: new Date(),
         });
+    const mfaSetupPrompt: MfaSetupPromptDecision = mfaSetup.prompt;
 
     return data(
       payload({
-        user: userForPage,
+        user,
         mfaSetupPrompt,
         organizations,
         currentOrganizationId: organizationId,
@@ -419,6 +413,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           ...(cookieRefreshNeeded
             ? [setCookie(await setSelectedOrganizationIdCookie(organizationId))]
             : []),
+          ...mfaSetup.headers.map(setCookie),
         ],
       }
     );

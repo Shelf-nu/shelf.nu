@@ -140,6 +140,31 @@ export function clearSsoCodeVerifier() {
   return ssoCodeVerifierCookie.serialize("", { maxAge: 0 });
 }
 
+/**
+ * ACCOUNT SETUP REMINDER COOKIE
+ *
+ * Remembers, for this browser, until when the signed-in person's two-factor
+ * reminder stays hidden, so the layout skips the database read on every page
+ * load until then. The `AccountSetupReminder` row stays the source of truth:
+ * without the cookie (another browser, cleared cookies) the layout reads the
+ * row and writes the cookie again. It carries the user id, so another account
+ * signed in on the same browser is never hidden by it.
+ *
+ * Not signed: changing it can only hide the holder's own reminder, never show
+ * it early or affect anyone else.
+ *
+ * @see apps/webapp/app/modules/auth/mfa/setup-prompt.server.ts
+ */
+export const accountSetupReminderCookie = createCookie(
+  "account-setup-reminder",
+  {
+    path: "/",
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+  }
+);
+
 /** USER PREFS COOKIE */
 
 export const userPrefs = createCookie("user-prefs", {

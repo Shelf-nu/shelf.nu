@@ -93,6 +93,14 @@ function MfaSetupDialog({
 }) {
   const fetcher = useFetcher();
   const [open, setOpen] = useState(true);
+  // The dialog opens on its own, with no trigger for Radix to return focus to,
+  // so it remembers what had focus (read during the first render, before the
+  // dialog takes it) and hands focus back there when it closes.
+  const [returnFocusTo] = useState(() =>
+    typeof document === "undefined"
+      ? null
+      : (document.activeElement as HTMLElement | null)
+  );
   const outcome = useFetcherOutcomeSinceOpen(fetcher, open);
   const saving = fetcher.state !== "idle";
 
@@ -125,7 +133,20 @@ function MfaSetupDialog({
         if (!next) answer("snooze");
       }}
     >
-      <AlertDialogContent className="sm:max-w-md">
+      <AlertDialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          // Without a usable element, Radix's default (the page body) stands.
+          if (
+            returnFocusTo &&
+            returnFocusTo.isConnected &&
+            returnFocusTo !== document.body
+          ) {
+            event.preventDefault();
+            returnFocusTo.focus();
+          }
+        }}
+      >
         <AlertDialogHeader>
           <span className="flex size-12 items-center justify-center rounded-full bg-primary-50 text-primary-600">
             <ShieldCheckIcon className="size-6" aria-hidden />
