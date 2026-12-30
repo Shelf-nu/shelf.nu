@@ -215,7 +215,7 @@ describe("sendAuditReminderEmail", () => {
           organizationId: "org-1",
           category: "audits",
           title: `🔔 Audit due in 4 hours: "Q4 count"`,
-          body: "Complete it before it's due.",
+          body: "Make sure it's finished before it's due.",
           url: "/audits/audit-1/overview?orgId=org-1",
         },
       ],
@@ -239,6 +239,12 @@ describe("sendAuditOverdueEmail", () => {
       `⚠️ Audit overdue: "Q4 count" - shelf.nu`,
       `⚠️ Audit overdue: "Q4 count" - shelf.nu`,
     ]);
+    // Not every reader may complete a shared audit, so nobody is told to.
+    for (const [{ text }] of vi.mocked(sendEmail).mock.calls) {
+      expect(text).toContain(
+        `The audit "Q4 count" is now overdue. Make sure it's finished as soon as possible.`
+      );
+    }
     expect(vi.mocked(sendPush).mock.calls).toEqual([
       [
         {
@@ -246,7 +252,7 @@ describe("sendAuditOverdueEmail", () => {
           organizationId: "org-1",
           category: "audits",
           title: `⚠️ Audit overdue: "Q4 count"`,
-          body: "Complete it as soon as possible.",
+          body: "Make sure it's finished as soon as possible.",
           url: "/audits/audit-1/overview?orgId=org-1",
         },
       ],
