@@ -44,7 +44,7 @@ export const FAN_OUT_BATCH_SIZE = 500;
  *    transaction, and after each batch commits tells the people it added
  *    (live count and one push).
  * 4. Queues the email job for the role mention, ten minutes after the
- *    comment.
+ *    comment, on every run that finds the role mention.
  *
  * A comment deleted while this runs makes the next insert fail on its foreign
  * key; the retry then finds no `RoleMention` and stops.
@@ -88,16 +88,17 @@ export async function fanOutRoleMention({
     withCommentAuthors: false,
     onlyRole: role,
   });
-  // The author left the workspace or the booking is gone: nobody to tell.
-  if (!context) return 0;
-
-  const userIds = listRoleGroupUserIds({
-    role,
-    authorUserId,
-    members: context.members,
-    record: context.record,
-    workspace: context.workspace,
-  });
+  // No context: the author left the workspace or the booking is gone, so
+  // there is nobody new to tell.
+  const userIds = context
+    ? listRoleGroupUserIds({
+        role,
+        authorUserId,
+        members: context.members,
+        record: context.record,
+        workspace: context.workspace,
+      })
+    : [];
 
   const note = { bookingNoteId, bookingId };
   let written = 0;
@@ -126,25 +127,23 @@ export async function fanOutRoleMention({
     });
   }
 
-  // Queued whenever the role reaches someone, not only when this run wrote
-  // rows: a retry after the writes must still queue it. A second job for the
-  // same rows finds them already emailed and sends nothing.
+  // Queued on every run, also one that reaches nobody: an earlier attempt may
+  // have written rows and failed before their email was queued. The email job
+  // sends nothing when no row waits.
   // A failure to queue it fails the job, so the retry queues it again.
-  if (userIds.length > 0) {
-    const queuedEmail = await queueMentionJobs([
-      mentionEmailJob(
-        { organizationId, bookingNoteId, roleMentionId },
-        createdAt
-      ),
-    ]);
-    if (!queuedEmail) {
-      throw new ShelfError({
-        cause: null,
-        message: "The email for a role mention could not be queued.",
-        additionalData: { organizationId, roleMentionId },
-        label: "Notification",
-      });
-    }
+  const queuedEmail = await queueMentionJobs([
+    mentionEmailJob(
+      { organizationId, bookingNoteId, roleMentionId },
+      createdAt
+    ),
+  ]);
+  if (!queuedEmail) {
+    throw new ShelfError({
+      cause: null,
+      message: "The email for a role mention could not be queued.",
+      additionalData: { organizationId, roleMentionId },
+      label: "Notification",
+    });
   }
   Logger.info("notification.fan-out done", {
     organizationId,

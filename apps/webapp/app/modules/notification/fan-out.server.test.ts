@@ -223,6 +223,29 @@ describe("fanOutRoleMention", () => {
     ).rejects.toThrow("The email for a role mention could not be queued.");
   });
 
+  it("queues the email job on a retry after the author has left, for the rows the first attempt wrote", async () => {
+    const job = {
+      roleMentionId: "rm-1",
+      organizationId: ORG,
+      bookingNoteId: "note-1",
+    };
+    vi.mocked(queueMentionJobs).mockResolvedValueOnce(false);
+    await expect(fanOutRoleMention(job)).rejects.toThrow(
+      "The email for a role mention could not be queued."
+    );
+    expect(tx.notification.createManyAndReturn).toHaveBeenCalledTimes(1);
+
+    vi.mocked(db.userOrganization.findMany).mockResolvedValue(
+      members(3).filter((member) => member.userId !== AUTHOR) as never
+    );
+    expect(await fanOutRoleMention(job)).toBe(0);
+
+    expect(tx.notification.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(queueMentionJobs).toHaveBeenCalledTimes(2);
+    const [[queued]] = vi.mocked(queueMentionJobs).mock.calls[1];
+    expect(queued.data).toEqual({ kind: "email", ...job });
+  });
+
   it("does nothing when the comment was deleted", async () => {
     vi.mocked(db.roleMention.findFirst).mockResolvedValue(null);
 
@@ -240,7 +263,7 @@ describe("fanOutRoleMention", () => {
     expect(queueMentionJobs).not.toHaveBeenCalled();
   });
 
-  it("finishes quietly, reaching nobody, when the author has left the workspace", async () => {
+  it("reaches nobody new when the author has left the workspace, and still queues the email job", async () => {
     // The author's membership is gone; the role's members are still there.
     vi.mocked(db.userOrganization.findMany).mockResolvedValue(
       members(3).filter((member) => member.userId !== AUTHOR) as never
@@ -254,10 +277,10 @@ describe("fanOutRoleMention", () => {
       })
     ).toBe(0);
     expect(db.$transaction).not.toHaveBeenCalled();
-    expect(queueMentionJobs).not.toHaveBeenCalled();
+    expect(queueMentionJobs).toHaveBeenCalledTimes(1);
   });
 
-  it("finishes quietly, reaching nobody, when the booking is gone", async () => {
+  it("reaches nobody new when the booking is gone, and still queues the email job", async () => {
     vi.mocked(db.booking.findFirst).mockResolvedValue(null);
 
     expect(
@@ -268,10 +291,10 @@ describe("fanOutRoleMention", () => {
       })
     ).toBe(0);
     expect(db.$transaction).not.toHaveBeenCalled();
-    expect(queueMentionJobs).not.toHaveBeenCalled();
+    expect(queueMentionJobs).toHaveBeenCalledTimes(1);
   });
 
-  it("reaches nobody on a draft another person created, and queues no email", async () => {
+  it("reaches nobody new on a draft another person created, and still queues the email job", async () => {
     vi.mocked(db.booking.findFirst).mockResolvedValue({
       status: "DRAFT",
       creatorId: AUTHOR,
@@ -287,7 +310,7 @@ describe("fanOutRoleMention", () => {
       })
     ).toBe(0);
     expect(db.$transaction).not.toHaveBeenCalled();
-    expect(queueMentionJobs).not.toHaveBeenCalled();
+    expect(queueMentionJobs).toHaveBeenCalledTimes(1);
   });
 
   it("fails, for a retry, when a batch cannot be written", async () => {
