@@ -133,6 +133,15 @@ ruleTester.run("no-unsafe-redirect", rule, {
       ),
       errors: [error],
     },
+    // A spread into the helper hides which argument is the fallback.
+    {
+      code: withImport("redirect(safeRedirect(...args))"),
+      errors: [error],
+    },
+    {
+      code: withImport('redirect(safeRedirect(...args, "/assets"))'),
+      errors: [error],
+    },
     // A spread cannot be read.
     { code: withImport("redirect(...args)"), errors: [error] },
     // A constant-looking name declared inside a function can hold the request.

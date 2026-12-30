@@ -203,9 +203,13 @@ module.exports = {
 
         case "CallExpression":
           // `safeRedirect(to, fallback)` returns the fallback unchecked, so
-          // the fallback has to pass as well.
+          // the fallback has to pass as well. A spread hides which argument
+          // is the fallback, so a call with one is not vouched for.
           return (
             isSafeRedirectHelper(node.callee, scope) &&
+            !node.arguments.some(
+              (argument) => argument.type === "SpreadElement"
+            ) &&
             (node.arguments.length < 2 ||
               isSafeDestination(node.arguments[1], scope, hops))
           );
