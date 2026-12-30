@@ -26,6 +26,21 @@ export function announcementRole(
 }
 
 /**
+ * Whether an announcement reaches a member of the given role. This matches an
+ * announcement's audience list; it is not an authorization decision.
+ *
+ * @param targetRoles - The roles the announcement targets; empty means every role
+ * @param role - The member's announcement role (see `announcementRole`)
+ * @returns `true` when the list is empty or names the role
+ */
+export function announcementTargetsRole(
+  targetRoles: readonly OrganizationRole[],
+  role: OrganizationRole
+): boolean {
+  return targetRoles.length === 0 || targetRoles.includes(role);
+}
+
+/**
  * The checkbox field name for a role on the update form: "target" followed by
  * the role in PascalCase (ADMIN is `targetAdmin`, SELF_SERVICE is
  * `targetSelfService`). Derived rather than listed so every role gets a

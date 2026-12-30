@@ -143,8 +143,9 @@ model User {
   accountConfirmationCodes AccountConfirmationCode[]
 
   // Updates feature
-  createdUpdates Update[]
-  updateReads    UserUpdateRead[]
+  createdUpdates  Update[]
+  updateReads     UserUpdateRead[]
+  feedUpdateReads UserFeedUpdateRead[]
 
   // This relationship will be used only when tierId == custom
   customTierLimit CustomTierLimit?
@@ -2981,6 +2982,23 @@ model UserUpdateRead {
   @@index([userId])
   @@index([updateId])
   @@index([readAt])
+}
+
+/// Read state for updates that come from the website feed
+/// (`config.updates.source = "feed"`). `feedItemId` is the feed item's `id`,
+/// its stable page URL on the website; feed items have no row of their own.
+model UserFeedUpdateRead {
+  id String @id @default(cuid())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  userId String
+
+  feedItemId String
+
+  readAt DateTime @default(now())
+
+  /// Also serves lookups by `userId` alone (its leading column).
+  @@unique([userId, feedItemId])
 }
 
 enum AuditStatus {

@@ -185,6 +185,44 @@ Primary color used in email templates and notifications.
 emailPrimaryColor: "#FF5733";
 ```
 
+### updates
+
+Where the in-app **Updates** page, the sidebar dot and the "New" badges get
+their content from.
+
+> **Self-hosting with your own announcements?** The default is Shelf's website
+> feed. Set `UPDATES_SOURCE=database` in your environment to keep showing the
+> updates you manage under **Admin dashboard > Updates**. No rebuild needed.
+
+- `source: "feed"` (default): reads Shelf's product updates from the website's
+  JSON Feed at `feedUrl`. Only feed items marked `inApp` are shown, filtered by
+  the member's role. The feed is cached in memory for an hour; if the website
+  cannot be reached, the app keeps the last copy it read, and shows no updates
+  until the first successful read.
+- `source: "database"`: reads the updates managed under **Admin dashboard >
+  Updates**, for instances that publish their own announcements.
+
+Read state is kept per user in both modes. Switching source does not carry it
+over: feed items and database updates are tracked separately.
+
+**Default value:**
+
+```ts
+updates: {
+  source: "feed",
+  feedUrl: "https://www.shelf.nu/updates/feed.json",
+},
+```
+
+```bash
+# Use your own announcements instead of Shelf's product updates
+UPDATES_SOURCE=database
+```
+
+`UPDATES_SOURCE=database` overrides `source` at runtime. Any other value, or
+none, uses `source` from `shelf.config.ts`, so you can also change the default
+there.
+
 ## Environment Variables
 
 You can override any of these settings using environment variables:

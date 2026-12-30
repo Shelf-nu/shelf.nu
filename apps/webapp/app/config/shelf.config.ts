@@ -36,4 +36,10 @@ export const config: Config = {
   geocoding: {
     userAgent: GEOCODING_USER_AGENT || "Self-hosted Asset Management System",
   },
+  updates: {
+    // The default. The `UPDATES_SOURCE=database` environment variable
+    // overrides it at runtime (see `getUpdatesSource` in update/source.server).
+    source: "feed",
+    feedUrl: "https://www.shelf.nu/updates/feed.json",
+  },
 };

@@ -11,6 +11,7 @@ import {
   getAllUpdatesForAdmin,
   updateUpdate,
 } from "~/modules/update/service.server";
+import { getUpdatesSource } from "~/modules/update/source.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { makeShelfError } from "~/utils/error";
 import { payload, error, parseData } from "~/utils/http.server";
@@ -28,7 +29,8 @@ export const loader = async ({ context }: LoaderFunctionArgs) => {
 
     const updates = await getAllUpdatesForAdmin();
 
-    return payload({ updates });
+    // In feed mode the app ignores these rows; the page says so.
+    return payload({ updates, source: getUpdatesSource() });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
     throw data(error(reason), { status: reason.status });
@@ -63,7 +65,7 @@ export const action = async ({ context, request }: ActionFunctionArgs) => {
 };
 
 export default function Updates() {
-  const { updates } = useLoaderData<typeof loader>();
+  const { updates, source } = useLoaderData<typeof loader>();
   const fetcher = useFetcher();
 
   const getRoleBadges = (targetRoles: string[]) => {
@@ -89,6 +91,16 @@ export default function Updates() {
         Manage updates that appear in the sidebar for users. Target specific
         roles or make them visible to all users.
       </p>
+      {source === "feed" && (
+        <div
+          role="note"
+          className="mb-6 rounded-md border border-warning-200 bg-warning-25 p-3 text-sm text-warning-700"
+        >
+          The app shows updates from the website feed. Set the{" "}
+          <code>UPDATES_SOURCE=database</code> environment variable to show the
+          updates managed here.
+        </div>
+      )}
       <Outlet />
 
       <div className="mt-8">

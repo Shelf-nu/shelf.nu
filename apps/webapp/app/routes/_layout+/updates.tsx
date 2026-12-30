@@ -4,7 +4,7 @@ import type {
 } from "react-router";
 import { data, useLoaderData } from "react-router";
 import { UpdateTimeline } from "~/components/update/update-timeline";
-import { getUpdatesForUser } from "~/modules/update/service.server";
+import { listUpdatesForUser } from "~/modules/update/source.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { makeShelfError } from "~/utils/error";
 import { error, payload } from "~/utils/http.server";
@@ -41,8 +41,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     });
 
     // `access.role` is `announcementRole(roles)` for every member with at
-    // least one role: the same audience the layout badge counts.
-    const updates = await getUpdatesForUser({
+    // least one role: the same audience the layout badge counts. The source
+    // (website feed or `Update` table) comes from `config.updates.source`.
+    const updates = await listUpdatesForUser({
       userId,
       userRole: access.role,
     });

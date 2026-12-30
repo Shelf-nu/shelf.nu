@@ -179,6 +179,40 @@ describe("MarkdownViewer", () => {
     });
   });
 
+  describe("publisher content (external images allowed)", () => {
+    const renderPublisher = (content: string) =>
+      render(
+        <MemoryRouter>
+          <MarkdownViewer
+            content={content}
+            allowExternalLinks
+            allowExternalImages
+          />
+        </MemoryRouter>
+      );
+
+    it("renders an https image", () => {
+      const { container } = renderPublisher(
+        "![New scanner](https://www.shelf.nu/images/scanner.webp)"
+      );
+
+      expect(container.querySelector("img")).toHaveAttribute(
+        "src",
+        "https://www.shelf.nu/images/scanner.webp"
+      );
+    });
+
+    it.each([
+      ["http", "http://www.shelf.nu/images/scanner.webp"],
+      ["data", "data:image/png;base64,AAAA"],
+      ["javascript", "javascript:alert(1)"],
+    ])("still drops an image on the %s scheme", (_label, src) => {
+      const { container } = renderPublisher(`![alt](${src})`);
+
+      expect(container.querySelector("img")).toBeNull();
+    });
+  });
+
   it("shows a Markdoc example in an author's code span exactly as typed", () => {
     const { container } = renderNote(
       'Use `{% link to="C:\\tmp" text="x" /%}` here.',

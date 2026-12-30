@@ -69,7 +69,7 @@ import {
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
 import { announcementRole } from "~/modules/update/audience";
-import { getUnreadCountForUser } from "~/modules/update/service.server";
+import { countUnreadUpdatesForUser } from "~/modules/update/source.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
 import styles from "~/styles/layout/index.css?url";
@@ -336,7 +336,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         // badge counts exactly what the list shows.
         const userRole = announcementRole(currentOrganizationUserRoles);
         return userRole
-          ? getUnreadCountForUser({ userId: authSession.userId, userRole })
+          ? countUnreadUpdatesForUser({
+              userId: authSession.userId,
+              userRole,
+            })
           : Promise.resolve(0);
       })(),
       // The import in flight (or just finished for the starter), shown by

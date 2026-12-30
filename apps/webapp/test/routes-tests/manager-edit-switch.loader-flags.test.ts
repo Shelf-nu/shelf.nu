@@ -133,8 +133,8 @@ vi.mock("~/modules/booking-settings/service.server", () => ({
 vi.mock("~/modules/working-hours/service.server", () => ({
   getWorkingHoursForOrganization: vi.fn(async () => null),
 }));
-vi.mock("~/modules/update/service.server", () => ({
-  getUnreadCountForUser: vi.fn(async () => 0),
+vi.mock("~/modules/update/source.server", () => ({
+  countUnreadUpdatesForUser: vi.fn(async () => 0),
 }));
 vi.mock("~/modules/asset-import/service.server", () => ({
   getActiveAssetImport: vi.fn(async () => null),

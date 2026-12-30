@@ -1,18 +1,21 @@
-import type { RenderableTreeNodes } from "@markdoc/markdoc";
-import type { Update, UserUpdateRead } from "@prisma/client";
+/**
+ * The Updates page timeline: one `UpdateTimelineItem` per update, or an empty
+ * state when there is nothing to show.
+ *
+ * @see {@link file://./update-timeline-item.tsx}
+ * @see {@link file://../../routes/_layout+/updates.tsx}
+ */
 import { BellIcon } from "lucide-react";
+import type { UpdateTimelineEntry } from "./update-timeline-item";
 import { UpdateTimelineItem } from "./update-timeline-item";
 
-type UpdateWithParsedContent = Omit<Update, "content"> & {
-  content: string | RenderableTreeNodes;
-  userReads: UserUpdateRead[];
-  imageUrl: string | null;
-};
-
+/** Props for {@link UpdateTimeline}. */
 interface UpdateTimelineProps {
-  updates: UpdateWithParsedContent[];
+  /** Updates to render, newest first. */
+  updates: UpdateTimelineEntry[];
 }
 
+/** Renders the list of updates as a vertical timeline. */
 export function UpdateTimeline({ updates }: UpdateTimelineProps) {
   if (updates.length === 0) {
     return (

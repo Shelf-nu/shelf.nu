@@ -93,4 +93,27 @@ export interface Config {
      */
     userAgent: string;
   };
+
+  /**
+   * Where the in-app Updates page, the sidebar dot and the "New" badges get
+   * their updates from.
+   */
+  updates: {
+    /**
+     * - `"feed"`: read the published JSON Feed at `feedUrl` (Shelf's own
+     *   product updates, written on the website).
+     * - `"database"`: read the `Update` rows managed in the admin dashboard.
+     *
+     * Self-hosted instances that publish their own announcements set the
+     * `UPDATES_SOURCE=database` environment variable, or change the default
+     * in `shelf.config.ts`.
+     */
+    source: UpdatesSource;
+
+    /** JSON Feed 1.1 URL read when `source` is `"feed"`. */
+    feedUrl: string;
+  };
 }
+
+/** The two places the in-app updates can come from. See `Config.updates`. */
+export type UpdatesSource = "feed" | "database";
