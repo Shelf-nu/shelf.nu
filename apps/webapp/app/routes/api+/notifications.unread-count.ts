@@ -22,7 +22,7 @@ import { error, payload } from "~/utils/http.server";
  *
  * @param args.context - Carries the auth session
  * @param args.request - Carries the selected workspace cookie
- * @returns `{ count, organizationId, countedAt, newestAt }`: an
+ * @returns `{ count, userId, organizationId, countedAt, newestAt }`: an
  *   {@link UnreadNotificationCount}
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -42,6 +42,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     });
     const answer: UnreadNotificationCount = {
       count,
+      userId,
       organizationId,
       countedAt,
       newestAt,

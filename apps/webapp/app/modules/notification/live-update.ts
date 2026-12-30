@@ -71,6 +71,11 @@ export type NotificationsChangedPayload = {
 /** The unread count as the count route and the layout loader send it. */
 export type UnreadNotificationCount = {
   count: number;
+  /**
+   * Whose count it is. The tab shows it only to them: someone else can have
+   * signed in from another tab since the page loaded.
+   */
+  userId: string;
   organizationId: string;
   /**
    * Server time, in ms, when the count was read. Of two answers, the one

@@ -74,7 +74,11 @@ describe("opening a row while its change event arrives", () => {
         path: "/",
         loader: () => {
           layoutLoads += 1;
-          return { unreadNotificationCount: 1, currentOrganizationId: "org" };
+          return {
+            user: { id: "user-1" },
+            unreadNotificationCount: 1,
+            currentOrganizationId: "org",
+          };
         },
         HydrateFallback: () => null,
         Component: () => (
@@ -132,7 +136,13 @@ describe("opening a row while its change event arrives", () => {
     const fetchCount = vi.fn(() =>
       Promise.resolve(
         new Response(
-          JSON.stringify({ count: 0, organizationId: "org", countedAt: 2 }),
+          JSON.stringify({
+            count: 0,
+            userId: "user-1",
+            organizationId: "org",
+            countedAt: 2,
+            newestAt: null,
+          }),
           { status: 200 }
         )
       )

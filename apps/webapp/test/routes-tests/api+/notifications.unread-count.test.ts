@@ -71,6 +71,7 @@ describe("unread notification count", () => {
     expect(response.data).toEqual({
       error: null,
       count: 3,
+      userId: "user-reader",
       organizationId: "org-current",
       countedAt: expect.any(Number),
       newestAt: 4_000,

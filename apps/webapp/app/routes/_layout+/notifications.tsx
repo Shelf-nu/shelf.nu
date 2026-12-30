@@ -338,18 +338,21 @@ export default function NotificationsPage() {
  */
 export function NewNotificationsButton() {
   const { listedAt } = useLoaderData<typeof loader>();
-  const currentOrganizationId = useRouteLoaderData<typeof layoutLoader>(
+  const layoutData = useRouteLoaderData<typeof layoutLoader>(
     "routes/_layout+/_layout"
-  )?.currentOrganizationId;
+  );
   const live = useAtomValue(liveUnreadNotificationCountAtom);
   // Server times. Something arrived after the list was read when the last
-  // count answer for this workspace names a newer notification, read or not:
+  // count answer for this person and workspace names a newer notification,
+  // read or not:
   // every change event and every reconnect fetches one. A deleted comment's
   // notification drops out of the next answer. A row whose transaction began
   // just before the list was read but committed after it is not offered; it
   // shows on the next load.
   const newestAt =
-    live && live.organizationId === currentOrganizationId
+    live &&
+    live.userId === layoutData?.user.id &&
+    live.organizationId === layoutData.currentOrganizationId
       ? live.newestAt
       : null;
   const isNew = newestAt !== null && newestAt > listedAt;

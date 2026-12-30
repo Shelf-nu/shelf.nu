@@ -6,7 +6,8 @@
  * the count with a plain `fetch` and the item follows without a page load.
  * A failed fetch changes nothing and never reaches an error boundary; events
  * for another workspace are ignored; of two counts, the one the server read last
- * wins. A page load whose count could not be read keeps the last good one.
+ * wins. A page load whose count could not be read keeps the last good one. A
+ * count shows only for the person and workspace it was read for.
  *
  * Each test renders with its own jotai store, so no count leaks between them.
  *
@@ -69,6 +70,8 @@ vi.mock("~/modules/notification/live-update", async (importOriginal) => ({
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
 const ORG = "org-current";
+/** The signed-in person. */
+const READER = "user-1";
 /** The server time the layout loader read its count at. */
 const LOADER_AT = 1_000;
 
@@ -76,7 +79,7 @@ const LOADER_AT = 1_000;
 function changedEvent(overrides: Record<string, unknown> = {}) {
   return JSON.stringify({
     type: NOTIFICATIONS_CHANGED_TYPE,
-    senderId: "user-1",
+    senderId: READER,
     organizationId: ORG,
     time: Math.random(),
     reason: "created",
@@ -85,9 +88,20 @@ function changedEvent(overrides: Record<string, unknown> = {}) {
 }
 
 /** A count route answer. */
-const countAnswer = (count: number, countedAt = LOADER_AT + 1) =>
+const countAnswer = (
+  count: number,
+  countedAt = LOADER_AT + 1,
+  whose: { userId?: string; organizationId?: string } = {}
+) =>
   new Response(
-    JSON.stringify({ count, organizationId: ORG, countedAt, newestAt: null }),
+    JSON.stringify({
+      count,
+      userId: READER,
+      organizationId: ORG,
+      countedAt,
+      newestAt: null,
+      ...whose,
+    }),
     {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -112,6 +126,7 @@ async function renderItem(loaderCount: number) {
       id: "routes/_layout+/_layout",
       path: "/",
       loader: () => ({
+        user: { id: READER },
         unreadNotificationCount: loaderCount,
         unreadNotificationCountAt: LOADER_AT,
         currentOrganizationId: ORG,
@@ -246,6 +261,19 @@ describe("Notifications sidebar item", () => {
     await waitFor(() => expect(shownCount()).toBe("1"));
   });
 
+  it("never shows a count read for someone else, who signed in from another tab", async () => {
+    fetchCount.mockResolvedValue(
+      countAnswer(9, LOADER_AT + 1, { userId: "user-2" })
+    );
+    await renderItem(2);
+
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+
+    await waitFor(() => expect(fetchCount).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(shownCount()).toBe("2");
+  });
+
   it("catches up when the stream (re)connects", async () => {
     fetchCount.mockResolvedValue(countAnswer(4));
     await renderItem(2);
@@ -297,69 +325,80 @@ describe("Notifications sidebar item", () => {
   });
 });
 
+/**
+ * Renders the item, then loads the page once more per further answer.
+ *
+ * @param answers - The count each page load sends, in order
+ */
+async function loadPages(
+  answers: {
+    count: number;
+    countedAt: number;
+    userId?: string;
+    organizationId?: string;
+  }[]
+) {
+  let load = 0;
+  const router: { revalidate?: () => Promise<void> } = {};
+  const Stub = createRoutesStub([
+    {
+      id: "routes/_layout+/_layout",
+      path: "/",
+      loader: () => {
+        const {
+          count,
+          countedAt,
+          userId = READER,
+          organizationId = ORG,
+        } = answers[load++];
+        return {
+          user: { id: userId },
+          unreadNotificationCount: count,
+          unreadNotificationCountAt: countedAt,
+          currentOrganizationId: organizationId,
+        };
+      },
+      HydrateFallback: () => null,
+      Component: function Layout() {
+        router.revalidate = useRevalidator().revalidate;
+        return (
+          <SidebarProvider defaultOpen>
+            <NotificationCountListener />
+            <ul>
+              <NotificationsNavItem />
+            </ul>
+          </SidebarProvider>
+        );
+      },
+    },
+  ]);
+  const store = createStore();
+  const page = () => (
+    <Provider store={store}>
+      <Stub initialEntries={["/"]} />
+    </Provider>
+  );
+  const { unmount } = render(page());
+  await screen.findByRole("link", { name: /Notifications/ });
+  return {
+    loadAgain: async () => {
+      await act(async () => {
+        await router.revalidate?.();
+      });
+      await settle();
+    },
+    /** Signing out leaves the layout. */
+    signOut: unmount,
+    signIn: async () => {
+      render(page());
+      await screen.findByRole("link", { name: /Notifications/ });
+    },
+  };
+}
+
 describe("a page load whose count could not be read", () => {
   /** What the layout loader sends then: 0, with time 0. */
   const FAILED = { count: 0, countedAt: 0 };
-
-  /**
-   * Renders the item, then loads the page once more per further answer.
-   *
-   * @param answers - The count each page load sends, in order
-   */
-  async function loadPages(
-    answers: { count: number; countedAt: number; organizationId?: string }[]
-  ) {
-    let load = 0;
-    const router: { revalidate?: () => Promise<void> } = {};
-    const Stub = createRoutesStub([
-      {
-        id: "routes/_layout+/_layout",
-        path: "/",
-        loader: () => {
-          const { count, countedAt, organizationId = ORG } = answers[load++];
-          return {
-            unreadNotificationCount: count,
-            unreadNotificationCountAt: countedAt,
-            currentOrganizationId: organizationId,
-          };
-        },
-        HydrateFallback: () => null,
-        Component: function Layout() {
-          router.revalidate = useRevalidator().revalidate;
-          return (
-            <SidebarProvider defaultOpen>
-              <NotificationCountListener />
-              <ul>
-                <NotificationsNavItem />
-              </ul>
-            </SidebarProvider>
-          );
-        },
-      },
-    ]);
-    const store = createStore();
-    const page = () => (
-      <Provider store={store}>
-        <Stub initialEntries={["/"]} />
-      </Provider>
-    );
-    const { unmount } = render(page());
-    await screen.findByRole("link", { name: /Notifications/ });
-    return {
-      loadAgain: async () => {
-        await act(async () => {
-          await router.revalidate?.();
-        });
-        await settle();
-      },
-      /** Signing out leaves the layout. */
-      signOut: unmount,
-      signIn: async () => {
-        render(page());
-        await screen.findByRole("link", { name: /Notifications/ });
-      },
-    };
-  }
 
   it("keeps the count of the page load before it", async () => {
     const { loadAgain } = await loadPages([
@@ -401,6 +440,33 @@ describe("a page load whose count could not be read", () => {
     expect(shownCount()).toBeNull();
   });
 
+  it("shows no count of the person signed in before, once a page loads for someone else", async () => {
+    // Someone else signed in from another tab; this one stayed open.
+    const { loadAgain } = await loadPages([
+      { count: 3, countedAt: LOADER_AT },
+      { ...FAILED, userId: "user-2" },
+    ]);
+    expect(shownCount()).toBe("3");
+
+    await loadAgain();
+
+    expect(shownCount()).toBeNull();
+  });
+
+  it("shows no live count of the person signed in before, once a page loads for someone else", async () => {
+    fetchCount.mockResolvedValue(countAnswer(4));
+    const { loadAgain } = await loadPages([
+      { count: 3, countedAt: LOADER_AT },
+      { ...FAILED, userId: "user-2" },
+    ]);
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await waitFor(() => expect(shownCount()).toBe("4"));
+
+    await loadAgain();
+
+    expect(shownCount()).toBeNull();
+  });
+
   it("shows no count from before a sign-out", async () => {
     const { signOut, signIn } = await loadPages([
       { count: 3, countedAt: LOADER_AT },
@@ -408,6 +474,23 @@ describe("a page load whose count could not be read", () => {
     ]);
 
     signOut();
+    await signIn();
+
+    expect(shownCount()).toBeNull();
+  });
+
+  it("shows no live count from before a sign-out", async () => {
+    fetchCount.mockResolvedValueOnce(countAnswer(4));
+    const { signOut, signIn } = await loadPages([
+      { count: 3, countedAt: LOADER_AT },
+      FAILED,
+    ]);
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await waitFor(() => expect(shownCount()).toBe("4"));
+
+    signOut();
+    // The next page load opens a stream of its own, with no event yet.
+    stream.events = new Map();
     await signIn();
 
     expect(shownCount()).toBeNull();
@@ -437,6 +520,33 @@ describe("a page load whose count could not be read", () => {
   });
 });
 
+describe("after a workspace switch", () => {
+  it("follows a change in the workspace now open, and no longer one in the other", async () => {
+    const { loadAgain } = await loadPages([
+      { count: 1, countedAt: LOADER_AT },
+      { count: 2, countedAt: LOADER_AT + 1, organizationId: "org-other" },
+    ]);
+    await loadAgain();
+    expect(shownCount()).toBe("2");
+
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await settle();
+    expect(fetchCount).not.toHaveBeenCalled();
+
+    fetchCount.mockResolvedValue(
+      countAnswer(3, LOADER_AT + 2, { organizationId: "org-other" })
+    );
+    act(() =>
+      stream.send(
+        NOTIFICATIONS_CHANGED_EVENT,
+        changedEvent({ organizationId: "org-other" })
+      )
+    );
+
+    await waitFor(() => expect(shownCount()).toBe("3"));
+  });
+});
+
 describe("useUnreadNotificationCount on a page inside the layout", () => {
   it("reads the layout's count, not the page's own loader data", async () => {
     function PageCount() {
@@ -449,6 +559,7 @@ describe("useUnreadNotificationCount on a page inside the layout", () => {
         id: "routes/_layout+/_layout",
         path: "/",
         loader: () => ({
+          user: { id: READER },
           unreadNotificationCount: 4,
           unreadNotificationCountAt: LOADER_AT,
           currentOrganizationId: ORG,
@@ -483,10 +594,12 @@ describe("pickUnreadNotificationCount", () => {
         loader,
         live: {
           count: 5,
+          userId: READER,
           organizationId: ORG,
           countedAt: LOADER_AT + 1,
           newestAt: null,
         },
+        userId: READER,
         organizationId: ORG,
       })
     ).toBe(5);
@@ -498,25 +611,26 @@ describe("pickUnreadNotificationCount", () => {
         loader,
         live: {
           count: 5,
+          userId: READER,
           organizationId: ORG,
           countedAt: LOADER_AT - 1,
           newestAt: null,
         },
+        userId: READER,
         organizationId: ORG,
       })
     ).toBe(2);
   });
 
-  it("never shows a count fetched for another workspace", () => {
+  it.each([
+    ["workspace", { userId: READER, organizationId: "org-other" }],
+    ["person", { userId: "user-2", organizationId: ORG }],
+  ])("never shows a count fetched for another %s", (_name, whose) => {
     expect(
       pickUnreadNotificationCount({
         loader,
-        live: {
-          count: 5,
-          organizationId: "org-other",
-          countedAt: 9_999,
-          newestAt: null,
-        },
+        live: { count: 5, ...whose, countedAt: 9_999, newestAt: null },
+        userId: READER,
         organizationId: ORG,
       })
     ).toBe(2);

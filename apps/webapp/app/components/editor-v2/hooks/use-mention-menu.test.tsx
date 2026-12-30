@@ -32,6 +32,7 @@ import {
   useMentionMenu,
 } from "./use-mention-menu";
 import { MentionMenu } from "../components/mention-menu";
+import { keepMentionCandidatesFor } from "../mention-candidate-cache";
 import { ROLE_MENTION_DESCRIPTION } from "../mention-helpers";
 
 const schema = createEditorSchema();
@@ -413,6 +414,25 @@ describe("useMentionMenu", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(hook.result.current.canKeepMention(ZOE.id)).toBe(false);
     expect(hook.result.current.canKeepMention(SAM.id)).toBe(true);
+  });
+
+  it("offers an open editor the new list once someone else is signed in", async () => {
+    keepMentionCandidatesFor("user-a");
+    const { hook } = await setup("hi @");
+    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, BASE_USERS]);
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: null, users: [ZOE], roles: [] }), {
+          status: 200,
+        })
+      )
+    );
+
+    // Their first page load in this tab, while the editor stays open.
+    act(() => keepMentionCandidatesFor("user-b"));
+    await act(async () => {});
+
+    expect(hook.result.current.mentionOptions).toEqual([ZOE]);
   });
 
   it("asks again next time when the request failed", async () => {

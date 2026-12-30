@@ -16,6 +16,9 @@
  * (`countedAt`), whichever arrived first. A page load whose count could not be
  * read sends time 0; the tab then keeps the last count a page load did send.
  *
+ * Every count belongs to one person in one workspace and shows only for them:
+ * someone else can sign in from another tab while this one stays open.
+ *
  * Ignored events: a change in another workspace (the count covers the
  * current one). The answer also says when the newest notification was
  * created (`newestAt`); the Notifications page shows a "New notifications"
@@ -57,6 +60,7 @@ export const liveUnreadNotificationCountAtom =
 const loadedUnreadNotificationCountAtom = atom<{
   count: number;
   countedAt: number;
+  userId: string;
   organizationId: string;
 } | null>(null);
 
@@ -78,19 +82,18 @@ export async function fetchUnreadNotificationCount(
     if (!response.ok) return null;
     const body: unknown = await response.json();
     if (typeof body !== "object" || body === null) return null;
-    const { count, organizationId, countedAt, newestAt } = body as Record<
-      string,
-      unknown
-    >;
+    const { count, userId, organizationId, countedAt, newestAt } =
+      body as Record<string, unknown>;
     if (
       typeof count !== "number" ||
+      typeof userId !== "string" ||
       typeof organizationId !== "string" ||
       typeof countedAt !== "number" ||
       (newestAt !== null && typeof newestAt !== "number")
     ) {
       return null;
     }
-    return { count, organizationId, countedAt, newestAt };
+    return { count, userId, organizationId, countedAt, newestAt };
   } catch {
     return null;
   }
@@ -98,23 +101,27 @@ export async function fetchUnreadNotificationCount(
 
 /**
  * Picks the count to show: of the loader's and the live one, the one the
- * server read last; a live count for another workspace never shows.
+ * server read last; a live count for another person or workspace never shows.
  *
  * @param args.loader - The count the layout loader sent, with its time
  * @param args.live - A count fetched after a change, if any
+ * @param args.userId - The person the page was loaded for
  * @param args.organizationId - The current workspace
  * @returns The unread count to show
  */
 export function pickUnreadNotificationCount({
   loader,
   live,
+  userId,
   organizationId,
 }: {
   loader: { count: number; countedAt: number };
   live: UnreadNotificationCount | null;
+  userId: string;
   organizationId: string;
 }): number {
   return live &&
+    live.userId === userId &&
     live.organizationId === organizationId &&
     live.countedAt > loader.countedAt
     ? live.count
@@ -127,6 +134,7 @@ export function pickUnreadNotificationCount({
  */
 export function useNotificationCountListener() {
   const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
+  const userId = layoutData?.user.id;
   const organizationId = layoutData?.currentOrganizationId;
   const loadedCount = layoutData?.unreadNotificationCount ?? 0;
   const loadedCountAt = layoutData?.unreadNotificationCountAt ?? 0;
@@ -136,13 +144,14 @@ export function useNotificationCountListener() {
 
   useEffect(() => {
     // Time 0 is a failed read: keep the count of the load before it.
-    if (!organizationId || loadedCountAt === 0) return;
+    if (!userId || !organizationId || loadedCountAt === 0) return;
     setLoaded({
       count: loadedCount,
       countedAt: loadedCountAt,
+      userId,
       organizationId,
     });
-  }, [loadedCount, loadedCountAt, organizationId, setLoaded]);
+  }, [loadedCount, loadedCountAt, userId, organizationId, setLoaded]);
 
   // Same URL as the toast stream, so the tab keeps one connection.
   const tabId = useTabId();
@@ -229,16 +238,20 @@ export function useUnreadNotificationCount(): number {
   const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
   const live = useAtomValue(liveUnreadNotificationCountAtom);
   const loaded = useAtomValue(loadedUnreadNotificationCountAtom);
+  const userId = layoutData?.user.id ?? "";
   const organizationId = layoutData?.currentOrganizationId ?? "";
   const countedAt = layoutData?.unreadNotificationCountAt ?? 0;
   // This page load's count, or the last one sent when its read failed.
   const pageCount =
-    countedAt === 0 && loaded?.organizationId === organizationId
+    countedAt === 0 &&
+    loaded?.userId === userId &&
+    loaded.organizationId === organizationId
       ? loaded
       : { count: layoutData?.unreadNotificationCount ?? 0, countedAt };
   return pickUnreadNotificationCount({
     loader: pageCount,
     live,
+    userId,
     organizationId,
   });
 }

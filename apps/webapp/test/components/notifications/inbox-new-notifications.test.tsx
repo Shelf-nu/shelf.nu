@@ -78,6 +78,8 @@ vi.mock("~/hooks/use-date-formatter", () => ({
 }));
 
 const ORG = "org-current";
+/** The signed-in person. */
+const READER = "user-1";
 
 /** A "notifications changed" event as the stream sends it. */
 const changedEvent = (reason: string) =>
@@ -128,6 +130,7 @@ function renderInbox({
       id: "routes/_layout+/_layout",
       path: "/",
       loader: () => ({
+        user: { id: READER },
         unreadNotificationCount: layoutCount.count,
         unreadNotificationCountAt: layoutCount.countedAt,
         currentOrganizationId: ORG,
@@ -207,6 +210,7 @@ describe("new notifications while the inbox is open", () => {
         Promise.resolve(
           Response.json({
             count: 2,
+            userId: READER,
             organizationId: ORG,
             countedAt: 2_500,
             newestAt: 2_000,
@@ -266,13 +270,19 @@ describe("the count fetched when the stream connects", () => {
   const answer = (
     count: number,
     newestAt: number | null,
-    organizationId = ORG
+    { userId = READER, organizationId = ORG } = {}
   ) =>
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
         Promise.resolve(
-          Response.json({ count, organizationId, countedAt: 5_000, newestAt })
+          Response.json({
+            count,
+            userId,
+            organizationId,
+            countedAt: 5_000,
+            newestAt,
+          })
         )
       )
     );
@@ -302,18 +312,24 @@ describe("the count fetched when the stream connects", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers no button for another workspace's newest notification", async () => {
-    answer(3, 4_000, "org-other");
-    renderInbox();
-    await screen.findByText("Comment n-1");
+  it.each([
+    ["another workspace", { organizationId: "org-other" }],
+    ["someone else, who signed in from another tab", { userId: "user-2" }],
+  ])(
+    "offers no button for the newest notification of %s",
+    async (_n, whose) => {
+      answer(3, 4_000, whose);
+      renderInbox();
+      await screen.findByText("Comment n-1");
 
-    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
-    await settle();
+      act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "60000"));
+      await settle();
 
-    expect(
-      screen.queryByRole("link", { name: "New notifications" })
-    ).toBeNull();
-  });
+      expect(
+        screen.queryByRole("link", { name: "New notifications" })
+      ).toBeNull();
+    }
+  );
 
   it("offers no button when nothing is newer than the list, and still shows the count", async () => {
     answer(3, 900);
