@@ -168,7 +168,7 @@ jobs:
           && github.event.pull_request.user.login != 'dependabot[bot]'
         # Backstop for any read-only-token case not enumerated above.
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           # Per-app header so the two matrix jobs maintain separate sticky
           # comments instead of overwriting each other.
