@@ -19,6 +19,7 @@ import {
   canReadBookingActivity,
   hasMentionRule,
   listMentionableUserIds,
+  listRoleGroupUserIds,
   mentionPickerScope,
 } from "./mention-eligibility.server";
 import type {
@@ -395,6 +396,81 @@ describe("mentionPickerScope", () => {
         expected(SEES_EVERYONE[role], workspace) ? "everyone" : "commentAuthors"
       );
     }
+  });
+});
+
+describe("listRoleGroupUserIds", () => {
+  const reached = ({
+    role,
+    members,
+    record = booking(),
+    workspace = ALL_TOGGLES_OFF,
+  }: {
+    role: Role;
+    members: { userId: string; roles: Role[] }[];
+    record?: BookingMentionRecord;
+    workspace?: MentionWorkspace;
+  }) =>
+    listRoleGroupUserIds({
+      role,
+      authorUserId: AUTHOR,
+      members,
+      record,
+      workspace,
+    });
+  const baseUsers = [
+    { userId: "base", roles: [OrganizationRoles.BASE] },
+    { userId: "base-custodian", roles: [OrganizationRoles.BASE] },
+  ];
+  const record = booking({ custodianUserId: "base-custodian" });
+
+  it("skips a member who may not read the booking, until their switch lets them", () => {
+    const role = OrganizationRoles.BASE;
+
+    expect(reached({ role, members: baseUsers, record })).toEqual([
+      "base-custodian",
+    ]);
+    expect(
+      reached({
+        role,
+        members: baseUsers,
+        record,
+        workspace: { ...ALL_TOGGLES_OFF, baseUserCanSeeBookings: true },
+      })
+    ).toEqual(["base", "base-custodian"]);
+  });
+
+  it("reaches nobody on someone else's draft, and never the author", () => {
+    const members = [
+      { userId: AUTHOR, roles: [OrganizationRoles.ADMIN] },
+      { userId: "admin", roles: [OrganizationRoles.ADMIN] },
+    ];
+    const role = OrganizationRoles.ADMIN;
+
+    expect(reached({ role, members })).toEqual(["admin"]);
+    expect(
+      reached({ role, members, record: booking({ status: "DRAFT" }) })
+    ).toEqual([]);
+  });
+
+  it("reaches a member with two roles only through the higher one", () => {
+    const members = [
+      {
+        userId: "both",
+        roles: [OrganizationRoles.BASE, OrganizationRoles.ADMIN],
+      },
+    ];
+
+    expect(reached({ role: OrganizationRoles.ADMIN, members })).toEqual([
+      "both",
+    ]);
+    expect(
+      reached({
+        role: OrganizationRoles.BASE,
+        members,
+        workspace: { ...ALL_TOGGLES_OFF, baseUserCanSeeBookings: true },
+      })
+    ).toEqual([]);
   });
 });
 
