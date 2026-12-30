@@ -182,9 +182,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // rebuilds it starts from a clean, loading state: a forced teardown emits no
   // SIGNED_OUT, so the outgoing session would otherwise stay on screen against
   // the new server until the new client answers. A notice that keeps the
-  // client has no session to clear here: a rename or refreshed sign-in options
-  // change none, and before a switch to another address on the same Supabase
-  // project `setActiveServer` has ended it.
+  // client clears nothing here. A rename or refreshed sign-in options change no
+  // session. Before a switch to another address on the same Supabase project
+  // `setActiveServer` has ended it, so the session read below finds none.
   const sessionClientRef = useRef(getSupabase());
 
   useEffect(
