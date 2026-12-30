@@ -322,7 +322,7 @@ apps/companion/
 │   ├── (tabs)/             # Main app tabs
 │   │   ├── assets/         # Asset list, detail, create, edit
 │   │   ├── audits/         # Audit list, detail, scan flow
-│   │   ├── bookings/       # Booking list, detail, checkout/checkin
+│   │   ├── bookings/       # Booking list, detail, comments, checkout/checkin
 │   │   ├── scanner.tsx     # QR + barcode scanner
 │   │   ├── home.tsx        # Dashboard
 │   │   ├── custody.tsx     # Custody management
@@ -345,45 +345,46 @@ apps/companion/
 
 ---
 
-## API Endpoints (32 routes)
+## API Endpoints
 
 All at `/api/mobile/*` — JWT Bearer auth required.
 
-| Endpoint                               | Method | Description                             |
-| -------------------------------------- | ------ | --------------------------------------- |
-| `/api/mobile/me`                       | GET    | User profile + organizations            |
-| `/api/mobile/dashboard`                | GET    | Home stats                              |
-| `/api/mobile/assets`                   | GET    | Paginated asset list with search/filter |
-| `/api/mobile/assets/:assetId`          | GET    | Asset detail                            |
-| `/api/mobile/asset/create`             | POST   | Create new asset                        |
-| `/api/mobile/asset/update`             | POST   | Update asset fields                     |
-| `/api/mobile/asset/update-image`       | POST   | Upload asset image                      |
-| `/api/mobile/asset/update-location`    | POST   | Update asset location                   |
-| `/api/mobile/asset/add-note`           | POST   | Add note to asset                       |
-| `/api/mobile/qr/:qrId`                 | GET    | Resolve QR code to asset                |
-| `/api/mobile/barcode/:value`           | GET    | Resolve barcode to asset                |
-| `/api/mobile/barcodes/add`             | POST   | Add a barcode to an asset or kit        |
-| `/api/mobile/audits`                   | GET    | Audit list                              |
-| `/api/mobile/audits/:auditId`          | GET    | Audit detail with scans                 |
-| `/api/mobile/audits/record-scan`       | POST   | Record audit scan                       |
-| `/api/mobile/audits/complete`          | POST   | Complete audit                          |
-| `/api/mobile/bookings`                 | GET    | Booking list                            |
-| `/api/mobile/bookings/:bookingId`      | GET    | Booking detail                          |
-| `/api/mobile/bookings/checkout`        | POST   | Checkout booking                        |
-| `/api/mobile/bookings/checkin`         | POST   | Checkin booking                         |
-| `/api/mobile/bookings/partial-checkin` | POST   | Partial checkin                         |
-| `/api/mobile/custody/assign`           | POST   | Assign custody                          |
-| `/api/mobile/custody/release`          | POST   | Release custody                         |
-| `/api/mobile/bulk-assign-custody`      | POST   | Bulk assign custody                     |
-| `/api/mobile/bulk-release-custody`     | POST   | Bulk release custody                    |
-| `/api/mobile/bulk-update-location`     | POST   | Bulk update location                    |
-| `/api/mobile/categories`               | GET    | Category list (cached)                  |
-| `/api/mobile/locations`                | GET    | Location list (cached)                  |
-| `/api/mobile/team-members`             | GET    | Team member list (cached)               |
-| `/api/mobile/push-token`               | POST   | Register this device for push           |
-| `/api/mobile/push-token`               | DELETE | Forget this device (sign-out)           |
-| `/api/mobile/notification-preferences` | GET    | Push switches + plan availability       |
-| `/api/mobile/notification-preferences` | PUT    | Save push switches                      |
+| Endpoint                                   | Method | Description                             |
+| ------------------------------------------ | ------ | --------------------------------------- |
+| `/api/mobile/me`                           | GET    | User profile + organizations            |
+| `/api/mobile/dashboard`                    | GET    | Home stats                              |
+| `/api/mobile/assets`                       | GET    | Paginated asset list with search/filter |
+| `/api/mobile/assets/:assetId`              | GET    | Asset detail                            |
+| `/api/mobile/asset/create`                 | POST   | Create new asset                        |
+| `/api/mobile/asset/update`                 | POST   | Update asset fields                     |
+| `/api/mobile/asset/update-image`           | POST   | Upload asset image                      |
+| `/api/mobile/asset/update-location`        | POST   | Update asset location                   |
+| `/api/mobile/asset/add-note`               | POST   | Add note to asset                       |
+| `/api/mobile/qr/:qrId`                     | GET    | Resolve QR code to asset                |
+| `/api/mobile/barcode/:value`               | GET    | Resolve barcode to asset                |
+| `/api/mobile/barcodes/add`                 | POST   | Add a barcode to an asset or kit        |
+| `/api/mobile/audits`                       | GET    | Audit list                              |
+| `/api/mobile/audits/:auditId`              | GET    | Audit detail with scans                 |
+| `/api/mobile/audits/record-scan`           | POST   | Record audit scan                       |
+| `/api/mobile/audits/complete`              | POST   | Complete audit                          |
+| `/api/mobile/bookings`                     | GET    | Booking list                            |
+| `/api/mobile/bookings/:bookingId`          | GET    | Booking detail                          |
+| `/api/mobile/bookings/:bookingId/activity` | GET    | Booking comments, newest first          |
+| `/api/mobile/bookings/checkout`            | POST   | Checkout booking                        |
+| `/api/mobile/bookings/checkin`             | POST   | Checkin booking                         |
+| `/api/mobile/bookings/partial-checkin`     | POST   | Partial checkin                         |
+| `/api/mobile/custody/assign`               | POST   | Assign custody                          |
+| `/api/mobile/custody/release`              | POST   | Release custody                         |
+| `/api/mobile/bulk-assign-custody`          | POST   | Bulk assign custody                     |
+| `/api/mobile/bulk-release-custody`         | POST   | Bulk release custody                    |
+| `/api/mobile/bulk-update-location`         | POST   | Bulk update location                    |
+| `/api/mobile/categories`                   | GET    | Category list (cached)                  |
+| `/api/mobile/locations`                    | GET    | Location list (cached)                  |
+| `/api/mobile/team-members`                 | GET    | Team member list (cached)               |
+| `/api/mobile/push-token`                   | POST   | Register this device for push           |
+| `/api/mobile/push-token`                   | DELETE | Forget this device (sign-out)           |
+| `/api/mobile/notification-preferences`     | GET    | Push switches + plan availability       |
+| `/api/mobile/notification-preferences`     | PUT    | Save push switches                      |
 
 ---
 
