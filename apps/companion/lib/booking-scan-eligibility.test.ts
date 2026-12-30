@@ -638,6 +638,17 @@ test("sends no request for a scan that goes through or any other refusal", async
   assert.equal(reads, 0);
 });
 
+test("a kit booked as single assets brings back a removed member on each scan", () => {
+  // Rows without a kitId: the kit scan alone says they are its members.
+  const ctx = ctxOf([row({ id: "a" }), row({ id: "b" })]);
+  const kit = { id: "kit-1", name: "Kit", assets: [{ id: "a" }, { id: "b" }] };
+  const added = (listed: string[]) =>
+    eligibleKitMembers(kit, ctx, new Set(listed)).eligible.map((r) => r.id);
+  assert.deepEqual(added([]), ["a", "b"]);
+  assert.deepEqual(added(["b"]), ["a"]);
+  assert.deepEqual(added(["a"]), ["b"]);
+});
+
 // ── eligibleKitMembersAfterReread ───────────────────────
 
 /** The scanned Camera Kit, with what its scan says about its members. */

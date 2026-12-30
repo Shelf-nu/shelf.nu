@@ -20,7 +20,22 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
   const isProcessingRef = useRef(false);
 
   // Scan result display
-  const [scanResult, setScanResult] = useState<ScanResult>(null);
+  const [scanResult, setResult] = useState<ScanResult>(null);
+  const resultTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined
+  );
+
+  /** Shows a result, or clears it with null; ends a pending `clearResultAfter`. */
+  const setScanResult = useCallback((result: ScanResult) => {
+    clearTimeout(resultTimer.current);
+    setResult(result);
+  }, []);
+
+  /** Clears the result on screen after `ms`, unless another replaces it first. */
+  const clearResultAfter = useCallback((ms: number) => {
+    clearTimeout(resultTimer.current);
+    resultTimer.current = setTimeout(() => setResult(null), ms);
+  }, []);
 
   // Frame highlight flash
   const [frameHighlight, setFrameHighlight] = useState<FrameHighlight>(null);
@@ -39,6 +54,7 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
     return () => {
       if (frameHighlightTimer.current)
         clearTimeout(frameHighlightTimer.current);
+      clearTimeout(resultTimer.current);
     };
   }, []);
 
@@ -71,7 +87,7 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
   /** Dismiss the scan result card */
   const dismissResult = useCallback(() => {
     setScanResult(null);
-  }, []);
+  }, [setScanResult]);
 
   return {
     isProcessing,
@@ -79,6 +95,7 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
     isProcessingRef,
     scanResult,
     setScanResult,
+    clearResultAfter,
     frameHighlight,
     flashFrame,
     isPaused,

@@ -29,6 +29,7 @@ import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import type { ScannedItem } from "@/hooks/use-audit-init";
+import { useScanListTaps } from "@/components/scanner/hardware-scan-catcher";
 
 const SCANNED_ITEM_HEIGHT = 58;
 // A scan whose asset was deleted has an empty `assetId`, so every such row
@@ -49,6 +50,7 @@ export function ScannedItemsList({
 }: ScannedItemsListProps) {
   const { colors } = useTheme();
   const styles = useStyles();
+  const listTaps = useScanListTaps();
 
   const renderItem = useCallback(
     ({ item }: { item: ScannedItem }) => {
@@ -270,6 +272,9 @@ export function ScannedItemsList({
   return (
     <FlatList
       data={items}
+      // Taps reach the controls while the scan screen's hidden field may be
+      // focused (see useScanListTaps).
+      keyboardShouldPersistTaps={listTaps}
       renderItem={renderItem}
       keyExtractor={keyExtractor}
       getItemLayout={getItemLayout}
