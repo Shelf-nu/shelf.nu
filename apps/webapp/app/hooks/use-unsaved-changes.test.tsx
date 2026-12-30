@@ -329,9 +329,13 @@ describe("useUnsavedChanges", () => {
     expect(cleanUnload.defaultPrevented).toBe(false);
 
     await makeDirtyByTyping();
-    const dirtyUnload = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(dirtyUnload);
-    expect(dirtyUnload.defaultPrevented).toBe(true);
+    // why: the listener is added in an effect, which can run after the render
+    // that shows "dirty"
+    await waitFor(() => {
+      const dirtyUnload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(dirtyUnload);
+      expect(dirtyUnload.defaultPrevented).toBe(true);
+    });
   });
 
   it("stays clean while a navigation disables the inputs", async () => {
