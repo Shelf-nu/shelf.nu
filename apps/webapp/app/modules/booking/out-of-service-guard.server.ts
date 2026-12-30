@@ -333,7 +333,10 @@ export async function lockAndAssertBookingStartIsInService(
   );
   if (cover && cover.assetIds.length > 0) {
     // Under the asset lock taken above. Raw, like the locks, so the guard's
-    // narrow client type needs nothing more. `Asset` declares no `@map`.
+    // narrow client type needs nothing more. `assetModelId` and
+    // `organizationId` have no `@map`, so their Prisma names are the column
+    // names; check `@map` before selecting any other Asset field here
+    // (`valuation` is the column `value`).
     const covered = await tx.$queryRaw<{ assetModelId: string | null }[]>`
       SELECT "assetModelId" FROM "Asset"
       WHERE id = ANY(${[...new Set(cover.assetIds)]}::text[])

@@ -251,17 +251,20 @@ describe("lockAndAssertBookingStartIsInService", () => {
     function coverClient(modelsUnderLock: Array<string | null>) {
       const recorded = recordingClient();
       const raw = recorded.client.$queryRaw.getMockImplementation()!;
-      recorded.client.$queryRaw.mockImplementation(
-        (strings: TemplateStringsArray, ...values: unknown[]) => {
-          if (strings.join("?").includes('SELECT "assetModelId"')) {
-            recorded.steps.push("read covered models");
-            return Promise.resolve(
-              modelsUnderLock.map((assetModelId) => ({ assetModelId }))
-            );
-          }
-          return raw(strings, ...values);
+      recorded.client.$queryRaw.mockImplementation(((
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        if (strings.join("?").includes('SELECT "assetModelId"')) {
+          recorded.steps.push("read covered models");
+          return Promise.resolve(
+            modelsUnderLock.map((assetModelId) => ({ assetModelId }))
+          );
         }
-      );
+        return raw(strings, ...values);
+        // why: the recording client types its raw answers as empty rows; the
+        // covered-models read answers rows of its own shape.
+      }) as never);
       return recorded;
     }
 

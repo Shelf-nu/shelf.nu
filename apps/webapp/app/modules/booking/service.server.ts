@@ -15847,9 +15847,9 @@ export async function updateBookingAssets({
         // The helper locks the kits first, then the models the model guard
         // below measures, then the asset rows with the kits' current members,
         // so the kit-driven inserts below and the guards in between take no
-        // lock out of that order. The models are read before the asset lock;
-        // the ones locked are kept to check against the models read under it.
-        let lockedModelIds = new Set<string>();
+        // lock out of that order. The models are read before the asset lock,
+        // so the cover returned below has the guard check them against the
+        // models read under it.
         await lockAndAssertBookingStartIsInService(
           tx,
           {
@@ -15868,12 +15868,16 @@ export async function updateBookingAssets({
               });
               // A model deleted since the read is not locked and not a
               // refusal: its assets now have none, as the read under the
-              // asset lock shows.
-              lockedModelIds = await lockExistingAssetModelsForReservation(
-                tx,
-                modelIds,
-                organizationId
-              );
+              // asset lock shows. The model guard below measures these
+              // assets' models as read under that lock.
+              return {
+                assetIds: uniqueAssetIds,
+                modelIds: await lockExistingAssetModelsForReservation(
+                  tx,
+                  modelIds,
+                  organizationId
+                ),
+              };
             },
           }
         );
@@ -15913,20 +15917,6 @@ export async function updateBookingAssets({
           },
         });
         const validAssetIds = validAssets.map((a) => a.id);
-
-        // The model guard below locks the models of these rows. One the asset
-        // moved to after the model locks were taken would be locked after the
-        // asset row, the reverse of the order an archive, an out-of-service
-        // change or a model delete takes, so the write runs again and the new
-        // read locks it first.
-        if (
-          validAssets.some(
-            (asset) =>
-              asset.assetModelId && !lockedModelIds.has(asset.assetModelId)
-          )
-        ) {
-          throw new LockSetChangedError();
-        }
 
         if (validAssetIds.length === 0) {
           throw new ShelfError({
@@ -24698,6 +24688,9 @@ export async function addScannedAssetsToBooking({
       ...(outerTx ? { afterCommit: writeNotes } : {}),
     };
   } catch (cause) {
+    // In a caller's transaction, the caller's retry loop reads it and runs
+    // its whole transaction again; wrapped, it would never match.
+    if (cause instanceof LockSetChangedError) throw cause;
     const message =
       cause instanceof ShelfError
         ? cause.message
