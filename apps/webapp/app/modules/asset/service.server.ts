@@ -5596,7 +5596,8 @@ export async function uploadAssetMainImage({
  *
  * @param params.assetId - The asset the image was uploaded for
  * @param params.organizationId - The asset's workspace
- * @param params.upload - The image `uploadAssetMainImage` returned
+ * @param params.upload - The image `uploadAssetMainImage` or
+ *   `uploadDuplicateAssetMainImage` returned
  * @returns `true` when the asset shows the image (its files were kept),
  *   `false` otherwise, including when the read or the removal failed
  */
@@ -5607,7 +5608,7 @@ export async function discardUnsavedAssetMainImage({
 }: {
   assetId: string;
   organizationId: Organization["id"];
-  upload: UploadedAssetMainImage;
+  upload: Pick<UploadedAssetMainImage, "path" | "thumbnailPath">;
 }): Promise<boolean> {
   try {
     const asset = await db.asset.findFirst({
@@ -5900,12 +5901,26 @@ export async function deleteOtherImages({
   }
 }
 
+/**
+ * Copies an asset's main image to a new asset that has no image yet.
+ *
+ * Nothing in the new asset's folder is cleaned up: there is no older photo to
+ * remove, and a file already there is one someone is uploading right now. The
+ * copy's own name keeps it from replacing that file: `uploadAssetMainImage`
+ * stores a file without an extension as `main-image-<unix>`.
+ *
+ * @param mainImageUrl - The image to copy, as the source asset stores it
+ * @param assetId - The new asset
+ * @param userId - The user the copy is stored under
+ * @returns The copy's signed URL, which the caller saves on the asset, and its
+ *   storage path
+ * @throws {ShelfError} When the image cannot be read, recognised or stored
+ */
 export async function uploadDuplicateAssetMainImage(
   mainImageUrl: string,
   assetId: string,
-  userId: string,
-  organizationId: Organization["id"]
-) {
+  userId: string
+): Promise<Pick<UploadedAssetMainImage, "mainImage" | "path">> {
   try {
     const originalPath = extractStoragePath(mainImageUrl, "assets");
 
@@ -5949,7 +5964,7 @@ export async function uploadDuplicateAssetMainImage(
     const { data, error } = await getSupabaseAdmin()
       .storage.from("assets")
       .upload(
-        `${userId}/${assetId}/main-image-${dateTimeInUnix(Date.now())}`,
+        `${userId}/${assetId}/main-image-copy-${dateTimeInUnix(Date.now())}`,
         imageBuffer,
         { contentType: detectedFormat, upsert: true }
       );
@@ -5957,9 +5972,11 @@ export async function uploadDuplicateAssetMainImage(
     if (error) {
       throw error;
     }
-    await deleteOtherImages({ userId, assetId, organizationId, data });
     /** Getting the signed url from supabase to we can view image  */
-    return await createSignedUrl({ filename: data.path });
+    return {
+      mainImage: await createSignedUrl({ filename: data.path }),
+      path: data.path,
+    };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -6196,23 +6213,20 @@ export async function duplicateAsset({
     if (asset.mainImage) {
       for (const duplicatedAsset of duplicatedAssets) {
         try {
-          const imagePath = await uploadDuplicateAssetMainImage(
+          const { mainImage } = await uploadDuplicateAssetMainImage(
             asset.mainImage,
             duplicatedAsset.id,
-            userId,
-            organizationId
+            userId
           );
 
-          if (typeof imagePath === "string") {
-            await db.asset.update({
-              // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: duplicatedAsset was just created by createAsset({ organizationId }) above; this only writes back its own mainImage
-              where: { id: duplicatedAsset.id },
-              data: {
-                mainImage: imagePath,
-                mainImageExpiration: threeDaysFromNow(),
-              },
-            });
-          }
+          await db.asset.update({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: duplicatedAsset was just created by createAsset({ organizationId }) above; this only writes back its own mainImage
+            where: { id: duplicatedAsset.id },
+            data: {
+              mainImage,
+              mainImageExpiration: threeDaysFromNow(),
+            },
+          });
         } catch (cause) {
           // Logged so an upload problem on our side is visible.
           Logger.error(

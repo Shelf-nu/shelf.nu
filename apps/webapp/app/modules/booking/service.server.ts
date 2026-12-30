@@ -125,6 +125,7 @@ import {
   fulfilModelRequestsForAssets,
   loadActorBestEffort,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   lockModelsForOutstandingRequests,
   RESERVATION_BATCH_TX_TIMEOUT_MS,
   reserveModelsUpToAvailability,
@@ -445,23 +446,6 @@ const label: ErrorLabel = "Booking";
 
 /** The interactive-transaction client `db.$transaction` hands its callback. */
 type BookingTx = Parameters<Parameters<typeof db.$transaction>[0]>[0];
-
-/**
- * Runs `fn` in an interactive transaction on
- * `RESERVATION_BATCH_TX_TIMEOUT_MS` instead of Prisma's 5s default.
- *
- * For writes that add many assets to a booking at once. Every added asset
- * that fills a model reservation claims its unit with a round trip of its own,
- * so a large add (a hundred-item scan session, a select-all from the assets
- * index) outlasts the default on a remote database and rolls back with
- * `P2028`, adding nothing.
- *
- * @param fn - The transaction body.
- * @returns Whatever `fn` returns.
- */
-function assetBatchTx<T>(fn: (tx: BookingTx) => Promise<T>): Promise<T> {
-  return db.$transaction(fn, { timeout: RESERVATION_BATCH_TX_TIMEOUT_MS });
-}
 
 /**
  * Slices of a booking's quantity-tracked assets, standalone and kit-driven:
@@ -15924,685 +15908,714 @@ export async function updateBookingAssets({
   skipBookingNote?: boolean;
 }) {
   try {
-    const { booking, addedAssetIds } = await assetBatchTx(async (tx) => {
-      // Verify booking exists before inserting into the join table,
-      // so a stale/deleted booking returns a proper 404 (P2025)
-      // instead of a FK violation (P2003)
-      const b = await tx.booking.findUniqueOrThrow({
-        where: { id, organizationId },
-        select: { id: true, name: true, status: true },
-      });
+    // Runs again (up to three times) when the asset rows it locks name a
+    // model it did not lock first; every value it builds is local to a run.
+    const { booking, addedAssetIds } = await lockOrderedTransaction(
+      async (tx) => {
+        // Verify booking exists before inserting into the join table,
+        // so a stale/deleted booking returns a proper 404 (P2025)
+        // instead of a FK violation (P2003)
+        const b = await tx.booking.findUniqueOrThrow({
+          where: { id, organizationId },
+          select: { id: true, name: true, status: true },
+        });
 
-      // Every caller checks the status in a read of its own first, so the
-      // status these writes depend on is decided here, under a row lock held
-      // until the transaction commits. A plain re-read is not enough: under
-      // READ COMMITTED it takes no lock, and a concurrent check-in,
-      // cancellation or reservation could still commit before the writes.
-      // The closed-booking refusal applies to everyone; the add-items rule is
-      // the caller's own (restricted roles add only to drafts). The window is
-      // read in the same locked statement: the source writes and both
-      // availability guards below measure it, and no concurrent extension can
-      // move it while the row is held.
-      const locked = await lockBookingWithWindow(tx, id, organizationId);
-      const lockedStatus = locked.status;
-      assertBookingIsOpen({
-        status: lockedStatus,
-        operation: "change the items on",
-        bookingId: id,
-      });
-      assertCanAddBookingItems({ access, bookingStatus: lockedStatus });
-      // The write rule, decided under the same lock: the caller's own check
-      // ran before this transaction, and the booking's status or custodian
-      // may have changed since.
-      await assertCanWriteBookingUnderLock(tx, {
-        bookingId: id,
-        organizationId,
-        userId,
-        access,
-      });
-
-      const slices = kitSlices ?? [];
-
-      // Validate the UNION of standalone asset ids and the asset ids
-      // referenced by kit slices. An asset can legitimately appear in
-      // both buckets (standalone + kit-driven), so we validate the
-      // distinct set once.
-      const uniqueAssetIds = [
-        ...new Set([...assetIds, ...slices.map((s) => s.assetId)]),
-      ];
-
-      // Org-scope the kit-source discriminators. `kitSlices[].assetKitId`
-      // is request-supplied and written straight onto BookingAsset, so we
-      // must prove each AssetKit belongs to the caller's org (the asset
-      // ids are validated below; this closes the cross-org gap for the kit
-      // ids).
-      //
-      // The guard hands back the org-proven `assetKitId -> kitId` map, which
-      // is the ONLY source we accept for `sourceKitId` below: `slice.kitId`
-      // is request input and that column's FK accepts any org's kit.
-      const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-        { kitSlices: slices, organizationId },
-        tx
-      );
-
-      // Out-of-service assets cannot be added, and a kit holding one is
-      // refused whole. Only what this call adds is asked about: items already
-      // on the booking are judged at reserve and check-out. A member the
-      // booking has already sent out does not block its kit's other members.
-      //
-      // The helper locks the kits first, then the models the model guard
-      // below measures, then the asset rows with the kits' current members,
-      // so the kit-driven inserts below and the guards in between take no
-      // lock out of that order.
-      await lockAndAssertBookingStartIsInService(
-        tx,
-        {
-          assetIds: uniqueAssetIds,
-          kitIds: [...new Set(kitIdByAssetKitId.values())],
-          organizationId,
-          action: "booking",
-          actorUserId: userId,
+        // Every caller checks the status in a read of its own first, so the
+        // status these writes depend on is decided here, under a row lock held
+        // until the transaction commits. A plain re-read is not enough: under
+        // READ COMMITTED it takes no lock, and a concurrent check-in,
+        // cancellation or reservation could still commit before the writes.
+        // The closed-booking refusal applies to everyone; the add-items rule is
+        // the caller's own (restricted roles add only to drafts). The window is
+        // read in the same locked statement: the source writes and both
+        // availability guards below measure it, and no concurrent extension can
+        // move it while the row is held.
+        const locked = await lockBookingWithWindow(tx, id, organizationId);
+        const lockedStatus = locked.status;
+        assertBookingIsOpen({
+          status: lockedStatus,
+          operation: "change the items on",
           bookingId: id,
-        },
-        {
-          lockModels: async () =>
-            lockAssetModelsForReservation(
-              tx,
-              await findAssetModelIdsOfAssets(tx, {
-                assetIds: uniqueAssetIds,
-                organizationId,
-              }),
-              organizationId
-            ),
-        }
-      );
-
-      /**
-       * Archived assets can't be booked (issue #382). The union matters here
-       * too: a kit-add passes its members as `kitSlices` with an empty
-       * `assetIds`, so guarding only the standalone bucket would let a kit
-       * carry an archived asset into the booking. Read on `tx` under the row
-       * lock above, so it sees the same snapshot as the write.
-       */
-      await assertAssetsAreNotArchived(
-        { assetIds: uniqueAssetIds, organizationId, actorUserId: userId },
-        tx
-      );
-
-      // Validate that all asset IDs exist before inserting into the join table
-      // to prevent FK violations when assets are deleted between UI load and
-      // submission. `type` is selected so we can enforce the standalone/
-      // kit-driven invariant below (INDIVIDUAL assets can't legitimately be
-      // both in the same booking). `title`/`unitOfMeasure` are selected too
-      // so the QUANTITY_TRACKED availability guard below can build its
-      // shortfall message without a second read, and `assetModelId` groups
-      // the new standalone rows by model for the model reservation guard.
-      const validAssets = await tx.asset.findMany({
-        where: { id: { in: uniqueAssetIds }, organizationId, archivedAt: null },
-        select: {
-          id: true,
-          type: true,
-          title: true,
-          unitOfMeasure: true,
-          assetModelId: true,
-        },
-      });
-      const validAssetIds = validAssets.map((a) => a.id);
-
-      if (validAssetIds.length === 0) {
-        throw new ShelfError({
-          cause: null,
-          message:
-            "None of the selected assets exist. They may have been deleted.",
-          label,
-          shouldBeCaptured: false,
-          status: 400,
         });
-      }
-
-      if (validAssetIds.length !== uniqueAssetIds.length) {
-        throw new ShelfError({
-          cause: null,
-          message:
-            "Some of the selected assets no longer exist. Please reload and try again.",
-          label,
-          shouldBeCaptured: false,
-          status: 400,
+        assertCanAddBookingItems({ access, bookingStatus: lockedStatus });
+        // The write rule, decided under the same lock: the caller's own check
+        // ran before this transaction, and the booking's status or custodian
+        // may have changed since.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          userId,
+          access,
         });
-      }
 
-      // INVARIANT: an INDIVIDUAL asset is a single physical unit, so it can
-      // never legitimately be BOTH a standalone row AND a kit-driven row in
-      // the same booking — that would book the one unit twice. Defensive
-      // guard for callers that wrongly route a kit member through the
-      // standalone bucket too: when the SAME INDIVIDUAL asset appears in both
-      // `assetIds` and `kitSlices` in this call, drop it from the standalone
-      // insert and let the kit-driven row own it.
-      //
-      // QUANTITY_TRACKED assets are deliberately EXEMPT: N units booked
-      // standalone PLUS M units via a kit are two legitimate, distinct rows,
-      // so we must NOT touch them here.
-      const kitSliceAssetIds = new Set(slices.map((s) => s.assetId));
-      const individualKitSliceAssetIds = [...kitSliceAssetIds].filter(
-        (assetId) =>
-          validAssets.some(
-            (a) => a.id === assetId && a.type === AssetType.INDIVIDUAL
-          )
-      );
-      const individualKitOverlapAssetIds = new Set(
-        individualKitSliceAssetIds.filter((assetId) =>
-          assetIds.includes(assetId)
-        )
-      );
+        const slices = kitSlices ?? [];
 
-      // FINDING: an INDIVIDUAL kit member ALREADY on the booking as a standalone
-      // row would be booked twice if we also inserted its kit-driven row (the
-      // two partial uniques don't collide). The same-call guard above only
-      // covers overlap WITHIN this call; here we check rows already persisted and
-      // SKIP the kit slice for any INDIVIDUAL asset that already has a standalone
-      // row — the existing row already books that single physical unit. (QT is
-      // exempt: a free-pool standalone slice legitimately coexists with kits.)
-      const existingStandaloneIndividualAssetIds = new Set<string>(
-        individualKitSliceAssetIds.length > 0
-          ? (
-              await tx.bookingAsset.findMany({
-                where: {
-                  bookingId: id,
-                  assetKitId: null,
-                  assetId: { in: individualKitSliceAssetIds },
-                },
-                select: { assetId: true },
-              })
-            ).map((row) => row.assetId)
-          : []
-      );
-      const effectiveSlices = slices.filter(
-        (s) => !existingStandaloneIndividualAssetIds.has(s.assetId)
-      );
+        // Validate the UNION of standalone asset ids and the asset ids
+        // referenced by kit slices. An asset can legitimately appear in
+        // both buckets (standalone + kit-driven), so we validate the
+        // distinct set once.
+        const uniqueAssetIds = [
+          ...new Set([...assetIds, ...slices.map((s) => s.assetId)]),
+        ];
 
-      // Standalone rows go through an upsert keyed on the
-      // (bookingId, assetId) partial unique. Dedupe the standalone ids
-      // since the upsert can't accept duplicate keys in one statement, and
-      // exclude any INDIVIDUAL asset that is also a kit slice (see invariant
-      // above). `standaloneAssetIds` and `standaloneQuantities` stay
-      // index-aligned because both derive from the same filtered array.
-      const standaloneAssetIds = [...new Set(assetIds)].filter(
-        (assetId) => !individualKitOverlapAssetIds.has(assetId)
-      );
-      const standaloneQuantities = standaloneAssetIds.map(
-        (assetId) => quantities?.[assetId] ?? 1
-      );
-
-      // Kit-driven rows go through a separate insert keyed on the
-      // (bookingId, assetKitId) partial unique — they use ON CONFLICT
-      // DO NOTHING because adding the same kit twice should be a no-op,
-      // not an upsert (the picker filters already-added kits out
-      // client-side anyway). One row per kit slice, so an asset in two
-      // kits yields two rows with distinct assetKitId. Uses `effectiveSlices`
-      // so an INDIVIDUAL already-standalone member is skipped (see above).
-      const kitAssetIds = effectiveSlices.map((s) => s.assetId);
-      const kitQuantities = effectiveSlices.map((s) => s.quantity);
-      const kitAssetKitIds = effectiveSlices.map((s) => s.assetKitId);
-      // Index-aligned with the three arrays above. Persisted to
-      // `BookingAsset.sourceKitId` so the row still names its kit after the
-      // `AssetKit` membership (and therefore `assetKitId`) is gone. Sourced
-      // from the org-scoped guard's map, never from `s.kitId` — see the
-      // comment on `kitIdByAssetKitId`. The map is total over the validated
-      // ids (the guard throws otherwise), so the `?? null` is unreachable.
-      const kitSourceKitIds = effectiveSlices.map(
-        (s) => kitIdByAssetKitId.get(s.assetKitId) ?? null
-      );
-
-      // The complete set of assets touched by this call — standalone +
-      // kit-driven, deduped. Everything after the insert (status flip,
-      // events, notes) operates on this set so a kit-only add still
-      // flips statuses and records events for its member assets.
-      const addedAssetIds = [
-        ...new Set([...standaloneAssetIds, ...kitAssetIds]),
-      ];
-
-      /**
-       * QUANTITY_TRACKED windowed-availability guard for assets being
-       * added/updated on an already-ACTIVE booking (RESERVED/ONGOING/
-       * OVERDUE). A DRAFT booking is exempt here — it hasn't committed to
-       * holding any stock yet, and `reserveBooking`'s own guard validates
-       * the full asset list at the DRAFT → RESERVED transition, so
-       * checking twice would only reject drafts prematurely while they're
-       * still being assembled.
-       *
-       * Scope: only the STANDALONE quantities THIS CALL is writing
-       * (`standaloneQuantities`) are validated against the free pool. Kit
-       * slices (`effectiveSlices`) draw from their kit's own allocation, which
-       * `getAssetAvailability` already subtracts from the pool via `inKits` —
-       * counting them here too would double-count and reject a legitimate kit
-       * booking (Codex P1). The standalone amount IS the row's new target
-       * quantity (the upsert below sets it exactly).
-       *
-       * `currentQuantity` is this booking's EXISTING standalone quantity for
-       * the asset (fetched below), so the shared guard's directional rule
-       * treats a reduction as always-allowed: a booking already over-committed
-       * by OTHER bookings must still be reducible via the manage-assets route
-       * (the same #2725 recovery rule the adjust dialog relies on). Without it,
-       * `excludeBookingId: id` removes this booking's own reservation from the
-       * pool and every edit — including reductions — would be checked as a
-       * fresh increase against every OTHER booking's demand, re-creating the
-       * over-reservation dead-end.
-       */
-      if (
-        (ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]).includes(
-          lockedStatus
-        )
-      ) {
-        const qtAssetIds = new Set(
-          validAssets
-            .filter((asset) => isQuantityTracked(asset))
-            .map((a) => a.id)
+        // Org-scope the kit-source discriminators. `kitSlices[].assetKitId`
+        // is request-supplied and written straight onto BookingAsset, so we
+        // must prove each AssetKit belongs to the caller's org (the asset
+        // ids are validated below; this closes the cross-org gap for the kit
+        // ids).
+        //
+        // The guard hands back the org-proven `assetKitId -> kitId` map, which
+        // is the ONLY source we accept for `sourceKitId` below: `slice.kitId`
+        // is request input and that column's FK accepts any org's kit.
+        const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
+          { kitSlices: slices, organizationId },
+          tx
         );
 
-        if (qtAssetIds.size > 0) {
-          const requestedQtyByAssetId = new Map<string, number>();
-          standaloneAssetIds.forEach((assetId, index) => {
-            if (!qtAssetIds.has(assetId)) return;
-            requestedQtyByAssetId.set(
-              assetId,
-              (requestedQtyByAssetId.get(assetId) ?? 0) +
-                standaloneQuantities[index]
-            );
-          });
-
-          if (requestedQtyByAssetId.size > 0) {
-            const assetById = new Map(validAssets.map((a) => [a.id, a]));
-            // The helper locks in sorted id order, a deterministic global lock
-            // order (deadlock-safety) that matches `reserveBooking` and the
-            // checkout guard.
-            const affectedAssetIds = Array.from(
-              requestedQtyByAssetId.keys()
-            ).sort();
-
-            await lockEveryAssetForQuantityUpdate(
-              tx,
-              affectedAssetIds,
-              organizationId
-            );
-
-            // This booking's CURRENT standalone quantity per affected asset
-            // (pre-upsert), so a reduction is recognized as directional and
-            // always allowed by the guard.
-            const existingStandalone = await tx.bookingAsset.groupBy({
-              by: ["assetId"],
-              where: {
-                bookingId: id,
-                assetId: { in: affectedAssetIds },
-                assetKitId: null,
-              },
-              _sum: { quantity: true },
-            });
-            const currentQtyByAssetId = new Map<string, number>(
-              existingStandalone.map(
-                (row: {
-                  assetId: string;
-                  _sum: { quantity: number | null };
-                }) => [row.assetId, row._sum.quantity ?? 0]
-              )
-            );
-
-            await assertAssetQuantitiesAvailable(
-              affectedAssetIds.map((assetId) => ({
-                assetId,
-                requestedQuantity: requestedQtyByAssetId.get(assetId) ?? 0,
-                currentQuantity: currentQtyByAssetId.get(assetId) ?? 0,
-                assetTitle: assetById.get(assetId)?.title ?? "",
-                unitOfMeasure: assetById.get(assetId)?.unitOfMeasure,
-              })),
-              {
-                organizationId,
-                tx,
-                window: { from: locked.from, to: locked.to },
-                excludeBookingId: id,
-              }
-            );
-          }
-        }
-      }
-
-      /**
-       * Which assets already hold a STANDALONE row on this booking.
-       *
-       * A model reservation is a promise of LOOSE units from the free pool, so
-       * it is discharged by a new standalone `BookingAsset` row and by nothing
-       * else. Two things follow:
-       *
-       *  - The scope must be `assetKitId: null`. Otherwise an asset present
-       *    only as a kit slice reads as "already here", and picking it to
-       *    discharge a reservation silently does nothing: the booking gains the
-       *    asset a second time while the reservation stays open.
-       *  - Only NEW rows may discharge. `addedAssetIds` is "every asset this
-       *    call touched", and the manage-assets dialog reposts the whole
-       *    selection on every save against an upsert, so keying off it lets a
-       *    plain re-save decrement again — a 3-unit reservation reaching 3/3
-       *    with two physical assets behind it.
-       *
-       * Read BEFORE the inserts below, or every asset looks pre-existing.
-       *
-       * @see {@link file://./../booking-model-request/service.server.ts} —
-       *   `fulfilModelRequestsForAssets`, which the survivors are handed to.
-       */
-      const preExistingRows: Array<{
-        id: string;
-        assetId: string;
-        assetKitId: string | null;
-        quantity: number;
-      }> =
-        addedAssetIds.length > 0
-          ? await tx.bookingAsset.findMany({
-              where: { bookingId: id, assetId: { in: addedAssetIds } },
-              // `id` and `quantity` let the source resize below name the
-              // slices the upsert re-quantifies, with their stored quantity.
-              select: {
-                id: true,
-                assetId: true,
-                assetKitId: true,
-                quantity: true,
-              },
-            })
-          : [];
-
-      const preExistingStandaloneAssetIds = new Set<string>(
-        preExistingRows
-          .filter((row) => row.assetKitId === null)
-          .map((row) => row.assetId)
-      );
-
-      /**
-       * `AssetKit` ids already represented on this booking. Used only to tell a
-       * genuinely new kit slice from a re-submitted one, since the kit insert
-       * below is `ON CONFLICT DO NOTHING` and therefore creates nothing the
-       * second time.
-       */
-      const preExistingAssetKitIds = new Set<string>(
-        preExistingRows
-          .map((row) => row.assetKitId)
-          .filter((assetKitId): assetKitId is string => assetKitId !== null)
-      );
-
-      /**
-       * The assets whose standalone row is genuinely new on this call.
-       *
-       * Deliberately built from `standaloneAssetIds`, NOT `addedAssetIds`.
-       * The latter unions in `kitSlices[].assetId`, which belongs to the
-       * kit-driven set below and is counted there — taking it from both would
-       * discharge one arrival twice.
-       */
-      const newlyStandaloneAssetIds = new Set<string>(
-        standaloneAssetIds.filter(
-          (assetId: string) => !preExistingStandaloneAssetIds.has(assetId)
-        )
-      );
-
-      /**
-       * Where each asset that may discharge a reservation on this call landed:
-       * `null` for its standalone row, otherwise the `AssetKit.id` of the
-       * kit-driven row it arrived on. Iteration order is insertion order, so
-       * the standalone bucket is seeded first and wins any tie.
-       *
-       * A unit of a model satisfies a "N units, any units" promise whether it
-       * is picked loose or arrives inside a kit — the promise and the delivery
-       * are the same physical thing. What the map adds is WHICH row records
-       * that: `BookingAsset.bookingModelRequestId` lives on exactly one row per
-       * discharge, so the stamp below can name it instead of guessing.
-       *
-       * The kit half is INDIVIDUAL-only. A QUANTITY_TRACKED asset is the one
-       * type whose standalone row and kit rows legitimately coexist, so it has
-       * no single arrival row to point at — and it is not a model unit anyway
-       * (`getAssetModelAvailability` counts the pool INDIVIDUAL-only). The
-       * standalone half needs no such filter: one row per asset either way,
-       * and `materializeModelRequestForAsset` turns the rest away itself.
-       */
-      const individualAssetIds = new Set<string>(
-        validAssets
-          .filter((asset) => asset.type === AssetType.INDIVIDUAL)
-          .map((asset) => asset.id)
-      );
-      const arrivalRowByAssetId = new Map<string, string | null>();
-      for (const assetId of newlyStandaloneAssetIds) {
-        arrivalRowByAssetId.set(assetId, null);
-      }
-      for (const slice of effectiveSlices) {
-        // `ON CONFLICT DO NOTHING` on the kit insert below: a membership
-        // already on the booking creates no row, so it delivers nothing new
-        // and must not discharge.
-        if (preExistingAssetKitIds.has(slice.assetKitId)) continue;
-        if (!individualAssetIds.has(slice.assetId)) continue;
-        if (arrivalRowByAssetId.has(slice.assetId)) continue;
-        arrivalRowByAssetId.set(slice.assetId, slice.assetKitId);
-      }
-
-      /**
-       * Units booked by name claim the same pool that other bookings' model
-       * reservations draw from. Judged over `arrivalRowByAssetId`, the same set
-       * fulfilment draws from: a model pool has ONE axis, and
-       * `getAssetModelAvailability` counts every INDIVIDUAL `BookingAsset` row
-       * of the model without looking at `assetKitId`. So a unit arriving inside
-       * a kit leaves the loose pool exactly as a loose one does.
-       *
-       * Whatever may discharge a reservation must be measured against the pool
-       * it draws from, or a unit can answer this booking's promise while going
-       * unmeasured against everyone else's. Quantity-tracked rows stay out:
-       * they are judged by the pool guard above and are not model units.
-       *
-       * Runs before the inserts and before fulfilment, while this booking's
-       * own requests are still outstanding and therefore still exempt.
-       */
-      await assertModelUnitsNotReservedElsewhere({
-        assets: validAssets.filter(
-          (asset) =>
-            arrivalRowByAssetId.has(asset.id) &&
-            asset.type === AssetType.INDIVIDUAL
-        ),
-        bookingId: id,
-        bookingStatus: lockedStatus,
-        organizationId,
-        from: locked.from,
-        to: locked.to,
-        tx,
-        hints,
-        userId,
-        revealOtherBookings: access.bookings.seeAll,
-      });
-
-      /**
-       * Pool sources for this call, in two batched facade calls under the
-       * booking lock taken above (the facade takes the asset lock itself):
-       * existing standalone pool slices the upsert re-quantifies are resized
-       * here, before the upsert writes the new quantity, because the facade
-       * reads the stored quantity as the pre-change value; slices this call
-       * creates are allocated after the inserts. INDIVIDUAL assets never
-       * reach the facade. A refusal (400 naming each source's free units)
-       * rolls the whole change back and reaches the user as the error.
-       */
-      const poolAssetIds = new Set(
-        validAssets
-          .filter((asset) => asset.type === AssetType.QUANTITY_TRACKED)
-          .map((asset) => asset.id)
-      );
-      // Read under the booking lock, never the pre-lock read above.
-      const sourcesWindow = { from: locked.from, to: locked.to };
-      const holdsNow = (
-        ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]
-      ).includes(lockedStatus);
-      const standaloneQuantityByAssetId = new Map(
-        standaloneAssetIds.map((assetId, index) => [
-          assetId,
-          standaloneQuantities[index],
-        ])
-      );
-      const poolResizes = preExistingRows
-        .filter(
-          (row) =>
-            row.assetKitId === null &&
-            poolAssetIds.has(row.assetId) &&
-            standaloneQuantityByAssetId.has(row.assetId) &&
-            standaloneQuantityByAssetId.get(row.assetId) !== row.quantity
-        )
-        .map((row) => ({
-          sliceId: row.id,
-          quantity: standaloneQuantityByAssetId.get(row.assetId) ?? 1,
-        }));
-      /** The pool slices this call creates, found after the inserts. */
-      const newPoolSlices = {
-        standaloneAssetIds: [...newlyStandaloneAssetIds].filter((assetId) =>
-          poolAssetIds.has(assetId)
-        ),
-        assetKitIds: effectiveSlices
-          .filter(
-            (slice) =>
-              poolAssetIds.has(slice.assetId) &&
-              !preExistingAssetKitIds.has(slice.assetKitId)
-          )
-          .map((slice) => slice.assetKitId),
-      };
-      /**
-       * Asked once for the transaction, only when a pool slice is resized or
-       * created. When sources are out of play (adoption off, no converted
-       * group) every slice stays LEGACY and no source read or call runs.
-       */
-      const sourcesInPlay =
-        (poolResizes.length > 0 ||
-          newPoolSlices.standaloneAssetIds.length > 0 ||
-          newPoolSlices.assetKitIds.length > 0) &&
-        (await bookingSourcesInPlay(tx, { organizationId, bookingId: id }));
-      if (sourcesInPlay && poolResizes.length > 0) {
-        await resizeSlices(tx, {
-          organizationId,
-          bookingId: id,
-          changes: poolResizes,
-          window: sourcesWindow,
-          sourcesInPlay,
-        });
-      }
-
-      await Promise.all([
-        // Standalone branch: upsert against the manual partial unique
-        // `(bookingId, assetId) WHERE assetKitId IS NULL`. Re-submitting
-        // an existing standalone row updates its quantity.
-        standaloneAssetIds.length > 0
-          ? tx.$executeRaw`
-              INSERT INTO "BookingAsset" ("id", "assetId", "bookingId", "quantity", "assetKitId")
-              SELECT gen_random_uuid()::text, unnest(${standaloneAssetIds}::text[]), ${id}, unnest(${standaloneQuantities}::int[]), NULL
-              ON CONFLICT ("bookingId", "assetId") WHERE "assetKitId" IS NULL DO UPDATE SET quantity = EXCLUDED.quantity
-            `
-          : Promise.resolve(),
-        // Kit-driven branch: insert against the kit partial unique
-        // `(bookingId, assetKitId) WHERE assetKitId IS NOT NULL`. DO
-        // NOTHING on conflict so adding the same kit twice is harmless
-        // (kit qty edits cascade from `updateKitAssets`, not from here).
-        kitAssetIds.length > 0
-          ? tx.$executeRaw`
-              INSERT INTO "BookingAsset" ("id", "assetId", "bookingId", "quantity", "assetKitId", "sourceKitId")
-              SELECT gen_random_uuid()::text, unnest(${kitAssetIds}::text[]), ${id}, unnest(${kitQuantities}::int[]), unnest(${kitAssetKitIds}::text[]), unnest(${kitSourceKitIds}::text[])
-              ON CONFLICT ("bookingId", "assetKitId") WHERE "assetKitId" IS NOT NULL DO NOTHING
-            `
-          : Promise.resolve(),
-        // Touch updatedAt since the raw INSERTs don't update the booking row
-        tx.booking.update({
-          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) at L2328; this is the write on that same proven id
-          where: { id },
-          data: { updatedAt: new Date() },
-        }),
-      ]);
-
-      const newPoolSliceIds = sourcesInPlay
-        ? await findPoolSliceIds(tx, {
-            bookingId: id,
+        // Out-of-service assets cannot be added, and a kit holding one is
+        // refused whole. Only what this call adds is asked about: items already
+        // on the booking are judged at reserve and check-out. A member the
+        // booking has already sent out does not block its kit's other members.
+        //
+        // The helper locks the kits first, then the models the model guard
+        // below measures, then the asset rows with the kits' current members,
+        // so the kit-driven inserts below and the guards in between take no
+        // lock out of that order. The models are read before the asset lock;
+        // the ones locked are kept to check against the models read under it.
+        let lockedModelIds = new Set<string>();
+        await lockAndAssertBookingStartIsInService(
+          tx,
+          {
+            assetIds: uniqueAssetIds,
+            kitIds: [...new Set(kitIdByAssetKitId.values())],
             organizationId,
-            only: newPoolSlices,
-          })
-        : [];
-      if (newPoolSliceIds.length > 0) {
-        await allocateNewSlices(tx, {
-          organizationId,
-          bookingId: id,
-          sliceIds: newPoolSliceIds,
-          window: sourcesWindow,
-          holdsNow,
-          sourcesInPlay,
-        });
-      }
+            action: "booking",
+            actorUserId: userId,
+            bookingId: id,
+          },
+          {
+            lockModels: async () => {
+              const modelIds = await findAssetModelIdsOfAssets(tx, {
+                assetIds: uniqueAssetIds,
+                organizationId,
+              });
+              // A model deleted since the read is not locked and not a
+              // refusal: its assets now have none, as the read under the
+              // asset lock shows.
+              lockedModelIds = await lockExistingAssetModelsForReservation(
+                tx,
+                modelIds,
+                organizationId
+              );
+            },
+          }
+        );
 
-      /**
-       * Progressive checkout: assets added to an ONGOING/OVERDUE booking are
-       * NOT auto-flipped to CHECKED_OUT. They join the booking as line items
-       * and stay AVAILABLE until purposefully checked out via the
-       * progressive-checkout flow ({@link partialCheckoutBooking}). This keeps
-       * an active booking flexible — you can stage assets onto it without
-       * committing them to the field. See the checked-out guard in the add
-       * routes (manage-assets / manage-kits) which still blocks adding an asset
-       * that is physically checked out on ANOTHER booking.
-       */
+        /**
+         * Archived assets can't be booked (issue #382). The union matters here
+         * too: a kit-add passes its members as `kitSlices` with an empty
+         * `assetIds`, so guarding only the standalone bucket would let a kit
+         * carry an archived asset into the booking. Read on `tx` under the row
+         * lock above, so it sees the same snapshot as the write.
+         */
+        await assertAssetsAreNotArchived(
+          { assetIds: uniqueAssetIds, organizationId, actorUserId: userId },
+          tx
+        );
 
-      // Activity events — one BOOKING_ASSETS_ADDED per asset added, inside the tx.
-      // Must be atomic with asset addition for audit trail consistency.
-      // Use the deduped union of standalone + kit-driven assets so a
-      // kit-only add still records events for its member assets.
-      // `meta.quantity` (qty-tracked only) sums the standalone qty (from
-      // `quantities` map, default 1) plus every kit-driven slice qty for
-      // the same asset on this call — mirrors the actual booked count
-      // even when the same asset is added both standalone and via N kits.
-      if (addedAssetIds.length > 0) {
-        // `title` + `assetModelId` widen this select purely so the same rows
-        // can feed model-request fulfilment below without a second round-trip.
-        const assetTypeRows = await tx.asset.findMany({
+        // Validate that all asset IDs exist before inserting into the join table
+        // to prevent FK violations when assets are deleted between UI load and
+        // submission. `type` is selected so we can enforce the standalone/
+        // kit-driven invariant below (INDIVIDUAL assets can't legitimately be
+        // both in the same booking). `title`/`unitOfMeasure` are selected too
+        // so the QUANTITY_TRACKED availability guard below can build its
+        // shortfall message without a second read, and `assetModelId` groups
+        // the new standalone rows by model for the model reservation guard.
+        const validAssets = await tx.asset.findMany({
           where: {
-            id: { in: addedAssetIds },
+            id: { in: uniqueAssetIds },
             organizationId,
             archivedAt: null,
           },
           select: {
             id: true,
             type: true,
-            unitOfMeasure: true,
             title: true,
+            unitOfMeasure: true,
             assetModelId: true,
           },
         });
-        const assetTypeById = new Map(assetTypeRows.map((a) => [a.id, a]));
+        const validAssetIds = validAssets.map((a) => a.id);
+
+        // The model guard below locks the models of these rows. One the asset
+        // moved to after the model locks were taken would be locked after the
+        // asset row, the reverse of the order an archive, an out-of-service
+        // change or a model delete takes, so the write runs again and the new
+        // read locks it first.
+        if (
+          validAssets.some(
+            (asset) =>
+              asset.assetModelId && !lockedModelIds.has(asset.assetModelId)
+          )
+        ) {
+          throw new LockSetChangedError();
+        }
+
+        if (validAssetIds.length === 0) {
+          throw new ShelfError({
+            cause: null,
+            message:
+              "None of the selected assets exist. They may have been deleted.",
+            label,
+            shouldBeCaptured: false,
+            status: 400,
+          });
+        }
+
+        if (validAssetIds.length !== uniqueAssetIds.length) {
+          throw new ShelfError({
+            cause: null,
+            message:
+              "Some of the selected assets no longer exist. Please reload and try again.",
+            label,
+            shouldBeCaptured: false,
+            status: 400,
+          });
+        }
+
+        // INVARIANT: an INDIVIDUAL asset is a single physical unit, so it can
+        // never legitimately be BOTH a standalone row AND a kit-driven row in
+        // the same booking: that would book the one unit twice. Defensive
+        // guard for callers that wrongly route a kit member through the
+        // standalone bucket too: when the SAME INDIVIDUAL asset appears in both
+        // `assetIds` and `kitSlices` in this call, drop it from the standalone
+        // insert and let the kit-driven row own it.
+        //
+        // QUANTITY_TRACKED assets are deliberately EXEMPT: N units booked
+        // standalone PLUS M units via a kit are two legitimate, distinct rows,
+        // so we must NOT touch them here.
+        const kitSliceAssetIds = new Set(slices.map((s) => s.assetId));
+        const individualKitSliceAssetIds = [...kitSliceAssetIds].filter(
+          (assetId) =>
+            validAssets.some(
+              (a) => a.id === assetId && a.type === AssetType.INDIVIDUAL
+            )
+        );
+        const individualKitOverlapAssetIds = new Set(
+          individualKitSliceAssetIds.filter((assetId) =>
+            assetIds.includes(assetId)
+          )
+        );
+
+        // FINDING: an INDIVIDUAL kit member ALREADY on the booking as a standalone
+        // row would be booked twice if we also inserted its kit-driven row (the
+        // two partial uniques don't collide). The same-call guard above only
+        // covers overlap WITHIN this call; here we check rows already persisted and
+        // SKIP the kit slice for any INDIVIDUAL asset that already has a standalone
+        // row, since the existing row already books that single physical unit. (QT is
+        // exempt: a free-pool standalone slice legitimately coexists with kits.)
+        const existingStandaloneIndividualAssetIds = new Set<string>(
+          individualKitSliceAssetIds.length > 0
+            ? (
+                await tx.bookingAsset.findMany({
+                  where: {
+                    bookingId: id,
+                    assetKitId: null,
+                    assetId: { in: individualKitSliceAssetIds },
+                  },
+                  select: { assetId: true },
+                })
+              ).map((row) => row.assetId)
+            : []
+        );
+        const effectiveSlices = slices.filter(
+          (s) => !existingStandaloneIndividualAssetIds.has(s.assetId)
+        );
+
+        // Standalone rows go through an upsert keyed on the
+        // (bookingId, assetId) partial unique. Dedupe the standalone ids
+        // since the upsert can't accept duplicate keys in one statement, and
+        // exclude any INDIVIDUAL asset that is also a kit slice (see invariant
+        // above). `standaloneAssetIds` and `standaloneQuantities` stay
+        // index-aligned because both derive from the same filtered array.
+        const standaloneAssetIds = [...new Set(assetIds)].filter(
+          (assetId) => !individualKitOverlapAssetIds.has(assetId)
+        );
+        const standaloneQuantities = standaloneAssetIds.map(
+          (assetId) => quantities?.[assetId] ?? 1
+        );
+
+        // Kit-driven rows go through a separate insert keyed on the
+        // (bookingId, assetKitId) partial unique, so they use ON CONFLICT
+        // DO NOTHING because adding the same kit twice should be a no-op,
+        // not an upsert (the picker filters already-added kits out
+        // client-side anyway). One row per kit slice, so an asset in two
+        // kits yields two rows with distinct assetKitId. Uses `effectiveSlices`
+        // so an INDIVIDUAL already-standalone member is skipped (see above).
+        const kitAssetIds = effectiveSlices.map((s) => s.assetId);
+        const kitQuantities = effectiveSlices.map((s) => s.quantity);
+        const kitAssetKitIds = effectiveSlices.map((s) => s.assetKitId);
+        // Index-aligned with the three arrays above. Persisted to
+        // `BookingAsset.sourceKitId` so the row still names its kit after the
+        // `AssetKit` membership (and therefore `assetKitId`) is gone. Sourced
+        // from the org-scoped guard's map, never from `s.kitId`; see the
+        // comment on `kitIdByAssetKitId`. The map is total over the validated
+        // ids (the guard throws otherwise), so the `?? null` is unreachable.
+        const kitSourceKitIds = effectiveSlices.map(
+          (s) => kitIdByAssetKitId.get(s.assetKitId) ?? null
+        );
+
+        // The complete set of assets touched by this call: standalone +
+        // kit-driven, deduped. Everything after the insert (status flip,
+        // events, notes) operates on this set so a kit-only add still
+        // flips statuses and records events for its member assets.
+        const addedAssetIds = [
+          ...new Set([...standaloneAssetIds, ...kitAssetIds]),
+        ];
 
         /**
-         * Discharge any model reservation these assets answer.
+         * QUANTITY_TRACKED windowed-availability guard for assets being
+         * added/updated on an already-ACTIVE booking (RESERVED/ONGOING/
+         * OVERDUE). A DRAFT booking is exempt here: it hasn't committed to
+         * holding any stock yet, and `reserveBooking`'s own guard validates
+         * the full asset list at the DRAFT → RESERVED transition, so
+         * checking twice would only reject drafts prematurely while they're
+         * still being assembled.
          *
-         * Naming a concrete unit of model M satisfies a "N units of M, any
-         * units" reservation — the promise and the delivery are the same
-         * physical thing, whichever surface added it. See
-         * {@link fulfilModelRequestsForAssets} for the full rationale.
+         * Scope: only the STANDALONE quantities THIS CALL is writing
+         * (`standaloneQuantities`) are validated against the free pool. Kit
+         * slices (`effectiveSlices`) draw from their kit's own allocation, which
+         * `getAssetAvailability` already subtracts from the pool via `inKits`:
+         * counting them here too would double-count and reject a legitimate kit
+         * booking (Codex P1). The standalone amount IS the row's new target
+         * quantity (the upsert below sets it exactly).
+         *
+         * `currentQuantity` is this booking's EXISTING standalone quantity for
+         * the asset (fetched below), so the shared guard's directional rule
+         * treats a reduction as always-allowed: a booking already over-committed
+         * by OTHER bookings must still be reducible via the manage-assets route
+         * (the same #2725 recovery rule the adjust dialog relies on). Without it,
+         * `excludeBookingId: id` removes this booking's own reservation from the
+         * pool and every edit (including reductions) would be checked as a
+         * fresh increase against every OTHER booking's demand, re-creating the
+         * over-reservation dead-end.
          */
-        const fulfilledRequestIdByAssetId = await fulfilModelRequestsForAssets({
-          bookingId: b.id,
-          // Only assets that gained a row on this call — see
-          // `arrivalRowByAssetId` for which rows count and why a re-submitted
-          // one does not.
-          assets: assetTypeRows.filter((asset: { id: string }) =>
-            arrivalRowByAssetId.has(asset.id)
+        if (
+          (ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]).includes(
+            lockedStatus
+          )
+        ) {
+          const qtAssetIds = new Set(
+            validAssets
+              .filter((asset) => isQuantityTracked(asset))
+              .map((a) => a.id)
+          );
+
+          if (qtAssetIds.size > 0) {
+            const requestedQtyByAssetId = new Map<string, number>();
+            standaloneAssetIds.forEach((assetId, index) => {
+              if (!qtAssetIds.has(assetId)) return;
+              requestedQtyByAssetId.set(
+                assetId,
+                (requestedQtyByAssetId.get(assetId) ?? 0) +
+                  standaloneQuantities[index]
+              );
+            });
+
+            if (requestedQtyByAssetId.size > 0) {
+              const assetById = new Map(validAssets.map((a) => [a.id, a]));
+              // The helper locks in sorted id order, a deterministic global lock
+              // order (deadlock-safety) that matches `reserveBooking` and the
+              // checkout guard.
+              const affectedAssetIds = Array.from(
+                requestedQtyByAssetId.keys()
+              ).sort();
+
+              await lockEveryAssetForQuantityUpdate(
+                tx,
+                affectedAssetIds,
+                organizationId
+              );
+
+              // This booking's CURRENT standalone quantity per affected asset
+              // (pre-upsert), so a reduction is recognized as directional and
+              // always allowed by the guard.
+              const existingStandalone = await tx.bookingAsset.groupBy({
+                by: ["assetId"],
+                where: {
+                  bookingId: id,
+                  assetId: { in: affectedAssetIds },
+                  assetKitId: null,
+                },
+                _sum: { quantity: true },
+              });
+              const currentQtyByAssetId = new Map<string, number>(
+                existingStandalone.map(
+                  (row: {
+                    assetId: string;
+                    _sum: { quantity: number | null };
+                  }) => [row.assetId, row._sum.quantity ?? 0]
+                )
+              );
+
+              await assertAssetQuantitiesAvailable(
+                affectedAssetIds.map((assetId) => ({
+                  assetId,
+                  requestedQuantity: requestedQtyByAssetId.get(assetId) ?? 0,
+                  currentQuantity: currentQtyByAssetId.get(assetId) ?? 0,
+                  assetTitle: assetById.get(assetId)?.title ?? "",
+                  unitOfMeasure: assetById.get(assetId)?.unitOfMeasure,
+                })),
+                {
+                  organizationId,
+                  tx,
+                  window: { from: locked.from, to: locked.to },
+                  excludeBookingId: id,
+                }
+              );
+            }
+          }
+        }
+
+        /**
+         * Which assets already hold a STANDALONE row on this booking.
+         *
+         * A model reservation is a promise of LOOSE units from the free pool, so
+         * it is discharged by a new standalone `BookingAsset` row and by nothing
+         * else. Two things follow:
+         *
+         *  - The scope must be `assetKitId: null`. Otherwise an asset present
+         *    only as a kit slice reads as "already here", and picking it to
+         *    discharge a reservation silently does nothing: the booking gains the
+         *    asset a second time while the reservation stays open.
+         *  - Only NEW rows may discharge. `addedAssetIds` is "every asset this
+         *    call touched", and the manage-assets dialog reposts the whole
+         *    selection on every save against an upsert, so keying off it lets a
+         *    plain re-save decrement again: a 3-unit reservation reaching 3/3
+         *    with two physical assets behind it.
+         *
+         * Read BEFORE the inserts below, or every asset looks pre-existing.
+         *
+         * @see {@link file://./../booking-model-request/service.server.ts}:
+         *   `fulfilModelRequestsForAssets`, which the survivors are handed to.
+         */
+        const preExistingRows: Array<{
+          id: string;
+          assetId: string;
+          assetKitId: string | null;
+          quantity: number;
+        }> =
+          addedAssetIds.length > 0
+            ? await tx.bookingAsset.findMany({
+                where: { bookingId: id, assetId: { in: addedAssetIds } },
+                // `id` and `quantity` let the source resize below name the
+                // slices the upsert re-quantifies, with their stored quantity.
+                select: {
+                  id: true,
+                  assetId: true,
+                  assetKitId: true,
+                  quantity: true,
+                },
+              })
+            : [];
+
+        const preExistingStandaloneAssetIds = new Set<string>(
+          preExistingRows
+            .filter((row) => row.assetKitId === null)
+            .map((row) => row.assetId)
+        );
+
+        /**
+         * `AssetKit` ids already represented on this booking. Used only to tell a
+         * genuinely new kit slice from a re-submitted one, since the kit insert
+         * below is `ON CONFLICT DO NOTHING` and therefore creates nothing the
+         * second time.
+         */
+        const preExistingAssetKitIds = new Set<string>(
+          preExistingRows
+            .map((row) => row.assetKitId)
+            .filter((assetKitId): assetKitId is string => assetKitId !== null)
+        );
+
+        /**
+         * The assets whose standalone row is genuinely new on this call.
+         *
+         * Deliberately built from `standaloneAssetIds`, NOT `addedAssetIds`.
+         * The latter unions in `kitSlices[].assetId`, which belongs to the
+         * kit-driven set below and is counted there; taking it from both would
+         * discharge one arrival twice.
+         */
+        const newlyStandaloneAssetIds = new Set<string>(
+          standaloneAssetIds.filter(
+            (assetId: string) => !preExistingStandaloneAssetIds.has(assetId)
+          )
+        );
+
+        /**
+         * Where each asset that may discharge a reservation on this call landed:
+         * `null` for its standalone row, otherwise the `AssetKit.id` of the
+         * kit-driven row it arrived on. Iteration order is insertion order, so
+         * the standalone bucket is seeded first and wins any tie.
+         *
+         * A unit of a model satisfies a "N units, any units" promise whether it
+         * is picked loose or arrives inside a kit: the promise and the delivery
+         * are the same physical thing. What the map adds is WHICH row records
+         * that: `BookingAsset.bookingModelRequestId` lives on exactly one row per
+         * discharge, so the stamp below can name it instead of guessing.
+         *
+         * The kit half is INDIVIDUAL-only. A QUANTITY_TRACKED asset is the one
+         * type whose standalone row and kit rows legitimately coexist, so it has
+         * no single arrival row to point at, and it is not a model unit anyway
+         * (`getAssetModelAvailability` counts the pool INDIVIDUAL-only). The
+         * standalone half needs no such filter: one row per asset either way,
+         * and `materializeModelRequestForAsset` turns the rest away itself.
+         */
+        const individualAssetIds = new Set<string>(
+          validAssets
+            .filter((asset) => asset.type === AssetType.INDIVIDUAL)
+            .map((asset) => asset.id)
+        );
+        const arrivalRowByAssetId = new Map<string, string | null>();
+        for (const assetId of newlyStandaloneAssetIds) {
+          arrivalRowByAssetId.set(assetId, null);
+        }
+        for (const slice of effectiveSlices) {
+          // `ON CONFLICT DO NOTHING` on the kit insert below: a membership
+          // already on the booking creates no row, so it delivers nothing new
+          // and must not discharge.
+          if (preExistingAssetKitIds.has(slice.assetKitId)) continue;
+          if (!individualAssetIds.has(slice.assetId)) continue;
+          if (arrivalRowByAssetId.has(slice.assetId)) continue;
+          arrivalRowByAssetId.set(slice.assetId, slice.assetKitId);
+        }
+
+        /**
+         * Units booked by name claim the same pool that other bookings' model
+         * reservations draw from. Judged over `arrivalRowByAssetId`, the same set
+         * fulfilment draws from: a model pool has ONE axis, and
+         * `getAssetModelAvailability` counts every INDIVIDUAL `BookingAsset` row
+         * of the model without looking at `assetKitId`. So a unit arriving inside
+         * a kit leaves the loose pool exactly as a loose one does.
+         *
+         * Whatever may discharge a reservation must be measured against the pool
+         * it draws from, or a unit can answer this booking's promise while going
+         * unmeasured against everyone else's. Quantity-tracked rows stay out:
+         * they are judged by the pool guard above and are not model units.
+         *
+         * Runs before the inserts and before fulfilment, while this booking's
+         * own requests are still outstanding and therefore still exempt.
+         */
+        await assertModelUnitsNotReservedElsewhere({
+          assets: validAssets.filter(
+            (asset) =>
+              arrivalRowByAssetId.has(asset.id) &&
+              asset.type === AssetType.INDIVIDUAL
           ),
+          bookingId: id,
+          bookingStatus: lockedStatus,
           organizationId,
-          userId,
+          from: locked.from,
+          to: locked.to,
           tx,
+          hints,
+          userId,
+          revealOtherBookings: access.bookings.seeAll,
         });
 
-        // Persist which reservation each asset discharged, on the row it
-        // arrived on.
-        //
-        // `IS NOT DISTINCT FROM` rather than `=` because the standalone case
-        // compares against NULL, where `=` yields NULL and matches nothing.
-        //
-        // The row is named, never guessed. An earlier version ordered by
-        // `("assetKitId" IS NOT NULL)` to "prefer" one row, but a preference is
-        // not a constraint: with the preferred row absent the ordering simply
-        // fell through and stamped whatever remained, recording an arrival that
-        // never happened. `arrivalRowByAssetId` knows which row this call
-        // created, so the `WHERE` states it.
-        for (const [assetId, requestId] of fulfilledRequestIdByAssetId) {
-          const arrivalAssetKitId = arrivalRowByAssetId.get(assetId) ?? null;
-          await tx.$executeRaw`
+        /**
+         * Pool sources for this call, in two batched facade calls under the
+         * booking lock taken above (the facade takes the asset lock itself):
+         * existing standalone pool slices the upsert re-quantifies are resized
+         * here, before the upsert writes the new quantity, because the facade
+         * reads the stored quantity as the pre-change value; slices this call
+         * creates are allocated after the inserts. INDIVIDUAL assets never
+         * reach the facade. A refusal (400 naming each source's free units)
+         * rolls the whole change back and reaches the user as the error.
+         */
+        const poolAssetIds = new Set(
+          validAssets
+            .filter((asset) => asset.type === AssetType.QUANTITY_TRACKED)
+            .map((asset) => asset.id)
+        );
+        // Read under the booking lock, never the pre-lock read above.
+        const sourcesWindow = { from: locked.from, to: locked.to };
+        const holdsNow = (
+          ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]
+        ).includes(lockedStatus);
+        const standaloneQuantityByAssetId = new Map(
+          standaloneAssetIds.map((assetId, index) => [
+            assetId,
+            standaloneQuantities[index],
+          ])
+        );
+        const poolResizes = preExistingRows
+          .filter(
+            (row) =>
+              row.assetKitId === null &&
+              poolAssetIds.has(row.assetId) &&
+              standaloneQuantityByAssetId.has(row.assetId) &&
+              standaloneQuantityByAssetId.get(row.assetId) !== row.quantity
+          )
+          .map((row) => ({
+            sliceId: row.id,
+            quantity: standaloneQuantityByAssetId.get(row.assetId) ?? 1,
+          }));
+        /** The pool slices this call creates, found after the inserts. */
+        const newPoolSlices = {
+          standaloneAssetIds: [...newlyStandaloneAssetIds].filter((assetId) =>
+            poolAssetIds.has(assetId)
+          ),
+          assetKitIds: effectiveSlices
+            .filter(
+              (slice) =>
+                poolAssetIds.has(slice.assetId) &&
+                !preExistingAssetKitIds.has(slice.assetKitId)
+            )
+            .map((slice) => slice.assetKitId),
+        };
+        /**
+         * Asked once for the transaction, only when a pool slice is resized or
+         * created. When sources are out of play (adoption off, no converted
+         * group) every slice stays LEGACY and no source read or call runs.
+         */
+        const sourcesInPlay =
+          (poolResizes.length > 0 ||
+            newPoolSlices.standaloneAssetIds.length > 0 ||
+            newPoolSlices.assetKitIds.length > 0) &&
+          (await bookingSourcesInPlay(tx, { organizationId, bookingId: id }));
+        if (sourcesInPlay && poolResizes.length > 0) {
+          await resizeSlices(tx, {
+            organizationId,
+            bookingId: id,
+            changes: poolResizes,
+            window: sourcesWindow,
+            sourcesInPlay,
+          });
+        }
+
+        await Promise.all([
+          // Standalone branch: upsert against the manual partial unique
+          // `(bookingId, assetId) WHERE assetKitId IS NULL`. Re-submitting
+          // an existing standalone row updates its quantity.
+          standaloneAssetIds.length > 0
+            ? tx.$executeRaw`
+              INSERT INTO "BookingAsset" ("id", "assetId", "bookingId", "quantity", "assetKitId")
+              SELECT gen_random_uuid()::text, unnest(${standaloneAssetIds}::text[]), ${id}, unnest(${standaloneQuantities}::int[]), NULL
+              ON CONFLICT ("bookingId", "assetId") WHERE "assetKitId" IS NULL DO UPDATE SET quantity = EXCLUDED.quantity
+            `
+            : Promise.resolve(),
+          // Kit-driven branch: insert against the kit partial unique
+          // `(bookingId, assetKitId) WHERE assetKitId IS NOT NULL`. DO
+          // NOTHING on conflict so adding the same kit twice is harmless
+          // (kit qty edits cascade from `updateKitAssets`, not from here).
+          kitAssetIds.length > 0
+            ? tx.$executeRaw`
+              INSERT INTO "BookingAsset" ("id", "assetId", "bookingId", "quantity", "assetKitId", "sourceKitId")
+              SELECT gen_random_uuid()::text, unnest(${kitAssetIds}::text[]), ${id}, unnest(${kitQuantities}::int[]), unnest(${kitAssetKitIds}::text[]), unnest(${kitSourceKitIds}::text[])
+              ON CONFLICT ("bookingId", "assetKitId") WHERE "assetKitId" IS NOT NULL DO NOTHING
+            `
+            : Promise.resolve(),
+          // Touch updatedAt since the raw INSERTs don't update the booking row
+          tx.booking.update({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) at L2328; this is the write on that same proven id
+            where: { id },
+            data: { updatedAt: new Date() },
+          }),
+        ]);
+
+        const newPoolSliceIds = sourcesInPlay
+          ? await findPoolSliceIds(tx, {
+              bookingId: id,
+              organizationId,
+              only: newPoolSlices,
+            })
+          : [];
+        if (newPoolSliceIds.length > 0) {
+          await allocateNewSlices(tx, {
+            organizationId,
+            bookingId: id,
+            sliceIds: newPoolSliceIds,
+            window: sourcesWindow,
+            holdsNow,
+            sourcesInPlay,
+          });
+        }
+
+        /**
+         * Progressive checkout: assets added to an ONGOING/OVERDUE booking are
+         * NOT auto-flipped to CHECKED_OUT. They join the booking as line items
+         * and stay AVAILABLE until purposefully checked out via the
+         * progressive-checkout flow ({@link partialCheckoutBooking}). This keeps
+         * an active booking flexible: you can stage assets onto it without
+         * committing them to the field. See the checked-out guard in the add
+         * routes (manage-assets / manage-kits) which still blocks adding an asset
+         * that is physically checked out on ANOTHER booking.
+         */
+
+        // Activity events: one BOOKING_ASSETS_ADDED per asset added, inside the tx.
+        // Must be atomic with asset addition for audit trail consistency.
+        // Use the deduped union of standalone + kit-driven assets so a
+        // kit-only add still records events for its member assets.
+        // `meta.quantity` (qty-tracked only) sums the standalone qty (from
+        // `quantities` map, default 1) plus every kit-driven slice qty for
+        // the same asset on this call, mirroring the actual booked count
+        // even when the same asset is added both standalone and via N kits.
+        if (addedAssetIds.length > 0) {
+          // `title` + `assetModelId` widen this select purely so the same rows
+          // can feed model-request fulfilment below without a second round-trip.
+          const assetTypeRows = await tx.asset.findMany({
+            where: {
+              id: { in: addedAssetIds },
+              organizationId,
+              archivedAt: null,
+            },
+            select: {
+              id: true,
+              type: true,
+              unitOfMeasure: true,
+              title: true,
+              assetModelId: true,
+            },
+          });
+          const assetTypeById = new Map(assetTypeRows.map((a) => [a.id, a]));
+
+          /**
+           * Discharge any model reservation these assets answer.
+           *
+           * Naming a concrete unit of model M satisfies a "N units of M, any
+           * units" reservation: the promise and the delivery are the same
+           * physical thing, whichever surface added it. See
+           * {@link fulfilModelRequestsForAssets} for the full rationale.
+           */
+          const fulfilledRequestIdByAssetId =
+            await fulfilModelRequestsForAssets({
+              bookingId: b.id,
+              // Only assets that gained a row on this call; see
+              // `arrivalRowByAssetId` for which rows count and why a re-submitted
+              // one does not.
+              assets: assetTypeRows.filter((asset: { id: string }) =>
+                arrivalRowByAssetId.has(asset.id)
+              ),
+              organizationId,
+              userId,
+              tx,
+            });
+
+          // Persist which reservation each asset discharged, on the row it
+          // arrived on.
+          //
+          // `IS NOT DISTINCT FROM` rather than `=` because the standalone case
+          // compares against NULL, where `=` yields NULL and matches nothing.
+          //
+          // The row is named, never guessed. An earlier version ordered by
+          // `("assetKitId" IS NOT NULL)` to "prefer" one row, but a preference is
+          // not a constraint: with the preferred row absent the ordering simply
+          // fell through and stamped whatever remained, recording an arrival that
+          // never happened. `arrivalRowByAssetId` knows which row this call
+          // created, so the `WHERE` states it.
+          for (const [assetId, requestId] of fulfilledRequestIdByAssetId) {
+            const arrivalAssetKitId = arrivalRowByAssetId.get(assetId) ?? null;
+            await tx.$executeRaw`
             UPDATE "BookingAsset" SET "bookingModelRequestId" = ${requestId}
             WHERE "id" = (
               SELECT "id" FROM "BookingAsset"
@@ -16613,82 +16626,87 @@ export async function updateBookingAssets({
               LIMIT 1
             )
           `;
-        }
+          }
 
-        // Sum the booked quantity per asset across all rows this call
-        // is responsible for. Standalone defaults to 1 when missing
-        // from `quantities` — mirrors the SQL upsert default above.
-        const addedQtyByAssetId = new Map<string, number>();
-        for (const sid of standaloneAssetIds) {
-          addedQtyByAssetId.set(
-            sid,
-            (addedQtyByAssetId.get(sid) ?? 0) + (quantities?.[sid] ?? 1)
+          // Sum the booked quantity per asset across all rows this call
+          // is responsible for. Standalone defaults to 1 when missing
+          // from `quantities`, mirroring the SQL upsert default above.
+          const addedQtyByAssetId = new Map<string, number>();
+          for (const sid of standaloneAssetIds) {
+            addedQtyByAssetId.set(
+              sid,
+              (addedQtyByAssetId.get(sid) ?? 0) + (quantities?.[sid] ?? 1)
+            );
+          }
+          for (const slice of slices) {
+            addedQtyByAssetId.set(
+              slice.assetId,
+              (addedQtyByAssetId.get(slice.assetId) ?? 0) + slice.quantity
+            );
+          }
+
+          /**
+           * One event per asset that ACTUALLY arrived.
+           *
+           * `addedAssetIds` is every asset the call touched, so the pure
+           * quantity-edit path (which re-submits assets already on the booking)
+           * was emitting `BOOKING_ASSETS_ADDED` for assets that were already
+           * there. Suppressing the human-readable note via `skipBookingNote`
+           * without filtering here left the machine-readable feed, which reports
+           * aggregate, still claiming a phantom add. An asset is "added" if this
+           * call created its standalone row or any of its kit-driven rows.
+           */
+          /**
+           * An asset was ADDED by this call if it gained a standalone row or a
+           * kit-driven row that did not exist before.
+           *
+           * The previous version read
+           * `newlyStandaloneAssetIds.has(id) || !preExistingStandaloneAssetIds.has(id)`,
+           * whose first operand is a strict subset of the second, so it reduced
+           * to the second alone and never looked at kit rows at all, despite the
+           * comment claiming it did. Harmless in practice (the kit insert is
+           * `ON CONFLICT DO NOTHING` and the picker filters already-added kits),
+           * but code and comment disagreeing is how the next reader gets misled.
+           */
+          const assetsGainingAKitSlice = new Set<string>(
+            effectiveSlices
+              .filter((slice) => !preExistingAssetKitIds.has(slice.assetKitId))
+              .map((slice) => slice.assetId)
+          );
+
+          const newlyAddedAssetIds = addedAssetIds.filter(
+            (assetId: string) =>
+              newlyStandaloneAssetIds.has(assetId) ||
+              assetsGainingAKitSlice.has(assetId)
+          );
+
+          await recordEvents(
+            newlyAddedAssetIds.map((assetId: string) => {
+              const asset = assetTypeById.get(assetId);
+              return {
+                organizationId,
+                actorUserId: userId ?? null,
+                action: "BOOKING_ASSETS_ADDED" as const,
+                entityType: "BOOKING" as const,
+                entityId: b.id,
+                bookingId: b.id,
+                assetId,
+                meta: asset
+                  ? assetQtyMeta(asset, addedQtyByAssetId.get(assetId))
+                  : {},
+              };
+            }),
+            tx
           );
         }
-        for (const slice of slices) {
-          addedQtyByAssetId.set(
-            slice.assetId,
-            (addedQtyByAssetId.get(slice.assetId) ?? 0) + slice.quantity
-          );
-        }
 
-        /**
-         * One event per asset that ACTUALLY arrived.
-         *
-         * `addedAssetIds` is every asset the call touched, so the pure
-         * quantity-edit path — which re-submits assets already on the booking —
-         * was emitting `BOOKING_ASSETS_ADDED` for assets that were already
-         * there. Suppressing the human-readable note via `skipBookingNote`
-         * without filtering here left the machine-readable feed, which reports
-         * aggregate, still claiming a phantom add. An asset is "added" if this
-         * call created its standalone row or any of its kit-driven rows.
-         */
-        /**
-         * An asset was ADDED by this call if it gained a standalone row or a
-         * kit-driven row that did not exist before.
-         *
-         * The previous version read
-         * `newlyStandaloneAssetIds.has(id) || !preExistingStandaloneAssetIds.has(id)`,
-         * whose first operand is a strict subset of the second — so it reduced
-         * to the second alone and never looked at kit rows at all, despite the
-         * comment claiming it did. Harmless in practice (the kit insert is
-         * `ON CONFLICT DO NOTHING` and the picker filters already-added kits),
-         * but code and comment disagreeing is how the next reader gets misled.
-         */
-        const assetsGainingAKitSlice = new Set<string>(
-          effectiveSlices
-            .filter((slice) => !preExistingAssetKitIds.has(slice.assetKitId))
-            .map((slice) => slice.assetId)
-        );
-
-        const newlyAddedAssetIds = addedAssetIds.filter(
-          (assetId: string) =>
-            newlyStandaloneAssetIds.has(assetId) ||
-            assetsGainingAKitSlice.has(assetId)
-        );
-
-        await recordEvents(
-          newlyAddedAssetIds.map((assetId: string) => {
-            const asset = assetTypeById.get(assetId);
-            return {
-              organizationId,
-              actorUserId: userId ?? null,
-              action: "BOOKING_ASSETS_ADDED" as const,
-              entityType: "BOOKING" as const,
-              entityId: b.id,
-              bookingId: b.id,
-              assetId,
-              meta: asset
-                ? assetQtyMeta(asset, addedQtyByAssetId.get(assetId))
-                : {},
-            };
-          }),
-          tx
-        );
-      }
-
-      return { booking: b, addedAssetIds };
-    });
+        return { booking: b, addedAssetIds };
+      },
+      // Every added asset that fills a model reservation claims its unit with
+      // a round trip of its own, so a large add (a scan session, a select-all)
+      // outlasts Prisma's 5s default on a remote database and adds nothing.
+      { timeout: RESERVATION_BATCH_TX_TIMEOUT_MS }
+    );
 
     // BOOKING ACTIVITY LOG: Log asset addition activity
     // Creates user-attributed note when assets are added to a booking
