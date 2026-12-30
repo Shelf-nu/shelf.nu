@@ -181,14 +181,19 @@ export function FreePlanQuestion({
   const [answer, setAnswer] = useState<AnswerState>({ status: "idle" });
   const answered = answer.status === "saved";
 
-  // `askInMs` counts from when the loader ran, so it is pinned to a moment.
+  // The payload counts from when the loader ran, so it is pinned to moments.
   // Otherwise every page change would start the wait again.
   const askAtRef = useRef(0);
+  const expiresAtRef = useRef(0);
   useEffect(() => {
-    if (question) askAtRef.current = Date.now() + question.askInMs;
+    if (!question) return;
+    askAtRef.current = Date.now() + question.askInMs;
+    expiresAtRef.current = Date.now() + question.expiresInMs;
   }, [question]);
 
-  const eligible = question !== null;
+  // Once an answer is stored, the loader stops offering the question. The card
+  // still has to say thank you.
+  const eligible = question !== null || answer.status === "saving" || answered;
   const hasAsset = question?.hasAsset ?? false;
   const canShow =
     eligible && !cornerTaken && LIST_PAGES.has(pathname.replace(/\/$/, ""));
@@ -202,6 +207,8 @@ export function FreePlanQuestion({
       // In a background tab nobody sees it, so it waits for the person.
       if (document.visibilityState !== "visible") return;
       document.removeEventListener("visibilitychange", appear);
+      // A tab can stay in the background for days.
+      if (Date.now() > expiresAtRef.current) return;
       dispatch({
         type: "appear",
         small:

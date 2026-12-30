@@ -39,6 +39,8 @@ export type FreePlanQuestionPayload = {
   hasAsset: boolean;
   /** Milliseconds from now until the question may appear without an asset. */
   askInMs: number;
+  /** Milliseconds from now until it is too late to start asking. */
+  expiresInMs: number;
 };
 
 /**
@@ -69,13 +71,14 @@ export async function getFreePlanQuestion({
   organization: Pick<Organization, "id" | "type">;
 }): Promise<FreePlanQuestionPayload | null> {
   const now = Date.now();
+  const expiresInMs = new Date(user.createdAt).getTime() + ASK_WITHIN_MS - now;
   if (
     !FREE_PLAN_QUESTION_ENABLED ||
     !config.enablePremiumFeatures ||
     user.tierId !== "free" ||
     user.sso ||
     !isPersonalOrg(organization) ||
-    now - new Date(user.createdAt).getTime() > ASK_WITHIN_MS ||
+    expiresInMs < 0 ||
     !isInAskedHalf(user.id)
   ) {
     return null;
@@ -114,6 +117,7 @@ export async function getFreePlanQuestion({
     return {
       hasAsset: !!asset,
       askInMs: Math.max(0, enteredAt + ASK_WITHOUT_ASSET_AFTER_MS - now),
+      expiresInMs,
     };
   } catch (cause) {
     Logger.error(

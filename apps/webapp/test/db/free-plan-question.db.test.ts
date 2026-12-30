@@ -76,6 +76,8 @@ describe("getFreePlanQuestion", () => {
     expect(question?.hasAsset).toBe(false);
     expect(question?.askInMs).toBeGreaterThan(0);
     expect(question?.askInMs).toBeLessThanOrEqual(ASK_WITHOUT_ASSET_AFTER_MS);
+    expect(question?.expiresInMs).toBeGreaterThan(0);
+    expect(question?.expiresInMs).toBeLessThanOrEqual(ASK_WITHIN_MS);
   });
 
   it("reports the first asset", async () => {

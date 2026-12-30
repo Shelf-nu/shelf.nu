@@ -7,7 +7,7 @@
  * @see {@link file://./free-plan-question.tsx}
  */
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { createRoutesStub, Link } from "react-router";
+import { createRoutesStub, Link, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
 import {
@@ -18,6 +18,7 @@ import {
 
 const QUESTION = "What made you start on the free plan?";
 const WAIT_MS = 60_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Reports the endpoint received, in order. */
 let reports: Record<string, FormDataEntryValue>[] = [];
@@ -32,7 +33,7 @@ const endpoint = vi.fn(async (_url: string, init: RequestInit) => {
 
 /** Renders the card in a router whose endpoint records the reports. */
 function renderCard({
-  question = { hasAsset: true, askInMs: WAIT_MS },
+  question = { hasAsset: true, askInMs: WAIT_MS, expiresInMs: DAY_MS },
   cornerTaken = false,
   path = "/assets",
 }: {
@@ -47,7 +48,12 @@ function renderCard({
         <>
           <Link to="/assets/new">New asset</Link>
           <Link to="/assets">Assets</Link>
-          <FreePlanQuestion question={question} cornerTaken={cornerTaken} />
+          <Link to="/assets?per_page=20">Show 20</Link>
+          <FreePlanQuestion
+            // The loader stops offering the question once it is answered.
+            question={useLocation().search ? null : question}
+            cornerTaken={cornerTaken}
+          />
         </>
       ),
     },
@@ -96,7 +102,9 @@ describe("FreePlanQuestion", () => {
   });
 
   it("waits longer without an asset", async () => {
-    renderCard({ question: { hasAsset: false, askInMs: WAIT_MS } });
+    renderCard({
+      question: { hasAsset: false, askInMs: WAIT_MS, expiresInMs: DAY_MS },
+    });
     await pass(WAIT_MS - 100);
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
 
@@ -170,6 +178,28 @@ describe("FreePlanQuestion", () => {
     expect(screen.queryByText("Thanks, that helps")).not.toBeInTheDocument();
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
   });
+
+  it.each(["saving", "saved"])(
+    "still thanks when the list reloads with the answer %s",
+    async (status) => {
+      renderCard();
+      await pass(SETTLE_MS + 50);
+      let save: (value: unknown) => void = () => {};
+      reply = () => new Promise((resolve) => (save = resolve));
+      await press("The Team plan costs too much");
+      const finish = async () => {
+        save({ error: null, success: true });
+        await pass(50);
+      };
+
+      if (status === "saved") await finish();
+      fireEvent.click(screen.getByText("Show 20"));
+      await pass(50);
+      if (status === "saving") await finish();
+
+      expect(screen.getByText("Thanks, that helps")).toBeInTheDocument();
+    }
+  );
 
   it("sends typed text with 'Something else'", async () => {
     renderCard();
@@ -283,6 +313,22 @@ describe("FreePlanQuestion", () => {
     await pass(50);
     expect(screen.getByText(QUESTION)).toBeInTheDocument();
     expect(reports).toHaveLength(1);
+  });
+
+  it("stays away when they come back to the tab too late", async () => {
+    let visibility = "hidden";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(
+      () => visibility as DocumentVisibilityState
+    );
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    vi.setSystemTime(Date.now() + 2 * DAY_MS);
+
+    visibility = "visible";
+    fireEvent(document, new Event("visibilitychange"));
+    await pass(50);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    expect(reports).toEqual([]);
   });
 
   it("frees the card when saving takes too long", async () => {

@@ -50,7 +50,7 @@ describe("user.free-plan-question action", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("stores the report for the session's user, whatever the form says", async () => {
-    const { status } = await post({
+    const { status, data } = await post({
       intent: "answer",
       afterFirstAsset: "false",
       reason: "look_around",
@@ -58,6 +58,7 @@ describe("user.free-plan-question action", () => {
     });
 
     expect(status).toBe(200);
+    expect(data).toMatchObject({ error: null });
     expect(recordFreePlanQuestion).toHaveBeenCalledWith({
       userId: "user-1",
       report: {
@@ -73,9 +74,14 @@ describe("user.free-plan-question action", () => {
       new Error("database is down")
     );
 
-    const { status } = await post({ intent: "shown", afterFirstAsset: "true" });
+    const { status, data } = await post({
+      intent: "shown",
+      afterFirstAsset: "true",
+    });
 
     expect(status).toBe(500);
+    // The card goes by this field, not by the status.
+    expect(data).toMatchObject({ error: { message: expect.any(String) } });
     expect(sendNotification).not.toHaveBeenCalled();
   });
 

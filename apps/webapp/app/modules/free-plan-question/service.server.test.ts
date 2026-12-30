@@ -7,6 +7,7 @@
  */
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
+import type * as Env from "~/utils/env";
 import {
   getFreePlanQuestion,
   isInAskedHalf,
@@ -14,6 +15,12 @@ import {
 } from "./service.server";
 
 const { touched } = vi.hoisted(() => ({ touched: vi.fn() }));
+
+// why: a developer may have the question switched on in their own environment
+vi.mock("~/utils/env", async (importOriginal) => ({
+  ...(await importOriginal<typeof Env>()),
+  FREE_PLAN_QUESTION_ENABLED: false,
+}));
 
 // why: any use of the database is the failure this looks for
 vi.mock("~/database/db.server", () => ({

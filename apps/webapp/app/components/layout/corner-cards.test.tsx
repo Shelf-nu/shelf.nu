@@ -54,7 +54,7 @@ it("asks once the import card is closed, though the import is still reported", a
             completedAt: null,
             isMine: true,
           }}
-          question={{ hasAsset: true, askInMs: 0 }}
+          question={{ hasAsset: true, askInMs: 0, expiresInMs: 60_000 }}
         />
       ),
     },
