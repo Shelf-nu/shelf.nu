@@ -9,6 +9,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { recordFreePlanQuestion } from "~/modules/free-plan-question/service.server";
 import { action } from "~/routes/api+/user.free-plan-question";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 
 // why: storage is covered against a real database in test/db
 vi.mock("~/modules/free-plan-question/service.server", () => ({
@@ -23,6 +24,11 @@ vi.mock("~/utils/logger", () => ({
     warn: vi.fn(),
     handledClientError: vi.fn(),
   },
+}));
+
+// why: a toast goes out through a server-sent event to the person's tab
+vi.mock("~/utils/emitter/send-notification.server", () => ({
+  sendNotification: vi.fn(),
 }));
 
 /** Posts a report as the signed-in person. */
@@ -60,6 +66,17 @@ describe("user.free-plan-question action", () => {
         reason: "look_around",
       },
     });
+  });
+
+  it("sends no toast when storing fails", async () => {
+    vi.mocked(recordFreePlanQuestion).mockRejectedValueOnce(
+      new Error("database is down")
+    );
+
+    const { status } = await post({ intent: "shown", afterFirstAsset: "true" });
+
+    expect(status).toBe(500);
+    expect(sendNotification).not.toHaveBeenCalled();
   });
 
   it.each([

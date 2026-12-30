@@ -10,7 +10,11 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRoutesStub, Link } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
-import { FreePlanQuestion, SETTLE_MS } from "./free-plan-question";
+import {
+  FreePlanQuestion,
+  REPORT_TIMEOUT_MS,
+  SETTLE_MS,
+} from "./free-plan-question";
 
 const QUESTION = "What made you start on the free plan?";
 const WAIT_MS = 60_000;
@@ -77,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("FreePlanQuestion", () => {
@@ -261,5 +266,83 @@ describe("FreePlanQuestion", () => {
     expect(
       screen.getByRole("button", { name: "Close question" })
     ).toBeDisabled();
+  });
+
+  it("waits for the person when its moment comes in a background tab", async () => {
+    let visibility = "hidden";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(
+      () => visibility as DocumentVisibilityState
+    );
+    renderCard();
+    await pass(WAIT_MS);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    expect(reports).toEqual([]);
+
+    visibility = "visible";
+    fireEvent(document, new Event("visibilitychange"));
+    await pass(50);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
+    expect(reports).toHaveLength(1);
+  });
+
+  it("frees the card when saving takes too long", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    endpoint.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError"))
+          );
+        })
+    );
+    await press("The free plan does what we need");
+    expect(
+      screen.getByRole("button", { name: "Close question" })
+    ).toBeDisabled();
+
+    await pass(REPORT_TIMEOUT_MS);
+    expect(
+      screen.getByRole("button", { name: "Close question" })
+    ).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("try again");
+  });
+
+  it("keeps keyboard focus in the card at every step", async () => {
+    resize(390, 844);
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    // Appearing must not take focus from what the person is doing.
+    expect(document.body).toHaveFocus();
+
+    await press("Pick an answer");
+    expect(screen.getAllByRole("button")[1]).toHaveFocus();
+
+    await press("Something else");
+    expect(screen.getByLabelText(/Tell us in a few words/)).toHaveFocus();
+
+    await press("Back");
+    expect(
+      screen.getByRole("button", { name: "Something else" })
+    ).toHaveFocus();
+
+    reply = () => ({ error: { message: "No" } });
+    await press("The Team plan costs too much");
+    // The failure renders first, focus follows a frame later.
+    await pass(50);
+    expect(
+      screen.getByRole("button", { name: "The Team plan costs too much" })
+    ).toHaveFocus();
+  });
+
+  it("drops an old error when they choose to type instead", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    reply = () => ({ error: { message: "No" } });
+    await press("The Team plan costs too much");
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    await press("Something else");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

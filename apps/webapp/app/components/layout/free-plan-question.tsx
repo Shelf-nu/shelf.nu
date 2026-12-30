@@ -14,7 +14,7 @@
  * @see {@link file://./../../routes/api+/user.free-plan-question.ts}
  * @see {@link file://./asset-import-card.tsx} shares the corner and the look
  */
-import type { FormEvent } from "react";
+import type { FormEvent, Ref } from "react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { CircleCheckIcon, XIcon } from "lucide-react";
 import { useLocation } from "react-router";
@@ -54,6 +54,9 @@ const ACTION_URL = "/api/user/free-plan-question";
 /** What the endpoint says when an answer could not be saved. */
 type ReportError = DataOrErrorResponse["error"];
 
+/** How long a report may take. The card can't be used while it saves. */
+export const REPORT_TIMEOUT_MS = 10_000;
+
 /** Shown when the answer never reached the server. */
 const UNREACHABLE = "We couldn't send your answer. Please try again.";
 
@@ -64,21 +67,28 @@ const UNREACHABLE = "We couldn't send your answer. Please try again.";
  *
  * @param fields - The report, see `freePlanQuestionSchema`
  * @returns The endpoint's error, or null once it is stored
- * @throws When the server can't be reached or doesn't answer with JSON
+ * @throws When the server can't be reached, takes too long or doesn't answer with JSON
  */
 async function sendReport(
   fields: Record<string, string>
 ): Promise<ReportError> {
   const body = new FormData();
   for (const [name, value] of Object.entries(fields)) body.set(name, value);
-  const response = await fetch(ACTION_URL, {
-    method: "POST",
-    body,
-    // Lets the report finish when the person leaves right after it.
-    keepalive: true,
-  });
-  const result = (await response.json()) as DataOrErrorResponse;
-  return result.error ?? null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REPORT_TIMEOUT_MS);
+  try {
+    const response = await fetch(ACTION_URL, {
+      method: "POST",
+      body,
+      signal: controller.signal,
+      // Lets the report finish when the person leaves right after it.
+      keepalive: true,
+    });
+    const result = (await response.json()) as DataOrErrorResponse;
+    return result.error ?? null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -188,7 +198,10 @@ export function FreePlanQuestion({
     const wait = hasAsset
       ? SETTLE_MS
       : Math.max(SETTLE_MS, askAtRef.current - Date.now());
-    const timer = setTimeout(() => {
+    const appear = () => {
+      // In a background tab nobody sees it, so it waits for the person.
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", appear);
       dispatch({
         type: "appear",
         small:
@@ -199,8 +212,15 @@ export function FreePlanQuestion({
         intent: "shown",
         afterFirstAsset: String(hasAsset),
       });
+    };
+    const timer = setTimeout(() => {
+      document.addEventListener("visibilitychange", appear);
+      appear();
     }, wait);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", appear);
+    };
     // `pathname` restarts the wait, so the card never greets a new page.
   }, [canShow, hasAsset, pathname, step]);
 
@@ -238,6 +258,7 @@ export function FreePlanQuestion({
       hasAsset={hasAsset}
       answer={answer}
       submitAnswer={submitAnswer}
+      clearAnswer={() => setAnswer({ status: "idle" })}
     />
   );
 }
@@ -254,6 +275,8 @@ type QuestionCardProps = {
   answer: AnswerState;
   /** Saves an answer; `detail` is what they typed under "Something else". */
   submitAnswer: (reason: string, detail?: string) => Promise<void>;
+  /** Forgets a failed answer and its message. */
+  clearAnswer: () => void;
 };
 
 /**
@@ -267,6 +290,7 @@ function QuestionCard({
   hasAsset,
   answer,
   submitAnswer,
+  clearAnswer,
 }: QuestionCardProps) {
   const cardRef = useToastOffset<HTMLElement>();
   const [reasons] = useState(shuffledReasons);
@@ -277,8 +301,15 @@ function QuestionCard({
     failure?.error
   )?.detail?.message;
 
-  const inputRef = useAutoFocus<HTMLInputElement>({ when: step === "other" });
-  // The pressed answer disappears, so focus moves to the thank you.
+  // Focus follows the step, because the pressed button disappears or is
+  // disabled. After a failed save it returns to what was pressed.
+  const [pressed, setPressed] = useState<string | null>(null);
+  const inputRef = useAutoFocus<HTMLInputElement>({
+    when: step === "other" && !disabled,
+  });
+  const answerRef = useAutoFocus<HTMLButtonElement>({
+    when: step === "answers" && !disabled && pressed !== null,
+  });
   const thanksRef = useAutoFocus<HTMLDivElement>({ when: answered });
 
   const submitOther = (event: FormEvent<HTMLFormElement>) => {
@@ -368,7 +399,10 @@ function QuestionCard({
           variant="secondary"
           width="full"
           className="mt-3"
-          onClick={() => dispatch({ type: "open" })}
+          onClick={() => {
+            setPressed(reasons[0].value);
+            dispatch({ type: "open" });
+          }}
         >
           Pick an answer
         </Button>
@@ -377,15 +411,24 @@ function QuestionCard({
           {reasons.map(({ value, label }) => (
             <AnswerButton
               key={value}
+              ref={value === pressed ? answerRef : undefined}
               disabled={disabled}
-              onClick={() => void submitAnswer(value)}
+              onClick={() => {
+                setPressed(value);
+                void submitAnswer(value);
+              }}
             >
               {label}
             </AnswerButton>
           ))}
           <AnswerButton
+            ref={pressed === OTHER_REASON ? answerRef : undefined}
             disabled={disabled}
-            onClick={() => dispatch({ type: "choose_other" })}
+            onClick={() => {
+              setPressed(OTHER_REASON);
+              clearAnswer();
+              dispatch({ type: "choose_other" });
+            }}
           >
             Something else
           </AnswerButton>
@@ -406,7 +449,10 @@ function QuestionCard({
               type="button"
               variant="secondary"
               disabled={disabled}
-              onClick={() => dispatch({ type: "back" })}
+              onClick={() => {
+                clearAnswer();
+                dispatch({ type: "back" });
+              }}
             >
               Back
             </Button>
@@ -431,6 +477,7 @@ function AnswerButton({
   children,
   disabled,
   onClick,
+  ref,
 }: {
   /** The answer's text. */
   children: string;
@@ -438,9 +485,12 @@ function AnswerButton({
   disabled: boolean;
   /** Called when the person picks it. */
   onClick: () => void;
+  /** Set on the answer that takes focus. */
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       disabled={disabled}
       onClick={onClick}

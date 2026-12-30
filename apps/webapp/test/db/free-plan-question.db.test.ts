@@ -121,7 +121,7 @@ describe("getFreePlanQuestion", () => {
 describe("recordFreePlanQuestion", () => {
   /** What is stored for one person. */
   const stored = (userId: string) =>
-    db.freePlanAnswer.findUnique({ where: { userId } });
+    db.freePlanQuestion.findUnique({ where: { userId } });
 
   it("keeps asking after it was only shown", async () => {
     const person = await seedPerson();

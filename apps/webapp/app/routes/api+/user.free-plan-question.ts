@@ -27,6 +27,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
     return data(payload({ success: true }));
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
-    return data(error(reason), { status: reason.status });
+    // The card shows a failed answer itself, and the other reports fail
+    // quietly, so no toast.
+    return data(error(reason, false), { status: reason.status });
   }
 }

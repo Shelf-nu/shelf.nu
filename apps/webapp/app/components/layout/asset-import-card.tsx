@@ -54,6 +54,8 @@ export const AUTO_DISMISS_MS = 10_000;
 type AssetImportCardProps = {
   /** The active import from the layout loader. */
   initial: AssetImportStatusPayload;
+  /** Told when the card appears on screen and when it leaves. */
+  onShownChange?: (shown: boolean) => void;
 };
 
 /**
@@ -77,7 +79,10 @@ function isImportPage(pathname: string) {
  * @param props - See {@link AssetImportCardProps}
  * @returns The card, or null when it should not show
  */
-export function AssetImportCard({ initial }: AssetImportCardProps) {
+export function AssetImportCard({
+  initial,
+  onShownChange,
+}: AssetImportCardProps) {
   const { pathname } = useLocation();
   const [dismissedId, setDismissedId] = useState<string | null>(null);
 
@@ -96,7 +101,13 @@ export function AssetImportCard({ initial }: AssetImportCardProps) {
     writeStorage(DISMISSED_KEY, initial.id);
   };
 
-  return <ImportCardBody initial={initial} onDismiss={dismiss} />;
+  return (
+    <ImportCardBody
+      initial={initial}
+      onShownChange={onShownChange}
+      onDismiss={dismiss}
+    />
+  );
 }
 
 /** Props for {@link ImportCardBody}. */
@@ -117,7 +128,11 @@ const ICON_BUTTON_CLASS = tw(
  *
  * @param props - See {@link ImportCardBodyProps}
  */
-function ImportCardBody({ initial, onDismiss }: ImportCardBodyProps) {
+function ImportCardBody({
+  initial,
+  onShownChange,
+  onDismiss,
+}: ImportCardBodyProps) {
   const status = useAssetImportStatus(initial.id, initial);
   const cardRef = useToastOffset<HTMLElement>();
   const [collapsed, setCollapsed] = useState(false);
@@ -132,6 +147,11 @@ function ImportCardBody({ initial, onDismiss }: ImportCardBodyProps) {
   useEffect(() => {
     setCollapsed(readStorage(COLLAPSED_KEY) === "1");
   }, []);
+
+  useEffect(() => {
+    onShownChange?.(true);
+    return () => onShownChange?.(false);
+  }, [onShownChange]);
 
   const finished = status.status === "COMPLETED" || status.status === "FAILED";
   const paused = hovered || focusWithin;

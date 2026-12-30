@@ -22,13 +22,12 @@ import { AssetImportNotice } from "~/components/assets/assets-index/asset-import
 import { ErrorContent } from "~/components/errors";
 
 import FeedbackModal from "~/components/feedback/feedback-modal";
-import { AssetImportCard } from "~/components/layout/asset-import-card";
 import {
   CommandPaletteButton,
   CommandPaletteRoot,
 } from "~/components/layout/command-palette";
+import { CornerCards } from "~/components/layout/corner-cards";
 import { FlashNoticeToast } from "~/components/layout/flash-notice";
-import { FreePlanQuestion } from "~/components/layout/free-plan-question";
 import {
   MfaSetupPrompt,
   type MfaSetupPromptDecision,
@@ -536,19 +535,12 @@ export default function App() {
             userId={user.id}
             organizationId={currentOrganizationId}
           />
-          {isFullImportPayload(activeAssetImport) ? (
-            <AssetImportCard
-              key={activeAssetImport.id}
-              initial={activeAssetImport}
-            />
-          ) : null}
-
-          {disabledTeamOrg ? null : (
-            <FreePlanQuestion
-              question={freePlanQuestion}
-              cornerTaken={activeAssetImport !== null}
-            />
-          )}
+          <CornerCards
+            activeImport={
+              isFullImportPayload(activeAssetImport) ? activeAssetImport : null
+            }
+            question={disabledTeamOrg ? null : freePlanQuestion}
+          />
 
           {/* Sequential ID Migration Modal */}
           {needsSequentialIdMigration ? (

@@ -111,7 +111,7 @@ model User {
   assetReminders         AssetReminder[]
   contact                UserContact?
   businessIntel          UserBusinessIntel?
-  freePlanAnswer         FreePlanAnswer?
+  freePlanQuestion         FreePlanQuestion?
   auditsCreated          AuditSession[]
   assetImports           AssetImport[]
   auditAssignments       AuditAssignment[]
@@ -249,7 +249,7 @@ model UserBusinessIntel {
 /// person who was shown it. A row with neither `answeredAt` nor `closedAt`
 /// means the question was shown and ignored.
 /// @see apps/webapp/app/modules/free-plan-question/service.server.ts
-model FreePlanAnswer {
+model FreePlanQuestion {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   userId String @id
 

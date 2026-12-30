@@ -88,7 +88,7 @@ export async function getFreePlanQuestion({
         createdWithInvite: true,
         usedFreeTrial: true,
         businessIntel: { select: { teamSize: true, createdAt: true } },
-        freePlanAnswer: { select: { answeredAt: true, closedAt: true } },
+        freePlanQuestion: { select: { answeredAt: true, closedAt: true } },
       },
     });
 
@@ -96,8 +96,8 @@ export async function getFreePlanQuestion({
       !details?.businessIntel ||
       details.createdWithInvite ||
       details.usedFreeTrial ||
-      details.freePlanAnswer?.answeredAt ||
-      details.freePlanAnswer?.closedAt ||
+      details.freePlanQuestion?.answeredAt ||
+      details.freePlanQuestion?.closedAt ||
       !signalsTeamIntent(details.businessIntel.teamSize)
     ) {
       return null;
@@ -148,7 +148,7 @@ export async function recordFreePlanQuestion({
 
   const { intent, afterFirstAsset, reason, detail } = report;
   try {
-    await db.freePlanAnswer.createMany({
+    await db.freePlanQuestion.createMany({
       data: [{ userId, afterFirstAsset }],
       skipDuplicates: true,
     });
@@ -163,7 +163,7 @@ export async function recordFreePlanQuestion({
         FOR SHARE`;
       if (!active) return;
 
-      await tx.freePlanAnswer.updateMany({
+      await tx.freePlanQuestion.updateMany({
         where: { userId, answeredAt: null, closedAt: null },
         data:
           intent === "answer"
