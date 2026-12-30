@@ -873,22 +873,45 @@ export async function createTeamTrialSubscription({
   }
 }
 
-/** Generates the redirect URL based on relevant data */
-export async function generateReturnUrl({
-  userId,
-  shelfTier,
-  intent,
-  domainUrl,
-  hasAuditAddon,
-  hasBarcodeAddon,
-}: {
+/** What a purchase or trial was for; decides where the buyer lands afterwards. */
+type ReturnDestinationArgs = {
   userId: User["id"];
   shelfTier: "tier_1" | "tier_2" | "free" | "custom";
   intent: "trial" | "subscribe";
-  domainUrl: string;
   hasAuditAddon?: boolean;
   hasBarcodeAddon?: boolean;
-}) {
+};
+
+/**
+ * Absolute URL Stripe sends the buyer back to after checkout. Stripe needs a
+ * full URL, so the path from {@link generateReturnPath} is prefixed with
+ * `domainUrl`. A redirect the app issues itself uses the path alone.
+ *
+ * @param args - The purchase, plus the origin to prefix
+ * @returns The return path on `domainUrl`
+ */
+export async function generateReturnUrl({
+  domainUrl,
+  ...purchase
+}: ReturnDestinationArgs & { domainUrl: string }) {
+  return `${domainUrl}${await generateReturnPath(purchase)}`;
+}
+
+/**
+ * Path inside the app where a buyer lands after a purchase or a trial start.
+ * It carries no origin, so it is safe to hand to `redirect`.
+ *
+ * @param args - The purchase the buyer just made
+ * @returns `/account-details/workspace/new` or `/account-details/subscription`,
+ *   with the query params the landing page reads
+ */
+export async function generateReturnPath({
+  userId,
+  shelfTier,
+  intent,
+  hasAuditAddon,
+  hasBarcodeAddon,
+}: ReturnDestinationArgs) {
   /**
    * Here we have a few cases:
    * 1. If its trial and tier_2, and they dont own team workspaces we redirect them to create a team workspace - we can safely assume that is their first entrance
@@ -916,8 +939,8 @@ export async function generateReturnUrl({
   });
 
   return shelfTier === "tier_2" && !userTeamOrg // If the user is on tier_2, and they dont already OWN a team org we redirect them to create a team workspace
-    ? `${domainUrl}/account-details/workspace/new?${urlSearchParams.toString()}`
-    : `${domainUrl}/account-details/subscription?${urlSearchParams.toString()}`;
+    ? `/account-details/workspace/new?${urlSearchParams.toString()}`
+    : `/account-details/subscription?${urlSearchParams.toString()}`;
 }
 
 /** Fetches open (unpaid) invoices for a customer */

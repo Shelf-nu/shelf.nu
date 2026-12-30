@@ -118,6 +118,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       const { url, codeVerifier } = await startSsoSignIn(DEFAULT_SSO_DOMAIN, {
         clientIp: getClientIpFromHeaders(request.headers),
       });
+      // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: the identity provider's sign-in URL, issued by Supabase for the configured SSO domain
       return redirect(url, {
         headers: { "Set-Cookie": await setSsoCodeVerifier(codeVerifier) },
       });
@@ -148,6 +149,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
         // The callback can only trade Supabase's code for a session with this
         // verifier, so only this browser can finish the sign-in.
+        // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: the identity provider's sign-in URL, issued by Supabase for a registered SSO domain
         return redirect(url, {
           headers: { "Set-Cookie": await setSsoCodeVerifier(codeVerifier) },
         });
