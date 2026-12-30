@@ -102,7 +102,7 @@ export default function CompleteAuditDialog({
   portalContainer,
   intentInActionUrl = false,
   result,
-  assigneesWithoutScans = [],
+  assigneesWithoutScans,
   isResultUpdating = false,
   onOpenChange,
 }: CompleteAuditDialogProps) {
@@ -309,9 +309,10 @@ function UnfinishedWorkNotice({
   assigneesWithoutScans,
 }: {
   result: AuditResult;
-  assigneesWithoutScans: string[];
+  assigneesWithoutScans?: string[];
 }) {
-  if (result.missing === 0 && assigneesWithoutScans.length === 0) return null;
+  const names = assigneesWithoutScans?.join(", ");
+  if (result.missing === 0 && !names) return null;
   return (
     <div className="space-y-2 rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
       {result.missing > 0 ? (
@@ -323,13 +324,10 @@ function UnfinishedWorkNotice({
           missing.
         </p>
       ) : null}
-      {assigneesWithoutScans.length > 0 ? (
+      {names ? (
         <p>
-          No scans recorded for{" "}
-          <span className="font-semibold">
-            {assigneesWithoutScans.join(", ")}
-          </span>
-          . Only the first scan of each asset is recorded, so they may have
+          No scans recorded for <span className="font-semibold">{names}</span>.
+          Only the first scan of each asset is recorded, so they may have
           scanned too.
         </p>
       ) : null}
