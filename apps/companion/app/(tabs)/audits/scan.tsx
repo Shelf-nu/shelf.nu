@@ -292,6 +292,10 @@ function AuditScannerContent() {
       screenOpenRef.current = false;
     };
   }, []);
+  // Queue answers arrive outside render, so they read focus through this ref:
+  // the scanner stays mounted while another tab is shown.
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
 
   // Callback for when scan is synced - updates React state with auditAssetId
   const handleScanSynced = useCallback(
@@ -358,8 +362,10 @@ function AuditScannerContent() {
           ?.name?.trim() || "Scan not saved";
       showToast("error", name, AUDIT_CLOSED_TO_SCANS_MESSAGE);
       // The toast is not spoken; the scan was announced as recorded, so the
-      // correction is announced too.
-      announce(`${name}: ${AUDIT_CLOSED_TO_SCANS_MESSAGE}`);
+      // correction is announced too, but never over another tab.
+      if (isFocusedRef.current) {
+        announce(`${name}: ${AUDIT_CLOSED_TO_SCANS_MESSAGE}`);
+      }
     },
     [showToast]
   );
