@@ -107,16 +107,30 @@ test("parseAccounts requires a roles object", () => {
 });
 
 test("parseAccounts rejects a baseUrl that is not an http(s) URL", () => {
-  for (const baseUrl of [3000, "not a url", "file:///etc/passwd"]) {
+  for (const baseUrl of [
+    3000,
+    "not a url",
+    "file:///etc/passwd",
+    // Playwright reads * and ; in --allowed-origins as a glob and a separator.
+    "https://*",
+    "http://a;*.evil.example",
+    "https://user:pass@localhost:3000",
+  ]) {
     const result = parseAccounts(JSON.stringify({ baseUrl, roles: {} }));
     assert.equal(result.accounts, null);
     assert.match(result.error ?? "", /baseUrl/);
-    assert.doesNotMatch(result.error ?? "", /passwd|not a url|3000/);
+    assert.doesNotMatch(result.error ?? "", /passwd|not a url|3000|evil|pass@/);
   }
-  const ok = parseAccounts(
-    JSON.stringify({ baseUrl: "https://localhost:3000", roles: {} })
-  );
-  assert.equal(ok.error, null);
+  for (const baseUrl of [
+    "https://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://[::1]:3000",
+    "https://shelf.localhost",
+    "https://staging.example.com",
+  ]) {
+    const ok = parseAccounts(JSON.stringify({ baseUrl, roles: {} }));
+    assert.equal(ok.error, null, baseUrl);
+  }
 });
 
 test("writeSessionFile removes a stale file it cannot replace", () => {
@@ -124,8 +138,19 @@ test("writeSessionFile removes a stale file it cannot replace", () => {
   const path = join(dir, "session.json");
   try {
     writeFileSync(path, '{"baseUrl":"https://old.example"}\n');
-    chmodSync(path, 0o444);
-    assert.equal(writeSessionFile(path, { baseUrl: "https://new" }), false);
+    // An injected failing write works for every user; a read-only file does
+    // not stop root.
+    const failingWrite = () => {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    };
+    assert.equal(
+      writeSessionFile(
+        path,
+        { baseUrl: "https://new" },
+        { write: failingWrite }
+      ),
+      false
+    );
     assert.equal(existsSync(path), false);
     assert.equal(writeSessionFile(path, { baseUrl: "https://new" }), true);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).baseUrl, "https://new");

@@ -130,7 +130,10 @@ export function parseAccounts(text) {
 }
 
 /**
- * Whether a value is a string that parses as an http or https URL.
+ * Whether a value is a string that parses as an http or https URL with a
+ * plain host and no credentials. The origin goes into Playwright's
+ * `--allowed-origins`, which reads `*` as a glob and `;` as a separator, so a
+ * host carrying either would widen the browser's origin lock.
  *
  * @param {unknown} value - Candidate base URL
  * @returns {boolean} True for a usable http(s) URL
@@ -138,8 +141,11 @@ export function parseAccounts(text) {
 function isHttpUrl(value) {
   if (typeof value !== "string") return false;
   try {
-    const { protocol } = new URL(value);
-    return protocol === "http:" || protocol === "https:";
+    const { protocol, hostname, username, password } = new URL(value);
+    if (protocol !== "http:" && protocol !== "https:") return false;
+    if (username || password) return false;
+    // A DNS name or IPv4 address, or a bracketed IPv6 address.
+    return /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/i.test(hostname);
   } catch {
     return false;
   }
@@ -343,11 +349,14 @@ export function buildArgs({ headed, secretsPath, baseUrl }) {
  *
  * @param {string} path - Where session.json goes
  * @param {object} info - The password-free session info
+ * @param {object} [options]
+ * @param {(path: string, content: string) => void} [options.write] - Writes
+ *   the file; replaceable in tests
  * @returns {boolean} True if the current metadata was written
  */
-export function writeSessionFile(path, info) {
+export function writeSessionFile(path, info, { write = writeFileSync } = {}) {
   try {
-    writeFileSync(path, `${JSON.stringify(info, null, 2)}\n`);
+    write(path, `${JSON.stringify(info, null, 2)}\n`);
     return true;
   } catch (error) {
     rmSync(path, { force: true });
