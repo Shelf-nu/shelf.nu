@@ -80,6 +80,7 @@ import {
   getCurrentSearchParams,
   parseData,
   payload,
+  safeRedirect,
 } from "~/utils/http.server";
 import { getParamsValues } from "~/utils/list";
 import { timeAgo } from "~/utils/time-ago";
@@ -230,7 +231,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         organizationId,
         notificationId: parsed.notificationId,
       });
-      return redirect(path ?? NOTIFICATIONS_PAGE_PATH);
+      return redirect(safeRedirect(path, NOTIFICATIONS_PAGE_PATH));
     }
 
     const marked =
