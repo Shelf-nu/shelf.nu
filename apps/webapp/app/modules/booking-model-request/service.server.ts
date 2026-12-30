@@ -2570,7 +2570,11 @@ export async function measureModelRequestsForBooking({
  * @param args.organizationId - Workspace the booking must belong to.
  * @param args.alsoLockAssetModelIds - Other models the transaction measures
  *   later, locked in the same sorted pass, as
- *   {@link assertOutstandingModelRequestsFit} takes them.
+ *   {@link assertOutstandingModelRequestsFit} takes them. Read off assets
+ *   before their lock, so one may have been deleted since: it is skipped,
+ *   not refused (see {@link lockExistingAssetModelsForReservation}).
+ * @returns Every model locked, for the caller to check the models it reads
+ *   under its asset lock against
  */
 export async function lockModelsForOutstandingRequests(
   tx: ModelReservationGuardClient,
@@ -2583,7 +2587,7 @@ export async function lockModelsForOutstandingRequests(
     organizationId: string;
     alsoLockAssetModelIds?: string[];
   }
-): Promise<void> {
+): Promise<Set<string>> {
   // Workspace-scoped as well as booking-scoped: `bookingId` reaches this from
   // request input, same rule as the guard's own read.
   // The select matches `ModelReservationGuardClient`, which pins this read's
@@ -2594,7 +2598,7 @@ export async function lockModelsForOutstandingRequests(
     select: { assetModelId: true, quantity: true, fulfilledQuantity: true },
   });
 
-  await lockAssetModelsForReservation(
+  return lockExistingAssetModelsForReservation(
     tx,
     [
       ...requests.map((request) => request.assetModelId),
@@ -2606,9 +2610,11 @@ export async function lockModelsForOutstandingRequests(
 
 /**
  * The models the given assets belong to, for a transaction that has to lock
- * them before it locks the asset rows. Read without the asset rows' lock: a
- * model the asset moves to in between is locked later by the guard that
- * measures it.
+ * them before it locks the asset rows. Read without the asset rows' lock, so
+ * an asset can move to another model in between: return the models locked as
+ * the `lockModels` cover of `lockAndAssertBookingStartIsInService`, which
+ * reruns the transaction rather than let a later guard lock that model after
+ * the asset.
  *
  * @param client - The transaction client
  * @param args.assetIds - The assets; an empty list reads nothing
