@@ -1222,6 +1222,15 @@ export const AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE =
   "The scanned asset could not be found in this workspace. It may have been deleted or belong to a different organization.";
 
 /**
+ * The message a scan save answers with (400) when the audit is completed or
+ * cancelled: its figures are final, so a scan that reaches it late is
+ * refused. The phone tells this refusal apart from a failure worth retrying
+ * by this text, so the server sends it and the phone compares with it.
+ */
+export const AUDIT_CLOSED_TO_SCANS_MESSAGE =
+  "This audit is completed or cancelled. Scans can no longer be added.";
+
+/**
  * Tone for each way an expected, located pool can read
  * ({@link AUDIT_RESULT_LABELS}). A pool counted short is located with units
  * short, so it warns like the statistic that counts it; a pool without a

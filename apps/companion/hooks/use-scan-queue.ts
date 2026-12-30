@@ -194,8 +194,11 @@ export function useScanQueue({
           !auditId ||
           newestScreenFor.get(auditId) === screenRef.current),
       onSynced: onScanSynced,
-      onFailed: (entry, { gone }) => {
+      onFailed: (entry, { gone, closed }) => {
         onScanFailed?.(entry.assetId, gone);
+        // A completed or cancelled audit refusing a late scan is expected,
+        // not a lost scan: nothing to report.
+        if (closed) return;
         // Surface to Sentry: a scan the worker saw as Found has not reached
         // the server after all retries. This is the field signal we'd
         // otherwise only learn about from a "my audit is wrong" report.
