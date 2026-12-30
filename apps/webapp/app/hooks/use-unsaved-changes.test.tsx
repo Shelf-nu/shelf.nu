@@ -429,27 +429,36 @@ describe("useUnsavedChanges across records", () => {
   });
 });
 
+/**
+ * Waits for the count: the hook updates it in an effect, which can run after
+ * the render that shows the new status.
+ */
+async function waitForDirtyFormCount(count: number) {
+  await waitFor(() => expect(dirtyFormCount()).toBe(count));
+}
+
 describe("useUnsavedChanges dirty form count", () => {
   it("counts the form while it is dirty", async () => {
     renderForm();
     await waitForBaseline();
     expect(dirtyFormCount()).toBe(0);
     await makeDirtyByTyping();
-    expect(dirtyFormCount()).toBe(1);
+    await waitForDirtyFormCount(1);
   });
 
   it("stops counting the form once it is clean again", async () => {
     renderForm();
     await makeDirtyByTyping();
+    await waitForDirtyFormCount(1);
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await waitFor(() => expect(status()).toBe("clean"));
-    expect(dirtyFormCount()).toBe(0);
+    await waitForDirtyFormCount(0);
   });
 
   it("stops counting a dirty form when it unmounts", async () => {
     const { unmount } = renderForm();
     await makeDirtyByTyping();
-    expect(dirtyFormCount()).toBe(1);
+    await waitForDirtyFormCount(1);
     unmount();
     expect(dirtyFormCount()).toBe(0);
   });
