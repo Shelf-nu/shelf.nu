@@ -60,12 +60,48 @@ import {
   createStripeCheckoutSession,
   customerHasOtherActiveAddonSubscription,
   findWorkspaceOfPreviousTierSubscription,
+  generateReturnPath,
+  generateReturnUrl,
   getCustomerNotificationData,
   getInvoiceNotificationData,
   getUserActiveSubscriptions,
   getOwnerSubscriptionInfo,
   validateSubscriptionIsActive,
 } from "./stripe.server";
+
+describe("generateReturnPath and generateReturnUrl", () => {
+  // The team-workspace lookup has no database here, so it reads as "owns no
+  // team workspace", which is the first-purchase case.
+  const purchase = { userId: "user-1", intent: "trial" } as const;
+
+  it("returns a path inside the app, with no origin", async () => {
+    const path = await generateReturnPath({ ...purchase, shelfTier: "tier_1" });
+
+    expect(path).toBe(
+      "/account-details/subscription?success=true&team=&trial=true"
+    );
+  });
+
+  it("sends a first Team purchase to the new workspace page", async () => {
+    const path = await generateReturnPath({ ...purchase, shelfTier: "tier_2" });
+
+    expect(path).toBe(
+      "/account-details/workspace/new?success=true&team=true&trial=true"
+    );
+  });
+
+  it("builds the absolute URL Stripe needs from the same path", async () => {
+    const url = await generateReturnUrl({
+      ...purchase,
+      shelfTier: "tier_2",
+      domainUrl: "https://app.test",
+    });
+
+    expect(url).toBe(
+      "https://app.test/account-details/workspace/new?success=true&team=true&trial=true"
+    );
+  });
+});
 
 describe("getCustomerNotificationData", () => {
   const baseUser = {

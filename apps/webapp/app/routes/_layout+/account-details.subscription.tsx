@@ -43,14 +43,14 @@ import { getUserByID } from "~/modules/user/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { ENABLE_PREMIUM_FEATURES } from "~/utils/env";
 import { ShelfError, makeShelfError } from "~/utils/error";
-import { payload, error, parseData } from "~/utils/http.server";
+import { payload, error, parseData, safeRedirect } from "~/utils/http.server";
 import type { CustomerWithSubscriptions } from "~/utils/stripe.server";
 import {
   getDomainUrl,
   getStripePricesAndProducts,
   createStripeCheckoutSession,
   createTeamTrialSubscription,
-  generateReturnUrl,
+  generateReturnPath,
   getCustomerOpenInvoices,
   getCustomerPaidInvoices,
   getCustomerUpcomingInvoices,
@@ -314,17 +314,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
         select: { id: true },
       });
 
-      const returnUrl = await generateReturnUrl({
+      // A path, not a URL: the browser stays on the origin it is already
+      // on, so no request header decides where the trial owner lands.
+      const returnPath = await generateReturnPath({
         userId,
         shelfTier,
         intent,
-        domainUrl,
         hasAuditAddon: !!auditPriceId,
         hasBarcodeAddon: !!barcodePriceId,
       });
 
-      // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: generateReturnUrl appends a fixed path to getDomainUrl(request), the origin this request was served on; safeRedirect would refuse it on a host that differs from SERVER_URL
-      return redirect(returnUrl);
+      return redirect(
+        safeRedirect(returnPath, "/account-details/subscription")
+      );
     }
 
     // intent === "subscribe" — go through Stripe Checkout as before
