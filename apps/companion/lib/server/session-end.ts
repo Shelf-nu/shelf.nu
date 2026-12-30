@@ -1,12 +1,16 @@
 /**
- * Work that runs around the end of any session: just before it ends, while
+ * Work that runs around the end of a session: just before it ends, while
  * its token still works ({@link onBeforeSessionEnd}), and once it has ended
  * ({@link onAfterSessionEnd}).
  *
- * Both paths that end a session call {@link runBeforeSessionEnd} immediately
- * before `auth.signOut()`: the app's own sign-out (`lib/auth-context.tsx`)
- * and the sign-out a server switch performs (`endSessionOnOutgoingClient` in
- * `./active-server.ts`). Tasks are registered from the composition root
+ * Two paths run these tasks, {@link runBeforeSessionEnd} immediately before
+ * `auth.signOut()`: the app's own sign-out (`lib/auth-context.tsx`) and the
+ * sign-out a server switch performs (`endSessionOnOutgoingClient` in
+ * `./active-server.ts`). The sign-out before a sign-in
+ * (`prepareStoredSessionForSignIn` in `lib/supabase.ts`) runs none of them.
+ *
+ * `lib/supabase.ts` registers the task that renews an expired token. Tasks that
+ * call the app's API are registered from the composition root
  * (`app/_layout.tsx`), because the server module must not import `lib/api/*`.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
@@ -28,8 +32,8 @@ const beforeSessionEndTasks = new Set<() => Promise<void>>();
 export const BEFORE_SESSION_END_CAP_MS = 3_000;
 
 /**
- * Registers work to run just before any session ends: a sign-out from the
- * app, or the sign-out a server switch performs.
+ * Registers work to run just before a session ends through a sign-out from the
+ * app or the sign-out a server switch performs.
  *
  * A task runs while the session's token still works, so it can tell the
  * server something on the person's behalf (forgetting this device for push).
@@ -50,8 +54,8 @@ export function onBeforeSessionEnd(task: () => Promise<void>): () => void {
 /**
  * Runs every task registered with {@link onBeforeSessionEnd}.
  *
- * Call it immediately before `auth.signOut()`, on every path that ends a
- * session.
+ * Call it immediately before `auth.signOut()`, in the app's own sign-out and in
+ * a server switch.
  *
  * @returns Resolves once every task has settled, or after
  *   {@link BEFORE_SESSION_END_CAP_MS}. Never rejects.
@@ -64,8 +68,8 @@ export function runBeforeSessionEnd(): Promise<void> {
 const afterSessionEndTasks = new Set<() => void>();
 
 /**
- * Registers work to run once any session has ended on this device: a
- * sign-out from the app, or the sign-out a server switch performs.
+ * Registers work to run once a session has ended on this device through a
+ * sign-out from the app or the sign-out a server switch performs.
  *
  * Use it for in-memory state that belongs to the account that just left
  * (cached tokens, cached API responses). It runs even when the server could

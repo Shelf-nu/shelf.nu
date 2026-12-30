@@ -194,7 +194,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
           redirectTo: landing,
         });
 
-        return redirect(destination, {
+        return redirect(safeRedirect(destination), {
           headers: [
             ...(await expireListPreferenceCookies(request, {
               event: "sign-in",

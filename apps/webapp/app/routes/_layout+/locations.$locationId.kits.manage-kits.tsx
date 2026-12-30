@@ -70,7 +70,13 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { isFormProcessing } from "~/utils/form";
-import { payload, error, getParams, parseData } from "~/utils/http.server";
+import {
+  payload,
+  error,
+  getParams,
+  parseData,
+  safeRedirect,
+} from "~/utils/http.server";
 import { isSelectingAllItems } from "~/utils/list";
 import {
   PermissionAction,
@@ -214,14 +220,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     /**
-     * If redirectTo is in form that means user has submitted the form through alert,
-     * so we have to redirect to manage-kits url
+     * A save made from the "unsaved changes" alert posts `redirectTo` with the
+     * Manage assets path, so the user carries on there. The field arrives with
+     * the request, so it is followed only where `safeRedirect` allows;
+     * anything else lands on the location's kit list.
      */
-    if (redirectTo) {
-      return redirect(redirectTo);
-    }
-
-    return redirect(`/locations/${locationId}/kits`);
+    return redirect(safeRedirect(redirectTo, `/locations/${locationId}/kits`));
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, locationId });
     return data(error(reason), { status: reason.status });

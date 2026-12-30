@@ -12,7 +12,14 @@ import { pathToFileURL } from "node:url";
 import { before, beforeEach, describe, it, mock } from "node:test";
 import { act, createElement } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
+import {
+  AUDIT_CLOSED_TO_SCANS_MESSAGE,
+  AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+} from "@shelf/labels";
 import type { ScanQueueResult } from "./use-scan-queue";
+
+// why: React Native defines `__DEV__`; Node does not.
+(globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
 
 /** Requests the fake server received, by asset id, and their answers. */
 const server = {
@@ -22,7 +29,11 @@ const server = {
   hold: false,
   /** How many of the next requests fail with a network error. */
   failNext: 0,
+  /** The server's refusal, answered to the next `times` requests. */
+  refuse: null as { error: string; status: number; times: number } | null,
 };
+/** The durability reports sent to Sentry, by event name. */
+const durabilityReports: string[] = [];
 /** The app's account counter, moved by hand. */
 let accountGeneration = 0;
 
@@ -40,6 +51,12 @@ mock.module(lib("api.ts"), {
             server.sent.push(entry.assetId);
             resolve({ data: { auditAssetId: `row-${entry.assetId}` } });
           };
+          if (server.refuse && server.refuse.times > 0) {
+            server.refuse.times -= 1;
+            const { error, status } = server.refuse;
+            resolve({ data: null, error, status });
+            return;
+          }
           if (server.failNext > 0) {
             server.failNext -= 1;
             resolve({ error: "Network request failed" });
@@ -70,9 +87,13 @@ mock.module(lib("audit-scan-persistence.ts"), {
   },
 });
 
-// why: Sentry is native; durability reports are not under test here.
+// why: Sentry is native; the fake records which durability events were sent.
 mock.module(lib("sentry.ts"), {
-  namedExports: { reportAuditDurabilityEvent: () => {} },
+  namedExports: {
+    reportAuditDurabilityEvent: (event: string) => {
+      durabilityReports.push(event);
+    },
+  },
 });
 
 let useScanQueue: typeof import("./use-scan-queue").useScanQueue;
@@ -86,12 +107,18 @@ beforeEach(() => {
   server.pending.length = 0;
   server.hold = false;
   server.failNext = 0;
+  server.refuse = null;
+  durabilityReports.length = 0;
   draftWrites.length = 0;
   accountGeneration = 0;
 });
 
 /** Renders the hook for a signed-in user and exposes its latest result. */
-function renderQueue(userId: string | undefined, auditId = "au_1") {
+function renderQueue(
+  userId: string | undefined,
+  auditId = "au_1",
+  onScanFailed?: (assetId: string, gone: boolean, closed: boolean) => void
+) {
   const latest: { current: ScanQueueResult | null } = { current: null };
   const scannedItemsRef = { current: [] };
   function Probe(props: { userId: string | undefined }) {
@@ -100,6 +127,7 @@ function renderQueue(userId: string | undefined, auditId = "au_1") {
       auditId,
       userId: props.userId,
       scannedItemsRef,
+      onScanFailed,
     });
     return null;
   }
@@ -314,6 +342,51 @@ describe("useScanQueue", () => {
 
     assert.deepEqual(server.sent, ["a-1"]); // only the request in flight
     assert.equal(queue.latest.current!.enqueueScan(entry("a-3")), false);
+    queue.unmount();
+  });
+
+  it("tells the screen a closed audit refused the scan, without a Sentry report", async () => {
+    const failed: [string, boolean, boolean][] = [];
+    const queue = renderQueue("user_a", "au_1", (assetId, gone, closed) =>
+      failed.push([assetId, gone, closed])
+    );
+    server.refuse = {
+      error: AUDIT_CLOSED_TO_SCANS_MESSAGE,
+      status: 400,
+      times: 1,
+    };
+
+    queue.latest.current!.enqueueScan(entry("a-1"));
+    await flush();
+    await flush();
+
+    assert.deepEqual(failed, [["a-1", false, true]]);
+    assert.deepEqual(durabilityReports, []);
+    queue.unmount();
+  });
+
+  it("still reports a scan refused for another reason to Sentry", async () => {
+    const failed: [string, boolean, boolean][] = [];
+    const queue = renderQueue("user_a", "au_1", (assetId, gone, closed) =>
+      failed.push([assetId, gone, closed])
+    );
+    // A gone asset is final only once its retries run out.
+    server.refuse = {
+      error: AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
+      status: 404,
+      times: 3,
+    };
+
+    queue.latest.current!.enqueueScan(entry("a-1"));
+    await flush();
+    // The retries the backoff timer would send, sent now.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await act(() => queue.latest.current!.processQueue());
+      await flush();
+    }
+
+    assert.deepEqual(failed, [["a-1", true, false]]);
+    assert.deepEqual(durabilityReports, ["scan_sync_failed"]);
     queue.unmount();
   });
 });

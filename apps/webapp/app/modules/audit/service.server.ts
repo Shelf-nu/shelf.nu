@@ -10,6 +10,7 @@ import type {
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import {
+  AUDIT_CLOSED_TO_SCANS_MESSAGE,
   AUDIT_SCAN_ASSET_NOT_FOUND_MESSAGE,
   deleteConfirmationMatches,
   isAuditCompleted,
@@ -163,6 +164,39 @@ function assertAuditNotArchived(
       additionalData: details,
       label,
       status: 400,
+    });
+  }
+}
+
+/**
+ * Refuses a scan on a completed or cancelled audit.
+ *
+ * Its figures are final: the completion note, email and event report them, so
+ * a scan that reached the server late must not move the audit's rows and
+ * counters afterwards. Every other audit write (recount, scan removal, asset
+ * changes, edits) already stops there. A 400, which the web scanner treats as
+ * final ("Not saved: ...") and the phone recognises by
+ * {@link AUDIT_CLOSED_TO_SCANS_MESSAGE}. Call it with the status read under
+ * the session lock, where the scan would write: a read before the lock can
+ * predate a completion. A recount is not refused: it answers with the count
+ * the audit kept (`updateAuditScanCount`).
+ *
+ * @param status - The audit's status
+ * @param details - Identifies the audit in the error's additional data
+ * @throws {ShelfError} 400 when the audit is completed or cancelled
+ */
+function assertAuditAcceptsScans(
+  status: AuditStatus,
+  details: { auditSessionId: string; organizationId: string }
+) {
+  if (status === AuditStatus.COMPLETED || status === AuditStatus.CANCELLED) {
+    throw new ShelfError({
+      cause: null,
+      message: AUDIT_CLOSED_TO_SCANS_MESSAGE,
+      additionalData: { ...details, status },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
     });
   }
 }
@@ -1824,6 +1858,9 @@ export async function recordAuditScan(
       auditSessionId,
       organizationId,
     });
+    // A completed or cancelled audit refuses only a new scan (see below). A
+    // recount of an asset already scanned answers with the count the audit
+    // kept instead (`updateAuditScanCount` writes nothing on a closed audit).
 
     // Pre-fetch user and asset data for note creation outside the transaction.
     const [scannerUser, scannedAsset] = await Promise.all([
@@ -1919,6 +1956,16 @@ export async function recordAuditScan(
       },
     });
 
+    // A new scan of an audit already closed is refused here, before the count
+    // prompt, so nobody types a count only to be refused. The check under the
+    // session lock below covers an audit that closes after this read.
+    if (!existingScan) {
+      assertAuditAcceptsScans(session.status, {
+        auditSessionId,
+        organizationId,
+      });
+    }
+
     if (
       !existingScan &&
       isQuantityAsset &&
@@ -1984,8 +2031,8 @@ export async function recordAuditScan(
         // The status checked before this transaction can predate a change
         // that committed since, so it is checked again on the locked row. An
         // audit gone by now was archived and then deleted: refused like one
-        // that was never there. Archived audits are refused; completed audits
-        // still take scans.
+        // that was never there. Archived audits are refused here; completed
+        // and cancelled ones below, once a scan already held is answered.
         if (!lockedStatus) {
           throw new ShelfError({
             cause: null,
@@ -2039,6 +2086,13 @@ export async function recordAuditScan(
               : null,
           };
         }
+
+        // Only a scan that would write is refused on a closed audit: one
+        // that waited on a completion or cancellation writes nothing.
+        assertAuditAcceptsScans(lockedStatus, {
+          auditSessionId,
+          organizationId,
+        });
 
         // Activate a PENDING audit on its first scan.
         //
@@ -3170,11 +3224,9 @@ export async function getAuditScans({
  * assets, completion, edits and comments), so they run one at a time per
  * audit, always in the same order: no two of them can deadlock, and each reads
  * what the one before it committed. Completion therefore records every scan,
- * recount and added asset that committed before it. A later recount, scan
- * removal, asset change or edit re-checks the status under this lock and
- * writes nothing. A later scan does not: `recordAuditScan` refuses only archived
- * audits, so a scan that waited on a completion still writes to the
- * completed audit's rows and counters.
+ * recount and added asset that committed before it. A later scan, recount,
+ * scan removal, asset change or edit re-checks the status under this lock and
+ * writes nothing.
  *
  * NO KEY UPDATE, like the audit edit, so a row inserted for this audit by
  * another transaction (its foreign-key check) does not wait on it.
