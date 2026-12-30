@@ -34,6 +34,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useLocation } from "react-router";
+import { useToastOffset } from "~/hooks/use-toast-offset";
 import { formatAssetCount, formatCount } from "~/modules/asset-import/format";
 import type { AssetImportStatusPayload } from "~/modules/asset-import/types";
 import { readStorage, writeStorage } from "~/utils/browser-storage";
@@ -41,47 +42,6 @@ import { tw } from "~/utils/tw";
 import { useAssetImportStatus } from "../assets/import-content/import-progress";
 import { Button } from "../shared/button";
 import { Progress } from "../shared/progress";
-
-/**
- * CSS variable on `<html>` holding the card's height plus the toast gap, read
- * by the toast viewport in `components/shared/toast.tsx`.
- */
-const IMPORT_CARD_OFFSET_VAR = "--asset-import-card-offset";
-
-/** Gap between the card and a toast stacked above it, matching toast spacing. */
-const TOAST_GAP_PX = 10;
-
-/**
- * Publishes the element's height as {@link IMPORT_CARD_OFFSET_VAR} while it is
- * mounted, and clears it on unmount so toasts drop back to the corner.
- *
- * @returns Ref to attach to the card
- */
-function useToastOffset<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  useEffect(() => {
-    const element = ref.current;
-    const root = document.documentElement;
-    if (!element) return;
-    const publish = () =>
-      root.style.setProperty(
-        IMPORT_CARD_OFFSET_VAR,
-        `${element.offsetHeight + TOAST_GAP_PX}px`
-      );
-    publish();
-    // Collapsing and status changes resize the card.
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(publish);
-    observer?.observe(element);
-    return () => {
-      observer?.disconnect();
-      root.style.removeProperty(IMPORT_CARD_OFFSET_VAR);
-    };
-  }, []);
-  return ref;
-}
 
 /** `localStorage` key holding `"1"` while the card is collapsed. */
 const COLLAPSED_KEY = "assetImportCard:collapsed";

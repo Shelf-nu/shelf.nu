@@ -28,6 +28,7 @@ import {
   CommandPaletteRoot,
 } from "~/components/layout/command-palette";
 import { FlashNoticeToast } from "~/components/layout/flash-notice";
+import { FreePlanQuestion } from "~/components/layout/free-plan-question";
 import {
   MfaSetupPrompt,
   type MfaSetupPromptDecision,
@@ -64,6 +65,7 @@ import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { getPendingApprovalCount } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { getFreePlanQuestion } from "~/modules/free-plan-question/service.server";
 import {
   getSelectedOrganization,
   setSelectedOrganizationIdCookie,
@@ -168,6 +170,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           skipSubscriptionCheck: true,
           sso: true,
           tierId: true,
+          createdAt: true,
           hasUnpaidInvoice: true,
           warnForNoPaymentMethod: true,
           roles: { select: { id: true, name: true } },
@@ -328,6 +331,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       unreadUpdatesCount,
       activeAssetImport,
       pendingApprovalCount,
+      freePlanQuestion,
     ] = await Promise.all([
       bookingSettingsPromise,
       getWorkingHoursForOrganization(currentOrganization.id),
@@ -352,6 +356,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           settings,
         })
       ),
+      // Null for nearly everyone; never throws.
+      getFreePlanQuestion({ user, organization: currentOrganization }),
     ]);
 
     // The "turn on two-factor" ask. Not stacked on top of the sequential-id
@@ -393,6 +399,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           | AssetImportStatusPayload
           | AssetImportNoticePayload
           | null,
+        freePlanQuestion,
         hasUnpaidInvoice: user.hasUnpaidInvoice,
         warnForNoPaymentMethod: user.warnForNoPaymentMethod,
         needsSequentialIdMigration,
@@ -455,6 +462,7 @@ export default function App() {
     needsSequentialIdMigration,
     currentOrganizationId,
     activeAssetImport,
+    freePlanQuestion,
     user,
     mfaSetupPrompt,
   } = useLoaderData<typeof loader>();
@@ -534,6 +542,13 @@ export default function App() {
               initial={activeAssetImport}
             />
           ) : null}
+
+          {disabledTeamOrg ? null : (
+            <FreePlanQuestion
+              question={freePlanQuestion}
+              cornerTaken={activeAssetImport !== null}
+            />
+          )}
 
           {/* Sequential ID Migration Modal */}
           {needsSequentialIdMigration ? (

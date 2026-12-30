@@ -79,6 +79,15 @@ collectBusinessIntel: true;
 
 **Backwards Compatibility:** If `COLLECT_BUSINESS_INTEL` is not set, it falls back to `SHOW_HOW_DID_YOU_FIND_US` for compatibility with existing configurations.
 
+### Free plan question
+
+Asks people who said two or more will use Shelf, and who are on the free plan, one question: "What made you start on the free plan?". It is a small card in the corner of the list pages, shown in the first 24 hours after sign-up: right after the first asset is added, or a few minutes in without one. Half of the accounts are asked (split by user id), each person answers at most once, and closing the card ends it. Answers are stored in the `FreePlanAnswer` table.
+
+It needs `ENABLE_PREMIUM_FEATURES` and `COLLECT_BUSINESS_INTEL`, because the team size comes from onboarding.
+
+**Default value:** `false`
+**Environment variable:** `FREE_PLAN_QUESTION_ENABLED`
+
 ### showHowDidYouFindUs
 
 > **⚠️ Deprecated:** Use `collectBusinessIntel` instead. This option is kept for backwards compatibility.

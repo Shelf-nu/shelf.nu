@@ -1,0 +1,394 @@
+/**
+ * The card that asks "What made you start on the free plan?", once per person,
+ * during their first visit.
+ *
+ * It waits for a quiet moment: only on list pages, never on a form, and either
+ * a few seconds after the first asset exists (when the "Asset created" toast,
+ * which shares the corner, is gone) or a few minutes in without one. On a phone
+ * or a low window it starts as a single button, so it doesn't cover the list.
+ *
+ * Who is asked is decided on the server; this only picks the moment, shows the
+ * answers and reports back.
+ *
+ * @see {@link file://./../../modules/free-plan-question/service.server.ts}
+ * @see {@link file://./../../routes/api+/user.free-plan-question.ts}
+ * @see {@link file://./asset-import-card.tsx} shares the corner and the look
+ */
+import type { FormEvent } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { CircleCheckIcon, XIcon } from "lucide-react";
+import { useFetcher, useLocation } from "react-router";
+import { useAutoFocus } from "~/hooks/use-auto-focus";
+import { useDisabled } from "~/hooks/use-disabled";
+import { useToastOffset } from "~/hooks/use-toast-offset";
+import {
+  FREE_PLAN_REASONS,
+  OTHER_REASON,
+  REASON_DETAIL_MAX_LENGTH,
+} from "~/modules/free-plan-question/schema";
+import type { freePlanQuestionSchema } from "~/modules/free-plan-question/schema";
+import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
+import type { action } from "~/routes/api+/user.free-plan-question";
+import { getValidationErrors } from "~/utils/http";
+import { tw } from "~/utils/tw";
+import Input from "../forms/input";
+import { isCrispEnabled, openCrispChat } from "../marketing/crisp";
+import { Button } from "../shared/button";
+
+/** Shortest wait on a page, longer than the "Asset created" toast stays. */
+export const SETTLE_MS = 4_000;
+
+/** Pages that only list things, where a question interrupts nothing. */
+const LIST_PAGES = new Set([
+  "/assets",
+  "/home",
+  "/kits",
+  "/categories",
+  "/tags",
+  "/locations",
+  "/bookings",
+]);
+
+/** Where the card posts its reports. */
+const ACTION_URL = "/api/user/free-plan-question";
+
+/** Below this the open card would cover most of the list behind it. */
+const ROOMY_WINDOW = { width: 768, height: 800 };
+
+/** What the card shows. `waiting` and `closed` show nothing. */
+type Step = "waiting" | "small" | "answers" | "other" | "closed";
+
+/** Everything that moves the card from one step to the next. */
+type StepAction =
+  | { type: "appear"; small: boolean }
+  | { type: "open" }
+  | { type: "choose_other" }
+  | { type: "back" }
+  | { type: "close" };
+
+/**
+ * Moves the card along. A card that already appeared or was closed never
+ * appears again.
+ */
+function stepReducer(step: Step, action: StepAction): Step {
+  switch (action.type) {
+    case "appear":
+      if (step !== "waiting") return step;
+      return action.small ? "small" : "answers";
+    case "open":
+    case "back":
+      return "answers";
+    case "choose_other":
+      return "other";
+    case "close":
+      return "closed";
+  }
+}
+
+/**
+ * The answers in a random order, so none gains from standing first. "Something
+ * else" stays last.
+ */
+function shuffledReasons() {
+  const reasons = FREE_PLAN_REASONS.filter((r) => r.value !== OTHER_REASON);
+  for (let i = reasons.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [reasons[i], reasons[j]] = [reasons[j], reasons[i]];
+  }
+  return reasons;
+}
+
+/** Props for {@link FreePlanQuestion}. */
+type FreePlanQuestionProps = {
+  /** From the layout loader; null when this person is not asked. */
+  question: FreePlanQuestionPayload | null;
+  /** True while another card holds the corner. */
+  cornerTaken: boolean;
+};
+
+/**
+ * Waits for the right moment, then shows the question.
+ *
+ * @param props - See {@link FreePlanQuestionProps}
+ * @returns The card, or null while there is nothing to show
+ */
+export function FreePlanQuestion({
+  question,
+  cornerTaken,
+}: FreePlanQuestionProps) {
+  const { pathname } = useLocation();
+  const [step, dispatch] = useReducer(stepReducer, "waiting");
+  const shownReport = useFetcher<typeof action>({ key: "free-plan-question" });
+  const submitShown = shownReport.submit;
+
+  // `askInMs` counts from when the loader ran, so it is pinned to a moment.
+  // Otherwise every page change would start the wait again.
+  const askAtRef = useRef(0);
+  useEffect(() => {
+    if (question) askAtRef.current = Date.now() + question.askInMs;
+  }, [question]);
+
+  const eligible = question !== null;
+  const hasAsset = question?.hasAsset ?? false;
+  const canShow =
+    eligible && !cornerTaken && LIST_PAGES.has(pathname.replace(/\/$/, ""));
+
+  useEffect(() => {
+    if (!canShow || step !== "waiting") return;
+    const wait = hasAsset
+      ? SETTLE_MS
+      : Math.max(SETTLE_MS, askAtRef.current - Date.now());
+    const timer = setTimeout(() => {
+      dispatch({
+        type: "appear",
+        small:
+          window.innerWidth < ROOMY_WINDOW.width ||
+          window.innerHeight < ROOMY_WINDOW.height,
+      });
+      void submitShown(
+        { intent: "shown", afterFirstAsset: String(hasAsset) },
+        {
+          method: "POST",
+          action: ACTION_URL,
+          // Nothing on the page depends on it.
+          defaultShouldRevalidate: false,
+        }
+      );
+    }, wait);
+    return () => clearTimeout(timer);
+    // `pathname` restarts the wait, so the card never greets a new page.
+  }, [canShow, hasAsset, pathname, step, submitShown]);
+
+  if (!canShow || step === "waiting" || step === "closed") return null;
+
+  return <QuestionCard step={step} dispatch={dispatch} hasAsset={hasAsset} />;
+}
+
+/** Props for {@link QuestionCard}. */
+type QuestionCardProps = {
+  /** The visible step. */
+  step: Exclude<Step, "waiting" | "closed">;
+  /** Moves the card to another step. */
+  dispatch: (action: StepAction) => void;
+  /** Whether the workspace holds an asset, sent along with the answer. */
+  hasAsset: boolean;
+};
+
+/**
+ * The card itself: the question, the typed answer, or the thank you.
+ *
+ * @param props - See {@link QuestionCardProps}
+ */
+function QuestionCard({ step, dispatch, hasAsset }: QuestionCardProps) {
+  const cardRef = useToastOffset<HTMLElement>();
+  const [reasons] = useState(shuffledReasons);
+  const answer = useFetcher<typeof action>({
+    key: "free-plan-question-answer",
+  });
+  const closeReport = useFetcher<typeof action>({ key: "free-plan-question" });
+  const disabled = useDisabled(answer);
+
+  const answered = !!answer.data && !answer.data.error;
+  const failure = answer.data?.error;
+  const detailError =
+    getValidationErrors<typeof freePlanQuestionSchema>(failure)?.detail
+      ?.message;
+
+  const inputRef = useAutoFocus<HTMLInputElement>({ when: step === "other" });
+  // The pressed answer disappears, so focus moves to the thank you.
+  const thanksRef = useAutoFocus<HTMLDivElement>({ when: answered });
+
+  // Leaving the page ends the thank you: this card unmounts with the page, and
+  // must not greet the person when they come back.
+  const answeredRef = useRef(false);
+  useEffect(() => {
+    answeredRef.current = answered;
+  }, [answered]);
+  useEffect(
+    () => () => {
+      if (answeredRef.current) dispatch({ type: "close" });
+    },
+    [dispatch]
+  );
+
+  const submitAnswer = (reason: string, detail?: string) =>
+    void answer.submit(
+      {
+        intent: "answer",
+        afterFirstAsset: String(hasAsset),
+        reason,
+        ...(detail === undefined ? {} : { detail }),
+      },
+      { method: "POST", action: ACTION_URL, defaultShouldRevalidate: false }
+    );
+
+  const submitOther = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const detail = new FormData(event.currentTarget).get("detail");
+    submitAnswer(OTHER_REASON, String(detail ?? ""));
+  };
+
+  const close = () => {
+    if (!answered) {
+      void closeReport.submit(
+        { intent: "close", afterFirstAsset: String(hasAsset) },
+        { method: "POST", action: ACTION_URL, defaultShouldRevalidate: false }
+      );
+    }
+    dispatch({ type: "close" });
+  };
+
+  return (
+    <section
+      ref={cardRef}
+      aria-label="One quick question"
+      className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom))] z-40 max-h-[calc(100dvh-50px)] overflow-y-auto rounded border border-gray-100 bg-white p-4 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
+    >
+      <div className="flex items-start justify-between gap-2">
+        {answered ? (
+          <div
+            ref={thanksRef}
+            tabIndex={-1}
+            role="status"
+            className="flex min-w-0 gap-2 focus:outline-none"
+          >
+            <CircleCheckIcon
+              aria-hidden="true"
+              className="size-5 shrink-0 text-success-600"
+            />
+            <div>
+              <p className="text-sm font-semibold text-gray-900">
+                Thanks, that helps
+              </p>
+              <p className="text-sm text-gray-600">We won't ask again.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-gray-900">
+              What made you start on the free plan?
+            </p>
+            <p className="text-sm text-gray-600">
+              One tap. It helps us improve Shelf.
+            </p>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={close}
+          aria-label="Close question"
+          className={tw(
+            "-mr-2 -mt-1.5 flex size-8 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-700",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+          )}
+        >
+          <XIcon className="size-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      {answered ? (
+        isCrispEnabled() ? (
+          <Button
+            type="button"
+            variant="secondary"
+            width="full"
+            className="mt-3"
+            onClick={() => {
+              openCrispChat();
+              dispatch({ type: "close" });
+            }}
+          >
+            Want help setting this up?
+          </Button>
+        ) : null
+      ) : step === "small" ? (
+        <Button
+          type="button"
+          variant="secondary"
+          width="full"
+          className="mt-3"
+          onClick={() => dispatch({ type: "open" })}
+        >
+          Pick an answer
+        </Button>
+      ) : step === "answers" ? (
+        <div className="mt-3 flex flex-col gap-1.5">
+          {reasons.map(({ value, label }) => (
+            <AnswerButton
+              key={value}
+              disabled={disabled}
+              onClick={() => submitAnswer(value)}
+            >
+              {label}
+            </AnswerButton>
+          ))}
+          <AnswerButton
+            disabled={disabled}
+            onClick={() => dispatch({ type: "choose_other" })}
+          >
+            Something else
+          </AnswerButton>
+        </div>
+      ) : (
+        <form onSubmit={submitOther} className="mt-3">
+          <Input
+            ref={inputRef}
+            name="detail"
+            label="Tell us in a few words"
+            maxLength={REASON_DETAIL_MAX_LENGTH}
+            required
+            autoComplete="off"
+            error={detailError}
+          />
+          <div className="mt-3 flex gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => dispatch({ type: "back" })}
+            >
+              Back
+            </Button>
+            <Button type="submit" disabled={disabled}>
+              {disabled ? "Sending..." : "Send"}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {failure && !detailError && !disabled ? (
+        <p role="alert" className="mt-2 text-sm text-error-600">
+          {failure.message}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** One answer, full width so it is easy to tap. */
+function AnswerButton({
+  children,
+  disabled,
+  onClick,
+}: {
+  /** The answer's text. */
+  children: string;
+  /** True while an answer is being saved. */
+  disabled: boolean;
+  /** Called when the person picks it. */
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={tw(
+        "w-full rounded border border-gray-200 bg-white px-3 py-2.5 text-left text-sm font-medium text-gray-700 hover:bg-gray-50 md:py-1.5",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-60"
+      )}
+    >
+      {children}
+    </button>
+  );
+}

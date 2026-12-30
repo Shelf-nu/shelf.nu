@@ -55,6 +55,7 @@ declare global {
       DISABLE_SSO: string;
       ENABLE_SCIM: string;
       BOOKING_SOURCES_ENABLED: string;
+      FREE_PLAN_QUESTION_ENABLED: string;
       INVITE_TOKEN_SECRET: string;
       SMTP_PWD: string;
       SMTP_HOST: string;
@@ -632,6 +633,20 @@ export const ENABLE_SCIM =
  */
 export const BOOKING_SOURCES_ENABLED =
   getEnv("BOOKING_SOURCES_ENABLED", {
+    isSecret: false,
+    isRequired: false,
+  }) === "true";
+
+/**
+ * When `"true"`, every second new team on the free plan is asked once, in the
+ * app, why they started there. Off unless set.
+ *
+ * Server-side only, intentionally absent from `getBrowserEnv()`.
+ *
+ * @see {@link file://./../modules/free-plan-question/service.server.ts}
+ */
+export const FREE_PLAN_QUESTION_ENABLED =
+  getEnv("FREE_PLAN_QUESTION_ENABLED", {
     isSecret: false,
     isRequired: false,
   }) === "true";

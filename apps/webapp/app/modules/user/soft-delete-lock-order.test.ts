@@ -37,6 +37,7 @@ vi.mock("~/database/db.server", () => {
     },
     teamMember: { findMany: vi.fn().mockResolvedValue([{ id: "tm-1" }]) },
     userContact: { delete: vi.fn() },
+    freePlanAnswer: { updateMany: vi.fn() },
     $queryRaw: vi.fn().mockResolvedValue([{ id: "uo-1" }]),
     asset: updateMany(),
     category: updateMany(),

@@ -1741,6 +1741,11 @@ export async function softDeleteUser(id: User["id"]) {
             where: { id: user.contact.id },
           });
         }
+        // The picked answer stays for the totals; what they typed goes.
+        await tx.freePlanAnswer.updateMany({
+          where: { userId: id, detail: { not: null } },
+          data: { detail: null },
+        });
       },
       // Moves every entity the user owns in each workspace, and the membership
       // locks can wait on audit transactions that share-lock them (see

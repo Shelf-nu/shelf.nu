@@ -1,0 +1,202 @@
+/**
+ * FreePlanQuestion - unit tests
+ *
+ * Covers the moment the card appears, where it stays away, and answering,
+ * typing, closing and failing.
+ *
+ * @see {@link file://./free-plan-question.tsx}
+ */
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { createRoutesStub, Link } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FreePlanQuestionPayload } from "~/modules/free-plan-question/service.server";
+import { FreePlanQuestion, SETTLE_MS } from "./free-plan-question";
+
+const QUESTION = "What made you start on the free plan?";
+const WAIT_MS = 60_000;
+
+/** Reports the endpoint received, in order. */
+let reports: Record<string, FormDataEntryValue>[] = [];
+/** What the endpoint answers. */
+let reply: () => unknown = () => ({ error: null, success: true });
+
+/** Renders the card in a router whose endpoint records the reports. */
+function renderCard({
+  question = { hasAsset: true, askInMs: WAIT_MS },
+  cornerTaken = false,
+  path = "/assets",
+}: {
+  question?: FreePlanQuestionPayload | null;
+  cornerTaken?: boolean;
+  path?: string;
+} = {}) {
+  const Stub = createRoutesStub([
+    {
+      path: "/api/user/free-plan-question",
+      action: async ({ request }) => {
+        reports.push(Object.fromEntries(await request.formData()));
+        return reply();
+      },
+    },
+    {
+      path: "*",
+      Component: () => (
+        <>
+          <Link to="/assets/new">New asset</Link>
+          <Link to="/assets">Assets</Link>
+          <FreePlanQuestion question={question} cornerTaken={cornerTaken} />
+        </>
+      ),
+    },
+  ]);
+  return render(<Stub initialEntries={[path]} />);
+}
+
+/** Lets time pass, including the promises that resolve meanwhile. */
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+/** Presses a button and lets the report land. */
+async function press(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+  await pass(50);
+}
+
+/** Sizes the window. */
+function resize(width: number, height: number) {
+  window.innerWidth = width;
+  window.innerHeight = height;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  reports = [];
+  reply = () => ({ error: null, success: true });
+  resize(1440, 900);
+});
+afterEach(() => vi.useRealTimers());
+
+describe("FreePlanQuestion", () => {
+  it("appears a few seconds after the first asset and reports it once", async () => {
+    renderCard();
+    await pass(SETTLE_MS - 100);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+
+    await pass(200);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
+    expect(reports).toEqual([{ intent: "shown", afterFirstAsset: "true" }]);
+  });
+
+  it("waits longer without an asset", async () => {
+    renderCard({ question: { hasAsset: false, askInMs: WAIT_MS } });
+    await pass(WAIT_MS - 100);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+
+    await pass(200);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
+    expect(reports).toEqual([{ intent: "shown", afterFirstAsset: "false" }]);
+  });
+
+  it.each([
+    ["someone who is not asked", { question: null }],
+    ["a form page", { path: "/assets/new" }],
+    ["a taken corner", { cornerTaken: true }],
+  ])("stays away for %s", async (_case, props) => {
+    renderCard(props);
+    await pass(WAIT_MS * 2);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    expect(reports).toEqual([]);
+  });
+
+  it("steps aside on a form page and returns on a list page", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+
+    fireEvent.click(screen.getByText("New asset"));
+    await pass(50);
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Assets"));
+    await pass(50);
+    expect(screen.getByText(QUESTION)).toBeInTheDocument();
+    expect(reports).toHaveLength(1);
+  });
+
+  it.each([
+    ["phone", 390, 844],
+    ["low window", 1366, 650],
+  ])("starts as one button on a %s", async (_case, width, height) => {
+    resize(width, height);
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    expect(
+      screen.queryByRole("button", { name: "Something else" })
+    ).not.toBeInTheDocument();
+
+    await press("Pick an answer");
+    expect(
+      screen.getByRole("button", { name: "Something else" })
+    ).toBeInTheDocument();
+  });
+
+  it("saves a tapped answer, thanks, and is gone after leaving the page", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    await press("The Team plan costs too much");
+
+    expect(reports[1]).toEqual({
+      intent: "answer",
+      afterFirstAsset: "true",
+      reason: "too_expensive",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Thanks, that helps");
+    // No chat is configured here, so no help is offered.
+    expect(
+      screen.queryByRole("button", { name: "Want help setting this up?" })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("New asset"));
+    await pass(50);
+    fireEvent.click(screen.getByText("Assets"));
+    await pass(WAIT_MS);
+    expect(screen.queryByText("Thanks, that helps")).not.toBeInTheDocument();
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+  });
+
+  it("sends typed text with 'Something else'", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    await press("Something else");
+    fireEvent.change(screen.getByLabelText(/Tell us in a few words/), {
+      target: { value: "Testing for a friend" },
+    });
+    await press("Send");
+
+    expect(reports[1]).toMatchObject({
+      reason: "other",
+      detail: "Testing for a friend",
+    });
+    expect(screen.getByText("Thanks, that helps")).toBeInTheDocument();
+  });
+
+  it("closes for good without an answer", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    await press("Close question");
+    await pass(WAIT_MS);
+
+    expect(reports[1]).toMatchObject({ intent: "close" });
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+  });
+
+  it("keeps the answers and says so when saving fails", async () => {
+    renderCard();
+    await pass(SETTLE_MS + 50);
+    reply = () => ({ error: { message: "We couldn't save your answer." } });
+    await press("The free plan does what we need");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("couldn't save");
+    expect(
+      screen.getByRole("button", { name: "The free plan does what we need" })
+    ).toBeEnabled();
+  });
+});
