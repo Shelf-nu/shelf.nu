@@ -219,9 +219,9 @@ updates: {
 UPDATES_SOURCE=database
 ```
 
-`source` reads `UPDATES_SOURCE`: `database` picks the database, anything else
-(or unset) picks the feed. You can also change the default in
-`shelf.config.ts`.
+`UPDATES_SOURCE=database` overrides `source` at runtime. Any other value, or
+none, uses `source` from `shelf.config.ts`, so you can also change the default
+there.
 
 ## Environment Variables
 

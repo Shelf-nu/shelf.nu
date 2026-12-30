@@ -7,11 +7,11 @@ import { Badge } from "~/components/shared/badge";
 import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import { Table, Td, Th, Tr } from "~/components/table";
-import { config } from "~/config/shelf.config";
 import {
   getAllUpdatesForAdmin,
   updateUpdate,
 } from "~/modules/update/service.server";
+import { getUpdatesSource } from "~/modules/update/source.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { makeShelfError } from "~/utils/error";
 import { payload, error, parseData } from "~/utils/http.server";
@@ -30,7 +30,7 @@ export const loader = async ({ context }: LoaderFunctionArgs) => {
     const updates = await getAllUpdatesForAdmin();
 
     // In feed mode the app ignores these rows; the page says so.
-    return payload({ updates, source: config.updates.source });
+    return payload({ updates, source: getUpdatesSource() });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
     throw data(error(reason), { status: reason.status });

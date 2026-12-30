@@ -2,7 +2,8 @@
  * Updates source service: the one entry point routes use for the in-app
  * Updates page, the sidebar dot and the "New" badges.
  *
- * `config.updates.source` picks where updates come from, read on every call:
+ * `getUpdatesSource()` picks where updates come from, read on every call
+ * (`UPDATES_SOURCE=database` in the environment, else `config.updates.source`):
  * - `"feed"`: the website's JSON Feed (`getFeedUpdates`), with read state in
  *   `UserFeedUpdateRead` keyed by the feed item id. View and click counters
  *   do not exist for feed items, so the tracking functions do nothing.
@@ -17,6 +18,7 @@
  */
 import type { OrganizationRoles } from "@prisma/client";
 import { config } from "~/config/shelf.config";
+import type { UpdatesSource } from "~/config/types";
 import { db } from "~/database/db.server";
 import { announcementTargetsRole } from "./audience";
 import { getFeedUpdates } from "./feed.server";
@@ -37,9 +39,27 @@ type UpdatesForUserArgs = {
   userRole: OrganizationRoles;
 };
 
-/** Whether the feed is the active source. Read at call time so tests and config edits take effect. */
+/**
+ * Where the in-app updates come from on this instance. The
+ * `UPDATES_SOURCE=database` environment variable picks the database, so a
+ * self-hosted instance keeps its own announcements without a rebuild; any
+ * other value, or none, falls back to `config.updates.source`. Read at call
+ * time so tests and config edits take effect.
+ *
+ * Reads `process.env` directly: this module is server-only, and keeping the
+ * variable out of `~/utils/env` keeps `shelf.config.ts` free of it.
+ *
+ * @returns The active source
+ */
+export function getUpdatesSource(): UpdatesSource {
+  return process.env.UPDATES_SOURCE === "database"
+    ? "database"
+    : config.updates.source;
+}
+
+/** Whether the feed is the active source. */
 function usesFeed(): boolean {
-  return config.updates.source === "feed";
+  return getUpdatesSource() === "feed";
 }
 
 /**

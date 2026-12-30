@@ -20,6 +20,7 @@ import {
 } from "./service.server";
 import {
   countUnreadUpdatesForUser,
+  getUpdatesSource,
   listUpdatesForUser,
   markAllUpdatesReadForUser,
   markUpdateReadForUser,
@@ -109,6 +110,35 @@ beforeEach(() => {
 
 afterEach(() => {
   config.updates.source = originalSource;
+  vi.unstubAllEnvs();
+});
+
+describe("getUpdatesSource", () => {
+  it("follows the config when UPDATES_SOURCE is unset", () => {
+    useSource("feed");
+    expect(getUpdatesSource()).toBe("feed");
+    useSource("database");
+    expect(getUpdatesSource()).toBe("database");
+  });
+
+  it("picks the database when UPDATES_SOURCE=database, whatever the config says", () => {
+    useSource("feed");
+    vi.stubEnv("UPDATES_SOURCE", "database");
+    expect(getUpdatesSource()).toBe("database");
+  });
+
+  it("ignores any other UPDATES_SOURCE value", () => {
+    useSource("feed");
+    vi.stubEnv("UPDATES_SOURCE", "Database ");
+    expect(getUpdatesSource()).toBe("feed");
+  });
+
+  it("routes reads to the database when the env overrides a feed config", async () => {
+    useSource("feed");
+    vi.stubEnv("UPDATES_SOURCE", "database");
+    await countUnreadUpdatesForUser({ userId: "user-1", userRole: "BASE" });
+    expect(getFeedUpdates).not.toHaveBeenCalled();
+  });
 });
 
 describe("feed source", () => {

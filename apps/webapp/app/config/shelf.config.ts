@@ -8,7 +8,6 @@ import {
   GEOCODING_USER_AGENT,
   SEND_ONBOARDING_EMAIL,
   SHOW_HOW_DID_YOU_FIND_US,
-  UPDATES_SOURCE,
 } from "~/utils/env";
 import { Config } from "./types";
 
@@ -38,9 +37,9 @@ export const config: Config = {
     userAgent: GEOCODING_USER_AGENT || "Self-hosted Asset Management System",
   },
   updates: {
-    // `UPDATES_SOURCE=database` lets an instance keep its own announcements
-    // without editing this file.
-    source: UPDATES_SOURCE === "database" ? "database" : "feed",
+    // The default. The `UPDATES_SOURCE=database` environment variable
+    // overrides it at runtime (see `getUpdatesSource` in update/source.server).
+    source: "feed",
     feedUrl: "https://www.shelf.nu/updates/feed.json",
   },
 };
