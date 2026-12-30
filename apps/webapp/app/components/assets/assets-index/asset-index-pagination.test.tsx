@@ -6,7 +6,7 @@
  *
  * @see {@link file://./asset-index-pagination.tsx}
  */
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -72,6 +72,17 @@ describe("AssetIndexPagination next to the sidebar", () => {
     // From 768px, where the bar becomes fixed, up to 1280px, where one row
     // always fits.
     expect(room).toHaveClass("hidden", "h-[46px]", "md:max-xl:block");
+  });
+
+  it("tells the corner cards how high it is, only while it is fixed", async () => {
+    const height = () =>
+      document.documentElement.style.getPropertyValue("--bottom-bar-height");
+    expect(await renderBar()).toBeInTheDocument();
+    expect(height()).toMatch(/^\d+px$/);
+
+    window.innerWidth = 600;
+    act(() => void window.dispatchEvent(new Event("resize")));
+    expect(height()).toBe("");
   });
 
   it("keeps no extra room beside the collapsed sidebar", async () => {

@@ -6,6 +6,7 @@ import When from "~/components/when/when";
 import { useAssetIndexViewState } from "~/hooks/use-asset-index-view-state";
 
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
+import { useBottomBar } from "~/hooks/use-toast-offset";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
 import {
   PermissionAction,
@@ -22,6 +23,7 @@ export function AssetIndexPagination() {
   const fetcher = useFetcher({ key: "asset-index-settings-mode" });
   const { isMd } = useViewportHeight();
   const { state } = useSidebar();
+  const barRef = useBottomBar<HTMLDivElement>(isMd);
 
   const { modeIsSimple, modeIsAdvanced } = useAssetIndexViewState();
   const disabledButtonStyles =
@@ -51,6 +53,7 @@ export function AssetIndexPagination() {
         <div aria-hidden="true" className="hidden h-[46px] md:max-xl:block" />
       </When>
       <div
+        ref={barRef}
         className={tw(
           "asset-index-pagination flex flex-col items-center justify-between border-t border-gray-200 bg-white transition-all delay-75 ease-in-out md:flex-row md:flex-wrap",
           isMd ? "fixed bottom-0 right-0 z-[12]" : "",

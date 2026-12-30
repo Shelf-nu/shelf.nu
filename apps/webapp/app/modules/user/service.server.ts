@@ -1626,6 +1626,7 @@ export async function updateProfilePicture({
  * 5. Delete the user's profile picture
  * 6. Remove all relations to organizations the user is part of but doesnt own
  * 7. Move all entities the user created inside organizations the user is part of but doesnt own to the owner of the organization
+ * 8. Clear what the user typed as their answer to the free plan question
  */
 export async function softDeleteUser(id: User["id"]) {
   try {
@@ -1741,6 +1742,11 @@ export async function softDeleteUser(id: User["id"]) {
             where: { id: user.contact.id },
           });
         }
+        // The picked answer stays for the totals; what they typed goes.
+        await tx.freePlanQuestion.updateMany({
+          where: { userId: id, detail: { not: null } },
+          data: { detail: null },
+        });
       },
       // Moves every entity the user owns in each workspace, and the membership
       // locks can wait on audit transactions that share-lock them (see

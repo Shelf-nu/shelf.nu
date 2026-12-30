@@ -95,19 +95,21 @@ describe("AssetImportCard", () => {
     );
   });
 
-  it("makes room for toasts above it while shown", async () => {
+  it("makes room for toasts and for the end of the page while shown", async () => {
     const root = document.documentElement;
     renderCard(status());
 
     await screen.findByText("300 of 965");
     expect(root.style.getPropertyValue("--asset-import-card-offset")).toMatch(
-      /^\d+px$/
+      /^calc\(\d+px \+ var\(--bottom-bar-height, 0px\)\)$/
     );
+    expect(screen.getByTestId("corner-card-room")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Close import progress" })
     );
     expect(root.style.getPropertyValue("--asset-import-card-offset")).toBe("");
+    expect(screen.queryByTestId("corner-card-room")).not.toBeInTheDocument();
   });
 
   it("can be closed while the import is running", async () => {

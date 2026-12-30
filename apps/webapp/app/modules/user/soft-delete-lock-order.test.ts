@@ -37,6 +37,7 @@ vi.mock("~/database/db.server", () => {
     },
     teamMember: { findMany: vi.fn().mockResolvedValue([{ id: "tm-1" }]) },
     userContact: { delete: vi.fn() },
+    freePlanQuestion: { updateMany: vi.fn() },
     $queryRaw: vi.fn().mockResolvedValue([{ id: "uo-1" }]),
     asset: updateMany(),
     category: updateMany(),
@@ -148,6 +149,19 @@ describe("softDeleteUser lock order", () => {
     });
     expect(db.asset.updateMany).not.toHaveBeenCalled();
     expect(db.userOrganization.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("softDeleteUser personal data", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("clears the text typed for the free plan question", async () => {
+    await softDeleteUser("user-1");
+
+    expect(db.freePlanQuestion.updateMany).toHaveBeenCalledWith({
+      where: { userId: "user-1", detail: { not: null } },
+      data: { detail: null },
+    });
   });
 });
 

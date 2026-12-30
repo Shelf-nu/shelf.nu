@@ -12,10 +12,11 @@
  * card renders the same without storage.
  *
  * Looks like a toast (`Toaster`): white card with a status icon (spinner, check or alert). Placement:
- * bottom-right with the toast viewport's 25px inset. While shown, it publishes
+ * bottom-right with the toast viewport's 25px inset, above the asset list's
+ * fixed bar (`--bottom-bar-height`, see `useBottomBar`). While shown, it publishes
  * its height as the `--asset-import-card-offset` CSS variable, which the toast
  * viewport adds to its bottom padding, so toasts stack above the card instead
- * of covering it. Hidden on `/assets/import`
+ * of covering it, and the page gets as much room at its end. Hidden on `/assets/import`
  * and `/assets/import/*`, where the upload and status pages show the import
  * themselves.
  *
@@ -34,54 +35,15 @@ import {
   XIcon,
 } from "lucide-react";
 import { useLocation } from "react-router";
+import { useToastOffset } from "~/hooks/use-toast-offset";
 import { formatAssetCount, formatCount } from "~/modules/asset-import/format";
 import type { AssetImportStatusPayload } from "~/modules/asset-import/types";
 import { readStorage, writeStorage } from "~/utils/browser-storage";
 import { tw } from "~/utils/tw";
+import { CornerCardRoom } from "./corner-card-room";
 import { useAssetImportStatus } from "../assets/import-content/import-progress";
 import { Button } from "../shared/button";
 import { Progress } from "../shared/progress";
-
-/**
- * CSS variable on `<html>` holding the card's height plus the toast gap, read
- * by the toast viewport in `components/shared/toast.tsx`.
- */
-const IMPORT_CARD_OFFSET_VAR = "--asset-import-card-offset";
-
-/** Gap between the card and a toast stacked above it, matching toast spacing. */
-const TOAST_GAP_PX = 10;
-
-/**
- * Publishes the element's height as {@link IMPORT_CARD_OFFSET_VAR} while it is
- * mounted, and clears it on unmount so toasts drop back to the corner.
- *
- * @returns Ref to attach to the card
- */
-function useToastOffset<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  useEffect(() => {
-    const element = ref.current;
-    const root = document.documentElement;
-    if (!element) return;
-    const publish = () =>
-      root.style.setProperty(
-        IMPORT_CARD_OFFSET_VAR,
-        `${element.offsetHeight + TOAST_GAP_PX}px`
-      );
-    publish();
-    // Collapsing and status changes resize the card.
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(publish);
-    observer?.observe(element);
-    return () => {
-      observer?.disconnect();
-      root.style.removeProperty(IMPORT_CARD_OFFSET_VAR);
-    };
-  }, []);
-  return ref;
-}
 
 /** `localStorage` key holding `"1"` while the card is collapsed. */
 const COLLAPSED_KEY = "assetImportCard:collapsed";
@@ -94,6 +56,8 @@ export const AUTO_DISMISS_MS = 10_000;
 type AssetImportCardProps = {
   /** The active import from the layout loader. */
   initial: AssetImportStatusPayload;
+  /** Told when the card appears on screen and when it leaves. */
+  onShownChange?: (shown: boolean) => void;
 };
 
 /**
@@ -117,7 +81,10 @@ function isImportPage(pathname: string) {
  * @param props - See {@link AssetImportCardProps}
  * @returns The card, or null when it should not show
  */
-export function AssetImportCard({ initial }: AssetImportCardProps) {
+export function AssetImportCard({
+  initial,
+  onShownChange,
+}: AssetImportCardProps) {
   const { pathname } = useLocation();
   const [dismissedId, setDismissedId] = useState<string | null>(null);
 
@@ -136,7 +103,13 @@ export function AssetImportCard({ initial }: AssetImportCardProps) {
     writeStorage(DISMISSED_KEY, initial.id);
   };
 
-  return <ImportCardBody initial={initial} onDismiss={dismiss} />;
+  return (
+    <ImportCardBody
+      initial={initial}
+      onShownChange={onShownChange}
+      onDismiss={dismiss}
+    />
+  );
 }
 
 /** Props for {@link ImportCardBody}. */
@@ -157,7 +130,11 @@ const ICON_BUTTON_CLASS = tw(
  *
  * @param props - See {@link ImportCardBodyProps}
  */
-function ImportCardBody({ initial, onDismiss }: ImportCardBodyProps) {
+function ImportCardBody({
+  initial,
+  onShownChange,
+  onDismiss,
+}: ImportCardBodyProps) {
   const status = useAssetImportStatus(initial.id, initial);
   const cardRef = useToastOffset<HTMLElement>();
   const [collapsed, setCollapsed] = useState(false);
@@ -172,6 +149,11 @@ function ImportCardBody({ initial, onDismiss }: ImportCardBodyProps) {
   useEffect(() => {
     setCollapsed(readStorage(COLLAPSED_KEY) === "1");
   }, []);
+
+  useEffect(() => {
+    onShownChange?.(true);
+    return () => onShownChange?.(false);
+  }, [onShownChange]);
 
   const finished = status.status === "COMPLETED" || status.status === "FAILED";
   const paused = hovered || focusWithin;
@@ -243,96 +225,101 @@ function ImportCardBody({ initial, onDismiss }: ImportCardBodyProps) {
   }
 
   return (
-    <section
-      ref={cardRef}
-      aria-label="Asset import progress"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocus={() => setFocusWithin(true)}
-      onBlur={(event) => {
-        // Focus moving between the card's own controls keeps it paused.
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusWithin(false);
-        }
-      }}
-      className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom))] z-40 flex gap-3 rounded border border-gray-100 bg-white p-3 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
-    >
-      {icon}
+    <>
+      <CornerCardRoom />
+      <section
+        ref={cardRef}
+        aria-label="Asset import progress"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocusWithin(true)}
+        onBlur={(event) => {
+          // Focus moving between the card's own controls keeps it paused.
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            setFocusWithin(false);
+          }
+        }}
+        className="fixed inset-x-[25px] bottom-[calc(25px+env(safe-area-inset-bottom)+var(--bottom-bar-height,0px))] z-40 flex gap-3 rounded border border-gray-100 bg-white p-3 text-left shadow-xl md:inset-x-auto md:right-[25px] md:w-[340px]"
+      >
+        {icon}
 
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <div aria-live="polite" className="min-w-0 pt-1">
-            <p className="text-sm font-semibold text-gray-900">{title}</p>
-            {!collapsed && outcome ? (
-              <p
-                className={
-                  status.status === "FAILED"
-                    ? "mt-1 text-sm text-error-600"
-                    : "mt-1 text-sm text-success-700"
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-2">
+            <div aria-live="polite" className="min-w-0 pt-1">
+              <p className="text-sm font-semibold text-gray-900">{title}</p>
+              {!collapsed && outcome ? (
+                <p
+                  className={
+                    status.status === "FAILED"
+                      ? "mt-1 text-sm text-error-600"
+                      : "mt-1 text-sm text-success-700"
+                  }
+                >
+                  {outcome}
+                </p>
+              ) : null}
+            </div>
+            <div className="-mr-1 -mt-1 flex shrink-0 items-center">
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                aria-expanded={!collapsed}
+                aria-label={
+                  collapsed
+                    ? "Expand import progress"
+                    : "Collapse import progress"
                 }
+                className={ICON_BUTTON_CLASS}
               >
-                {outcome}
-              </p>
-            ) : null}
+                {collapsed ? (
+                  <ChevronUpIcon className="size-4" aria-hidden="true" />
+                ) : (
+                  <ChevronDownIcon className="size-4" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onDismiss}
+                aria-label="Close import progress"
+                className={ICON_BUTTON_CLASS}
+              >
+                <XIcon className="size-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <div className="-mr-1 -mt-1 flex shrink-0 items-center">
-            <button
-              type="button"
-              onClick={toggleCollapsed}
-              aria-expanded={!collapsed}
-              aria-label={
-                collapsed
-                  ? "Expand import progress"
-                  : "Collapse import progress"
-              }
-              className={ICON_BUTTON_CLASS}
-            >
-              {collapsed ? (
-                <ChevronUpIcon className="size-4" aria-hidden="true" />
-              ) : (
-                <ChevronDownIcon className="size-4" aria-hidden="true" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={onDismiss}
-              aria-label="Close import progress"
-              className={ICON_BUTTON_CLASS}
-            >
-              <XIcon className="size-4" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
 
-        {!collapsed ? (
-          <div className="mt-2">
-            {finished ? (
-              status.warningCount > 0 ? (
-                <p className="text-sm text-gray-600">
-                  {formatCount(status.warningCount)}{" "}
-                  {status.warningCount === 1 ? "warning" : "warnings"}
-                </p>
-              ) : null
-            ) : (
-              <>
-                <Progress value={percent} aria-label="Import progress" />
-                <p className="mt-2 text-sm text-gray-600">
-                  {formatCount(status.processedRows)} of{" "}
-                  {formatCount(status.totalRows)}
-                </p>
-              </>
-            )}
-            <Button
-              to={`/assets/import/${status.id}`}
-              variant="secondary"
-              size="xs"
-              className="mt-3"
-            >
-              View progress
-            </Button>
-          </div>
-        ) : null}
-      </div>
-    </section>
+          {!collapsed ? (
+            <div className="mt-2">
+              {finished ? (
+                status.warningCount > 0 ? (
+                  <p className="text-sm text-gray-600">
+                    {formatCount(status.warningCount)}{" "}
+                    {status.warningCount === 1 ? "warning" : "warnings"}
+                  </p>
+                ) : null
+              ) : (
+                <>
+                  <Progress value={percent} aria-label="Import progress" />
+                  <p className="mt-2 text-sm text-gray-600">
+                    {formatCount(status.processedRows)} of{" "}
+                    {formatCount(status.totalRows)}
+                  </p>
+                </>
+              )}
+              <Button
+                to={`/assets/import/${status.id}`}
+                variant="secondary"
+                size="xs"
+                className="mt-3"
+              >
+                View progress
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </section>
+    </>
   );
 }
