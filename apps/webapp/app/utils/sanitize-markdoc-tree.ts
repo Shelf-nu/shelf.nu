@@ -60,8 +60,9 @@ export type SanitizeOptions = {
    *
    * `false` (the default) everywhere members write text: there an off-origin
    * image is injected or a tracking pixel. `true` only for publisher content
-   * the app reads from a fixed, trusted source (the Updates feed), whose
-   * images live on the website. Any other scheme is still dropped.
+   * no member can write: Updates, which come from the website feed at the
+   * fixed `config.updates.feedUrl` or from admin-dashboard rows behind
+   * `requireAdmin`. Any other scheme is still dropped.
    */
   allowExternalImages?: boolean;
 };

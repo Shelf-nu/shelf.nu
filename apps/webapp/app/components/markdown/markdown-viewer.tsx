@@ -52,8 +52,9 @@ interface Props {
    */
   allowExternalLinks?: boolean;
   /**
-   * Allow off-origin `https:` images. Only for publisher content read from a
-   * fixed, trusted source (the Updates feed); never for text members write.
+   * Allow off-origin `https:` images. Only for publisher content no member
+   * can write (Updates: the website feed or admin-dashboard rows); never for
+   * text members write.
    */
   allowExternalImages?: boolean;
   /**
