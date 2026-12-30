@@ -616,6 +616,17 @@ describe("password sign-in", () => {
 });
 
 describe("sign-out", () => {
+  /** An app left open, on its stored server, until its token has expired. */
+  async function openWithExpiredToken() {
+    storedServer = JSON.stringify(CLOUD);
+    storeSession(CLOUD_KEY, issuedSession("stored", 3600));
+    startApp();
+    await activeServer.hydrateActiveServer();
+    await pass(1);
+    mock.timers.setTime(Date.now() + 7_200_000);
+    answers.refresh = { status: 200, body: issuedSession("refreshed") };
+  }
+
   it("clears the stored session", async () => {
     storeSession(CLOUD_KEY, issuedSession("stored"));
     const outcome = await endSessionOnDevice(
@@ -680,14 +691,18 @@ describe("sign-out", () => {
       end: () => settled(activeServer.setActiveServer(DEDICATED)),
     },
   ]) {
-    it(`gets a token for the last requests of a ${how} when one refresh fails`, async () => {
-      storedServer = JSON.stringify(CLOUD);
-      storeSession(CLOUD_KEY, issuedSession("stored", 3600));
-      startApp();
-      await activeServer.hydrateActiveServer();
-      await pass(1);
-      mock.timers.setTime(Date.now() + 7_200_000);
+    it(`sends the logout request of a ${how} when one refresh fails`, async () => {
+      await openWithExpiredToken();
+      nextRefreshAnswers = [refusal(503, "unavailable", "Try later")];
+      await end();
+      watch(supabase.getSupabase());
 
+      assert.ok(requests.some(({ sent }) => sent.includes("/logout")));
+      assert.deepEqual([...keychain.keys()], []);
+    });
+
+    it(`gets a token for the last requests of a ${how} when one refresh fails`, async () => {
+      await openWithExpiredToken();
       let token: string | undefined;
       const unregister = onBeforeSessionEnd(async () => {
         const { data } = await supabase.getSupabase().auth.getSession();
@@ -705,11 +720,8 @@ describe("sign-out", () => {
   }
 
   it("renews an expired token first, so the server can end the session too", async () => {
-    storeSession(CLOUD_KEY, issuedSession("stored", 3600));
-    const client = startApp();
-    await pass(1);
-    mock.timers.setTime(Date.now() + 7_200_000);
-    const { outcome } = await signOut(client);
+    await openWithExpiredToken();
+    const { outcome } = await signOut(supabase.getSupabase());
 
     assert.equal(outcome, "revoked");
     assert.equal(refreshesSentTo(CLOUD), 1);

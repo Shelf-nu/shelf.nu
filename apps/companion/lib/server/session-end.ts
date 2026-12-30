@@ -6,8 +6,10 @@
  * Both paths that end a session call {@link runBeforeSessionEnd} immediately
  * before `auth.signOut()`: the app's own sign-out (`lib/auth-context.tsx`)
  * and the sign-out a server switch performs (`endSessionOnOutgoingClient` in
- * `./active-server.ts`). Tasks are registered from the composition root
- * (`app/_layout.tsx`), because the server module must not import `lib/api/*`.
+ * `./active-server.ts`). `lib/supabase.ts` registers the task that renews an
+ * expired token. Tasks that call the app's API are registered from the
+ * composition root (`app/_layout.tsx`), because the server module must not
+ * import `lib/api/*`.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.

@@ -29,6 +29,7 @@ import {
   createSessionStorage,
   type SecureKeyValueStore,
 } from "./session-storage";
+import { onBeforeSessionEnd } from "./server/session-end";
 import {
   createTokenRefreshFetch,
   type SessionEnding,
@@ -106,6 +107,13 @@ let clientAnonKey: string | null = null;
  * Each client has its own, set together with {@link clientUrl}.
  */
 let sessionEnding: SessionEnding | null = null;
+
+// Reading the session renews an expired token, and at this point a failed
+// refresh is still retried. Without a valid token supabase-js cannot ask the
+// server to end the session.
+onBeforeSessionEnd(async () => {
+  await getSupabase().auth.getSession();
+});
 
 /**
  * Creates a client for one server, with the shared secure-storage adapter and
