@@ -84,6 +84,7 @@ import type { ShelfAssetCustomFieldValueType } from "~/modules/asset/types";
 import {
   getPrimaryKit,
   getPrimaryLocation,
+  isIndividualKitMember,
   isQuantityTracked,
 } from "~/modules/asset/utils";
 import { getRemindersForOverviewPage } from "~/modules/asset-reminder/service.server";
@@ -1501,6 +1502,8 @@ export default function AssetOverview() {
           <OutOfServiceCard
             asset={outOfService.asset}
             focusAfterPutBack={outOfService.focusAfterPutBack}
+            availableToBook={asset.availableToBook}
+            isKitMember={isIndividualKitMember(asset)}
           />
           <When
             truthy={

@@ -49,6 +49,7 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import type { ModelReservationShortfall } from "~/modules/asset/archive-shortfall";
 import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
+import { isSliceOutByMarker } from "~/modules/booking/slice-return";
 import {
   assertCanWriteBookingUnderLock,
   touchBookingVersion,
@@ -195,6 +196,128 @@ function bookingWindowOverlap(
   };
 }
 
+/**
+ * The bookings whose claim on a model pool reaches a window: the ones whose
+ * dates overlap it, and the ones that start after it but already have a unit
+ * of the measured models out. A check-out before the planned start keeps the
+ * booking's dates, so its units are off the shelf over a stretch its dates do
+ * not cover; {@link earlyDepartureOf} says which of its units that is.
+ *
+ * @param from - Start of the window
+ * @param to - End of the window
+ * @param unitOfTheseModels - The asset filter of the pool being measured
+ * @returns A where clause; empty without a window, when every booking competes
+ */
+function bookingsReachingWindow(
+  from: Date | null | undefined,
+  to: Date | null | undefined,
+  unitOfTheseModels: Prisma.AssetWhereInput
+): Prisma.BookingWhereInput {
+  if (!from || !to) return {};
+  return {
+    OR: [
+      ...(bookingWindowOverlap(from, to).OR ?? []),
+      {
+        from: { gt: to },
+        bookingAssets: {
+          some: { asset: unitOfTheseModels, checkedOutAt: { lte: to } },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * When a booking's unit left ahead of the booking's planned start, if it did
+ * and is still out.
+ *
+ * @param slice - The unit's row on the booking, with its markers
+ * @param plannedFrom - The booking's stored start
+ * @returns The departure, or `null` when the unit has not left, is back, or
+ *   left at or after the start
+ */
+function earlyDepartureOf(
+  slice: { checkedOutAt?: Date | null; checkedInAt?: Date | null },
+  plannedFrom: Date | null
+): Date | null {
+  const { checkedOutAt = null, checkedInAt = null } = slice;
+  if (!plannedFrom || !checkedOutAt) return null;
+  if (!isSliceOutByMarker({ checkedOutAt, checkedInAt })) return null;
+  return checkedOutAt.getTime() < plannedFrom.getTime() ? checkedOutAt : null;
+}
+
+/**
+ * The bookings that ended before a window and still have a unit of the
+ * measured models out. By their dates they hold nothing in the window, so
+ * their units count as free there; this read is what lets the pool say how
+ * many of its free units are not back on the shelf yet
+ * ({@link AssetModelUnitsNotReturned}).
+ *
+ * Only bookings whose end has also passed are read. One that ends before the
+ * window but is still running has nothing late on it, and by its dates it has
+ * no place in this window's pool at all.
+ *
+ * @param from - Start of the window
+ * @param now - The current instant
+ * @param unitOfTheseModels - The asset filter of the pool being measured
+ * @returns A where clause, or `null` without a window: every booking competes
+ *   then, so no unit out on one is counted as free
+ */
+function bookingsEndedBeforeWindowWithUnitOut(
+  from: Date | null | undefined,
+  now: Date,
+  unitOfTheseModels: Prisma.AssetWhereInput
+): Prisma.BookingWhereInput | null {
+  if (!from) return null;
+  return {
+    to: { lt: from.getTime() < now.getTime() ? from : now },
+    bookingAssets: {
+      some: { asset: unitOfTheseModels, checkedOutAt: { not: null } },
+    },
+  };
+}
+
+/**
+ * Whether a claim holds anything at some instant of the window, by the same
+ * half-open reading as {@link measureModelPoolPeak}: the claim's span, clipped
+ * to the window, is not empty. The pool read also returns bookings that start
+ * after the window with a unit already out; their planned claim is not active
+ * in it, only the early stretch of the departed unit is.
+ *
+ * Without a full window, or for a window that is a single instant, every claim
+ * counts: the conservative reading.
+ *
+ * @param claim - The claim's own span (`null` ends are open)
+ * @param window - The window being measured
+ */
+function claimIsActiveInWindow(
+  claim: Pick<ModelPoolClaim, "from" | "to">,
+  window: { from?: Date | null; to?: Date | null }
+): boolean {
+  if (!window.from || !window.to) return true;
+  const windowFrom = window.from.getTime();
+  const windowTo = window.to.getTime();
+  if (windowTo <= windowFrom) return true;
+  const start = Math.max(claim.from?.getTime() ?? windowFrom, windowFrom);
+  const end = Math.min(claim.to?.getTime() ?? windowTo, windowTo);
+  return start < end;
+}
+
+/**
+ * Whether a booking ended before the window starts, so by its dates it claims
+ * nothing in it.
+ *
+ * @param booking - The booking's stored end
+ * @param windowStart - Start of the window, `null` when no full window is known
+ */
+function endedBeforeWindow(
+  booking: { to: Date | null },
+  windowStart: Date | null
+): boolean {
+  if (!windowStart || !booking.to) return false;
+  return booking.to.getTime() < windowStart.getTime();
+}
+
 /* -------------------------------------------------------------------------- */
 /*                          getAssetModelAvailability                         */
 /* -------------------------------------------------------------------------- */
@@ -273,6 +396,9 @@ type PoolBookingRow = {
   to: Date | null;
   bookingAssets: Array<{
     assetId: string;
+    /** The slice's markers: together they say whether the unit is out. */
+    checkedOutAt?: Date | null;
+    checkedInAt?: Date | null;
     asset: { assetModelId: string | null };
   }>;
   modelRequests: Array<{
@@ -290,7 +416,12 @@ type PoolBookingSelect = {
   to: true;
   bookingAssets: {
     where: Prisma.BookingAssetWhereInput;
-    select: { assetId: true; asset: { select: { assetModelId: true } } };
+    select: {
+      assetId: true;
+      checkedOutAt: true;
+      checkedInAt: true;
+      asset: { select: { assetModelId: true } };
+    };
   };
   modelRequests: {
     where: Prisma.BookingModelRequestWhereInput;
@@ -342,6 +473,47 @@ export type AssetModelPoolPeak = {
   requestedBy: Array<{ id: string; name: string; outstanding: number }>;
 };
 
+/**
+ * Units a pool counts as free for a window while they are still out on a
+ * booking whose end has passed. A reservation over the window is a plan, and
+ * such a unit is expected back before it starts, so it stays in `available`;
+ * this is the part of `available` that is not on the shelf yet.
+ *
+ * `bookings` names other members' bookings. A caller shows it only to a member
+ * who may see every booking (`access.bookings.seeAll`), and sends `count`
+ * alone to everyone else.
+ */
+export type AssetModelUnitsNotReturned = {
+  /**
+   * How many of the pool's `available` units are such units. Never more than
+   * `available`: when other reservations take part of the pool, which of the
+   * remaining free units are the late ones is not known, so this is the most
+   * it can be.
+   */
+  count: number;
+  /** The bookings still holding them, with the units each has out. */
+  bookings: Array<{ id: string; name: string; units: number }>;
+};
+
+/**
+ * {@link AssetModelUnitsNotReturned} as one member may see it: the count for
+ * everyone, the bookings only for a member who sees every booking. A member
+ * who sees only their own would otherwise learn the names of other members'
+ * bookings from an availability hint.
+ *
+ * @param notReturned - The pool's late units, as measured
+ * @param viewer.seesAllBookings - `access.bookings.seeAll` of the member
+ * @returns The same count, with the bookings left out for a restricted member
+ */
+export function unitsNotReturnedForViewer(
+  notReturned: AssetModelUnitsNotReturned,
+  viewer: { seesAllBookings: boolean }
+): AssetModelUnitsNotReturned {
+  return viewer.seesAllBookings
+    ? notReturned
+    : { count: notReturned.count, bookings: [] };
+}
+
 export type AssetModelAvailability = {
   total: number;
   inCustody: number;
@@ -356,6 +528,8 @@ export type AssetModelAvailability = {
   reserved: number;
   available: number;
   peak: AssetModelPoolPeak;
+  /** The part of `available` still out on a booking whose end has passed. */
+  notReturned: AssetModelUnitsNotReturned;
 };
 
 /**
@@ -365,7 +539,11 @@ export type AssetModelAvailability = {
 export type ModelPoolClaim = {
   bookingId: string;
   bookingName: string;
-  /** The booking's own dates; `null` means "the whole window". */
+  /**
+   * When the claim holds: the booking's own dates, or, for units that left
+   * ahead of its start, from that departure to the start. `null` means "the
+   * whole window".
+   */
   from: Date | null;
   to: Date | null;
   /** Distinct units of the model the booking holds by name. */
@@ -441,9 +619,16 @@ export function measureModelPoolPeak(
   const windowFrom = window.from.getTime();
   const windowTo = window.to.getTime();
   // A window that is a single instant has no half-open interior; the claims
-  // that reach that instant are the ones active on it, so no claim ends.
+  // that reach that instant are the ones active on it, so no claim ends. A
+  // claim that starts after the instant, or ended before it, does not reach
+  // it: the pool read also returns bookings that start later with a unit
+  // already out, and only their early stretch can reach the instant.
   const degenerate = windowTo <= windowFrom;
+  const reachesInstant = (claim: ModelPoolClaim) =>
+    (claim.from?.getTime() ?? windowFrom) <= windowFrom &&
+    (claim.to?.getTime() ?? windowFrom) >= windowFrom;
   const bounded = claims
+    .filter((claim) => !degenerate || reachesInstant(claim))
     .map((claim) => ({
       claim,
       start: Math.max(claim.from?.getTime() ?? windowFrom, windowFrom),
@@ -574,6 +759,49 @@ export async function lockAssetModelsForReservation(
   `;
 
   if (!rows || rows.length < ids.length) throw assetModelNotFound();
+}
+
+/**
+ * Locks the models whose pools a change is about to shrink: archiving an
+ * asset, or taking it out of service.
+ *
+ * `FOR NO KEY UPDATE` is the weakest lock that still waits for, and is waited
+ * on by, a reservation's {@link lockAssetModelsForReservation} (`FOR UPDATE`),
+ * so a reservation either measures the pool before the change or after it.
+ * Unlike `FOR UPDATE` it does not block the key-share lock a row pointing at
+ * the model takes through its foreign key. Linking an asset to the model locks
+ * the asset row and then takes that key-share lock, so with `FOR UPDATE` here
+ * a change holding the model and waiting on that asset would deadlock with it.
+ * A model being deleted waits for this lock too.
+ *
+ * A model already deleted matches no row and is left out of the returned set:
+ * its assets now have no model, which the caller reads under its asset lock.
+ * Ids are locked in the same byte order as {@link lockAssetModelsForReservation},
+ * scoped by `organizationId`.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param assetModelIds - Models whose pools are shrinking; duplicates are
+ *   ignored, and an empty list issues no query
+ * @param organizationId - The caller's authenticated organization id
+ * @returns The models locked: those that still exist in the workspace
+ */
+export async function lockAssetModelPoolsForShrink(
+  tx: RawQueryClient,
+  assetModelIds: string[],
+  organizationId: string
+): Promise<Set<string>> {
+  const ids = [...new Set(assetModelIds)].sort();
+  if (ids.length === 0) return new Set();
+
+  // Column names are literal: `AssetModel` declares no `@map`.
+  // @see {@link file://./../../../../../.claude/rules/raw-sql-respects-prisma-map.md}
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "AssetModel"
+    WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
+    ORDER BY id COLLATE "C"
+    FOR NO KEY UPDATE
+  `;
+  return new Set((rows ?? []).map((row) => row.id));
 }
 
 /**
@@ -750,13 +978,26 @@ async function readModelPools({
   const client = dbClient ?? db;
 
   try {
-    const dateOverlap = bookingWindowOverlap(from, to);
-
     const unitOfTheseModels: Prisma.AssetWhereInput = {
       organizationId,
       assetModelId: { in: ids },
       ...MODEL_POOL_UNIT,
     };
+    const windowReach = bookingsReachingWindow(from, to, unitOfTheseModels);
+    const now = new Date();
+    // A window is known only with both ends, the same test `windowReach`
+    // applies. With one end missing every booking competes, so none is late.
+    const windowStart = from && to ? from : null;
+    const endedWithUnitOut = bookingsEndedBeforeWindowWithUnitOut(
+      windowStart,
+      now,
+      unitOfTheseModels
+    );
+    // Without a window `windowReach` is empty and every booking is read.
+    const bookingsToRead: Prisma.BookingWhereInput =
+      windowReach.OR && endedWithUnitOut
+        ? { OR: [...windowReach.OR, endedWithUnitOut] }
+        : windowReach;
 
     const [totalRows, custodyRows, otherBookings] = await Promise.all([
       // The pool: see `MODEL_POOL_UNIT`. The custody and booking reads below
@@ -782,8 +1023,10 @@ async function readModelPools({
           asset: { select: { assetModelId: true } },
         },
       }),
-      // The OTHER active bookings whose window overlaps and that hold units of
-      // these models, by name or by reservation, each with those rows. One
+      // The OTHER active bookings that reach the window (their dates overlap
+      // it, or a unit of theirs left before their start) and that hold units
+      // of these models, by name or by reservation, each with those rows, plus
+      // the ones that ended before the window with a unit still out. One
       // read whatever the number of models or bookings. Only units STILL
       // OUTSTANDING on a reservation count (`quantity - fulfilledQuantity`):
       // fulfilled units have been materialised into `BookingAsset` rows and
@@ -793,7 +1036,7 @@ async function readModelPools({
           organizationId,
           id: { not: bookingId },
           status: { in: [...ACTIVE_BOOKING_STATUSES] },
-          ...dateOverlap,
+          ...bookingsToRead,
           AND: [
             {
               OR: [
@@ -816,6 +1059,8 @@ async function readModelPools({
             where: { asset: unitOfTheseModels },
             select: {
               assetId: true,
+              checkedOutAt: true,
+              checkedInAt: true,
               asset: { select: { assetModelId: true } },
             },
           },
@@ -842,38 +1087,92 @@ async function readModelPools({
 
     // One claim per (model, booking): the units the booking names of the
     // model (a unit holding both a standalone and a kit row counts once) plus
-    // what it is still owed of it.
+    // what it is still owed of it. A booking with units out ahead of its
+    // start has one more claim per departure, over the stretch before it.
     type MutableClaim = Omit<ModelPoolClaim, "named"> & { named: Set<string> };
     const claimsByModelAndBooking = new Map<
       string,
       Map<string, MutableClaim>
     >();
-    const claimFor = (assetModelId: string, booking: PoolBookingRow) => {
+    /**
+     * The claim of `booking` on a model over its own dates, or, with
+     * `leftAt`, its claim over the stretch from that departure to its
+     * planned start.
+     */
+    const claimFor = (
+      assetModelId: string,
+      booking: PoolBookingRow,
+      leftAt?: Date
+    ) => {
       let byBooking = claimsByModelAndBooking.get(assetModelId);
       if (!byBooking) {
         byBooking = new Map();
         claimsByModelAndBooking.set(assetModelId, byBooking);
       }
-      let claim = byBooking.get(booking.id);
+      const key = leftAt ? `${booking.id}@${leftAt.getTime()}` : booking.id;
+      let claim = byBooking.get(key);
       if (!claim) {
         claim = {
           bookingId: booking.id,
           bookingName: booking.name,
-          from: booking.from,
-          to: booking.to,
+          from: leftAt ?? booking.from,
+          to: leftAt ? booking.from : booking.to,
           named: new Set<string>(),
           outstanding: 0,
         };
-        byBooking.set(booking.id, claim);
+        byBooking.set(key, claim);
       }
       return claim;
     };
+    /**
+     * Per model, the units still out on a booking that ended before the
+     * window and whose end has passed, by booking. Such a booking claims
+     * nothing in the window; its units are what `notReturned` reports.
+     */
+    const lateUnitsByModel = new Map<
+      string,
+      Map<string, { name: string; unitIds: Set<string> }>
+    >();
     for (const booking of otherBookings) {
+      if (endedBeforeWindow(booking, windowStart)) {
+        // Late only once its end has passed: until then its units are out as
+        // planned, and due back before the window.
+        const endHasPassed =
+          booking.to !== null && booking.to.getTime() < now.getTime();
+        for (const row of endHasPassed ? booking.bookingAssets : []) {
+          const { checkedOutAt = null, checkedInAt = null } = row;
+          if (!row.asset.assetModelId || unitsInCustody.has(row.assetId)) {
+            continue;
+          }
+          if (!isSliceOutByMarker({ checkedOutAt, checkedInAt })) continue;
+          let byBooking = lateUnitsByModel.get(row.asset.assetModelId);
+          if (!byBooking) {
+            byBooking = new Map();
+            lateUnitsByModel.set(row.asset.assetModelId, byBooking);
+          }
+          let late = byBooking.get(booking.id);
+          if (!late) {
+            late = { name: booking.name, unitIds: new Set() };
+            byBooking.set(booking.id, late);
+          }
+          late.unitIds.add(row.assetId);
+        }
+        continue;
+      }
       for (const row of booking.bookingAssets) {
         if (!row.asset.assetModelId || unitsInCustody.has(row.assetId)) {
           continue;
         }
         claimFor(row.asset.assetModelId, booking).named.add(row.assetId);
+        // A unit that left before the booking's planned start is off the
+        // shelf from that departure, a stretch the booking's own dates do
+        // not cover. It is claimed there too, for as long as it is out.
+        const leftAt = earlyDepartureOf(row, booking.from);
+        if (leftAt) {
+          claimFor(row.asset.assetModelId, booking, leftAt).named.add(
+            row.assetId
+          );
+        }
       }
       for (const request of booking.modelRequests) {
         const outstanding = Math.max(
@@ -896,14 +1195,44 @@ async function readModelPools({
       const reservedConcrete = peak.named;
       const reservedViaRequest = peak.requested;
       const reserved = reservedConcrete + reservedViaRequest;
+      const available = Math.max(0, total - inCustody - reserved);
+
+      // A late unit that a claim inside the window also names is deducted
+      // there as a named unit, so it is not one of the free ones. A claim
+      // wholly outside the window deducts nothing, so it hides nothing either.
+      const namedInWindow = new Set(
+        claims
+          .filter((claim) => claimIsActiveInWindow(claim, { from, to }))
+          .flatMap((claim) => [...claim.named])
+      );
+      const lateUnitIds = new Set<string>();
+      const lateBookings: AssetModelUnitsNotReturned["bookings"] = [];
+      for (const [lateBookingId, late] of lateUnitsByModel.get(assetModelId) ??
+        []) {
+        const units = [...late.unitIds].filter((id) => !namedInWindow.has(id));
+        if (units.length === 0) continue;
+        for (const id of units) lateUnitIds.add(id);
+        lateBookings.push({
+          id: lateBookingId,
+          name: late.name,
+          units: units.length,
+        });
+      }
+      const notReturnedCount = Math.min(lateUnitIds.size, available);
+
       availabilities.set(assetModelId, {
         total,
         inCustody,
         reservedConcrete,
         reservedViaRequest,
         reserved,
-        available: Math.max(0, total - inCustody - reserved),
+        available,
         peak: { at: peak.at, requestedBy: peak.requestedBy },
+        notReturned: {
+          count: notReturnedCount,
+          // With nothing free, no free unit is late: name no booking either.
+          bookings: notReturnedCount > 0 ? lateBookings : [],
+        },
       });
     }
     return { availabilities, claimsByModel };
@@ -1107,11 +1436,19 @@ function describePoolAtPeak(
  * holding reservations at the peak are named in the message only for a reader
  * allowed to see them (`revealOtherBookings`); their ids never leave the
  * server, because a user who may only see their own bookings must not be able
- * to enumerate other people's.
+ * to enumerate other people's. The same goes for the bookings still holding
+ * late units: a refusal carries how many units are not back, never on which
+ * bookings.
  */
 function availabilityForErrorData(availability: AssetModelAvailability) {
-  const { peak, ...numbers } = availability;
-  return { ...numbers, peakAt: peak.at };
+  const { peak, notReturned, ...numbers } = availability;
+  return {
+    ...numbers,
+    notReturned: unitsNotReturnedForViewer(notReturned, {
+      seesAllBookings: false,
+    }),
+    peakAt: peak.at,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1912,6 +2249,18 @@ export async function measureModelPoolFit({
 /* -------------------------------------------------------------------------- */
 
 /**
+ * Statuses of the bookings whose model reservations an archive can leave
+ * short: {@link findModelReservationsShortAfterArchive} reads these, and the
+ * archive locks them before its asset lock so it can note them.
+ */
+export const MODEL_SHORTFALL_BOOKING_STATUSES = [
+  BookingStatus.DRAFT,
+  BookingStatus.RESERVED,
+  BookingStatus.ONGOING,
+  BookingStatus.OVERDUE,
+] as const;
+
+/**
  * Model reservations an archive would leave short (issue #382).
  *
  * Archiving an asset takes one unit out of its model's pool, and a booking
@@ -1925,9 +2274,11 @@ export async function measureModelPoolFit({
  * no longer fits is refused when it is reserved, so its owner should hear
  * about it now, not then.
  *
- * Advisory: the archive goes ahead once the user confirms, so this takes no
- * model lock. A reservation written concurrently is measured by its own
- * guards.
+ * The caller holds the models' locks ({@link lockAssetModelsForReservation}),
+ * the lock a reservation measures the pool under. So a reservation either
+ * committed before this read, and is measured here, or waits and then
+ * measures the pool without the archived units. The archive still goes ahead
+ * once the user confirms.
  *
  * @param args.assetModelIds - Models of the assets being archived
  * @param args.organizationId - The caller's workspace
@@ -1954,14 +2305,7 @@ export async function findModelReservationsShortAfterArchive({
       fulfilledAt: null,
       booking: {
         organizationId,
-        status: {
-          in: [
-            BookingStatus.DRAFT,
-            BookingStatus.RESERVED,
-            BookingStatus.ONGOING,
-            BookingStatus.OVERDUE,
-          ],
-        },
+        status: { in: [...MODEL_SHORTFALL_BOOKING_STATUSES] },
       },
     },
     select: {
@@ -2056,10 +2400,32 @@ export type BookingModelShortfall = {
  * @param args.organizationId - The caller's workspace
  * @returns One entry per reservation left short, empty when all fit
  */
-export async function findModelRequestShortfallsForBooking({
-  booking,
-  organizationId,
-}: {
+export async function findModelRequestShortfallsForBooking(
+  args: Omit<MeasureModelRequestsForBookingArgs, "viewer">
+): Promise<BookingModelShortfall[]> {
+  const { shortfalls } = await measureModelRequestsForBooking({
+    ...args,
+    // The shortfalls name no other booking, so the viewer does not matter.
+    viewer: { seesAllBookings: false },
+  });
+  return shortfalls;
+}
+
+/**
+ * One model reservation on a booking whose free pool includes units that are
+ * still out on a booking whose end has passed.
+ */
+export type BookingModelUnitsNotReturned = AssetModelUnitsNotReturned & {
+  assetModelId: string;
+  /**
+   * Whether the reservation cannot be filled from the shelf alone: what the
+   * booking takes of the model is more than the free units that are back.
+   */
+  needed: boolean;
+};
+
+/** Arguments for {@link measureModelRequestsForBooking}. */
+type MeasureModelRequestsForBookingArgs = {
   booking: {
     id: string;
     from: Date | null;
@@ -2073,7 +2439,32 @@ export async function findModelRequestShortfallsForBooking({
     }>;
   };
   organizationId: string;
-}): Promise<BookingModelShortfall[]> {
+  /** Who reads the result (see {@link unitsNotReturnedForViewer}). */
+  viewer: { seesAllBookings: boolean };
+};
+
+/**
+ * What the booking page says about the booking's outstanding model
+ * reservations, from one measurement of their pools: the ones its dates can no
+ * longer fill, and the ones whose free units are partly not back yet.
+ *
+ * Read-only and lock-free, like {@link findModelRequestShortfallsForBooking}:
+ * both lists are warnings, and the guards measure under their own locks.
+ *
+ * @param args.booking - The booking, with its dates and outstanding reservations
+ * @param args.organizationId - The caller's workspace
+ * @param args.viewer - Decides whether the late bookings are named
+ * @returns `shortfalls`, one per reservation left short, and `notReturned`,
+ *   one per reservation with late units among its free ones
+ */
+export async function measureModelRequestsForBooking({
+  booking,
+  organizationId,
+  viewer,
+}: MeasureModelRequestsForBookingArgs): Promise<{
+  shortfalls: BookingModelShortfall[];
+  notReturned: BookingModelUnitsNotReturned[];
+}> {
   const outstandingRequests = booking.modelRequests.flatMap((request) => {
     if (request.fulfilledAt) return [];
     const outstanding = request.quantity - request.fulfilledQuantity;
@@ -2096,24 +2487,35 @@ export async function findModelRequestShortfallsForBooking({
     tx: db,
   });
 
-  return outstandingRequests.flatMap(({ request, outstanding }) => {
+  const shortfalls: BookingModelShortfall[] = [];
+  const notReturned: BookingModelUnitsNotReturned[] = [];
+  for (const { request, outstanding } of outstandingRequests) {
     // Every outstanding reservation was measured above.
     const fit = fits.get(request.assetModelId)!;
-    if (fit.fits) return [];
+    const late = fit.availability.notReturned;
+    if (late.count > 0) {
+      notReturned.push({
+        ...unitsNotReturnedForViewer(late, viewer),
+        assetModelId: request.assetModelId,
+        needed:
+          fit.namedNotInCustody + outstanding >
+          fit.availability.available - late.count,
+      });
+    }
+    if (fit.fits) continue;
     const available = Math.max(
       0,
       fit.availability.available - fit.namedNotInCustody
     );
-    return [
-      {
-        assetModelId: request.assetModelId,
-        modelName: request.assetModel.name,
-        outstanding,
-        available,
-        short: outstanding - available,
-      },
-    ];
-  });
+    shortfalls.push({
+      assetModelId: request.assetModelId,
+      modelName: request.assetModel.name,
+      outstanding,
+      available,
+      short: outstanding - available,
+    });
+  }
+  return { shortfalls, notReturned };
 }
 
 /**
@@ -2439,6 +2841,11 @@ type BookingModelTabAssetModel = {
   reservedConcrete: number;
   reservedViaRequest: number;
   inCustody: number;
+  /**
+   * The part of `available` still out on a booking whose end has passed,
+   * already reduced to what the viewer may see.
+   */
+  notReturned: AssetModelUnitsNotReturned;
 };
 
 /** Payload the "Book-by-Model / Models tab" UI needs from the loader. */
@@ -2502,6 +2909,7 @@ export type BookingModelTabData = {
 export async function getBookingModelTabData({
   organizationId,
   booking,
+  viewer,
   search,
   page,
   perPage,
@@ -2511,6 +2919,12 @@ export async function getBookingModelTabData({
 }: {
   organizationId: string;
   booking: BookingForModelTab;
+  /**
+   * Who reads the payload. Decides whether the bookings still holding late
+   * units are named (see {@link unitsNotReturnedForViewer}). Required, so no
+   * caller names other members' bookings by leaving it out.
+   */
+  viewer: { seesAllBookings: boolean };
   search?: string;
   /** 1-based page of the model list. Defaults to the first page. */
   page?: number;
@@ -2701,6 +3115,10 @@ export async function getBookingModelTabData({
           reservedConcrete: availability.reservedConcrete,
           reservedViaRequest: availability.reservedViaRequest,
           inCustody: availability.inCustody,
+          notReturned: unitsNotReturnedForViewer(
+            availability.notReturned,
+            viewer
+          ),
         };
       });
     }

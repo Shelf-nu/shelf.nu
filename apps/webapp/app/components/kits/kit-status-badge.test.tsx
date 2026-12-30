@@ -1,6 +1,7 @@
 /**
- * KitStatusBadge: the kit's status, the red chip that names out-of-service
- * members, and the "Not bookable" chip it replaces.
+ * KitStatusBadge: the kit's status, "Out of service" for an available kit
+ * with an out-of-service member, the red chip beside a held kit's status, and
+ * the "Not bookable" chip both replace.
  *
  * @see {@link file://./kit-status-badge.tsx}
  */
@@ -70,7 +71,41 @@ describe("KitStatusBadge", () => {
     expect(screen.queryByText("Not bookable")).not.toBeInTheDocument();
   });
 
-  it("lets the keyboard reach the chip whose tooltip names the members", async () => {
+  it("reads Out of service, not Available, for an available kit with an out-of-service member", () => {
+    render(
+      <KitStatusBadge
+        status="AVAILABLE"
+        availableToBook={false}
+        outOfServiceMembers={[{ id: "a-1", title: "ZZ Lens" }]}
+      />
+    );
+
+    expect(screen.getByText("Out of service")).toBeInTheDocument();
+    expect(screen.queryByText("Available")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Has out-of-service asset")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Not bookable")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tooltip")).toHaveTextContent(
+      "Out of service: ZZ Lens"
+    );
+  });
+
+  it("keeps Checked out and adds the chip for a checked-out kit", () => {
+    render(
+      <KitStatusBadge
+        status="CHECKED_OUT"
+        availableToBook
+        outOfServiceMembers={[{ id: "a-1", title: "ZZ Lens" }]}
+      />
+    );
+
+    expect(screen.getByText("Checked out")).toBeInTheDocument();
+    expect(screen.getByText("Has out-of-service asset")).toBeInTheDocument();
+    expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+  });
+
+  it("lets the keyboard reach the red badge whose tooltip names the members", async () => {
     const user = userEvent.setup();
     const { unmount } = render(
       <KitStatusBadge
@@ -82,9 +117,7 @@ describe("KitStatusBadge", () => {
 
     // Focus is what opens the tooltip for a keyboard user.
     await user.tab();
-    expect(document.activeElement).toHaveTextContent(
-      /^Has out-of-service asset$/
-    );
+    expect(document.activeElement).toHaveTextContent(/^Out of service$/);
     unmount();
 
     render(

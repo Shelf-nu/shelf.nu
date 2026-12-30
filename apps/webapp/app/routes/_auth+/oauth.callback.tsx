@@ -17,7 +17,8 @@
  *
  * Both end in the same server-side steps: refuse sessions not obtained through
  * SSO, read the IdP claims from the identity, provision the user and workspace,
- * set the session.
+ * set the session through `completeSignIn` (an SSO sign-in never owes an
+ * authenticator code).
  *
  * @see {@link file://./../../modules/auth/sso-pkce.server.ts}
  * @see {@link file://./oauth.callback_.mobile.tsx} native-app counterpart
@@ -26,6 +27,7 @@ import { useEffect, useRef } from "react";
 
 import type {
   ActionFunctionArgs,
+  AppLoadContext,
   LoaderFunctionArgs,
   MetaFunction,
 } from "react-router";
@@ -39,6 +41,7 @@ import { useSearchParams } from "~/hooks/search-params";
 import { useDisabled } from "~/hooks/use-disabled";
 import { supabaseClient } from "~/integrations/supabase/client";
 import { SsoAccountLinkedNotice } from "~/modules/auth/components/sso-account-linked-notice";
+import { completeSignIn } from "~/modules/auth/mfa/complete-sign-in.server";
 import { refreshAccessToken } from "~/modules/auth/service.server";
 import {
   exchangeSsoCode,
@@ -106,26 +109,30 @@ const CallbackSchema = z.discriminatedUnion("intent", [
 /**
  * Finishes an SSO sign-in for a session the server obtained itself: refuses a
  * session not obtained through SSO, provisions the user from the identity's
- * claims, sets the session and redirects to where the person lands.
+ * claims, signs the person in through `completeSignIn` and redirects to where
+ * they land. A SAML session is strong on its own, so an SSO user is never sent
+ * to the authenticator-code page.
  *
  * @param args.authSession - The SSO session
  * @param args.request - The callback request (for format-preference hints and
  *   list-preference cookies)
- * @param args.setSession - Stores the session on the response
+ * @param args.context - The request's load context, which stores the session
  * @param args.redirectTo - Where to land when the person belongs to a team
  * @param args.headers - Extra `Set-Cookie` headers for the response
  * @returns The redirect response
+ * @throws {ShelfError} If the session was not obtained through SSO, or
+ *   provisioning or the sign-in fails
  */
 async function completeSsoSignIn({
   authSession,
   request,
-  setSession,
+  context,
   redirectTo,
   headers,
 }: {
   authSession: AuthSession;
   request: Request;
-  setSession: (session: AuthSession) => void;
+  context: AppLoadContext;
   redirectTo?: string;
   headers: [string, string][];
 }) {
@@ -158,43 +165,69 @@ async function completeSsoSignIn({
     formatPrefs,
   });
 
-  setSession(authSession);
   // Whatever lists this browser remembers belong to whoever used it last.
   const listPreferenceExpiries = await expireListPreferenceCookies(request, {
     event: "sign-in",
   });
   const responseHeaders = [...headers, ...listPreferenceExpiries];
 
+  const { landing, landingHeaders } = await resolveSsoLanding({
+    org,
+    userId: authSession.userId,
+    redirectTo,
+  });
+
+  const { destination } = await completeSignIn({
+    context,
+    authSession,
+    redirectTo: landing,
+  });
+
+  return redirect(destination, {
+    headers: [...responseHeaders, ...landingHeaders],
+  });
+}
+
+/**
+ * Where an SSO sign-in lands, and the cookies that landing needs.
+ *
+ * @param args.org - The workspace SCIM linked the person to, if any
+ * @param args.userId - The signed-in user
+ * @param args.redirectTo - Where to land when the person belongs to a team
+ * @returns A safe path and its extra `Set-Cookie` headers
+ */
+async function resolveSsoLanding({
+  org,
+  userId,
+  redirectTo,
+}: {
+  org: { id: string } | null | undefined;
+  userId: string;
+  redirectTo?: string;
+}): Promise<{ landing: string; landingHeaders: [string, string][] }> {
   // SCIM-linked sign-in: land in that workspace.
   if (org?.id) {
-    return redirect(safeRedirect(redirectTo || "/"), {
-      headers: [
-        ...responseHeaders,
+    return {
+      landing: safeRedirect(redirectTo || "/"),
+      landingHeaders: [
         setCookie(await setSelectedOrganizationIdCookie(org.id)),
       ],
-    });
+    };
   }
 
   // Without a team workspace (from SCIM or an earlier invite), an SSO user
   // waits for assignment instead of landing in a hidden personal workspace.
-  const userOrgs = await getUserOrganizations({
-    userId: authSession.userId,
-  });
-  const isSSO = await isSsoUser({
-    userId: authSession.userId,
-    userOrganizations: userOrgs,
-  });
+  const userOrgs = await getUserOrganizations({ userId });
+  const isSSO = await isSsoUser({ userId, userOrganizations: userOrgs });
   const hasTeamOrgs = userOrgs.some(
     (uo) => uo.organization.type !== "PERSONAL"
   );
 
   if (isSSO && !hasTeamOrgs) {
-    return redirect("/sso-pending-assignment", { headers: responseHeaders });
+    return { landing: "/sso-pending-assignment", landingHeaders: [] };
   }
 
-  return redirect(safeRedirect(redirectTo || "/"), {
-    headers: responseHeaders,
-  });
+  return { landing: safeRedirect(redirectTo || "/"), landingHeaders: [] };
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -240,7 +273,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
             return await completeSsoSignIn({
               authSession,
               request,
-              setSession: context.setSession,
+              context,
               redirectTo: form.redirectTo,
               headers: [clearVerifier],
             });
@@ -269,7 +302,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
             return await completeSsoSignIn({
               authSession,
               request,
-              setSession: context.setSession,
+              context,
               redirectTo: form.redirectTo,
               headers: [],
             });

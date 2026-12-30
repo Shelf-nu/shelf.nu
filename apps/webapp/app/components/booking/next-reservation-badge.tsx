@@ -73,6 +73,9 @@ function NeededBadge({
     <AvailabilityBadge
       badgeText={alreadyStarted ? `Needed since ${from}` : `Needed ${from}`}
       tooltipTitle="Reserved next by another booking"
+      // Wrapped in a link below when the booking can be opened: the link is
+      // the tab stop then, and its label says what the chip says.
+      focusable={!next.bookingId}
       tooltipContent={
         alreadyStarted
           ? `${holder} has had this ${kind} reserved since ${from}. Check it in as soon as possible.`
@@ -89,9 +92,16 @@ function NeededBadge({
       target="_blank"
       variant="inherit"
       className="inline-block rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
+      // The label carries the tooltip's instruction too: focus on the link
+      // does not open the chip's tooltip, so this is where a screen reader
+      // gets it.
       aria-label={`Needed ${alreadyStarted ? "since" : "from"} ${from} by ${
         next.bookingName
-      }, open that booking`}
+      }. ${
+        alreadyStarted
+          ? "Check it in as soon as possible"
+          : "It has to be checked in before then"
+      }. Open that booking`}
     >
       {badge}
     </Button>

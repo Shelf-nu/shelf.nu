@@ -12,6 +12,7 @@
  * @see {@link file://./bulk-mark-availability-dialog.tsx}
  */
 
+import { ARCHIVE_EFFECT, ARCHIVE_SHORTFALL_LABELS } from "@shelf/labels";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
 import {
@@ -57,7 +58,7 @@ export default function BulkArchiveDialog({
       title={isArchive ? "Archive assets" : "Reinstate assets"}
       description={
         isArchive
-          ? "Archive all selected assets. They will be hidden from your lists and can't be booked or assigned custody. Assets that are checked out, in custody, in a reserved or checked-out booking, quantity-tracked, or already archived are skipped. You can reinstate them at any time."
+          ? `Archive all selected assets. They ${ARCHIVE_EFFECT} Assets that are checked out, in custody, in a reserved or checked-out booking, quantity-tracked, or already archived are skipped. You can reinstate them at any time.`
           : "Reinstate all selected assets. They return to your lists as they were before archiving: an asset that was not bookable or out of service stays that way. Assets that aren't archived are skipped."
       }
       actionUrl="/api/assets/bulk-archive"
@@ -110,7 +111,9 @@ export default function BulkArchiveDialog({
                 width="full"
                 disabled={disabled}
               >
-                {needsShortfallConfirm ? "Archive anyway" : "Confirm"}
+                {needsShortfallConfirm
+                  ? ARCHIVE_SHORTFALL_LABELS.CONFIRM
+                  : "Confirm"}
               </Button>
             </div>
           </div>

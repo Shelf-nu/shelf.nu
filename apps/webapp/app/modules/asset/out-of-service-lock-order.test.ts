@@ -45,6 +45,11 @@ const fake = vi.hoisted(() => ({
    * the change never settles.
    */
   keepsMoving: false,
+  /**
+   * When set, the model is deleted after the first read: the model lock finds
+   * no row, and the asset row lock finds the asset with no model.
+   */
+  modelDeleted: false,
   outOfService: false,
 }));
 
@@ -95,14 +100,20 @@ function assetRow() {
       assetModelId: `model-moved-${assetLocks}`,
     };
   }
-  const reassigned = fake.reassignedTo !== null && lockOn("Asset") >= 0;
+  const underLock = lockOn("Asset") >= 0;
+  const reassigned = fake.reassignedTo !== null && underLock;
   return {
     id: ASSET_ID,
     title: "Camera",
     type: "INDIVIDUAL",
     archivedAt: null,
     outOfServiceAt: fake.outOfService ? new Date("2026-11-30T09:00:00Z") : null,
-    assetModelId: reassigned ? fake.reassignedTo : fake.assetModelId,
+    assetModelId:
+      fake.modelDeleted && underLock
+        ? null
+        : reassigned
+        ? fake.reassignedTo
+        : fake.assetModelId,
   };
 }
 
@@ -123,19 +134,30 @@ function writeFor(_model: string, method: string, args: unknown): unknown {
     : {};
 }
 
-/** The model lock finds the asset's model; other raw queries find no rows. */
+/**
+ * The model lock finds every model it names (all of them exist); other raw
+ * queries find no rows. The call is already in the log when this answers, so
+ * the ids are read from its values.
+ */
 function rawFor(query: unknown): unknown {
-  return rawText(query).includes('"AssetModel"') && fake.assetModelId
-    ? [{ id: fake.assetModelId }]
-    : [];
+  if (!rawText(query).includes('"AssetModel"') || fake.modelDeleted) return [];
+  const call = fake.log.at(-1);
+  if (!call) return [];
+  return rawValues(call)
+    .filter((value): value is string => typeof value === "string")
+    .filter((value) => value !== ORG)
+    .map((id) => ({ id }));
 }
 
-/** Whether `call` is a `FOR UPDATE` on `table`. */
+/**
+ * Whether `call` is a row lock on `table`: `FOR UPDATE`, or the
+ * `FOR NO KEY UPDATE` a shrinking pool takes on its model.
+ */
 function isLockOn(call: DbCall, table: string): boolean {
   return (
     call.model === "$raw" &&
     rawText(call.args).includes(`"${table}"`) &&
-    /FOR UPDATE/.test(rawText(call.args))
+    /FOR (NO KEY )?UPDATE/.test(rawText(call.args))
   );
 }
 
@@ -217,6 +239,7 @@ beforeEach(() => {
   fake.assetModelId = MODEL_ID;
   fake.reassignedTo = null;
   fake.keepsMoving = false;
+  fake.modelDeleted = false;
   fake.outOfService = false;
 });
 
@@ -274,6 +297,27 @@ describe("taking an asset out of service", () => {
     // model-new there would take a model after an asset, the reverse of a
     // booking start's order.
     expectRunAgainWithTheNewModelFirst();
+  });
+
+  it("goes ahead in one run when the asset's model was deleted after the first read", async () => {
+    // The model lock finds no row and the asset now has no model: no pool is
+    // left to measure, so the change writes instead of failing with a 404.
+    fake.modelDeleted = true;
+
+    await takeAssetOutOfService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+      reason: "Cracked lens",
+      until: null,
+    });
+
+    expect(transactionMarker("rollback")).toBe(-1);
+    expectInOrder({
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 });
 

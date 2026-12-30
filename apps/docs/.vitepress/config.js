@@ -73,6 +73,10 @@ export default {
           { text: "Local Development", link: "/local-development" },
           { text: "Deployment", link: "/deployment" },
           { text: "Docker Setup", link: "/docker" },
+          {
+            text: "Multi-factor authentication",
+            link: "/multi-factor-authentication",
+          },
         ],
       },
       {

@@ -59,6 +59,7 @@ import {
 import type { loader as auditLayoutLoader } from "~/routes/_layout+/audits.$auditId";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientHint } from "~/utils/client-hints";
+import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { error, getParams, parseData, payload } from "~/utils/http.server";
 import {
@@ -94,10 +95,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     });
 
     const { organizationId, userOrganizations, access } = permissionResult;
+    const custodyVisibility = {
+      canSeeAllCustody: access.custody.seeAll,
+      userId,
+    };
 
     const { session } = await getAuditSessionDetails({
       // Reads `session` only, so no photo is signed here.
       refreshExpectedAssetImages: false,
+      custodyVisibility,
       id: auditId,
       organizationId,
       userOrganizations,
@@ -121,10 +127,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         request,
         organizationId,
         auditSessionId: auditId,
-        custodySearchScope: custodySearchScopeFor({
-          canSeeAllCustody: access.custody.seeAll,
-          userId,
-        }),
+        custodySearchScope: custodySearchScopeFor(custodyVisibility),
       }),
       getAuditFindingsPage({ auditSessionId: auditId, organizationId }),
       getAuditWideFindings({ auditSessionId: auditId, organizationId }),
@@ -148,6 +151,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         findingsPage,
         auditWideFindings,
         ...assetsData,
+        // Rows carry each custodian's name and email whether or not the
+        // Custodian column is drawn, so they are redacted here.
+        items: redactCustodianForViewer(assetsData.items, custodyVisibility),
         modelName: {
           singular: "asset",
           plural: "assets",

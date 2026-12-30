@@ -16,6 +16,7 @@ import {
   expectedQuantityFor,
   auditRowHeading,
   auditUnitScope,
+  withoutScopeCustodian,
   scopedExpectedUnits,
   summarizeAudit,
   totalAuditUnits,
@@ -259,6 +260,32 @@ describe("auditUnitScope", () => {
     expect(auditUnitScope({ contextType: "KIT" })).toBeNull();
     expect(auditUnitScope({ locationIds: [] })).toBeNull();
   });
+});
+
+describe("withoutScopeCustodian", () => {
+  it("leaves out the person a custody audit covers and keeps the rest", () => {
+    const stored = {
+      id: "audit-1",
+      scopeMeta: { contextType: "user", custodianUserId: "user-7" },
+    };
+
+    expect(withoutScopeCustodian(stored)).toEqual({
+      id: "audit-1",
+      scopeMeta: { contextType: "user" },
+    });
+    // The stored row still counts by its person on the server.
+    expect(stored.scopeMeta.custodianUserId).toBe("user-7");
+  });
+
+  it.each([[{ locationIds: ["a"] }], [{ kitIds: ["k1"] }], [null]])(
+    "sends a scope that names no person as stored: %j",
+    (scopeMeta) => {
+      expect(withoutScopeCustodian({ id: "audit-1", scopeMeta })).toEqual({
+        id: "audit-1",
+        scopeMeta,
+      });
+    }
+  );
 });
 
 describe("scopedExpectedUnits", () => {

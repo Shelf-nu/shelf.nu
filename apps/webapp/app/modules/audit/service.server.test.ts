@@ -4626,6 +4626,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     const { include } = mockDb.auditSession.findFirst.mock.calls[0][0];
@@ -4653,6 +4654,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     expect(expectedAssets[0]).toMatchObject({
@@ -4668,6 +4670,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     expect(createSignedUrl).not.toHaveBeenCalled();
@@ -4678,6 +4681,7 @@ describe("getAuditSessionDetails photo re-sign", () => {
       id: "audit-1",
       organizationId: "org-owner",
       refreshExpectedAssetImages: true,
+      custodyVisibility: { canSeeAllCustody: true, userId: "user-1" },
     });
 
     expect(expectedAssets).toHaveLength(1);

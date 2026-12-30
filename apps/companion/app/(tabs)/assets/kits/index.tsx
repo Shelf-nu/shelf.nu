@@ -7,7 +7,6 @@
  * @see {@link file://../index.tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { ASSET_CHIP_LABELS, ASSET_STATUS_LABELS } from "@shelf/labels";
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
@@ -25,11 +24,16 @@ import { Image } from "expo-image";
 import { api } from "@/lib/api";
 import type { KitListItem } from "@/lib/api/types";
 import { useOrg } from "@/lib/org-context";
-import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
+import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { KitStatusBadge } from "@/components/asset-status-badge";
-import { kitOutOfServiceAssets } from "@/lib/out-of-service";
+import {
+  kitListFiltersOutOfService,
+  kitOutOfServiceAssets,
+  kitStateWords,
+} from "@/lib/out-of-service";
+import { assetListFilters, keptFilterIndex } from "@/lib/asset-list-filters";
 import { assetChangeVersion } from "@/lib/asset-refresh";
 import { listErrorView } from "@/lib/asset-list-refresh";
 import {
@@ -45,20 +49,6 @@ import { InventorySegment } from "@/components/kits/inventory-segment";
 import { LoadErrorBanner } from "@/components/shared/load-error-banner";
 
 const PAGE_SIZE = 20;
-
-/** Filter pills — status filters plus the special "My custody" filter. */
-type KitFilter = { label: string; status: string; myCustody?: boolean };
-const FILTERS: KitFilter[] = [
-  { label: "All", status: "" },
-  // why: sentence case to match the @shelf/labels chips below. Not a status,
-  // so it has no package entry.
-  { label: "My custody", status: "", myCustody: true },
-  // why: read from @shelf/labels, not hand-typed, so a chip spells a status
-  // exactly as the status badge on the rows below does (formatStatus).
-  { label: ASSET_STATUS_LABELS.AVAILABLE, status: "AVAILABLE" },
-  { label: ASSET_STATUS_LABELS.IN_CUSTODY, status: "IN_CUSTODY" },
-  { label: ASSET_STATUS_LABELS.CHECKED_OUT, status: "CHECKED_OUT" },
-];
 
 const kitKeyExtractor = (item: KitListItem) => item.id;
 
@@ -83,6 +73,22 @@ export default function KitsListScreen() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeFilter, setActiveFilter] = useState(0);
+  // The workspace whose server answered that it filters by "Out of service",
+  // which decides whether that chip shows. Every page answers again: another
+  // workspace may sit on another server.
+  const [outOfServiceOrgId, setOutOfServiceOrgId] = useState<string | null>(
+    null
+  );
+  const filters = assetListFilters(
+    !!currentOrg && outOfServiceOrgId === currentOrg.id
+  );
+  // A chip that went away falls back to "All", and the choice is reset so the
+  // chip coming back does not reselect it unasked.
+  const filterIndex = keptFilterIndex(activeFilter, filters.length);
+  useEffect(() => {
+    if (filterIndex !== activeFilter) setActiveFilter(filterIndex);
+  }, [activeFilter, filterIndex]);
+  const currentFilter = filters[filterIndex];
   const nextPageRef = useRef(FIRST_KIT_PAGE_CURSOR.nextPage);
   const hasMoreRef = useRef(FIRST_KIT_PAGE_CURSOR.hasMore);
   // The rows on screen, for merging a load-more into them.
@@ -99,10 +105,10 @@ export default function KitsListScreen() {
   // answer about the workspace being left never lands on the new rows.
   const latestRequest = useRef(createLatestRequest()).current;
   // The asset change version the loaded kits reflect (see
-  // lib/asset-refresh.ts). A kit's "Has out-of-service asset" chip follows
-  // its members, so a member taken out of service or put back elsewhere
-  // reloads the list when it comes back into view. Recorded only once a load
-  // succeeds, so a failed reload is retried on the next focus.
+  // lib/asset-refresh.ts). A kit's out-of-service state follows its members,
+  // so a member taken out of service or put back elsewhere reloads the list
+  // when it comes back into view. Recorded only once a load succeeds, so a
+  // failed reload is retried on the next focus.
   const seenAssetVersion = useRef(assetChangeVersion());
   // True while an `initial` load (first load, search or filter change) runs.
   const queryLoadPending = useRef(false);
@@ -170,15 +176,14 @@ export default function KitsListScreen() {
               (_, i) => i + 1
             );
       const assetVersion = assetChangeVersion();
-      const filter = FILTERS[activeFilter];
       const answers = await Promise.all(
         pages.map((page) =>
           api.kits(
             currentOrg.id,
             {
               search: debouncedSearch || undefined,
-              status: filter.status || undefined,
-              myCustody: filter.myCustody || undefined,
+              status: currentFilter.status || undefined,
+              myCustody: currentFilter.myCustody || undefined,
               page,
               perPage: PAGE_SIZE,
             },
@@ -210,6 +215,12 @@ export default function KitsListScreen() {
         return;
       }
 
+      const answeredPage = answers[0].data;
+      if (answeredPage) {
+        setOutOfServiceOrgId(
+          kitListFiltersOutOfService(answeredPage) ? currentOrg.id : null
+        );
+      }
       kitsRef.current = outcome.rows;
       setKits(outcome.rows);
       setError(outcome.error);
@@ -230,7 +241,7 @@ export default function KitsListScreen() {
     [
       currentOrg,
       debouncedSearch,
-      activeFilter,
+      currentFilter,
       latestRequest,
       record,
       moreFailed,
@@ -276,11 +287,10 @@ export default function KitsListScreen() {
           style={styles.row}
           onPress={() => router.push(`/(tabs)/assets/kits/${item.id}`)}
           activeOpacity={0.7}
-          accessibilityLabel={`View kit ${item.name}${
-            kitOutOfServiceAssets(item).length > 0
-              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}`
-              : ""
-          }`}
+          accessibilityLabel={`View kit ${item.name}, ${kitStateWords({
+            status: item.status,
+            hasOutOfServiceMember: kitOutOfServiceAssets(item).length > 0,
+          }).join(", ")}`}
           accessibilityRole="button"
         >
           {item.image ? (
@@ -364,21 +374,22 @@ export default function KitsListScreen() {
         style={styles.filterRow}
         contentContainerStyle={styles.filterRowContent}
       >
-        {FILTERS.map((f, i) => (
+        {filters.map((f, i) => (
           <TouchableOpacity
             key={f.label}
             style={[
               styles.filterPill,
-              activeFilter === i && styles.filterPillActive,
+              filterIndex === i && styles.filterPillActive,
             ]}
             onPress={() => setActiveFilter(i)}
             accessibilityLabel={`Filter: ${f.label}`}
+            accessibilityState={{ selected: filterIndex === i }}
             accessibilityRole="button"
           >
             <Text
               style={[
                 styles.filterPillText,
-                activeFilter === i && styles.filterPillTextActive,
+                filterIndex === i && styles.filterPillTextActive,
               ]}
             >
               {f.label}
@@ -415,12 +426,10 @@ export default function KitsListScreen() {
           <Text style={styles.stateText}>
             {debouncedSearch
               ? "No kits match your search"
-              : FILTERS[activeFilter].myCustody
+              : currentFilter.myCustody
               ? "No kits in your custody"
-              : FILTERS[activeFilter].status
-              ? `No ${formatStatus(
-                  FILTERS[activeFilter].status
-                ).toLowerCase()} kits`
+              : currentFilter.status
+              ? `No ${currentFilter.label.toLowerCase()} kits`
               : "No kits yet. Create kits in the web app to group assets."}
           </Text>
         </View>
@@ -498,6 +507,9 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   filterRow: {
     flexGrow: 0,
+    // A ScrollView shrinks by default, and a list longer than the screen then
+    // squeezes this row and cuts off the words in the pills.
+    flexShrink: 0,
     marginTop: spacing.md,
   },
   filterRowContent: {

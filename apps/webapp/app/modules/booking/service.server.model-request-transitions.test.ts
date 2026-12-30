@@ -80,7 +80,6 @@ vitest.mock("~/database/db.server", () => ({
       updateMany: vitest.fn().mockResolvedValue({ count: 1 }),
     },
     bookingAsset: {
-      count: vitest.fn().mockResolvedValue(1),
       findFirst: vitest.fn().mockResolvedValue(null),
       findMany: vitest.fn().mockResolvedValue([]),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
@@ -315,6 +314,21 @@ function openTx() {
   return tx;
 }
 
+/**
+ * Answers the read `reserveBooking` makes of the booking's own slices once it
+ * holds the booking row (filtered by the booking alone) with `slices`. Every
+ * other slice read finds nothing.
+ */
+function slicesUnderTheLock(slices: ReturnType<typeof slice>[]) {
+  // @ts-expect-error mocked
+  db.bookingAsset.findMany.mockImplementation(
+    (args?: { where?: Record<string, unknown> }) =>
+      Promise.resolve(
+        Object.keys(args?.where ?? {}).join() === "bookingId" ? slices : []
+      )
+  );
+}
+
 /** Call order of a mock's first invocation, for before/after assertions. */
 function firstCallOrder(mock: unknown) {
   return (mock as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[0];
@@ -378,6 +392,10 @@ describe("reserveBooking", () => {
     custodianUserId: "user-1",
   };
 
+  beforeEach(() => {
+    slicesUnderTheLock([slice("asset-1", MODEL_ID)]);
+  });
+
   it("measures the outstanding reservations in the transaction that flips the status", async () => {
     expect.assertions(3);
     const tx = openTx();
@@ -426,15 +444,17 @@ describe("reserveBooking", () => {
 
   it("hands the by-name guard's models to the same lock pass, before it runs", async () => {
     expect.assertions(3);
+    const slices = [
+      slice("asset-1", MODEL_ID),
+      slice("asset-2", OTHER_MODEL_ID),
+      // A unit with no model belongs to neither guard's lock set.
+      slice("asset-3", null),
+    ];
     // @ts-expect-error mocked
     db.booking.findUniqueOrThrow.mockResolvedValue(
-      bookingRow(BookingStatus.DRAFT, [
-        slice("asset-1", MODEL_ID),
-        slice("asset-2", OTHER_MODEL_ID),
-        // A unit with no model belongs to neither guard's lock set.
-        slice("asset-3", null),
-      ])
+      bookingRow(BookingStatus.DRAFT, slices)
     );
+    slicesUnderTheLock(slices);
     const tx = openTx();
     tx.booking.update.mockResolvedValue(reservedRow);
 
@@ -451,6 +471,42 @@ describe("reserveBooking", () => {
     ]);
     expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalled();
     expect(firstCallOrder(assertOutstandingModelRequestsFit)).toBeLessThan(
+      firstCallOrder(assertModelUnitsNotReservedElsewhere)
+    );
+  });
+
+  it("locks and measures a unit that joined the draft after the earlier read", async () => {
+    expect.assertions(4);
+    // Read before the transaction, the draft holds asset-1 alone. asset-2, of
+    // another model, joins before the booking row is locked.
+    slicesUnderTheLock([
+      slice("asset-1", MODEL_ID),
+      slice("asset-2", OTHER_MODEL_ID),
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue(reservedRow);
+
+    await reserveBooking(reserveParams);
+
+    // The by-name guard measures both units...
+    expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assets: [
+          expect.objectContaining({ id: "asset-1" }),
+          expect.objectContaining({ id: "asset-2" }),
+        ],
+        tx,
+      })
+    );
+    // ...and both models are locked in the pass that runs before the asset
+    // rows: a model locked only by that guard would be taken after them, the
+    // reverse of the order every other booking write uses.
+    const locked = vitest
+      .mocked(lockModelsForOutstandingRequests)
+      .mock.calls.map(([, args]) => args.alsoLockAssetModelIds ?? []);
+    expect(locked).toHaveLength(1);
+    expect([...locked[0]].sort()).toEqual([OTHER_MODEL_ID, MODEL_ID]);
+    expect(firstCallOrder(lockModelsForOutstandingRequests)).toBeLessThan(
       firstCallOrder(assertModelUnitsNotReservedElsewhere)
     );
   });

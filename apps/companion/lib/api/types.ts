@@ -439,7 +439,8 @@ export type AssetDetail = {
     custodianName: string | null;
     canOpen: boolean;
   } | null;
-  kit: { id: string; name: string; status: string } | null;
+  /** `status` is absent on servers that do not send it. */
+  kit: { id: string; name: string; status?: string } | null;
   tags: { id: string; name: string }[];
   qrCodes: { id: string }[];
   /**
@@ -727,15 +728,21 @@ export type KitListItem = {
   location: { id: string; name: string } | null;
   custody: { custodian: { id: string; name: string } } | null;
   /**
-   * Active members that are out of service; the row then shows a "Has
-   * out-of-service asset" chip. Absent from a server that does not send it,
-   * and then read as none.
+   * Active members that are out of service. An available kit with one reads
+   * "Out of service"; a held kit keeps its status beside a "Has out-of-service
+   * asset" chip. Absent from a server that does not send it, and then read as
+   * none.
    */
   outOfServiceAssets?: OutOfServiceKitMember[];
 };
 
 export type KitsResponse = {
   kits: KitListItem[];
+  /**
+   * The `status` values this list accepts. Absent from a server that cannot
+   * filter by `OUT_OF_SERVICE`, and the "Out of service" chip then stays away.
+   */
+  statusFilters?: string[];
   page: number;
   perPage: number;
   totalCount: number;
@@ -1364,6 +1371,13 @@ export type BookingDetailResponse = {
    * quick check-out (no per-slice records) means anyway.
    */
   checkedOutAssetIds?: string[];
+  /**
+   * Whether the booking has any progressive check-out session (items scanned
+   * out). With one, an asset absent from `checkedOutAssetIds` never left;
+   * with none, the booking went out all at once. Absent on an older server,
+   * which is read as false.
+   */
+  hasCheckoutSessions?: boolean;
   canCheckout: boolean;
   /**
    * Whether the EXPLICIT check-in paths — scan and select — are offered. They
@@ -1684,6 +1698,16 @@ export type AvailableModel = {
   inCustody: number;
   reservedConcrete: number;
   reservedViaRequest: number;
+  /**
+   * How many of the `available` units are still out on a booking whose end
+   * has passed, and which bookings hold them. `bookings` is empty for a
+   * member who does not see every booking. Optional because a server older
+   * than this field does not send it; treat missing as none.
+   */
+  notReturned?: {
+    count: number;
+    bookings: { id: string; name: string; units: number }[];
+  };
 };
 
 /**
@@ -2214,6 +2238,15 @@ export type UpdateAssetResponse = {
 
 export type DeleteAssetResponse = {
   success: boolean;
+};
+
+/** Response of `POST /api/mobile/asset/archive`. */
+export type ArchiveAssetResponse = {
+  asset: { id: string; archivedAt: string };
+  /** How many draft bookings still hold the asset; `message` says the rest. */
+  draftBookingCount: number;
+  /** The web's "Asset archived" message, with the note on those drafts. */
+  message: string;
 };
 
 /** Response of `POST /api/mobile/asset/reinstate`. */
