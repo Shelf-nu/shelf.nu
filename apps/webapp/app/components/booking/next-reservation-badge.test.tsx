@@ -4,8 +4,14 @@
  *
  * @see {@link file://./next-reservation-badge.tsx}
  */
-import type { ReactNode } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import type { FocusEventHandler, ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { NextReservations } from "~/modules/booking/next-reservations.server";
@@ -31,8 +37,15 @@ vi.mock("../shared/button", () => ({
     children: ReactNode;
     to: string;
     "aria-label"?: string;
+    onFocus?: FocusEventHandler<HTMLAnchorElement>;
+    onBlur?: FocusEventHandler<HTMLAnchorElement>;
   }) => (
-    <a href={to} aria-label={rest["aria-label"]}>
+    <a
+      href={to}
+      aria-label={rest["aria-label"]}
+      onFocus={rest.onFocus}
+      onBlur={rest.onBlur}
+    >
       {children}
     </a>
   ),
@@ -143,6 +156,38 @@ describe("NextReservationBadge", () => {
       "tabindex",
       "0"
     );
+  });
+
+  it("shows the explanation while the link holds keyboard focus", () => {
+    loaderWith(
+      reservations({ bookingId: "b-2", bookingName: "Shoot", from: LATER })
+    );
+    render(<NextReservationBadge kind="asset" id="cam-1" />);
+    const link = screen.getByRole("link");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => link.focus());
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      `Shoot has this asset reserved from ${LATER}. It has to be checked in before then.`
+    );
+
+    act(() => link.blur());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("closes the explanation on Escape while the link keeps focus", () => {
+    loaderWith(
+      reservations({ bookingId: "b-2", bookingName: "Shoot", from: LATER })
+    );
+    render(<NextReservationBadge kind="asset" id="cam-1" />);
+    const link = screen.getByRole("link");
+
+    act(() => link.focus());
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(link).toHaveFocus();
   });
 
   it("says since when for a reservation that already started", () => {
