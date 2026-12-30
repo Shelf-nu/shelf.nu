@@ -2923,6 +2923,89 @@ async function findAssetsBookedElsewhere(
 }
 
 /**
+ * Refuses adding items to a booking when another booking holds one of the
+ * assets, or one of the kits, over the window.
+ *
+ * Call it once the transaction has locked the kit and asset rows, for the
+ * reason given on {@link findAssetsBookedElsewhere}. Units of a
+ * quantity-tracked pool are judged elsewhere: a kit's own units by the kit
+ * rule here, standalone units by the pool guard.
+ *
+ * @param tx - The caller's transaction, holding the kit and asset row locks
+ * @param args.assetIds - Every asset being added, kit members included
+ * @param args.kitSlices - The kit memberships being added. Each kit is
+ *   resolved from its membership row, never from an id the client sent
+ * @param args.bookingId - The booking taking them; its own rows never conflict
+ * @param args.organizationId - Its workspace
+ * @param args.from - The window's start: the check-out instant when the add
+ *   is the first step of a check-out
+ * @param args.to - The window's end
+ * @param args.plannedFrom - The booking's stored start, passed only with a
+ *   check-out: when `from` is earlier, the refusal says so
+ * @throws {ShelfError} 400 "Booking conflict" naming the assets or the kits
+ */
+async function assertAddedItemsNotBookedElsewhere(
+  tx: Pick<ExtendedPrismaClient, "asset" | "assetKit" | "bookingAsset">,
+  {
+    assetIds,
+    kitSlices,
+    bookingId,
+    organizationId,
+    from,
+    to,
+    plannedFrom = null,
+  }: {
+    assetIds: Asset["id"][];
+    kitSlices: Array<{ assetId: string; assetKitId: string }>;
+    bookingId: Booking["id"];
+    organizationId: Booking["organizationId"];
+    from: Date;
+    to: Date;
+    plannedFrom?: Date | null;
+  }
+): Promise<void> {
+  const conflicted = await findAssetsBookedElsewhere(tx, {
+    assetIds,
+    bookingId,
+    organizationId,
+    from,
+    to,
+  });
+  if (conflicted.length > 0) {
+    throw new ShelfError({
+      cause: null,
+      label,
+      title: "Booking conflict",
+      message: `Cannot add to booking. Some assets are already booked or checked out for an overlapping period: ${formatNameList(
+        conflicted.map((asset) => asset.title)
+      )}. Please remove them and try again.${earlyCheckoutConflictNote(
+        plannedFrom,
+        from
+      )}`,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+
+  await assertKitsNotBookedElsewhere(
+    {
+      slices: kitSlices.map((slice) => ({
+        assetId: slice.assetId,
+        assetKitId: slice.assetKitId,
+        sourceKitId: null,
+      })),
+      bookingId,
+      from,
+      to,
+      organizationId,
+      action: "add to booking",
+      plannedFrom,
+    },
+    tx
+  );
+}
+
+/**
  * Changes the status of a booking to RESERVED
  *
  * The custodian user is read from the `custodianTeamMemberId` row in this
@@ -16142,6 +16225,44 @@ export async function updateBookingAssets({
               })
             : [];
 
+        /**
+         * An active booking holds its items from the moment they are added, so
+         * an asset or kit another booking holds over the window is refused. A
+         * draft holds nothing yet and may list it: `reserveBooking` judges the
+         * whole draft when it starts to hold.
+         *
+         * Only what is new to the booking is judged. An item it already has
+         * may clash too (a check-out settles that), and re-sending it with the
+         * rest of the selection must not block an unrelated edit.
+         */
+        const rowsAlreadyOnBooking = {
+          assetIds: new Set(preExistingRows.map((row) => row.assetId)),
+          assetKitIds: new Set(preExistingRows.map((row) => row.assetKitId)),
+        };
+        const arrivingAssetIds = addedAssetIds.filter(
+          (assetId) => !rowsAlreadyOnBooking.assetIds.has(assetId)
+        );
+        const arrivingKitSlices = effectiveSlices.filter(
+          (slice) => !rowsAlreadyOnBooking.assetKitIds.has(slice.assetKitId)
+        );
+        if (
+          (ACTIVE_BOOKING_STATUSES as readonly BookingStatus[]).includes(
+            lockedStatus
+          ) &&
+          locked.from &&
+          locked.to &&
+          (arrivingAssetIds.length > 0 || arrivingKitSlices.length > 0)
+        ) {
+          await assertAddedItemsNotBookedElsewhere(tx, {
+            assetIds: arrivingAssetIds,
+            kitSlices: arrivingKitSlices,
+            bookingId: id,
+            organizationId,
+            from: locked.from,
+            to: locked.to,
+          });
+        }
+
         const preExistingStandaloneAssetIds = new Set<string>(
           preExistingRows
             .filter((row) => row.assetKitId === null)
@@ -23788,56 +23909,15 @@ async function addScannedAssetsToBookingWithinTx(
     bookingWindow?.from &&
     bookingWindow.to
   ) {
-    // Units of a quantity-tracked pool are judged further down: a kit's own
-    // slice by the kit rule, standalone units by the pool guard.
-    const conflicted = await findAssetsBookedElsewhere(tx, {
+    await assertAddedItemsNotBookedElsewhere(tx, {
       assetIds: allScannedAssetIds,
+      kitSlices,
       bookingId,
       organizationId,
       from: departureFrom ?? bookingWindow.from,
       to: bookingWindow.to,
+      plannedFrom: departureFrom ? bookingWindow.from : null,
     });
-
-    if (conflicted.length > 0) {
-      const conflictedNames = conflicted
-        .slice(0, 3)
-        .map((asset) => asset.title)
-        .join(", ");
-      const additionalCount = conflicted.length > 3 ? conflicted.length - 3 : 0;
-      const additionalText =
-        additionalCount > 0 ? ` and ${additionalCount} more` : "";
-
-      throw new ShelfError({
-        cause: null,
-        label,
-        title: "Booking conflict",
-        message: `Cannot add to booking. Some assets are already booked or checked out for an overlapping period: ${conflictedNames}${additionalText}. Please remove them and try again.${earlyCheckoutConflictNote(
-          departureFrom ? bookingWindow.from : null,
-          departureFrom
-        )}`,
-        status: 400,
-        shouldBeCaptured: false,
-      });
-    }
-
-    // The client-supplied `kitId` is untrusted, so each kit is resolved from
-    // its org-proven membership row rather than from the spec.
-    await assertKitsNotBookedElsewhere(
-      {
-        slices: kitSlices.map((slice) => ({
-          assetId: slice.assetId,
-          assetKitId: slice.assetKitId,
-          sourceKitId: null,
-        })),
-        bookingId,
-        from: departureFrom ?? bookingWindow.from,
-        to: bookingWindow.to,
-        organizationId,
-        action: "add to booking",
-        plannedFrom: departureFrom ? bookingWindow.from : null,
-      },
-      tx
-    );
   }
 
   /**
