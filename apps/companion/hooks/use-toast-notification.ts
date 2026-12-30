@@ -7,7 +7,16 @@ const TOAST_DURATION_MS = 1_500;
 
 // ── Types ────────────────────────────────────────────────
 
-export type ScanResult = "found" | "unexpected" | "duplicate" | "error";
+/**
+ * What a toast reports. `short` is an expected pool counted below what was
+ * expected (`scanToastKind` in `lib/audit-result.ts`).
+ */
+export type ScanResult =
+  | "found"
+  | "short"
+  | "unexpected"
+  | "duplicate"
+  | "error";
 
 export type ToastData = {
   type: ScanResult;

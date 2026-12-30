@@ -114,6 +114,24 @@ prints `"ready":false`. Clear when `.quiescent` is not `true`.
 
 📖 Full documentation: [apps/docs/watchdog.md](./apps/docs/watchdog.md).
 
+### Browser Testing
+
+In-browser functional testing of the webapp goes through the
+**`shelf-browser-tester`** subagent, not Claude in Chrome. It drives a local
+headless browser through Playwright MCP, logs in per workspace role from each
+developer's gitignored `.claude/browser-testing/accounts.json`, and runs each
+flow as one call, so it is much faster.
+
+- Dispatch one tester per test and let it work through the roles in sequence.
+  Never run several testers in parallel.
+- Name the roles to test. For permission or role-specific changes it adds every
+  role whose access differs.
+- It never starts the dev server: ask the developer to start it.
+- Use Claude in Chrome only for checks that need the developer's own visible,
+  logged-in browser (UX review, reproducing something only their session shows).
+
+📖 Setup and usage: [apps/docs/browser-testing.md](./apps/docs/browser-testing.md).
+
 ### Database
 
 All database commands run via the `@shelf/database` package (`packages/database/`). This package owns the Prisma schema, migrations, and client generation. The webapp does **not** manage database concerns directly — it consumes `@shelf/database` as a workspace dependency.

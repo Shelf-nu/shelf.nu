@@ -41,6 +41,7 @@ import { useCentredSheetSpan } from "@/lib/use-safe-edges";
 import type { ScannedItem } from "@/hooks/use-audit-init";
 import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
+import { markColor, scannedRowMark } from "@/lib/audit-result";
 import type { PickerSource } from "@/lib/picker-failure";
 import { pickPhoto } from "@/lib/photo-picker";
 
@@ -502,9 +503,10 @@ export function EvidenceModal({
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <Ionicons
-                name={item.isExpected ? "checkmark-circle" : "alert-circle"}
+                name={scannedRowMark(item).icon}
                 size={20}
-                color={item.isExpected ? colors.success : colors.warning}
+                // The row's own mark (`scannedRowMark`), as in the list.
+                color={markColor(scannedRowMark(item), colors)}
               />
               <Text style={styles.headerTitle} numberOfLines={1}>
                 {item.name}
