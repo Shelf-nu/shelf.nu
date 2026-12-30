@@ -296,10 +296,10 @@ export function DateTimePicker({
     // Echo of our OWN emit: the parent reflected back exactly what we just sent
     // through onChange. Local typed text + validity are authoritative here (an
     // invalid value the user is still correcting, or in-progress typing), so do
-    // NOT normalize the text or clear the error. Without this guard, an invalid
-    // blur — which commits "" so required/zod fails instead of submitting the
-    // stale prior value — would bounce back as value="" and erase both the
-    // invalid text and its inline "Please enter a valid date" message.
+    // NOT normalize the text or clear the error. An invalid blur empties the
+    // value so a controlled parent stops using the old date. Without this guard
+    // it would bounce back as value="" and erase the invalid text, its inline
+    // message and with them the field's own validity, which refuses the submit.
     if (nextWire === lastEmittedRef.current) return;
     // Genuine EXTERNAL change (navigating to a different booking, or a sibling
     // field auto-adjusting this one): normalize the text, drop any stale error.
@@ -348,7 +348,7 @@ export function DateTimePicker({
   // (e.g. `dateForDateTimeInputValue` → "YYYY-MM-DDTHH:mm:ss") or an offset; the
   // servers parse with DATE_TIME_FORMAT ("yyyy-MM-dd'T'HH:mm") / "YYYY-MM-DD" and
   // reject anything else. Normalizing here guarantees a canonical wire regardless
-  // of the incoming format. Empty/invalid selection → "" (caught by validation).
+  // of the incoming format. An empty or invalid wire gives "".
   const submittedWire = partsToWire(
     selectedDate,
     mode === "datetime" ? time : "",

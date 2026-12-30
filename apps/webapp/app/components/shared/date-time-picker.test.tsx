@@ -191,11 +191,10 @@ describe("DateTimePicker", () => {
   });
 
   it("surfaces an error and clears the wire when an invalid date is typed then blurred", () => {
-    // why: a stale prior value must never be silently submitted. Seed a valid
-    // wire, replace it with unparseable text, then blur — the field must show
-    // an error and the hidden input (what the form submits) must be empty so
-    // downstream required/zod validation fails instead of accepting the old
-    // value. Fixed wire strings + DD_MM_YYYY prefs keep this tz-independent.
+    // why: leaving the field with unreadable text empties the value, so a
+    // controlled parent stops using the old date. The submit is refused by the
+    // field's own validity, not by the empty value. Fixed wire strings +
+    // DD_MM_YYYY prefs keep this tz-independent.
     render(
       <DateTimePicker name="typed" mode="date" defaultValue="2026-06-22" />
     );
@@ -215,19 +214,18 @@ describe("DateTimePicker", () => {
     expect(text?.value).toBe("invalid");
     // An internal error is surfaced, rendered like the external `error` prop.
     expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
-    // The stale prior wire is cleared — the form won't submit the old value.
+    // The old date is gone from the wire.
     expect(hidden()?.value).toBe("");
   });
 
   it("preserves the inline error and invalid text on invalid blur in CONTROLLED mode", () => {
     // why: the booking Start/End date fields are CONTROLLED (value={state} +
-    // onChange={setState}). On invalid blur the picker commits "" so
-    // required/zod fails instead of submitting the stale prior value; the parent
-    // reflects that back as value="". Without the lastEmittedRef echo-guard, the
-    // controlled sync effect would then treat that echo as an external change
-    // and wipe BOTH the invalid text and the "Please enter a valid date"
-    // message — leaving the user at an empty field with no explanation. This
-    // asserts they survive the parent round-trip.
+    // onChange={setState}). On invalid blur the picker commits "" so the parent
+    // stops using the old date, and the parent reflects that back as value="".
+    // Without the lastEmittedRef echo-guard, the controlled sync effect would
+    // treat that echo as an external change and wipe BOTH the invalid text and
+    // the "Please enter a valid date" message, and the form could submit an
+    // empty date. This asserts they survive the parent round-trip.
     function ControlledWrapper() {
       // Mirrors dates.tsx: parent owns the wire and reflects onChange back.
       const [v, setV] = useState("2026-06-22");
@@ -248,11 +246,11 @@ describe("DateTimePicker", () => {
     fireEvent.change(text!, { target: { value: "invalid" } });
     fireEvent.blur(text!);
 
-    // Invalid text survives the value="" echo (was wiped before the fix).
+    // Invalid text survives the value="" echo.
     expect(text?.value).toBe("invalid");
     // Inline error survives the controlled round-trip.
     expect(screen.getByText(UNREADABLE_MESSAGE)).toBeTruthy();
-    // Submitted wire is empty so the form rejects the stale prior value.
+    // The old date is gone from the wire.
     expect(hidden()?.value).toBe("");
   });
 
