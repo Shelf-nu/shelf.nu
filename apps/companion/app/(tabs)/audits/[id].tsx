@@ -1388,8 +1388,9 @@ function AuditDetailContent({ id }: { id: string }) {
               only when the audit is PENDING/ACTIVE *and* audits.complete.ts
               would accept the caller. That is an assignee, or a role that sees
               every audit; with two or more assignees, only a role that manages
-              other people's audits. It is as of the last load: a second
-              assignee added since then makes completing answer 403.
+              other people's audits. It is as of the last load: for any other
+              role, a second assignee added since then makes completing answer
+              403.
             */}
             {isActive && canComplete && (
               <TouchableOpacity
