@@ -6,7 +6,7 @@
  */
 import type { ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
-import { createStore, Provider } from "jotai";
+import { createStore, Provider, useAtomValue } from "jotai";
 import { describe, expect, it } from "vitest";
 import {
   selectedBulkItemsAtom,
@@ -65,6 +65,42 @@ describe("useSeedFormSelection", () => {
     });
 
     expect(selectedIds()).toEqual(["kit-b"]);
+  });
+
+  it("keeps the seeded items when the picker is the first to read the selection", () => {
+    // The selection clears itself when its first reader mounts. A picker over
+    // an empty list (a fresh load with a search that matches nothing attached)
+    // is that first reader, and a cleared selection would submit every
+    // attached item as removed.
+    const store = createStore();
+    const { result } = renderHook(
+      () => {
+        useSeedFormSelection("location-1", [{ id: "kit-a" }, { id: "kit-b" }]);
+        return useAtomValue(selectedBulkItemsAtom);
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      }
+    );
+
+    expect(result.current.map((item) => item.id)).toEqual(["kit-a", "kit-b"]);
+  });
+
+  it("still starts an index page's selection empty when its first reader mounts", () => {
+    // A selection that is not form state must not carry over from a page
+    // whose readers have all unmounted.
+    const store = createStore();
+    store.set(selectedBulkItemsAtom, [{ id: "asset-left-over" }]);
+
+    const { result } = renderHook(() => useAtomValue(selectedBulkItemsAtom), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <Provider store={store}>{children}</Provider>
+      ),
+    });
+
+    expect(result.current).toEqual([]);
   });
 
   it("seeds again for a different entity", () => {
