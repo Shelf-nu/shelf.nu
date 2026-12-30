@@ -38,6 +38,67 @@ test("a booking push opens the booking in the Bookings tab", () => {
   });
 });
 
+test("a mention push that names its comment opens the booking's comments at that comment", () => {
+  assert.deepEqual(
+    resolvePushRoute(
+      payload({ url: "/bookings/bk_1/activity?comment=note_7&orgId=org_a" })
+    ),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1&comment=note_7",
+      organizationId: "org_a",
+    }
+  );
+});
+
+test("a comments path without a comment opens the comments at the top", () => {
+  assert.deepEqual(
+    resolvePushRoute(payload({ url: "/bookings/bk_1/activity" })),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1",
+      organizationId: "org_a",
+    }
+  );
+});
+
+test("a comments push reads its workspace from the path when the payload names none", () => {
+  assert.deepEqual(
+    resolvePushRoute({
+      url: "/bookings/bk_1/activity?comment=note_7&orgId=org_b",
+      category: "bookings",
+    }),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1&comment=note_7",
+      organizationId: "org_b",
+    }
+  );
+});
+
+test("a comment value that is not a plain record id is left out", () => {
+  for (const comment of ["a%2Fb", "x%26id%3Devil", "../up", "a".repeat(200)]) {
+    assert.deepEqual(
+      resolvePushRoute(
+        payload({ url: `/bookings/bk_1/activity?comment=${comment}` })
+      ),
+      {
+        tabRoot: "/(tabs)/bookings",
+        href: "/(tabs)/bookings/activity?id=bk_1",
+        organizationId: "org_a",
+      },
+      comment
+    );
+  }
+});
+
+test("the comments screen is never read as a booking id", () => {
+  assert.equal(
+    resolvePushRoute(payload({ url: "/bookings/activity?comment=note_7" })),
+    null
+  );
+});
+
 test("an audit push opens the audit, from its overview path or its bare path", () => {
   const expected = {
     tabRoot: "/(tabs)/audits",

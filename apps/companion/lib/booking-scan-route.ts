@@ -73,6 +73,22 @@ export type StackRoute = {
 };
 
 /**
+ * Whether a route is the detail screen of this booking.
+ *
+ * @param route - A route of the Bookings stack, if any
+ * @param bookingId - The booking
+ * @returns true when the route shows that booking
+ */
+export function isBookingDetailRoute(
+  route: Pick<StackRoute, "name" | "params"> | undefined,
+  bookingId: string
+): boolean {
+  if (route?.name !== BOOKING_DETAIL_ROUTE_NAME) return false;
+  const params = route.params as { id?: unknown } | undefined;
+  return params?.id === bookingId;
+}
+
+/**
  * Whether the booking scanner sits directly on the booking it scans for.
  *
  * The booking screen is the only way in: it pushes the scanner on top of
@@ -96,9 +112,7 @@ export function sitsOnItsBooking(
   // The pushed screen renders once before the stack lists it, while the push
   // is still in flight: then the route below it is the stack's current top.
   const below = index === -1 ? routes[routes.length - 1] : routes[index - 1];
-  if (below?.name !== BOOKING_DETAIL_ROUTE_NAME) return false;
-  const params = below.params as { id?: unknown } | undefined;
-  return params?.id === bookingId;
+  return isBookingDetailRoute(below, bookingId);
 }
 
 /**

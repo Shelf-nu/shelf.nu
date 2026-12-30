@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { getPlacementBreakdownAtLocation, getUnitsAtLocation } from "./utils";
+import {
+  editableQuantityByAsset,
+  getPlacementBreakdownAtLocation,
+  getUnitsAtLocation,
+} from "./utils";
 
 /** A row placed by hand. */
 const manual = (locationId: string, quantity: number) => ({
@@ -221,5 +225,33 @@ describe("getPlacementBreakdownAtLocation", () => {
         locationId: "loc-studio",
       }).kits
     ).toEqual([{ kit: KIT_B1.kit, quantity: 3 }]);
+  });
+});
+
+describe("editableQuantityByAsset", () => {
+  const byHand = (assetId: string, quantity: number) => ({
+    assetId,
+    quantity,
+    assetKitId: null,
+  });
+  const byKit = (assetId: string, quantity: number) => ({
+    assetId,
+    quantity,
+    assetKitId: "ak-1",
+  });
+
+  it("returns the quantity of the row placed by hand, whatever the row order", () => {
+    expect(
+      editableQuantityByAsset([byHand("cables", 5), byKit("cables", 3)])
+    ).toEqual(new Map([["cables", 5]]));
+    expect(
+      editableQuantityByAsset([byKit("cables", 3), byHand("cables", 5)])
+    ).toEqual(new Map([["cables", 5]]));
+  });
+
+  it("falls back to the kit-driven row of an asset no one placed by hand", () => {
+    expect(editableQuantityByAsset([byKit("cables", 3)])).toEqual(
+      new Map([["cables", 3]])
+    );
   });
 });

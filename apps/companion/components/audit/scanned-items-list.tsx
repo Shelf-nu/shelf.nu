@@ -25,6 +25,12 @@ import React, { useCallback } from "react";
 import { View, Text, FlatList, TouchableOpacity, Image } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { auditCountLabel } from "@shelf/labels";
+import {
+  auditRowResultKey,
+  markColor,
+  scannedRowMark,
+  scannedRowSpokenLabel,
+} from "@/lib/audit-result";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
@@ -82,12 +88,15 @@ export function ScannedItemsList({
         },
         item.unitOfMeasure
       );
-      // Only a listed asset has an expectation to fall short of.
-      const isShort =
-        item.isExpected &&
-        typeof item.foundQuantity === "number" &&
-        typeof item.expectedQuantity === "number" &&
-        item.foundQuantity < item.expectedQuantity;
+      // How the row reads by the shared rule: only a listed asset can be
+      // counted short or not counted; an unexpected one stays unexpected.
+      const resultKey = auditRowResultKey({
+        status: item.isExpected ? "FOUND" : "UNEXPECTED",
+        expectedQuantity: item.expectedQuantity,
+        foundQuantity: item.foundQuantity,
+      });
+      const isShort = resultKey === "countedShort";
+      const mark = scannedRowMark(item);
 
       // A scan whose asset was deleted has nothing left to attach evidence to:
       // the AuditAsset row went with the asset, so the evidence sheet has no
@@ -114,18 +123,16 @@ export function ScannedItemsList({
           // why: the visible "Found" label was removed as redundant, but a
           // screen reader has no tab context and no colour, so the state stays
           // in the spoken label along with the location.
-          accessibilityLabel={`${item.name?.trim() || "Untitled asset"}, ${
-            item.isExpected ? "found" : "unexpected, not on this audit"
-          }${countLabel ? `, ${countLabel}` : ""}${
-            item.locationName ? `, at ${item.locationName}` : ""
-          }${hasEvidence ? `, ${evidenceLabel}` : ""}${
-            syncFailed ? ", not synced" : ""
-          }${isDeleted ? "." : ". Tap to add notes or photos."}`}
+          accessibilityLabel={scannedRowSpokenLabel(item, {
+            countLabel,
+            evidenceLabel: hasEvidence ? evidenceLabel : null,
+          })}
         >
           <Ionicons
-            name={item.isExpected ? "checkmark-circle" : "alert-circle"}
+            name={mark.icon}
             size={18}
-            color={item.isExpected ? colors.success : colors.warning}
+            // A tick only for a line found in full (`scannedRowMark`).
+            color={markColor(mark, colors)}
           />
           {item.thumbnailImage ? (
             <Image

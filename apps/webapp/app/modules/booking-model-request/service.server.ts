@@ -695,7 +695,7 @@ export function measureModelPoolPeak(
 }
 
 /** The refusal for a model id the caller's workspace does not hold. */
-function assetModelNotFound(): ShelfError {
+export function assetModelNotFound(): ShelfError {
   return new ShelfError({
     cause: null,
     label,
@@ -746,8 +746,38 @@ export async function lockAssetModelsForReservation(
   assetModelIds: string[],
   organizationId: string
 ): Promise<void> {
+  const ids = [...new Set(assetModelIds)];
+  const locked = await lockExistingAssetModelsForReservation(
+    tx,
+    ids,
+    organizationId
+  );
+  if (locked.size < ids.length) throw assetModelNotFound();
+}
+
+/**
+ * {@link lockAssetModelsForReservation} without the refusal: takes the same
+ * `FOR UPDATE` locks, in the same order and workspace scope, and returns the
+ * models it found instead of throwing when one is missing.
+ *
+ * For a caller that read the model ids off assets before locking them, where a
+ * missing model was deleted in between and its assets now have none. Such a
+ * caller re-reads the assets under their lock and checks their models against
+ * the returned set, rather than failing on a model nobody holds any more.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param assetModelIds - Models whose pools are being claimed; duplicates are
+ *   ignored, and an empty list issues no query
+ * @param organizationId - The caller's authenticated organization id
+ * @returns The models locked: those that exist in the workspace
+ */
+export async function lockExistingAssetModelsForReservation(
+  tx: RawQueryClient,
+  assetModelIds: string[],
+  organizationId: string
+): Promise<Set<string>> {
   const ids = [...new Set(assetModelIds)].sort();
-  if (ids.length === 0) return;
+  if (ids.length === 0) return new Set();
 
   // Column names are literal: `AssetModel` declares no `@map`.
   // @see {@link file://./../../../../../.claude/rules/raw-sql-respects-prisma-map.md}
@@ -757,8 +787,53 @@ export async function lockAssetModelsForReservation(
     ORDER BY id COLLATE "C"
     FOR UPDATE
   `;
+  return new Set((rows ?? []).map((row) => row.id));
+}
 
-  if (!rows || rows.length < ids.length) throw assetModelNotFound();
+/**
+ * Locks the models whose pools a change is about to shrink: archiving an
+ * asset, or taking it out of service. "Create assets from stock" takes the
+ * same lock on the model its new assets join.
+ *
+ * `FOR NO KEY UPDATE` is the weakest lock that still waits for, and is waited
+ * on by, a reservation's {@link lockAssetModelsForReservation} (`FOR UPDATE`),
+ * so a reservation either measures the pool before the change or after it.
+ * Unlike `FOR UPDATE` it does not block the key-share lock a row pointing at
+ * the model takes through its foreign key. Linking an asset to the model locks
+ * the asset row and then takes that key-share lock, so with `FOR UPDATE` here
+ * a change holding the model and waiting on that asset would deadlock with it.
+ * A model being deleted waits for this lock too.
+ *
+ * A model already deleted matches no row and is left out of the returned set:
+ * its assets now have no model, which the caller reads under its asset lock. A
+ * caller that needs the model to exist checks the set and throws
+ * {@link assetModelNotFound}.
+ * Ids are locked in the same byte order as {@link lockAssetModelsForReservation},
+ * scoped by `organizationId`.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param assetModelIds - Models whose pools are shrinking; duplicates are
+ *   ignored, and an empty list issues no query
+ * @param organizationId - The caller's authenticated organization id
+ * @returns The models locked: those that still exist in the workspace
+ */
+export async function lockAssetModelPoolsForShrink(
+  tx: RawQueryClient,
+  assetModelIds: string[],
+  organizationId: string
+): Promise<Set<string>> {
+  const ids = [...new Set(assetModelIds)].sort();
+  if (ids.length === 0) return new Set();
+
+  // Column names are literal: `AssetModel` declares no `@map`.
+  // @see {@link file://./../../../../../.claude/rules/raw-sql-respects-prisma-map.md}
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "AssetModel"
+    WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
+    ORDER BY id COLLATE "C"
+    FOR NO KEY UPDATE
+  `;
+  return new Set((rows ?? []).map((row) => row.id));
 }
 
 /**
@@ -2231,9 +2306,11 @@ export const MODEL_SHORTFALL_BOOKING_STATUSES = [
  * no longer fits is refused when it is reserved, so its owner should hear
  * about it now, not then.
  *
- * Advisory: the archive goes ahead once the user confirms, so this takes no
- * model lock. A reservation written concurrently is measured by its own
- * guards.
+ * The caller holds the models' locks ({@link lockAssetModelsForReservation}),
+ * the lock a reservation measures the pool under. So a reservation either
+ * committed before this read, and is measured here, or waits and then
+ * measures the pool without the archived units. The archive still goes ahead
+ * once the user confirms.
  *
  * @param args.assetModelIds - Models of the assets being archived
  * @param args.organizationId - The caller's workspace

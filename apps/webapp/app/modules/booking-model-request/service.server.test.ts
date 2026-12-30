@@ -34,7 +34,9 @@ import {
   getBookingModelTabData,
   measureModelPoolPeak,
   measureModelRequestsForBooking,
+  lockAssetModelPoolsForShrink,
   lockAssetModelsForReservation,
+  lockExistingAssetModelsForReservation,
   materializeModelRequestForAsset,
   MAX_MODELS_PER_RESERVATION_BATCH,
   removeBookingModelRequest,
@@ -7534,5 +7536,83 @@ describe("lockAssetModelsForReservation", () => {
     await lockAssetModelsForReservation(tx, [], ORG_ID);
 
     expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("lockExistingAssetModelsForReservation", () => {
+  it("takes FOR UPDATE in id order and returns the models found, without refusing", async () => {
+    expect.assertions(3);
+    // why: the lock is raw SQL; model-gone was deleted after the caller read it.
+    const tx = {
+      $queryRaw: vitest.fn().mockResolvedValue([{ id: "model-a" }]),
+    };
+
+    const locked = await lockExistingAssetModelsForReservation(
+      tx,
+      ["model-gone", "model-a"],
+      ORG_ID
+    );
+
+    const [strings, ids] = tx.$queryRaw.mock.calls[0];
+    expect((strings as TemplateStringsArray).join("?")).toMatch(
+      /ORDER BY id COLLATE "C"\s+FOR UPDATE/
+    );
+    expect(joinedValues(ids)).toEqual(["model-a", "model-gone"]);
+    expect([...locked]).toEqual(["model-a"]);
+  });
+});
+
+describe("lockAssetModelPoolsForShrink", () => {
+  /**
+   * why: the lock is raw SQL, so the stub stands in for the transaction and
+   * answers with the rows the statement would find.
+   */
+  function lockTx(rows: Array<{ id: string }>) {
+    return { $queryRaw: vitest.fn().mockResolvedValue(rows) };
+  }
+
+  it("takes FOR NO KEY UPDATE on every model in one workspace-scoped statement, in id order", async () => {
+    expect.assertions(5);
+    const tx = lockTx([{ id: "model-a" }, { id: "model-b" }]);
+
+    const locked = await lockAssetModelPoolsForShrink(
+      tx,
+      ["model-b", "model-a", "model-b"],
+      ORG_ID
+    );
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ids, organizationId] = tx.$queryRaw.mock.calls[0];
+    const sql = (strings as TemplateStringsArray).join("?");
+    // A row pointing at the model takes a key-share lock, which FOR UPDATE
+    // would block and FOR NO KEY UPDATE does not.
+    expect(sql).toMatch(/ORDER BY id COLLATE "C"\s+FOR NO KEY UPDATE/);
+    expect(joinedValues(ids)).toEqual(["model-a", "model-b"]);
+    expect(organizationId).toBe(ORG_ID);
+    expect([...locked].sort()).toEqual(["model-a", "model-b"]);
+  });
+
+  it("returns only the models that still exist, without refusing", async () => {
+    expect.assertions(1);
+    // model-gone was deleted after the caller read it.
+    const tx = lockTx([{ id: "model-a" }]);
+
+    const locked = await lockAssetModelPoolsForShrink(
+      tx,
+      ["model-a", "model-gone"],
+      ORG_ID
+    );
+
+    expect([...locked]).toEqual(["model-a"]);
+  });
+
+  it("issues no statement when there is nothing to lock", async () => {
+    expect.assertions(2);
+    const tx = lockTx([]);
+
+    const locked = await lockAssetModelPoolsForShrink(tx, [], ORG_ID);
+
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(locked.size).toBe(0);
   });
 });

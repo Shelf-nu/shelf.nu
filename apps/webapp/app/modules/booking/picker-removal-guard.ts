@@ -70,13 +70,18 @@ export function describePickerRemovalBlock(
  *
  * @param selected - The selection as it stands
  * @param items - Attached items that must be ticked
- * @returns `selected` itself when nothing is missing, else it plus the missing items
+ * @returns `selected` itself when nothing is missing, else it plus the
+ *   missing items, each id once even when `items` names it twice
  */
 export function withItemsTicked<T extends { id: string }>(
   selected: T[],
   items: T[]
 ): T[] {
-  const selectedIds = new Set(selected.map((item) => item.id));
-  const missing = items.filter((item) => !selectedIds.has(item.id));
+  const tickedIds = new Set(selected.map((item) => item.id));
+  const missing = items.filter((item) => {
+    if (tickedIds.has(item.id)) return false;
+    tickedIds.add(item.id);
+    return true;
+  });
   return missing.length > 0 ? [...selected, ...missing] : selected;
 }

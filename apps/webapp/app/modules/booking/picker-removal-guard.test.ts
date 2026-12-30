@@ -77,4 +77,11 @@ describe("withItemsTicked", () => {
   it("never ticks an out item twice", () => {
     expect(withItemsTicked<Item>([camera], [camera])).toEqual([camera]);
   });
+
+  it("ticks once an item that is named twice", () => {
+    expect(withItemsTicked<Item>([tripod], [lens, lens])).toEqual([
+      tripod,
+      lens,
+    ]);
+  });
 });

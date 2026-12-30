@@ -1,9 +1,9 @@
 /**
  * OutOfServiceCard: the red card under an out-of-service asset's title that
  * says why it is out of service, since when, by whom, and when it is expected
- * back, with an "Overdue" mark once that date has passed. The "By" line is
- * left out when the server names nobody (the member is gone, or an older
- * server), as on the web card.
+ * back, with an "Overdue" mark once that date has passed, then whether it
+ * comes back available for bookings. The "By" line is left out when the server
+ * names nobody (the member is gone, or an older server), as on the web card.
  *
  * Every member who can see the asset sees the card, whatever their role. The
  * "Put back in service" action shows only for members holding
@@ -43,8 +43,8 @@ type OutOfServiceCardProps = {
 /**
  * The out-of-service card.
  *
- * @param props.card - Reason, since, by whom, expected back and the overdue
- *   flag
+ * @param props.card - Reason, since, by whom, expected back, the overdue flag
+ *   and whether it comes back bookable
  * @param props.onPutBack - The put-back action, for members who may
  * @param props.busy - Whether the put-back is in flight
  * @returns The card element
@@ -88,6 +88,9 @@ export const OutOfServiceCard = memo(function OutOfServiceCard({
             </View>
           ) : null}
         </View>
+      ) : null}
+      {card.comesBack ? (
+        <Text style={styles.meta}>{card.comesBack}</Text>
       ) : null}
       {onPutBack ? (
         busy ? (

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { isUnconfirmedReport } from "../problem-report";
+import { isUnconfirmedRequest } from "../request-outcome";
 import { extractErrorDetails } from "./error-details";
 import {
   readReportProblemAnswer,
@@ -121,7 +121,7 @@ test("a send with no answer by the deadline settles as unconfirmed and aborts th
 
     assert.equal(aborts, 1);
     assert.deepEqual(answer, { data: null, error: null });
-    assert.equal(isUnconfirmedReport(reportProblemResult(answer)), true);
+    assert.equal(isUnconfirmedRequest(reportProblemResult(answer)), true);
   } finally {
     mock.timers.reset();
   }

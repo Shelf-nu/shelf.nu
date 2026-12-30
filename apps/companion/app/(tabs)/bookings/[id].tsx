@@ -54,7 +54,6 @@ import { useAuth } from "@/lib/auth-context";
 import { userHasPermission } from "@/lib/permissions";
 import { isArchivedAsset } from "@/lib/archived-assets";
 import {
-  activeOutOfServiceMembers,
   assetStateWords,
   bookingOutOfServiceRefusal,
   fullCheckoutButton,
@@ -144,6 +143,7 @@ import {
   type SelectionCounts,
 } from "@/lib/booking-kit-rows";
 import { filterBookingAssets } from "@/lib/booking-search";
+import { bookingCommentsRoute } from "@/lib/resource-path";
 import {
   bookingQuantityCap,
   canEditBookedQuantity,
@@ -1813,9 +1813,6 @@ function BookingDetailScreen({ id }: { id: string }) {
         kit={row.kit}
         name={row.name}
         memberCount={row.members.length}
-        hasOutOfServiceMember={
-          activeOutOfServiceMembers(row.members).length > 0
-        }
         badge={resolveBookingKitBadge({
           kit: row.kit,
           members: row.members,
@@ -2095,6 +2092,15 @@ function BookingDetailScreen({ id }: { id: string }) {
   // Model reservations are item changes, so they share the add gate.
   const canManageModels = canAddItems;
 
+  // The comments route asks the same permission; the booking itself is
+  // already one the caller may see.
+  const canReadComments = userHasPermission({
+    roles: currentOrg?.roles,
+    workspace: currentOrg,
+    entity: "bookingNote",
+    action: "read",
+  });
+
   /**
    * Open the model-reservation manager (the picker's Models tab) for this
    * booking. Editing quantity / adding / removing all live there so the
@@ -2277,6 +2283,36 @@ function BookingDetailScreen({ id }: { id: string }) {
                     <Text style={styles.infoLabel}>Created by</Text>
                     <Text style={styles.infoValue}>{creatorName}</Text>
                   </View>
+                ) : null}
+
+                {/* The booking's comments, on their own screen as the web
+                    shows them on the booking's Activity tab. */}
+                {canReadComments ? (
+                  <TouchableOpacity
+                    style={styles.infoRow}
+                    onPress={() =>
+                      router.push(
+                        `/(tabs)${bookingCommentsRoute(booking.id, null)}`
+                      )
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel="Comments"
+                    accessibilityHint="Opens the comments on this booking"
+                    testID="booking-comments-row"
+                  >
+                    <Ionicons
+                      name="chatbubbles-outline"
+                      size={15}
+                      color={colors.muted}
+                    />
+                    <Text style={styles.infoLabel}>Comments</Text>
+                    <Text style={styles.infoValue}>View</Text>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={15}
+                      color={colors.mutedLight}
+                    />
+                  </TouchableOpacity>
                 ) : null}
               </View>
 

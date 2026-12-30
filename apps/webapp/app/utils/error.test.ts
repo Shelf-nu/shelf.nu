@@ -2,6 +2,7 @@ import {
   ShelfError,
   isAssetQuantityOverAllocationError,
   isDbResourceExhaustionError,
+  isDeadlockError,
   isHandledClientError,
   isIndividualAssetAlreadyPlacedError,
   isLikeShelfError,
@@ -638,6 +639,46 @@ describe(notAllowedMethod.name, () => {
   it("produces an error that flows through makeShelfError without throwing", () => {
     const error = notAllowedMethod("POST");
     expect(() => makeShelfError(error)).not.toThrow();
+  });
+});
+
+describe(isDeadlockError.name, () => {
+  /** An error the way the Prisma client throws it. */
+  const thrown = (message: string, fields: Record<string, unknown> = {}) =>
+    Object.assign(new Error(message), fields);
+
+  it.each([
+    [
+      "a model call",
+      thrown('PostgresError { code: "40P01", message: "deadlock detected" }'),
+    ],
+    [
+      "a raw query",
+      thrown("Raw query failed.", { code: "P2010", meta: { code: "40P01" } }),
+    ],
+    [
+      "Prisma's write conflict code",
+      thrown("Transaction failed due to a write conflict or a deadlock.", {
+        code: "P2034",
+      }),
+    ],
+  ])("recognises a deadlock from %s, also inside a ShelfError", (_, cause) => {
+    expect(isDeadlockError(cause)).toBe(true);
+    expect(
+      isDeadlockError(
+        new ShelfError({ cause, label: "Note", message: "Could not save." })
+      )
+    ).toBe(true);
+  });
+
+  it("leaves every other database error alone", () => {
+    expect(isDeadlockError(thrown("Unique", { code: "P2002" }))).toBe(false);
+    expect(
+      isDeadlockError(
+        thrown("Raw query failed.", { code: "P2010", meta: { code: "53200" } })
+      )
+    ).toBe(false);
+    expect(isDeadlockError(null)).toBe(false);
   });
 });
 

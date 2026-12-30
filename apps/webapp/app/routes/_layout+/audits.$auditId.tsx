@@ -309,6 +309,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     const { session } = await getAuditSessionDetails({
       // Reads `session` only, so no photo is signed here.
       refreshExpectedAssetImages: false,
+      custodyVisibility: { canSeeAllCustody: access.custody.seeAll, userId },
       id: auditId,
       organizationId,
       userOrganizations,

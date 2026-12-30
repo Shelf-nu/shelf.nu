@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { Prisma } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import { MapPin } from "lucide-react";
@@ -51,6 +51,7 @@ import { Td, Th } from "~/components/table";
 import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
 import { db } from "~/database/db.server";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
+import { usePickerRemovals } from "~/hooks/use-picker-removals";
 import { useSeedFormSelection } from "~/hooks/use-seed-form-selection";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { resolveDisplayCode } from "~/modules/barcode/display";
@@ -248,14 +249,9 @@ export default function ManageLocationKits() {
 
   const manageAssetsUrl = `/locations/${location.id}/assets/manage-assets`;
 
-  const removedKits = useMemo(
-    () =>
-      location.kits.filter(
-        (kit) =>
-          !selectedBulkItems.some((selectedItem) => selectedItem.id === kit.id)
-      ),
-    [location.kits, selectedBulkItems]
-  );
+  // Only kits the user unticked: a kit someone else placed here while the
+  // picker is open gets ticked, never submitted as removed.
+  const removedKits = usePickerRemovals(location.kits);
 
   const hasUnsavedChanges = hasSelectionChanges({
     removedCount: removedKits.length,

@@ -153,8 +153,8 @@ export default function KitDetailScreen() {
   const activeMembers = members.filter((asset) => !isArchivedAsset(asset));
   const archivedMembers = members.filter(isArchivedAsset);
   // An active member that is out of service refuses the whole kit for custody
-  // and bookings; the kit has no state of its own, so the badge carries a chip
-  // and Assign Custody says which member holds it up.
+  // and bookings: the badge takes the kit's state from these members, and
+  // Assign Custody says which member holds it up.
   const outOfServiceMembers = activeOutOfServiceMembers(members);
   const assignBlockedReason =
     kitAssignCustodyBlockedReason(members) ??
@@ -534,19 +534,26 @@ const useStyles = createStyles((colors, shadows) => ({
     backgroundColor: colors.backgroundTertiary,
   },
   heroPlaceholder: { justifyContent: "center", alignItems: "center" },
+  // The badges drop under the name when two of them, or large type, leave the
+  // name too little room beside them.
   titleSection: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
-    gap: spacing.md,
+    columnGap: spacing.md,
+    rowGap: spacing.sm,
   },
   title: {
     fontSize: fontSize.xxxl,
     fontWeight: "700",
     color: colors.foreground,
     flex: 1,
+    // Not `flexBasis`: Yoga reads the basis of a row's only flexible child as
+    // 0, and the badges would stay beside a squeezed name.
+    minWidth: 160,
   },
   description: {
     fontSize: fontSize.lg,

@@ -50,6 +50,7 @@ import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
+import { usePickerRemovals } from "~/hooks/use-picker-removals";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
@@ -859,13 +860,17 @@ export default function AddKitsToBooking() {
   const selectedBulkItemsCount = useAtomValue(selectedBulkItemsCountAtom);
   const setDisabledBulkItems = useSetAtom(setDisabledBulkItemsAtom);
 
+  /** The booking's kits, in the shape the selection holds them. */
+  const bookingKits = useMemo(
+    () => bookingKitIds.map((kitId) => ({ id: kitId })),
+    [bookingKitIds]
+  );
+  // Only kits the user unticked: a kit someone else added while the picker
+  // is open gets ticked, never submitted as removed.
+  const removedKits = usePickerRemovals(bookingKits);
   const removedKitIds = useMemo(
-    () =>
-      bookingKitIds.filter(
-        (kitId) =>
-          !selectedBulkItems.some((selectedItem) => selectedItem.id === kitId)
-      ),
-    [bookingKitIds, selectedBulkItems]
+    () => removedKits.map((kit) => kit.id),
+    [removedKits]
   );
 
   const manageAssetsUrl = `/bookings/${
@@ -909,7 +914,7 @@ export default function AddKitsToBooking() {
   const didInitializeSelectedItemsRef = useRef(false);
   if (!didInitializeSelectedItemsRef.current) {
     didInitializeSelectedItemsRef.current = true;
-    seedFormSelection(bookingKitIds.map((kitId) => ({ id: kitId })));
+    seedFormSelection(bookingKits);
   }
 
   /**

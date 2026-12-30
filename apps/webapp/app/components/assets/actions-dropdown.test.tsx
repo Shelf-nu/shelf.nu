@@ -22,6 +22,8 @@
  * - "Take out of service" / "Put back in service" follow `asset: out-of-service`
  *   alone: Owner, Admin and Manager (switch off too) see them, Base and Self
  *   service do not, and only on an individual asset that is not archived.
+ * - "Create assets from stock" shows on a quantity-tracked asset only, and only
+ *   to a caller who may both create and update assets.
  *
  * @see {@link file://./actions-dropdown.tsx}
  * @see {@link file://./../../modules/asset/utils.ts} isIndividualKitMember
@@ -146,7 +148,7 @@ const baseAsset = {
   status: "AVAILABLE",
   quantity: null as number | null,
   unitOfMeasure: null,
-  custody: [],
+  custody: [] as unknown[],
   assetKits: [] as unknown[],
   qrCodes: [],
 };
@@ -533,5 +535,120 @@ describe("ActionsDropdown: out of service", () => {
     expect(
       screen.queryByRole("button", { name: "Put back in service" })
     ).toBeNull();
+  });
+});
+
+describe("ActionsDropdown: create assets from stock", () => {
+  const pool = { type: "QUANTITY_TRACKED", quantity: 10 };
+
+  beforeEach(() => {
+    caller.assign = "anyone";
+  });
+
+  it("links an Administrator to the dialog on a quantity-tracked asset", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu(pool);
+
+    expect(
+      screen.getByRole("link", { name: "Create assets from stock" })
+    ).toHaveAttribute("href", "/overview/create-from-stock");
+  });
+
+  it("is not offered on an individually tracked asset", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu();
+
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+
+  it("is not offered on an archived stock, which cannot change", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+
+    renderMenu({ ...pool, archivedAt: new Date() } as Partial<
+      typeof baseAsset
+    >);
+
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+
+  it("follows the Manager edit switch", () => {
+    caller.roles = withWorkspaceGrants([OrganizationRoles.MANAGER], {
+      managersCanEditAssets: true,
+    });
+    renderMenu(pool);
+    expect(
+      screen.getByRole("link", { name: "Create assets from stock" })
+    ).toBeInTheDocument();
+  });
+
+  it("is not offered to a Manager while the edit switch is off", () => {
+    caller.roles = withWorkspaceGrants([OrganizationRoles.MANAGER], {
+      managersCanEditAssets: false,
+    });
+    renderMenu(pool);
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+
+  it("is not offered to a member who may not create assets", () => {
+    caller.roles = [OrganizationRoles.BASE];
+
+    renderMenu(pool);
+
+    expect(
+      screen.queryByRole("link", { name: "Create assets from stock" })
+    ).toBeNull();
+  });
+});
+
+describe("ActionsDropdown: archiving", () => {
+  const archiveItem = () => screen.getByRole("button", { name: /^archive$/i });
+
+  beforeEach(() => {
+    caller.roles = [OrganizationRoles.ADMIN];
+  });
+
+  it("offers Archive for an available asset, in an available kit too", () => {
+    renderMenu({ assetKits: IN_CAMERA_KIT });
+    expect(archiveItem()).toBeEnabled();
+    expect(archiveItem()).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it.each([
+    [
+      "a quantity-tracked asset",
+      { type: "QUANTITY_TRACKED", quantity: 5 },
+      /quantity-tracked assets can't be archived yet/i,
+    ],
+    [
+      "a checked-out asset",
+      { status: "CHECKED_OUT" },
+      /check the asset in and release any custody/i,
+    ],
+    [
+      "an asset in custody",
+      { status: "IN_CUSTODY", custody: [{ id: "custody-1" }] },
+      /check the asset in and release any custody/i,
+    ],
+    [
+      "a member of a kit in use",
+      {
+        assetKits: [
+          { kit: { id: "kit-1", name: "Camera Kit", status: "IN_CUSTODY" } },
+        ],
+      },
+      /part of a kit that's currently in use/i,
+    ],
+  ])("disables Archive for %s, with its reason", (_, asset, reason) => {
+    renderMenu(asset);
+    expect(archiveItem()).toHaveAttribute("aria-disabled", "true");
+    expect(archiveItem()).toHaveAccessibleDescription(reason);
   });
 });

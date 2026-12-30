@@ -32,7 +32,10 @@ import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import type * as availabilityModule from "~/modules/asset/availability.server";
-import { getAssetAvailabilityBatch } from "~/modules/asset/availability.server";
+import {
+  assertAssetQuantitiesAvailable,
+  getAssetAvailabilityBatch,
+} from "~/modules/asset/availability.server";
 import {
   attributeDispositionsByBookingAsset,
   checkoutSessionsToLogsByAsset,
@@ -382,6 +385,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // why: the booking writes lock the models they measure before their asset
   // rows; the locks themselves are covered in the service's own suite.
   lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  // Answers that every model it is asked for exists.
+  lockExistingAssetModelsForReservation: vitest.fn(
+    (_tx: unknown, ids: string[]) => Promise.resolve(new Set(ids))
+  ),
   findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   loadActorBestEffort: vitest.fn().mockResolvedValue(null),
   reserveModelsUpToAvailability: vitest.fn().mockResolvedValue([]),
@@ -548,7 +555,13 @@ function fakeSliceFindMany(args: { where?: Record<string, unknown> }) {
       .filter((slice) => sliceMatches(slice, where))
       .map((slice) => ({
         ...slice,
-        asset: { id: slice.assetId, title: slice.assetId },
+        asset: {
+          id: slice.assetId,
+          title: slice.assetId,
+          type: store.assetTypes[slice.assetId] ?? AssetType.INDIVIDUAL,
+          unitOfMeasure: null,
+          assetModelId: null,
+        },
       }))
   );
 }
@@ -974,6 +987,11 @@ describe("reserveBooking", () => {
     await reserveBooking(params);
 
     expect(admitWindowChange).toHaveBeenCalledTimes(1);
+    // The pool-wide guard measures the joined slice as well.
+    expect(assertAssetQuantitiesAvailable).toHaveBeenCalledWith(
+      [expect.objectContaining({ assetId: "qt-1", requestedQuantity: 2 })],
+      expect.objectContaining({ tx })
+    );
     expect(bookingLockOrder()).toBeLessThan(
       firstCallOrder(db.bookingAsset.findMany)
     );

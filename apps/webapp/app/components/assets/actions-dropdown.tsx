@@ -6,6 +6,8 @@ import {
   PopoverTrigger,
 } from "@radix-ui/react-popover";
 import {
+  ARCHIVE_SHORTFALL_LABELS,
+  archiveAssetBlockedReason,
   archivedAssetBlockedReason,
   isOutOfService,
   KIT_IN_USE_REINSTATE_REASON,
@@ -117,6 +119,11 @@ const ConditionalActionsDropdown = () => {
     entity: PermissionEntity.asset,
     action: PermissionAction.update,
   });
+  const canCreateAsset = userHasPermission({
+    roles,
+    entity: PermissionEntity.asset,
+    action: PermissionAction.create,
+  });
   /** Delete is its own grant: a member who may edit may still not delete. */
   const canDeleteAsset = userHasPermission({
     roles,
@@ -213,17 +220,16 @@ const ConditionalActionsDropdown = () => {
     shortfallWarning !== null && shortfallWarning !== dismissedWarning;
   /**
    * Why archiving is blocked for this asset, if at all. Mirrors the server
-   * guard in `archiveAsset` so the UI explains the disabled state up-front.
+   * guard in `archiveAsset` so the UI explains the disabled state up-front;
+   * the phone shows the same reason from `@shelf/labels`.
    */
-  const archiveDisabledReason: { reason: string } | false = isQtyTracked
-    ? { reason: "Quantity-tracked assets can't be archived yet." }
-    : assetIsCheckedOut || assetCanBeReleased
-    ? {
-        reason:
-          "Check the asset in and release any custody before archiving it.",
-      }
-    : assetIsPartOfUnavailableKit
-    ? { reason: "This asset is part of a kit that's currently in use." }
+  const archiveBlockedReason = archiveAssetBlockedReason({
+    isQuantityTracked: isQtyTracked,
+    isInUse: assetIsCheckedOut || assetCanBeReleased,
+    isInUnavailableKit: assetIsPartOfUnavailableKit,
+  });
+  const archiveDisabledReason: { reason: string } | false = archiveBlockedReason
+    ? { reason: archiveBlockedReason }
     : false;
 
   /**
@@ -330,6 +336,31 @@ const ConditionalActionsDropdown = () => {
                   >
                     <span className="flex items-center gap-2">
                       <ArrowUpDownIcon className="size-5" /> Adjust quantity
+                    </span>
+                  </Button>
+                </div>
+              </When>
+              {/* Creates assets and lowers the pool, so it needs both grants.
+                  Hidden on an archived pool, whose stock cannot change. */}
+              <When
+                truthy={
+                  isQtyTracked &&
+                  canUpdateAsset &&
+                  canCreateAsset &&
+                  !isArchived
+                }
+              >
+                <div className="border-b px-0 py-1 md:p-0">
+                  <Button
+                    to="overview/create-from-stock"
+                    role="link"
+                    variant="link"
+                    className="justify-start px-4 py-3 text-gray-700 hover:bg-slate-100 hover:text-gray-700"
+                    width="full"
+                    onClick={handleMenuClose}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Icon icon="duplicate" /> Create assets from stock
                     </span>
                   </Button>
                 </div>
@@ -711,7 +742,9 @@ const ConditionalActionsDropdown = () => {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Model reservations affected</AlertDialogTitle>
+            <AlertDialogTitle>
+              {ARCHIVE_SHORTFALL_LABELS.TITLE}
+            </AlertDialogTitle>
             <AlertDialogDescription>{shortfallWarning}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -738,7 +771,7 @@ const ConditionalActionsDropdown = () => {
                   );
                 }}
               >
-                Archive anyway
+                {ARCHIVE_SHORTFALL_LABELS.CONFIRM}
               </Button>
             </div>
           </AlertDialogFooter>
