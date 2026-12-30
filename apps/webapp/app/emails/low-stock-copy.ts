@@ -126,6 +126,7 @@ const CATEGORY_ORDER: ConsumptionCategory[] = [
   "CONSUME",
   "LOSS",
   "DAMAGE",
+  "INDIVIDUALIZED",
   "CHECKOUT",
   "RETURN",
   "RESTOCK",
@@ -245,6 +246,8 @@ function movementHead(
       return `${qty} reported lost`;
     case "DAMAGE":
       return `${qty} reported damaged`;
+    case "INDIVIDUALIZED":
+      return `${qty} turned into individual assets`;
     case "RETURN":
       return `${qty} returned`;
     case "RESTOCK":

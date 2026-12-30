@@ -1,21 +1,25 @@
 // @vitest-environment node
 /**
- * Route action tests for `/audits/:auditId/duplicate`.
+ * Route tests for `/audits/:auditId/duplicate`.
  *
- * The service decides who carries over to the copy; the route decides who is
- * told. These tests pin that wiring: the carried-over team gets the assignment
- * email for the NEW audit, and the person who clicked Duplicate is left out
- * even when they are on the team.
+ * Loader: an audit that cannot be duplicated answers with its own status and
+ * reason, which the error page shows.
+ *
+ * Action: the service decides who carries over to the copy; the route decides
+ * who is told. These tests pin that wiring: the carried-over team gets the
+ * assignment email for the NEW audit, and the person who clicked Duplicate is
+ * left out even when they are on the team.
  *
  * @see {@link file://../../../app/routes/_layout+/audits.$auditId.duplicate.tsx}
  * @see {@link file://../../../app/modules/audit/assignment-emails.server.ts}
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createActionArgs } from "@mocks/remix";
+import { createActionArgs, createLoaderArgs } from "@mocks/remix";
 
+import { db } from "~/database/db.server";
 import { sendAuditAssignedEmails } from "~/modules/audit/assignment-emails.server";
 import { duplicateAuditSession } from "~/modules/audit/service.server";
-import { action } from "~/routes/_layout+/audits.$auditId.duplicate";
+import { action, loader } from "~/routes/_layout+/audits.$auditId.duplicate";
 import { ShelfError } from "~/utils/error";
 
 // why: the real service copies the audit in a database transaction; the stub
@@ -36,9 +40,11 @@ vi.mock("~/utils/roles.server", () => ({
   requirePermission: vi.fn().mockResolvedValue({ organizationId: "org-1" }),
 }));
 
-// why: the real db.server connects at module load outside production; the
-// action under test never reads it (only the loader does).
-vi.mock("~/database/db.server", () => ({ db: {} }));
+// why: the real db.server connects at module load outside production; each
+// loader test sets the audit it finds.
+vi.mock("~/database/db.server", () => ({
+  db: { auditSession: { findFirst: vi.fn() } },
+}));
 
 // why: the success toast goes through the server-sent-events emitter, which
 // has no listener in a unit test.
@@ -75,6 +81,60 @@ function duplicate() {
     })
   );
 }
+
+/** Runs the duplicate loader for `audit-original`, returning what it throws. */
+async function openDuplicatePage() {
+  try {
+    return await loader(
+      createLoaderArgs({
+        request: new Request(
+          "http://localhost/audits/audit-original/duplicate"
+        ),
+        context: mockContext,
+        params: { auditId: "audit-original" },
+      })
+    );
+  } catch (thrown) {
+    return thrown;
+  }
+}
+
+describe("duplicate-audit loader", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each(["PENDING", "ACTIVE"])(
+    "answers 400 with the reason for a %s audit",
+    async (status) => {
+      vi.mocked(db.auditSession.findFirst).mockResolvedValue({
+        id: "audit-original",
+        name: "ZZ Test Audit",
+        status,
+        assets: [{ assetId: "asset-1" }],
+      } as never);
+
+      expect(await openDuplicatePage()).toMatchObject({
+        init: { status: 400 },
+        data: {
+          error: {
+            message:
+              "Only completed, cancelled, or archived audits can be duplicated.",
+          },
+        },
+      });
+    }
+  );
+
+  it("answers 404 with the reason for an audit that does not exist", async () => {
+    vi.mocked(db.auditSession.findFirst).mockResolvedValue(null);
+
+    expect(await openDuplicatePage()).toMatchObject({
+      init: { status: 404 },
+      data: { error: { message: "Audit not found." } },
+    });
+  });
+});
 
 describe("duplicate-audit action", () => {
   beforeEach(() => {

@@ -24,7 +24,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useLoaderData, useRouteLoaderData } from "react-router";
+import { useLoaderData } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -57,6 +57,12 @@ vi.mock("~/hooks/use-date-formatter", () => ({
     formatTime: (value: string | Date) => String(value),
     formatDateTime: (value: string | Date) => String(value),
   }),
+}));
+
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
 }));
 
 vi.mock("react-router", async () => {
@@ -132,7 +138,6 @@ vi.mock("@radix-ui/react-popover", () => ({
 }));
 
 const useLoaderDataMock = vi.mocked(useLoaderData);
-const useRouteLoaderDataMock = vi.mocked(useRouteLoaderData);
 
 /* ------------------------- fixture helpers ------------------------- */
 
@@ -395,7 +400,6 @@ function renderDrawer(store: ReturnType<typeof createStore>) {
 describe("PartialCheckoutDrawer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useRouteLoaderDataMock.mockReturnValue({ minimizedSidebar: false });
   });
 
   it("renders without crashing for a booking with mixed asset types", () => {
