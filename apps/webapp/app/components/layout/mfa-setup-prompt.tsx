@@ -144,7 +144,8 @@ function MfaSetupDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        <AlertDialogFooter className="mt-4 flex-col gap-2 sm:flex-col">
+        {/* Stacked buttons: the footer's side-by-side spacing is switched off. */}
+        <AlertDialogFooter className="mt-4 flex-col gap-2 sm:flex-col sm:space-x-0">
           <Button
             type="button"
             variant="primary"
@@ -165,15 +166,16 @@ function MfaSetupDialog({
             </Button>
           </AlertDialogCancel>
           {canDecline ? (
-            <Button
-              type="button"
-              variant="link-gray"
-              className="mx-auto mt-1"
-              disabled={saving}
-              onClick={() => answer("decline")}
-            >
-              Don't ask again
-            </Button>
+            <div className="mt-1 flex justify-center">
+              <Button
+                type="button"
+                variant="link-gray"
+                disabled={saving}
+                onClick={() => answer("decline")}
+              >
+                Don't ask again
+              </Button>
+            </div>
           ) : null}
         </AlertDialogFooter>
 
