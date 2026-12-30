@@ -1,4 +1,6 @@
+import { checkExhaustiveSwitch } from "./check-exhaustive-switch";
 import { formatDate, type ResolvedFormatPrefs } from "./date-format";
+import type { MarkdocTagName } from "./markdoc.config";
 import { cleanMarkdownFormatting } from "./markdown-cleaner";
 
 const decodeHtmlEntities = (text: string): string =>
@@ -34,18 +36,53 @@ const parseMarkdocAttributes = (rawAttributes: string) => {
   return attributes;
 };
 
+/**
+ * A tag that can stand in a note on its own. `raw` is left out: it wraps text
+ * between an opening and a closing tag, which `MARKDOC_TAG_REGEX` never
+ * matches.
+ */
+type NoteTagName = Exclude<MarkdocTagName, "raw">;
+
+/**
+ * Marks where a name belongs while the note around it is cleaned, as
+ * `<mark>index<mark>`. A private-use character: it has no meaning in ordinary
+ * text, and the Markdown cleanup leaves it alone.
+ */
+const NAME_MARK = "\uE000";
+const NAME_MARK_REGEX = /\uE000(\d+)\uE000/g;
+
+/**
+ * Replaces each Markdoc tag with the words it stands for.
+ *
+ * @param text - Raw note content
+ * @param prefs - Fully-resolved format prefs for `{% date %}` tags
+ * @param names - Collects what people typed: the names of records, and the
+ *   values and remarks stored in `name` tags. The returned text holds a mark
+ *   for each instead of the name, so cleaning it cannot change them.
+ */
 const sanitizeMarkdocTags = (
   text: string,
-  prefs: ResolvedFormatPrefs
+  prefs: ResolvedFormatPrefs,
+  names: string[]
 ): string =>
   text.replace(
     MARKDOC_TAG_REGEX,
     (_fullMatch, tagName: string, rawAttributes: string) => {
       const attrs = parseMarkdocAttributes(rawAttributes);
-      switch (tagName) {
+      // The quote is the only character the note writers escape, so any other
+      // entity in a name was typed.
+      const markName = (name = "") =>
+        name
+          ? `${NAME_MARK}${
+              names.push(name.replace(/&quot;/g, '"')) - 1
+            }${NAME_MARK}`
+          : "";
+      // Typed as the registered tags so a missing case fails typecheck. A
+      // stored note can still hold any other tag, which `default` reads.
+      const noteTag = tagName as NoteTagName;
+      switch (noteTag) {
         case "link": {
-          const textAttr = attrs.text ?? attrs.to ?? "";
-          return decodeHtmlEntities(textAttr);
+          return markName(attrs.text ?? attrs.to);
         }
         case "date": {
           const value = attrs.value;
@@ -100,7 +137,19 @@ const sanitizeMarkdocTags = (
           }
           return newText || oldText;
         }
+        case "name": {
+          return markName(attrs.text);
+        }
+        case "tag":
+        case "category_badge": {
+          return markName(attrs.name);
+        }
+        // Thumbnails have no words; the text around the tag stands on its own.
+        case "audit_images": {
+          return "";
+        }
         default: {
+          checkExhaustiveSwitch(noteTag);
           const textAttr = attrs.text ?? "";
           return textAttr ? decodeHtmlEntities(textAttr) : "";
         }
@@ -110,7 +159,9 @@ const sanitizeMarkdocTags = (
 
 /**
  * Strips Markdoc tags from a note and formats any `{% date %}` tags with the
- * caller's resolved date/time preferences.
+ * caller's resolved date/time preferences. Markdown is stripped from the words
+ * around the tags. Names, and the values and remarks in `name` tags, stay as
+ * typed, as on the Activity tab.
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)
@@ -122,10 +173,16 @@ export const sanitizeNoteContent = (
 ): string => {
   if (!content) return "";
 
-  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs);
+  const names: string[] = [];
+  const withoutMarkdoc = sanitizeMarkdocTags(
+    // A mark already in the note would be taken for the place of a name.
+    content.replaceAll(NAME_MARK, ""),
+    prefs,
+    names
+  );
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
   return cleanMarkdownFormatting(decodedEntities, {
     preserveLineBreaks: true,
-  });
+  }).replace(NAME_MARK_REGEX, (mark, index) => names[Number(index)] ?? mark);
 };
