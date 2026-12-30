@@ -144,11 +144,15 @@ describe("getNotificationInbox", () => {
   it("reads only the caller's own rows in the given workspace, newest first with an id tiebreaker", async () => {
     given();
 
-    await inbox(null, 20);
+    const { listedAt } = await inbox(null, 20);
 
     expect(db.notification.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { recipientUserId: READER, organizationId: ORG },
+        where: {
+          recipientUserId: READER,
+          organizationId: ORG,
+          createdAt: { lte: listedAt },
+        },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         // One more than a page, to know whether an older page exists.
         take: 21,
@@ -311,7 +315,11 @@ describe("getNotificationInbox", () => {
     expect(first.items.map((item) => item.id)).toEqual(["n-3", "n-2"]);
     expect(first.isFirstPage).toBe(true);
     const cursor = decodeInboxCursor(first.nextCursor);
-    expect(cursor).toEqual({ createdAt: rows[1].createdAt, id: "n-2" });
+    expect(cursor).toEqual({
+      createdAt: rows[1].createdAt,
+      id: "n-2",
+      listedAt: first.listedAt,
+    });
 
     vi.mocked(db.notification.findMany).mockClear();
     await inbox(first.nextCursor, 2);
@@ -321,6 +329,7 @@ describe("getNotificationInbox", () => {
         where: {
           recipientUserId: READER,
           organizationId: ORG,
+          createdAt: { lte: first.listedAt },
           OR: [
             { createdAt: { lt: rows[1].createdAt } },
             { createdAt: rows[1].createdAt, id: { lt: "n-2" } },
@@ -339,7 +348,11 @@ describe("getNotificationInbox", () => {
       expect(page.isFirstPage).toBe(true);
       expect(db.notification.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { recipientUserId: READER, organizationId: ORG },
+          where: {
+            recipientUserId: READER,
+            organizationId: ORG,
+            createdAt: { lte: page.listedAt },
+          },
         })
       );
     }
@@ -527,9 +540,13 @@ describe("openNotification", () => {
 
 describe("inbox cursors", () => {
   it("round-trip the last row of a page", () => {
-    const row = { createdAt: new Date("2026-12-01T10:00:00.123Z"), id: "n-9" };
+    const cursor = {
+      createdAt: new Date("2026-12-01T10:00:00.123Z"),
+      id: "n-9",
+      listedAt: new Date("2026-12-02T08:30:00.456Z"),
+    };
 
-    expect(decodeInboxCursor(encodeInboxCursor(row))).toEqual(row);
+    expect(decodeInboxCursor(encodeInboxCursor(cursor))).toEqual(cursor);
   });
 
   it("refuse anything else", () => {
@@ -537,8 +554,13 @@ describe("inbox cursors", () => {
       null,
       "",
       encodeForged("2026-12-01T10:00:00.123Z"),
-      encodeForged("not-a-date|n-1"),
-      encodeForged("2026-12-01T10:00:00.123Z|bad id!"),
+      encodeForged("2026-12-01T10:00:00.123Z|n-1"),
+      encodeForged("not-a-date|n-1|2026-12-01T10:00:00.123Z"),
+      encodeForged("2026-12-01T10:00:00.123Z|n-1|not-a-date"),
+      encodeForged("2026-12-01T10:00:00.123Z|bad id!|2026-12-01T10:00:00.123Z"),
+      encodeForged(
+        "2026-12-01T10:00:00.123Z|n-1|2026-12-01T10:00:00.123Z|extra"
+      ),
       "x".repeat(500),
     ]) {
       expect(decodeInboxCursor(value)).toBeNull();

@@ -164,13 +164,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const { perPageParam } = getParamsValues(searchParams);
     const cookie = await updateCookieWithPerPage(request, perPageParam);
 
-    const listedAt = Date.now();
-    const inbox = await getNotificationInbox({
+    const { listedAt, ...inbox } = await getNotificationInbox({
       userId,
       organizationId,
       cursor: searchParams.get("cursor"),
       perPage: cookie.perPage,
-      listedAt: new Date(listedAt),
     });
 
     const header: HeaderData = { title: "Notifications" };
@@ -179,8 +177,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         header,
         modelName: { singular: "notification", plural: "notifications" },
         search: null,
-        // When the list was read; a notification created later is new to it.
-        listedAt,
+        // When the newest page of the list was read, in ms; a notification
+        // created later is new to it.
+        listedAt: listedAt.getTime(),
         ...inbox,
       }),
       { headers: [setCookie(await userPrefs.serialize(cookie))] }

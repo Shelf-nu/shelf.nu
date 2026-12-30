@@ -79,21 +79,42 @@ export type NotificationInboxPage = {
   nextCursor: string | null;
   /** Whether this is the newest page (no cursor was given). */
   isFirstPage: boolean;
+  /**
+   * When the newest page of this list was read. Every older page keeps it, so
+   * a notification that arrives while the reader pages back is new to the
+   * whole list.
+   */
+  listedAt: Date;
 };
 
-/** A position in the inbox: the last row of a page. */
-type InboxCursor = { createdAt: Date; id: string };
+/**
+ * A position in the inbox: the last row of a page, and when the newest page
+ * of the list was read.
+ */
+type InboxCursor = { createdAt: Date; id: string; listedAt: Date };
 
 /**
  * Encodes the last row of a page as an opaque cursor for the next one.
  *
- * @param row - The last row shown
+ * @param cursor - The last row shown, with the list's time
  * @returns A URL-safe string
  */
-export function encodeInboxCursor(row: InboxCursor): string {
-  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`).toString(
-    "base64url"
-  );
+export function encodeInboxCursor(cursor: InboxCursor): string {
+  return Buffer.from(
+    [
+      cursor.createdAt.toISOString(),
+      cursor.id,
+      cursor.listedAt.toISOString(),
+    ].join("|")
+  ).toString("base64url");
+}
+
+/** The time an ISO string {@link encodeInboxCursor} wrote names, or `null`. */
+function readIsoTime(iso: string | undefined): Date | null {
+  const time = new Date(iso ?? "");
+  return !Number.isNaN(time.getTime()) && time.toISOString() === iso
+    ? time
+    : null;
 }
 
 /**
@@ -107,17 +128,15 @@ export function decodeInboxCursor(
   value: string | null | undefined
 ): InboxCursor | null {
   if (!value || value.length > 200) return null;
-  const [iso, id, extra] = Buffer.from(value, "base64url")
+  const [createdIso, id, listedIso, extra] = Buffer.from(value, "base64url")
     .toString("utf8")
     .split("|");
-  if (extra !== undefined || !iso || !id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+  if (extra !== undefined || !id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
     return null;
   }
-  const createdAt = new Date(iso);
-  if (Number.isNaN(createdAt.getTime()) || createdAt.toISOString() !== iso) {
-    return null;
-  }
-  return { createdAt, id };
+  const createdAt = readIsoTime(createdIso);
+  const listedAt = readIsoTime(listedIso);
+  return createdAt && listedAt ? { createdAt, id, listedAt } : null;
 }
 
 /**
@@ -159,10 +178,6 @@ const INBOX_BOOKING_SELECT = {
  * @param args.cursor - The `cursor` search param, or nothing for the newest
  *   page. It only narrows the caller's own rows, so any value is safe.
  * @param args.perPage - Rows per page; out-of-range values use the default
- * @param args.listedAt - Optional: only rows created at or before this time.
- *   The page passes the same time to "Mark all as read", so every row the
- *   list shows is one that marks, and a later arrival waits for the "New
- *   notifications" button.
  * @returns The page; empty when the person is not a member of the workspace
  * @throws {ShelfError} If a database read fails
  */
@@ -171,13 +186,11 @@ export async function getNotificationInbox({
   organizationId,
   cursor: cursorParam,
   perPage: requestedPerPage,
-  listedAt,
 }: {
   userId: string;
   organizationId: string;
   cursor?: string | null;
   perPage: number;
-  listedAt?: Date;
 }): Promise<NotificationInboxPage> {
   const perPage =
     Number.isInteger(requestedPerPage) &&
@@ -186,11 +199,16 @@ export async function getNotificationInbox({
       ? requestedPerPage
       : NOTIFICATION_INBOX_PER_PAGE;
   const cursor = decodeInboxCursor(cursorParam);
+  // Only rows created by this time are listed. "Mark all as read" sends it
+  // back, so every row the list shows is one it marks, and a later arrival
+  // waits for the "New notifications" button.
+  const listedAt = cursor?.listedAt ?? new Date();
   const empty: NotificationInboxPage = {
     items: [],
     perPage,
     nextCursor: null,
     isFirstPage: !cursor,
+    listedAt,
   };
 
   try {
@@ -206,7 +224,7 @@ export async function getNotificationInbox({
     const own = {
       recipientUserId: userId,
       organizationId,
-      ...(listedAt && { createdAt: { lte: listedAt } }),
+      createdAt: { lte: listedAt },
     };
     const found = await db.notification.findMany({
       where: cursor
@@ -239,7 +257,9 @@ export async function getNotificationInbox({
     const rows = found.slice(0, perPage);
     const last = rows[rows.length - 1];
     const nextCursor =
-      found.length > perPage && last ? encodeInboxCursor(last) : null;
+      found.length > perPage && last
+        ? encodeInboxCursor({ ...last, listedAt })
+        : null;
     if (rows.length === 0) return empty;
 
     const bookingIds = unique(rows.map((row) => row.mention?.bookingId));
@@ -345,6 +365,7 @@ export async function getNotificationInbox({
       perPage,
       nextCursor,
       isFirstPage: !cursor,
+      listedAt,
     };
   } catch (cause) {
     throw new ShelfError({

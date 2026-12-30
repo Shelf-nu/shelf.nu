@@ -8,7 +8,7 @@
  * @see {@link file://../../../app/routes/_layout+/notifications.tsx}
  */
 import { OrganizationRoles } from "@prisma/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { db } from "~/database/db.server";
@@ -16,6 +16,7 @@ import {
   encodeInboxCursor,
   NOTIFICATION_WRITE_MAX_MS,
   NOTIFICATION_INBOX_MAX_PER_PAGE,
+  NOTIFICATION_INBOX_PER_PAGE,
 } from "~/modules/notification/inbox.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import {
@@ -130,6 +131,7 @@ describe("notifications page loader", () => {
     const after = {
       createdAt: new Date("2026-12-01T10:00:00.000Z"),
       id: "n-5",
+      listedAt: new Date("2026-12-01T11:00:00.000Z"),
     };
 
     const response = await load(`?cursor=${encodeInboxCursor(after)}`);
@@ -138,7 +140,7 @@ describe("notifications page loader", () => {
       expect.objectContaining({
         where: {
           ...own,
-          createdAt: { lte: new Date(response.data.listedAt as number) },
+          createdAt: { lte: after.listedAt },
           OR: [
             { createdAt: { lt: after.createdAt } },
             { createdAt: after.createdAt, id: { lt: "n-5" } },
@@ -147,6 +149,53 @@ describe("notifications page loader", () => {
       })
     );
     expect(response.data).toMatchObject({ isFirstPage: false });
+  });
+
+  describe("an older page", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("keeps the time the newest page was read, so 'Mark all as read' there leaves a later arrival unread", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const firstReadAt = new Date("2026-12-01T10:00:00.000Z");
+      vi.setSystemTime(firstReadAt);
+      // One row more than a page, so an older page exists.
+      vi.mocked(db.notification.findMany).mockResolvedValue(
+        Array.from({ length: NOTIFICATION_INBOX_PER_PAGE + 1 }, (_, index) => ({
+          id: `n-${index}`,
+          readAt: null,
+          createdAt: new Date(firstReadAt.getTime() - 60_000 * (index + 1)),
+          actorUserId: null,
+          mention: null,
+        })) as never
+      );
+      vi.mocked(db.booking.findMany).mockResolvedValue([]);
+      vi.mocked(db.bookingNote.findMany).mockResolvedValue([]);
+      vi.mocked(db.userOrganization.findMany).mockResolvedValue([]);
+      const newest = await load();
+      const cursor = String(newest.data.nextCursor);
+      expect(newest.data.listedAt).toBe(firstReadAt.getTime());
+
+      // A mention arrives; the reader opens the older page a minute later.
+      const arrivedAt = new Date(firstReadAt.getTime() + 30_000);
+      vi.setSystemTime(firstReadAt.getTime() + 60_000);
+      const older = await load(`?cursor=${cursor}`);
+      expect(older.data.listedAt).toBe(newest.data.listedAt);
+
+      await submit("POST", {
+        intent: "markAll",
+        listedAt: String(older.data.listedAt),
+        shownIds: "n-1",
+      });
+
+      const [{ where }] = vi.mocked(db.notification.updateMany).mock.calls[0];
+      const cutoffs = (where?.OR as { createdAt: { lte: Date } }[]).map(
+        ({ createdAt }) => createdAt.lte.getTime()
+      );
+      expect(cutoffs).toHaveLength(2);
+      expect(Math.max(...cutoffs)).toBeLessThan(arrivedAt.getTime());
+    });
   });
 
   it("saves the chosen page size in the preferences cookie, like the other lists", async () => {

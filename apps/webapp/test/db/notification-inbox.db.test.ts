@@ -137,15 +137,13 @@ describe("notification inbox (real database)", () => {
   const read = (
     organizationId: string,
     cursor: string | null = null,
-    perPage = 20,
-    listedAt?: Date
+    perPage = 20
   ) =>
     inbox.getNotificationInbox({
       userId: users.reader,
       organizationId,
       cursor,
       perPage,
-      listedAt,
     });
 
   /** Every row id, page by page of `perPage`, following the cursors. */
@@ -349,34 +347,36 @@ describe("notification inbox (real database)", () => {
     expect(await unread(orgs.second)).toBe(1);
   });
 
-  it("neither lists nor marks a row created after the list was read", async () => {
-    // The seeded rows were listed and read; the reader's next list was read
-    // a minute before one more mention arrived.
-    await inbox.markAllNotificationsRead({
-      userId: users.reader,
-      organizationId: orgs.main,
-      listedAt: new Date(Date.now() + 60_000),
-    });
-    const listedAt = new Date(Date.now() - 60_000);
+  it("neither lists nor marks, from an older page, a row created after the newest page was read", async () => {
+    // The newest page was read a minute ago, when the seeded rows were
+    // already an hour old; then one more mention arrived.
     await db.notification.updateMany({
       where: { recipientUserId: users.reader, organizationId: orgs.main },
-      data: { createdAt: new Date(listedAt.getTime() - 60_000) },
+      data: { createdAt: new Date(Date.now() - 3_600_000) },
     });
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 60_000 });
+    const newest = await read(orgs.main, null, 1).finally(() =>
+      vi.useRealTimers()
+    );
     await mention("main", [users.reader], "ZZ arrives after the list");
 
-    const page = await read(orgs.main, null, 20, listedAt);
+    const older = await read(orgs.main, newest.nextCursor, 20);
     const marked = await inbox.markAllNotificationsRead({
       userId: users.reader,
       organizationId: orgs.main,
-      listedAt,
+      listedAt: older.listedAt,
+      shownIds: older.items.map((item) => item.id),
     });
 
-    expect(page.items.map((item) => item.excerpt)).not.toContain(
-      "ZZ arrives after the list"
-    );
-    expect(page.items).toHaveLength(3);
-    expect(marked).toBe(0);
+    expect(newest.items).toHaveLength(1);
+    expect(older.items).toHaveLength(2);
+    expect(older.listedAt).toEqual(newest.listedAt);
+    expect(marked).toBe(3);
     expect(await unread(orgs.main)).toBe(1);
+    expect((await read(orgs.main)).items[0]).toMatchObject({
+      excerpt: "ZZ arrives after the list",
+      unread: true,
+    });
   });
 
   it("shows nothing and counts nothing for a workspace the reader left", async () => {
