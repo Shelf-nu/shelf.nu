@@ -38,6 +38,13 @@ export const MFA_PROMPT_SNOOZE_DAYS = 30;
 /** How long "Set up two-factor" hides the prompt for: one day. */
 export const MFA_PROMPT_SETUP_GRACE_MS = DAY_MS;
 
+/**
+ * How long the layout waits for the authenticator lookup before giving up and
+ * hiding the prompt. The lookup is an HTTP call to Supabase on a page load that
+ * otherwise needs only the database, so a slow answer must not hold the page.
+ */
+export const MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS = 1500;
+
 /** The answers the prompt can store. */
 export const MFA_PROMPT_ANSWERS = ["setup", "snooze", "decline"] as const;
 
@@ -114,7 +121,8 @@ export function decideMfaSetupPrompt({
  *
  * Runs `decideMfaSetupPrompt`, then, only when it would show, looks up the
  * person's authenticators so someone who already has one is never asked. If
- * that lookup fails the prompt stays hidden: a reminder is not worth an error.
+ * that lookup fails, or takes longer than `MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS`,
+ * the prompt stays hidden: a reminder is not worth an error or a slow page.
  *
  * @param args.userId - The signed-in user
  * @returns `{ show: false }`, or `{ show: true, canDecline }`
@@ -126,8 +134,20 @@ export async function getMfaSetupPrompt({
   const decision = decideMfaSetupPrompt(args);
   if (!decision.show) return decision;
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return (await hasVerifiedFactor(userId)) ? { show: false } : decision;
+    // The SDK takes no abort signal, so the lookup is raced, not cancelled:
+    // a late answer is simply ignored.
+    const outcome = await Promise.race([
+      hasVerifiedFactor(userId).then((has) => (has ? "has" : "none")),
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(
+          () => resolve("timeout"),
+          MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS
+        );
+      }),
+    ]);
+    return outcome === "none" ? decision : { show: false };
   } catch (cause) {
     Logger.error(
       new ShelfError({
@@ -139,6 +159,8 @@ export async function getMfaSetupPrompt({
       })
     );
     return { show: false };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

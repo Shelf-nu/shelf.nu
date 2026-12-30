@@ -24,6 +24,7 @@ vi.mock("./factors.server", () => ({
 vi.mock("~/utils/logger", () => ({ Logger: { error: mocks.loggerError } }));
 
 import {
+  MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS,
   MFA_PROMPT_SNOOZE_DAYS,
   answerMfaSetupPrompt,
   getMfaSetupPrompt,
@@ -106,6 +107,20 @@ describe("getMfaSetupPrompt", () => {
 
     await expect(ask()).resolves.toEqual({ show: false });
     expect(mocks.loggerError).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays hidden when the authenticator lookup is too slow, without holding the page", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.hasVerifiedFactor.mockReturnValue(new Promise(() => {}));
+
+      const result = ask();
+      await vi.advanceTimersByTimeAsync(MFA_PROMPT_FACTOR_LOOKUP_TIMEOUT_MS);
+
+      await expect(result).resolves.toEqual({ show: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not ask a session that completed the second step, without a lookup", async () => {
