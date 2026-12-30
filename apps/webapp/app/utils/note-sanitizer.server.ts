@@ -146,8 +146,10 @@ const sanitizeMarkdocTags = (
           return decodeHtmlEntities(status);
         }
         case "description": {
-          const oldText = decodeHtmlEntities(attrs.oldText ?? "");
-          const newText = decodeHtmlEntities(attrs.newText ?? "");
+          // Typed text, like the names: it prints as typed, backslashes and
+          // Markdown characters included.
+          const oldText = markName(attrs.oldText);
+          const newText = markName(attrs.newText);
           if (oldText && newText) {
             return `${oldText} -> ${newText}`;
           }
@@ -238,19 +240,22 @@ function spaceMentionWords(text: string): string {
 /**
  * What the author typed literally, read left to right in one pass: a Markdown
  * backslash escape (a backslash before ASCII punctuation, captured as
- * `escaped`), a fenced code block (its fence, a run of three or more
- * backticks closed by a run of the same length, captured as `fence`) or an inline
- * code span (its delimiter captured as `ticks`, its inside as `code`). One
- * pass is what keeps them apart: an escaped backtick is taken as an escape
- * before it can open or close a code span, and a backslash inside a code span
- * is never read as an escape.
+ * `escaped`), a line break the editor stores as a backslash at the end of a
+ * line (Shift+Enter; no group), a fenced code block (its fence, a run of three
+ * or more backticks closed by a run of the same length, captured as `fence`)
+ * or an inline code span (its delimiter captured as `ticks`, its inside as
+ * `code`). One pass is what keeps them apart: an escaped backtick is taken as
+ * an escape before it can open or close a code span, and a backslash inside a
+ * code span is never read as an escape.
  *
  * An inline code span opens with a run of backticks and closes with a run of
  * the same length, so code that holds a backtick is written between longer
  * runs: the editor stores `` a`b `` for the code "a`b".
+ *
+ * The pattern stays linear in the length of the note.
  */
 const LITERAL_TEXT =
-  /\\(?<escaped>[!-/:-@[-`{-~])|(?<!`)(?<fence>`{3,})[\s\S]*?\k<fence>(?!`)|(?<!`)(?<ticks>`+)(?!`)(?<code>[^\n]*?[^`\n])\k<ticks>(?!`)/g;
+  /\\(?:(?<escaped>[!-/:-@[-`{-~])|\r?\n)|(?<!`)(?<fence>`{3,})(?!`)[\s\S]*?\k<fence>(?!`)|(?<!`)(?<ticks>`+)(?!`)(?<code>[^\n]*?[^`\n])\k<ticks>(?!`)/g;
 
 /** The named groups of one {@link LITERAL_TEXT} match. */
 type LiteralTextGroups = {
@@ -344,9 +349,11 @@ export const sanitizeNoteContent = (
       if (groups.code !== undefined) {
         return shieldPunctuation(unpadInlineCode(groups.code));
       }
+      // A backslash that ended a line stands for the line break itself.
+      if (groups.fence === undefined) return "\n";
       // The cleanup removes three-backtick fences, so a longer fence is
       // written as one before its inside is set aside.
-      const fence = groups.fence ?? "";
+      const { fence } = groups;
       const inner = match.slice(fence.length, match.length - fence.length);
       return `\`\`\`${shieldPunctuation(inner)}\`\`\``;
     }

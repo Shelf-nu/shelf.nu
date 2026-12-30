@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildAuditImagesNoteContent } from "~/modules/audit/note-content.server";
 import { buildCategoryChangeNote } from "~/modules/note/helpers.server";
+import { NOTE_MAX_CONTENT_LENGTH } from "./constants";
 import { formatDate, HARDCODED_DEFAULT_PREFS } from "./date-format";
 import {
   wrapAssetsWithDataForNote,
@@ -273,6 +274,68 @@ describe("sanitizeNoteContent", () => {
       'Description changed {% description oldText="Old text" newText="New text" /%}.';
 
     expect(sanitize(content)).toBe("Description changed Old text -> New text.");
+  });
+
+  it.each([
+    ["a network path", "\\\\server\\share", "C:\\(old)"],
+    ["Markdown characters", "a_b *c*", "# 1 [x](y) `z`"],
+    ["an entity and quotes", "R&amp;D", 'the "big" one'],
+  ])(
+    "prints both sides of a description change as typed: %s",
+    (_n, from, to) => {
+      expect(sanitize(`Changed ${wrapDescriptionForNote(from, to)}`)).toBe(
+        `Changed ${from} -> ${to}`
+      );
+      expect(sanitize(`Set ${wrapDescriptionForNote(null, to)}`)).toBe(
+        `Set ${to}`
+      );
+    }
+  );
+
+  it("prints a line break made with Shift+Enter as a line break", () => {
+    // The editor stores it as a backslash at the end of the line.
+    expect(sanitize("line one\\\nline two\\\r\nline three")).toBe(
+      "line one\nline two\nline three"
+    );
+    // A backslash typed at the end of a line is stored escaped, and stays.
+    expect(sanitize("C:\\\\\nnext")).toBe("C:\\\nnext");
+    // Code keeps its backslashes.
+    expect(sanitize("```\nrun \\\n  now\n```")).toBe("run \\\nnow");
+  });
+
+  it("converts any comment in time that grows with its length", () => {
+    // Eight times the longest comment: a pattern that stays linear needs a few
+    // milliseconds for it on any computer, any other one many times the limit.
+    const length = 8 * NOTE_MAX_CONTENT_LENGTH;
+    const fill = (piece: string) =>
+      piece.repeat(Math.ceil(length / piece.length)).slice(0, length);
+    const pieces = [
+      ...'`*_~[](){}!#>\\"&%\n ',
+      "![",
+      "](",
+      "]:",
+      "{%",
+      "&#",
+      "@[0]",
+    ];
+    for (const piece of pieces) {
+      const long = piece.repeat(length / 4 / piece.length);
+      const notes = [
+        fill(piece),
+        fill(`${piece}a`),
+        fill(`${piece} \n`),
+        fill(`${long}${long}a${long}a`),
+        fill(`${long}a${piece}`),
+      ];
+      for (const note of notes) {
+        const start = performance.now();
+        sanitize(note);
+        expect(
+          performance.now() - start,
+          `a comment made of ${JSON.stringify(piece)}`
+        ).toBeLessThan(1_000);
+      }
+    }
   });
 
   it("reads through attribute values containing a percent sign", () => {
