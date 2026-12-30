@@ -39,6 +39,9 @@
  * The rule reads the shape of the argument, not where a value came from. A
  * destination returned by a helper or read off an object is reported because
  * it cannot be vouched for here, not because it is known to be unsafe.
+ *
+ * A redirect function called through another variable (`const go = redirect`,
+ * `const { redirect } = router`) is not followed: call the import directly.
  */
 
 /** The "react-router" exports that send the browser to a destination. */
