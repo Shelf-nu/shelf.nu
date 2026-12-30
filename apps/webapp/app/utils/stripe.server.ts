@@ -13,6 +13,7 @@ import { formatDate, type ResolvedFormatPrefs } from "./date-format";
 import { SERVER_URL, STRIPE_SECRET_KEY } from "./env";
 import type { ErrorLabel } from "./error";
 import { ShelfError } from "./error";
+import { Logger } from "./logger";
 import type { UserNameFields } from "./user";
 
 const label: ErrorLabel = "Stripe";
@@ -1012,6 +1013,41 @@ export async function getCustomerPaidInvoices(customerId: string, limit = 10) {
       additionalData: { customerId },
       label,
     });
+  }
+}
+
+/**
+ * Whether a customer has ever paid an invoice above zero. A trial's opening
+ * invoice is for nothing and does not count; a payment refunded later does.
+ *
+ * For analytics only: a failed read is logged and answered with `null`, so it
+ * can never fail the webhook that asked.
+ *
+ * @param customerId - The Stripe customer
+ * @param exceptInvoiceId - An invoice to leave out, to ask about earlier ones
+ * @returns Whether such an invoice exists, or `null` when Stripe was not read
+ */
+export async function customerHasPaid(
+  customerId: string,
+  exceptInvoiceId?: string
+): Promise<boolean | null> {
+  try {
+    // 100 is Stripe's largest page. Zero invoices are rare, so a customer who
+    // paid shows a payment on it.
+    const invoices = await getCustomerPaidInvoices(customerId, 100);
+    return invoices.some(
+      (invoice) => invoice.amount_paid > 0 && invoice.id !== exceptInvoiceId
+    );
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to check whether the customer has paid",
+        additionalData: { customerId },
+        label,
+      })
+    );
+    return null;
   }
 }
 

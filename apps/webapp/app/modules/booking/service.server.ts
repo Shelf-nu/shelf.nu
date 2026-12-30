@@ -155,6 +155,7 @@ import {
   type EmptiedKitMembership,
 } from "~/modules/kit/service.server";
 import { bookingEmailSubject } from "~/modules/push/messages";
+import { captureWorkspaceMilestone } from "~/modules/workspace-milestone/service.server";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import {
   bookingAddableStatusClause,
@@ -2001,6 +2002,12 @@ export async function createBooking({
       },
       { timeout: RESERVATION_BATCH_TX_TIMEOUT_MS }
     );
+
+    void captureWorkspaceMilestone({
+      userId: booking.creatorId,
+      event: "first_booking_created",
+      properties: { organizationId: booking.organizationId },
+    });
 
     return createdBooking;
   } catch (cause) {

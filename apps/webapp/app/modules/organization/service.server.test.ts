@@ -108,6 +108,12 @@ const dbMock = vi.hoisted<MockDb>(() => ({
 // why: isolating database calls so the authorization branch can be unit tested
 vi.mock("~/database/db.server", () => ({ db: dbMock }));
 
+const { captureServerEvent } = vi.hoisted(() => ({
+  captureServerEvent: vi.fn(),
+}));
+// why: record the analytics event instead of sending it
+vi.mock("~/integrations/posthog/client.server", () => ({ captureServerEvent }));
+
 // why: ownership transfer sends notification emails as a side effect
 vi.mock("~/emails/mail.server", () => ({ sendEmail: vi.fn() }));
 
@@ -541,6 +547,17 @@ describe("createOrganization logo validation", () => {
     // written, so a rejected logo must not leave one behind.
     expect(dbMock.organization.create).not.toHaveBeenCalled();
     expect(dbMock.image.create).not.toHaveBeenCalled();
+    expect(captureServerEvent).not.toHaveBeenCalled();
+  });
+
+  it("reports the new workspace to analytics by id only", async () => {
+    await createOrganization(args(null));
+
+    expect(captureServerEvent).toHaveBeenCalledExactlyOnceWith({
+      distinctId: OWNER_ID,
+      event: "workspace_created",
+      properties: { organizationId: ORG_ID },
+    });
   });
 
   it("reports a rejected logo as user input rather than a server fault", async () => {

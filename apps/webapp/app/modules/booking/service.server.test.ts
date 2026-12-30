@@ -770,6 +770,14 @@ vitest.mock("~/modules/activity-event/service.server", () => ({
   recordEvents: vitest.fn().mockResolvedValue(undefined),
 }));
 
+const { captureWorkspaceMilestone } = vitest.hoisted(() => ({
+  captureWorkspaceMilestone: vitest.fn(),
+}));
+// why: the milestone claim has its own tests; these check who reports what
+vitest.mock("~/modules/workspace-milestone/service.server", () => ({
+  captureWorkspaceMilestone,
+}));
+
 // why: wiring-only — the check-in decrement paths call the low-stock notifier
 // after their transaction commits. Stub it so we assert the call (and its
 // args) without running the real debounce/email logic (covered in
@@ -1093,12 +1101,17 @@ describe("createBooking", () => {
   });
 
   it("should create a booking successfully", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
     //@ts-expect-error missing vitest type
     db.booking.create.mockResolvedValue(mockBookingData);
 
     const result = await createBooking(mockCreateBookingParams);
 
+    expect(captureWorkspaceMilestone).toHaveBeenCalledExactlyOnceWith({
+      userId: "user-1",
+      event: "first_booking_created",
+      properties: { organizationId: "org-1" },
+    });
     expect(db.booking.create).toHaveBeenCalledWith({
       data: {
         name: "Test Booking",

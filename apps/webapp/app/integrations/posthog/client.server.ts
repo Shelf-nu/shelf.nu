@@ -4,9 +4,10 @@
  * Thin, best-effort wrapper around `posthog-node` for emitting product events
  * from the server. Two kinds go through it:
  *
- * - funnel events (signup, paid, cancel), which feed the free-to-paid funnel so
- *   we can measure self-serve conversion, a number the marketing site cannot
- *   see because conversion happens inside the app;
+ * - funnel events (signup, trial, workspace, first asset, invite and booking,
+ *   paid, cancel), which feed the free-to-paid funnel so we can measure
+ *   self-serve conversion, a number the marketing site cannot see because
+ *   conversion happens inside the app;
  * - usage events for things only the server sees, such as a printable sheet's
  *   preview being generated (printing itself never reaches the server).
  *
@@ -92,7 +93,77 @@ export type ServerAnalyticsEvent =
     }
   | {
       event: "subscription_cancelled";
-      properties: { tierId: string };
+      properties: {
+        tierId: string;
+        /**
+         * Whether the customer ever paid an invoice above zero. `false` for a
+         * trial that ran out and was cancelled later; `null` when Stripe could
+         * not be read.
+         */
+        ever_paid: boolean | null;
+      };
+    }
+  | {
+      /** A plan trial began. Add-on trials are not counted. */
+      event: "trial_started";
+      properties: {
+        tierId: string;
+        subscriptionId: string;
+        /** `false` for a trial set up in Stripe instead of the app. */
+        self_serve: boolean;
+      };
+    }
+  | {
+      /** A plan trial ended and the customer did not go on to a paid plan. */
+      event: "trial_ended_unpaid";
+      properties: {
+        tierId: string;
+        subscriptionId: string;
+        /** `expired`: no payment method at the end. `cancelled`: ended by cancelling. */
+        reason: "expired" | "cancelled";
+      };
+    }
+  | {
+      /**
+       * Money received on an invoice. `upgrade_completed` reports the plan
+       * change, which can precede the payment or happen without one.
+       */
+      event: "payment_received";
+      properties: {
+        invoiceId: string;
+        /** The plan paid for, or `null` for an add-on or a one-off invoice. */
+        tierId: string | null;
+        /** `amount_paid / 100`, in `currency`. */
+        amount: number;
+        currency: string;
+        billing_reason: string | null;
+        /** `null` when Stripe could not be read. */
+        first_payment: boolean | null;
+      };
+    }
+  | {
+      /** A Team workspace was created. */
+      event: "workspace_created";
+      properties: { organizationId: string };
+    }
+  | {
+      /** The workspace's first asset. Sent once per workspace. */
+      event: "first_asset_created";
+      properties: { organizationId: string; via: "single" | "import" };
+    }
+  | {
+      /** The workspace's first invite or batch of invites. Sent once per workspace. */
+      event: "first_invite_created";
+      properties: {
+        organizationId: string;
+        /** People invited in that first action. */
+        invites: number;
+      };
+    }
+  | {
+      /** The workspace's first booking, drafts included. Sent once per workspace. */
+      event: "first_booking_created";
+      properties: { organizationId: string };
     }
   | {
       /**

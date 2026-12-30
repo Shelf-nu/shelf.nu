@@ -440,6 +440,14 @@ function recordedStockEvents() {
     );
 }
 
+const { captureWorkspaceMilestone } = vitest.hoisted(() => ({
+  captureWorkspaceMilestone: vitest.fn(),
+}));
+// why: the milestone claim has its own tests; these check who reports what
+vitest.mock("~/modules/workspace-milestone/service.server", () => ({
+  captureWorkspaceMilestone,
+}));
+
 // why: wiring-only — assert that updateAsset invokes the low-stock notifier on
 // a quantity DROP, and that the bulk threshold change reconciles markers in
 // one call, without running the real debounce/email logic (that logic is
@@ -1587,6 +1595,7 @@ describe("createAsset quantity validation", () => {
         // quantity intentionally omitted
       })
     ).rejects.toThrow("Quantity is required for quantity-tracked assets");
+    expect(captureWorkspaceMilestone).not.toHaveBeenCalled();
   });
 
   it("throws when QUANTITY_TRACKED asset has no consumptionType", async () => {
@@ -1622,6 +1631,11 @@ describe("createAsset quantity validation", () => {
       })
     ).resolves.toEqual({ id: "asset-new" });
     expect(recordStockChanges).not.toHaveBeenCalled();
+    expect(captureWorkspaceMilestone).toHaveBeenCalledExactlyOnceWith({
+      userId: "user-1",
+      event: "first_asset_created",
+      properties: { organizationId: "org-1", via: "single" },
+    });
   });
 
   it("records the starting stock of a quantity-tracked asset as INITIAL", async () => {

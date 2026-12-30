@@ -29,6 +29,7 @@ import type { AppLoadContext, LoaderFunctionArgs } from "react-router";
 import { db } from "~/database/db.server";
 import { invitationTemplateString } from "~/emails/invite-template";
 import { sendEmail } from "~/emails/mail.server";
+import { captureWorkspaceMilestone } from "~/modules/workspace-milestone/service.server";
 import { INVITE_EXPIRY_TTL_DAYS } from "~/utils/constants";
 import { updateCookieWithPerPage } from "~/utils/cookies.server";
 import type { DetectedFormatPrefs } from "~/utils/date-format";
@@ -482,6 +483,12 @@ export async function createInvite(
         token,
         extraMessage: sanitizedMessage,
       }),
+    });
+
+    void captureWorkspaceMilestone({
+      userId: inviterId,
+      event: "first_invite_created",
+      properties: { organizationId, invites: 1 },
     });
 
     return invite;
@@ -1385,6 +1392,11 @@ export async function bulkInviteUsers({
 
     if (createdInvites.length > 0) {
       scheduleInviteEmailSending(createdInvites, sanitizedMessage);
+      void captureWorkspaceMilestone({
+        userId,
+        event: "first_invite_created",
+        properties: { organizationId, invites: createdInvites.length },
+      });
     }
 
     sendNotification({

@@ -68,6 +68,14 @@ vi.mock("~/modules/activity-event/service.server", () => ({
   recordEvents: vi.fn(),
 }));
 
+const { captureWorkspaceMilestone } = vi.hoisted(() => ({
+  captureWorkspaceMilestone: vi.fn(),
+}));
+// why: the milestone claim has its own tests; these check who reports what
+vi.mock("~/modules/workspace-milestone/service.server", () => ({
+  captureWorkspaceMilestone,
+}));
+
 // why: the stock ledger re-reads each pool with raw SQL the fake client
 // cannot answer, and has its own suites (`stock-ledger.*.test.ts`); here only
 // the stock changes the writer hands over matter.
@@ -223,6 +231,11 @@ describe("writeImportChunk", () => {
       ],
       tx
     );
+    expect(captureWorkspaceMilestone).toHaveBeenCalledExactlyOnceWith({
+      userId: "user",
+      event: "first_asset_created",
+      properties: { organizationId: "org", via: "import" },
+    });
   });
 
   it("tells the user to resume when a record was deleted since PREPARE", async () => {
@@ -290,6 +303,7 @@ describe("writeImportChunk", () => {
     expect(tx.asset.createMany).not.toHaveBeenCalled();
     expect(tx.$queryRaw).not.toHaveBeenCalled();
     expect(recordEvents).not.toHaveBeenCalled();
+    expect(captureWorkspaceMilestone).not.toHaveBeenCalled();
   });
 
   it("stores warnings found before the transaction with the chunk", async () => {

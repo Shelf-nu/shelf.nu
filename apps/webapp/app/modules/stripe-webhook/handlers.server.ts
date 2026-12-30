@@ -18,6 +18,7 @@ import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import {
   customerHasOtherActiveAddonSubscription,
+  customerHasPaid,
   customerHasPaymentMethod,
   createCustomerSubscriptionsLoader,
   fetchStripeSubscription,
@@ -755,6 +756,27 @@ function buildUpgradeCompletedProps(
 }
 
 /**
+ * How long after `trial_end` a cancellation still belongs to the trial. A trial
+ * cancelled "at the end of the period" is deleted by Stripe around that moment,
+ * not exactly on it.
+ */
+const TRIAL_END_GRACE_SECONDS = 60 * 60;
+
+/**
+ * Whether a deleted subscription was cancelled during its trial or at the end
+ * of it. An expired trial that was paused first and deleted later is not: its
+ * end is reported when it pauses.
+ *
+ * @param subscription - The subscription from the deletion event
+ */
+function wasCancelledInTrial(subscription: Stripe.Subscription): boolean {
+  if (!subscription.trial_end || !subscription.ended_at) return false;
+  return (
+    subscription.ended_at <= subscription.trial_end + TRIAL_END_GRACE_SECONDS
+  );
+}
+
+/**
  * Links an invoice-billed Team subscription that names no workspace to the
  * Team workspace its customer means, then switches its bundled add-ons on
  * there.
@@ -1093,6 +1115,16 @@ export async function handleSubscriptionCreated(
       email: trialWelcomeTo.email,
       firstName: resolveUserGreetingName(trialWelcomeTo),
     });
+    captureServerEvent({
+      distinctId: user.id,
+      event: "trial_started",
+      properties: {
+        tierId: tierId ?? "unknown",
+        subscriptionId: subscription.id,
+        // Set by `createTeamTrialSubscription`, the app's own trial button.
+        self_serve: subscription.metadata?.createdByAction === "true",
+      },
+    });
   }
 
   if (!isTrialSubscription && !isTransferredSubscription) {
@@ -1208,6 +1240,20 @@ export async function handleSubscriptionPaused(
     if (user.tierId === TierId.tier_1) {
       await resetPersonalWorkspaceBranding(user.id);
     }
+  }
+
+  // Stripe pauses a subscription this way only when its trial ends without a
+  // payment method. A customer who still has a plan did not end up unpaid.
+  if (remainingTierId === TierId.free && subscription.trial_end) {
+    captureServerEvent({
+      distinctId: user.id,
+      event: "trial_ended_unpaid",
+      properties: {
+        tierId: tierId ?? "unknown",
+        subscriptionId: subscription.id,
+        reason: "expired",
+      },
+    });
   }
 
   return OK();
@@ -1449,7 +1495,28 @@ export async function handleSubscriptionDeleted(
     captureServerEvent({
       distinctId: user.id,
       event: "subscription_cancelled",
-      properties: { tierId: tierId ?? "unknown" },
+      properties: {
+        tierId: tierId ?? "unknown",
+        ever_paid: await customerHasPaid(customerId),
+      },
+    });
+  }
+
+  // A transfer ends this subscription but not the trial, which goes on in its
+  // replacement. A customer who still has a plan did not end up unpaid.
+  if (
+    remainingTierId === TierId.free &&
+    wasCancelledInTrial(subscription) &&
+    !subscription.metadata?.transferred_to_subscription
+  ) {
+    captureServerEvent({
+      distinctId: user.id,
+      event: "trial_ended_unpaid",
+      properties: {
+        tierId: tierId ?? "unknown",
+        subscriptionId: subscription.id,
+        reason: "cancelled",
+      },
     });
   }
 
@@ -1571,10 +1638,17 @@ export async function handleInvoicePaid(
    * (tier + audit addon in a single subscription).
    */
   const subscriptionId = paidInvoice.parent?.subscription_details?.subscription;
+  /** The plan the invoice pays for; an add-on or one-off invoice has none. */
+  let paidTierId: string | null = null;
   if (subscriptionId) {
     const subscription = await fetchStripeSubscription(
       subscriptionId as string
     );
+    paidTierId =
+      subscription.items.data
+        .map((item) => (item.plan.product as Stripe.Product)?.metadata)
+        .find((metadata) => metadata?.product_type !== "addon")?.shelf_tier ??
+      null;
 
     if (subscription.status === "active") {
       // Iterate all items to find tier and addon products
@@ -1644,6 +1718,20 @@ export async function handleInvoicePaid(
       eventType: event.type,
       invoiceId: paidInvoice.id,
       subject: `Invoice resolved: ${user.email}`,
+    });
+
+    const paidBefore = await customerHasPaid(customerId, paidInvoice.id);
+    captureServerEvent({
+      distinctId: user.id,
+      event: "payment_received",
+      properties: {
+        invoiceId: paidInvoice.id,
+        tierId: paidTierId,
+        amount: paidInvoice.amount_paid / 100,
+        currency: paidInvoice.currency,
+        billing_reason: paidInvoice.billing_reason,
+        first_payment: paidBefore === null ? null : !paidBefore,
+      },
     });
   }
 
