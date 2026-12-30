@@ -15,17 +15,15 @@
  * @see {@link file://./base-drawer.tsx}
  */
 import { render, screen } from "@testing-library/react";
-import { useRouteLoaderData } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import BaseDrawer from "./base-drawer";
 
-// why: the drawer reads the sidebar-minimised flag off the layout route's
-// loader data, which has no route context in a component test.
-vi.mock("react-router", async () => {
-  const actual = await vi.importActual<Record<string, unknown>>("react-router");
-  return { ...actual, useRouteLoaderData: vi.fn() };
-});
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
 
 // why: the real hook installs a MutationObserver over the live scanner's
 // `data-mode` node, which does not exist here. The stub lets each test
@@ -45,10 +43,6 @@ function renderDrawer() {
 }
 
 describe("BaseDrawer expanded state", () => {
-  beforeEach(() => {
-    vi.mocked(useRouteLoaderData).mockReturnValue({ minimizedSidebar: false });
-  });
-
   it("mounts expanded when scanner mode is already active", () => {
     mockUseGlobalModeViaObserver.mockReturnValue("scanner");
 

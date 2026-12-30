@@ -3,10 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { m } from "framer-motion";
 import { ChevronUpIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useRouteLoaderData } from "react-router";
+import { useSidebar } from "~/components/layout/sidebar/sidebar";
 import { Button } from "~/components/shared/button";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
-import type { loader as layoutLoader } from "~/routes/_layout+/_layout";
 import { observeChromeAbove } from "~/utils/observe-chrome-above";
 import { tw } from "~/utils/tw";
 import { useGlobalModeViaObserver } from "../code-scanner";
@@ -74,9 +73,9 @@ export default function BaseDrawer({
   );
   const { vh } = useViewportHeight();
 
-  const minimizedSidebar = useRouteLoaderData<typeof layoutLoader>(
-    "routes/_layout+/_layout"
-  )?.minimizedSidebar;
+  // The sidebar's state on screen, not the saved preference: a compact window
+  // collapses the sidebar whatever the preference says.
+  const { state: sidebarState } = useSidebar();
 
   const itemsListRef = useRef<HTMLDivElement>(null);
   const headerContentRef = useRef<HTMLDivElement>(null);
@@ -204,7 +203,8 @@ export default function BaseDrawer({
       <div
         className={tw(
           "fixed inset-x-0 bottom-0 rounded-t-3xl border bg-white transition-all duration-300 ease-in-out lg:right-[20px]",
-          minimizedSidebar ? "lg:left-[68px]" : "lg:left-[278px]",
+          // From `md` up, where the sidebar stops being an off-canvas sheet.
+          sidebarState === "collapsed" ? "md:left-[68px]" : "md:left-[278px]",
           className
         )}
         style={{

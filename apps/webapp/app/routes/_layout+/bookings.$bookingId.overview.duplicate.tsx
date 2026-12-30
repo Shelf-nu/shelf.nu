@@ -79,9 +79,9 @@ export const meta = () => [{ title: appendToMetaTitle("Duplicate booking") }];
  * any per-kit membership drift to surface in the confirmation modal.
  *
  * @returns The source booking, its kit drift, and a `showModal` flag.
- * @throws {ShelfError} If the user lacks booking-create permission, the
- *   booking cannot be resolved within the caller's organization, or the
- *   caller may not duplicate it.
+ * @throws An error response the error page can show, if the user lacks
+ *   booking-create permission, the booking cannot be resolved within the
+ *   caller's organization, or the caller may not duplicate it.
  */
 export async function loader({ request, context, params }: LoaderFunctionArgs) {
   const { userId } = context.getSession();
@@ -121,7 +121,7 @@ export async function loader({ request, context, params }: LoaderFunctionArgs) {
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
-    throw reason;
+    throw data(error(reason), { status: reason.status });
   }
 }
 

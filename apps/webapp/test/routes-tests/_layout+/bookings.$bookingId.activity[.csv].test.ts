@@ -13,6 +13,8 @@ vi.mock("~/modules/location/descendants.server", () => locationDescendantsMock);
 
 import { db } from "~/database/db.server";
 import { getDateTimeFormat } from "~/utils/client-hints";
+import { wrapTagForNote } from "~/utils/markdoc-wrappers";
+import { buildMentionTag } from "~/utils/mention-markdoc";
 import { requirePermission } from "~/utils/roles.server";
 
 // why: verifying booking note CSV loader without triggering actual permission checks
@@ -200,6 +202,39 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
           userId: { in: ["user-sam", "user-left"] },
         },
       })
+    );
+  });
+
+  it("prints the names of people and records as saved, each a word of its own", async () => {
+    const tag = wrapTagForNote({ name: 'CAM_01 "A" &amp; [x] kit' });
+    const sam = buildMentionTag("user-sam");
+    dbMock.bookingNote.findMany.mockResolvedValue([
+      {
+        id: "booking-note-1",
+        content: `**Ask** ${tag}${sam}${sam}now, \`${tag} *a*\`\n\`\`\`\n${sam} *b*\n\`\`\``,
+        type: "COMMENT",
+        createdAt: new Date("2024-02-10T08:15:00.000Z"),
+        user: { firstName: "Alex", lastName: "Stone" },
+      },
+    ]);
+    dbMock.userOrganization.findMany.mockResolvedValue([
+      { userId: "user-sam", user: { displayName: "S_M &amp; &quot;Q&quot;" } },
+    ]);
+
+    const response = await loader(
+      createLoaderArgs({
+        context,
+        request: new Request(
+          "https://example.com/bookings/booking-789/activity.csv"
+        ),
+        params: { bookingId: "booking-789" },
+      })
+    );
+
+    const csv = await (response as unknown as Response).text();
+    expect(csv.trim().split("\n")[1]).toBe(
+      '"02/10/2024, 8:15 AM","Alex Stone","COMMENT",' +
+        '"Ask CAM_01 ""A"" &amp; [x] kit @S_M &amp; &quot;Q&quot; @S_M &amp; &quot;Q&quot; now, CAM_01 ""A"" &amp; [x] kit *a*  @S_M &amp; &quot;Q&quot; *b*"'
     );
   });
 

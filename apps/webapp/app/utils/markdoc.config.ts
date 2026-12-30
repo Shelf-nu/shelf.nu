@@ -39,9 +39,13 @@ function collectRawContent(node: Node | undefined): string {
  * - booking_status tag: Renders booking status badges with consistent styling
  * - description tag: Renders truncated descriptions with popover for full text
  * - mention tag: Renders a mentioned teammate as an "@Name" chip
+ *
+ * The CSV and PDF exports print notes as plain text, so every tag added here
+ * also needs a case in `~/utils/note-sanitizer.server`; typecheck fails there
+ * until it has one.
  */
 
-export const markdocConfig: Config = {
+export const markdocConfig = {
   tags: {
     raw: {
       render: "RawBlock",
@@ -290,4 +294,7 @@ export const markdocConfig: Config = {
       selfClosing: true,
     },
   },
-};
+} satisfies Config;
+
+/** The name of every tag registered in `markdocConfig`. */
+export type MarkdocTagName = keyof typeof markdocConfig.tags;

@@ -14,13 +14,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import { triggerEmail } from "~/emails/email.worker.server";
 import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
+import { wrapTagForNote } from "~/utils/markdoc-wrappers";
 import { buildMentionTag } from "~/utils/mention-markdoc";
 import {
   deliverMentionEmail,
   MAX_RECIPIENTS_PER_EMAIL_JOB,
   MENTION_EMAIL_SEND_INTERVAL_MS,
 } from "./mention-email.server";
-import { checkNotificationDelivery, queueMentionJobs } from "./service.server";
+import {
+  checkNotificationDelivery,
+  getMentionNamesForNotes,
+  queueMentionJobs,
+} from "./service.server";
 import type * as ServiceModule from "./service.server";
 
 // @vitest-environment node
@@ -248,6 +253,31 @@ describe("deliverMentionEmail", () => {
         mention: { bookingId: "booking-1" },
       },
     });
+  });
+
+  it("prints the names of people and records as saved, each a word of its own", async () => {
+    arrange();
+    const tag = wrapTagForNote({ name: 'CAM_01 "A" &amp; [x] kit' });
+    const sam = buildMentionTag("user-recipient");
+    vi.mocked(getMentionNamesForNotes).mockResolvedValueOnce({
+      "user-recipient": "S_M &amp; &quot;Q&quot;",
+    });
+    vi.mocked(db.bookingNote.findMany).mockResolvedValue([
+      {
+        id: "note-1",
+        content: `**Ask** ${tag}${sam}${sam}now, \`${tag} *a*\`\n\n\`\`\`\n${sam} *b*\n\`\`\``,
+        type: "COMMENT",
+      },
+    ] as never);
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    const [email] = vi.mocked(triggerEmail).mock.calls[0];
+    expect(email.text).toContain(
+      'Ask CAM_01 "A" &amp; [x] kit @S_M &amp; &quot;Q&quot; @S_M &amp; &quot;Q&quot; now, CAM_01 "A" &amp; [x] kit *a*\n\n@S_M &amp; &quot;Q&quot; *b*'
+    );
+    // Escaped once by React, so a mail reader shows the same characters.
+    expect(email.html).toContain("@S_M &amp;amp; &amp;quot;Q&amp;quot;");
   });
 
   it("claims the rows on emailQueuedAt, only while unread and not yet emailed, before sending", async () => {

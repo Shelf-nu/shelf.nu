@@ -1,5 +1,7 @@
+import { checkExhaustiveSwitch } from "./check-exhaustive-switch";
 import { formatDate, type ResolvedFormatPrefs } from "./date-format";
 import { MENTION_UNRESOLVED_NAME } from "./markdoc.config";
+import type { MarkdocTagName } from "./markdoc.config";
 import { cleanMarkdownFormatting } from "./markdown-cleaner";
 import {
   isMentionRole,
@@ -49,19 +51,54 @@ const parseMarkdocAttributes = (rawAttributes: string) => {
   return attributes;
 };
 
+/**
+ * A tag that can stand in a note on its own. `raw` is left out: it wraps text
+ * between an opening and a closing tag, which `MARKDOC_TAG_REGEX` never
+ * matches.
+ */
+type NoteTagName = Exclude<MarkdocTagName, "raw">;
+
+/**
+ * Marks where a name belongs while the note around it is cleaned, as
+ * `<mark>index<mark>`. A private-use character: it has no meaning in ordinary
+ * text, and the Markdown cleanup leaves it alone.
+ */
+const NAME_MARK = "\uE000";
+const NAME_MARK_REGEX = /\uE000(\d+)\uE000/g;
+
+/**
+ * Replaces each Markdoc tag with the words it stands for.
+ *
+ * @param text - Raw note content
+ * @param prefs - Fully-resolved format prefs for `{% date %}` tags
+ * @param names - Collects what people typed: the names of records and of
+ *   mentioned people, and the values and remarks stored in `name` tags. The
+ *   returned text holds a mark for each instead of the name, so cleaning it
+ *   cannot change them.
+ * @param options - The names to print for mention tags
+ */
 const sanitizeMarkdocTags = (
   text: string,
   prefs: ResolvedFormatPrefs,
+  names: string[],
   { mentionNames }: SanitizeNoteContentOptions
 ): string =>
   text.replace(
     MARKDOC_TAG_REGEX,
     (_fullMatch, tagName: string, rawAttributes: string) => {
       const attrs = parseMarkdocAttributes(rawAttributes);
-      switch (tagName) {
+      const setNameAside = (name: string) =>
+        `${NAME_MARK}${names.push(name) - 1}${NAME_MARK}`;
+      // The quote is the only character the note writers escape, so any other
+      // entity in a name was typed.
+      const markName = (name = "") =>
+        name ? setNameAside(name.replace(/&quot;/g, '"')) : "";
+      // Typed as the registered tags so a missing case fails typecheck. A
+      // stored note can still hold any other tag, which `default` reads.
+      const noteTag = tagName as NoteTagName;
+      switch (noteTag) {
         case "link": {
-          const textAttr = attrs.text ?? attrs.to ?? "";
-          return decodeHtmlEntities(textAttr);
+          return markName(attrs.text ?? attrs.to);
         }
         case "date": {
           const value = attrs.value;
@@ -116,6 +153,13 @@ const sanitizeMarkdocTags = (
           }
           return newText || oldText;
         }
+        case "name": {
+          return markName(attrs.text);
+        }
+        case "tag":
+        case "category_badge": {
+          return markName(attrs.name);
+        }
         case MENTION_TAG_NAME: {
           // Marked as a word of its own; see `spaceMentionWords`.
           if (isMentionRole(attrs.role)) {
@@ -126,14 +170,18 @@ const sanitizeMarkdocTags = (
             mentionNames && Object.hasOwn(mentionNames, id)
               ? mentionNames[id]
               : "";
-          // A name is printed as it is saved: its punctuation is set aside so
-          // neither the entity decoding nor the Markdown cleanup reads `A_B`
-          // or `R&amp;D` as anything but the name.
+          // The name comes from the database, not from the tag, so nothing in
+          // it was escaped and it prints as saved.
           return markMention(
-            `@${shieldPunctuation(name) || MENTION_UNRESOLVED_NAME}`
+            `@${setNameAside(name || MENTION_UNRESOLVED_NAME)}`
           );
         }
+        // Thumbnails have no words; the text around the tag stands on its own.
+        case "audit_images": {
+          return "";
+        }
         default: {
+          checkExhaustiveSwitch(noteTag);
           const textAttr = attrs.text ?? "";
           return textAttr ? decodeHtmlEntities(textAttr) : "";
         }
@@ -142,8 +190,9 @@ const sanitizeMarkdocTags = (
   );
 
 /*
- * While the text is cleaned, two kinds of mark sit in it, each starting with
- * NUL, which no stored text can hold (Postgres text cannot hold NUL):
+ * Besides the name marks, two kinds of mark sit in the text while it is
+ * cleaned, each starting with NUL. No stored text or name can hold one
+ * (Postgres text cannot hold NUL):
  * - a printed mention is wrapped in `NUL<` and `NUL>` (spaced from its
  *   neighbours by `spaceMentionWords`, then dropped);
  * - a character typed literally is set aside as `NUL<code>;`. It ends in `;`,
@@ -212,24 +261,25 @@ type LiteralTextGroups = {
 };
 
 /**
- * ASCII punctuation, or a mark already in the text (see the note on marks
- * above). A mark is matched whole so that it is never set aside a second time.
+ * ASCII punctuation, or a mention mark (see the note on marks above), which is
+ * matched whole so that its `<` or `>` is never set aside.
  */
 // eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
-const PUNCTUATION_OR_MARK = /\u0000(?:[<>]|\d+;)|[!-/:-@[-`{-~]/g;
+const PUNCTUATION_OR_MENTION_MARK = /\u0000[<>]|[!-/:-@[-`{-~]/g;
 
 /** Sets one character aside as `NUL<code>;`, out of reach of the cleanup. */
 const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
 
 /**
- * Sets aside every ASCII punctuation character of a text, so the text comes
- * out of the cleanup exactly as it went in. Marks already in it are kept.
+ * Sets aside every ASCII punctuation character of code, so the code comes out
+ * of the cleanup exactly as it went in. The marks of names and mentions in it
+ * are kept.
  *
- * @param text - Text to print literally
- * @returns The text with its punctuation set aside
+ * @param text - Code to print literally
+ * @returns The code with its punctuation set aside
  */
 function shieldPunctuation(text: string): string {
-  return text.replace(PUNCTUATION_OR_MARK, (match) =>
+  return text.replace(PUNCTUATION_OR_MENTION_MARK, (match) =>
     match.length > 1 ? match : shield(match)
   );
 }
@@ -254,9 +304,10 @@ const SHIELDED_CHARACTER = /\u0000(\d+);/g;
  * Turns stored note content into the plain text people read outside the web
  * page: the CSV export, the mention email and PDFs. Markdoc tags become their
  * words (a mention is "@Name" or a role's "@Base users", always a word of its
- * own), `{% date %}` tags are formatted with
- * the caller's resolved date/time preferences, Markdown formatting is
- * stripped, and line breaks are kept.
+ * own), and `{% date %}` tags are formatted with the caller's resolved
+ * date/time preferences. Markdown is stripped from the words around the tags,
+ * and line breaks are kept. Names, and the values and remarks in `name` tags,
+ * stay as typed, as on the Activity tab.
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)
@@ -270,7 +321,14 @@ export const sanitizeNoteContent = (
 ): string => {
   if (!content) return "";
 
-  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, options);
+  const names: string[] = [];
+  const withoutMarkdoc = sanitizeMarkdocTags(
+    // A mark already in the note would be taken for the place of a name.
+    content.replaceAll(NAME_MARK, ""),
+    prefs,
+    names,
+    options
+  );
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
   // Text the author typed literally keeps its characters: a backslash
@@ -293,9 +351,14 @@ export const sanitizeNoteContent = (
       return `\`\`\`${shieldPunctuation(inner)}\`\`\``;
     }
   );
-  return spaceMentionWords(
-    cleanMarkdownFormatting(shielded, { preserveLineBreaks: true })
-  ).replace(SHIELDED_CHARACTER, (_shield, code: string) =>
-    String.fromCharCode(Number(code))
+  // The names go back before the mentions are spaced, so a mention that
+  // touches a name gets its space too.
+  const withNames = cleanMarkdownFormatting(shielded, {
+    preserveLineBreaks: true,
+  }).replace(NAME_MARK_REGEX, (mark, index) => names[Number(index)] ?? mark);
+
+  return spaceMentionWords(withNames).replace(
+    SHIELDED_CHARACTER,
+    (_shield, code: string) => String.fromCharCode(Number(code))
   );
 };

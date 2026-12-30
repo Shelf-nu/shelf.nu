@@ -2,13 +2,12 @@
  * Reservation-progress tests for {@link AddAssetsToBookingDrawer}, the "Scan
  * to Assign" drawer.
  *
- * The drawer already had its own blockers, submit payload and row renderers
- * before this suite existed; those are exercised elsewhere. What is new here
- * is the reservation context the route seeds into `expectedModelRequestsAtom`
- * and `assignAlreadyIncludedAtom`: the per-model progress strips and the pull
- * list of units still to scan, both built from the same
- * `matchScansToModelRequests` matcher the Check Out drawer uses so the two
- * screens can never disagree about what a scan is worth.
+ * Most cases cover the reservation context the route seeds into
+ * `expectedModelRequestsAtom` and `assignAlreadyIncludedAtom`: the per-model
+ * progress strips and the pull list of units still to scan, both built from
+ * the same `matchScansToModelRequests` matcher the Check Out drawer uses so the
+ * two screens can never disagree about what a scan is worth. The rest cover the
+ * notice after a save that got no answer and the details on a scanned row.
  *
  * @see {@link file://./add-assets-to-booking-drawer.tsx}
  * @see {@link file://./fulfil-reservations-drawer.test.tsx}, whose render
@@ -20,7 +19,7 @@ import { AssetStatus, AssetType, KitStatus } from "@prisma/client";
 import { render, screen, within } from "@testing-library/react";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useActionData, useLoaderData, useRouteLoaderData } from "react-router";
+import { useActionData, useLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
@@ -38,6 +37,12 @@ import type {
 } from "~/routes/api+/get-scanned-item.$qrId";
 
 import AddAssetsToBookingDrawer from "./add-assets-to-booking-drawer";
+
+// why: the drawer reads the sidebar's state to sit beside it, and the real hook
+// throws without the app shell's provider.
+vi.mock("~/components/layout/sidebar/sidebar", () => ({
+  useSidebar: () => ({ state: "expanded" }),
+}));
 
 // why: react-router hooks run outside a data router here. `Form` is reduced
 // to a native equivalent so `ConfigurableDrawer`'s default form renders
@@ -95,7 +100,6 @@ vi.mock("~/components/list/list-header", () => ({
 }));
 
 const useLoaderDataMock = vi.mocked(useLoaderData);
-const useRouteLoaderDataMock = vi.mocked(useRouteLoaderData);
 
 /**
  * A resolved asset scan, defaulted so a test only has to state the fields it
@@ -219,9 +223,6 @@ function renderDrawer(
       status: "RESERVED",
       bookingAssets: options.bookingAssets ?? [],
     },
-  } as never);
-  useRouteLoaderDataMock.mockReturnValue({
-    minimizedSidebar: false,
   } as never);
 
   return render(
