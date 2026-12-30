@@ -81,7 +81,7 @@ const sessionStorage = createSessionStorage({
 const secureStoreAdapter = sessionStorage.adapter;
 
 /**
- * The live client. Replaced wholesale on every server switch, which is why
+ * The live client. Replaced on a switch to another server or key, which is why
  * nothing outside this module may hold a reference to it.
  */
 let client: SupabaseClient | null = null;
