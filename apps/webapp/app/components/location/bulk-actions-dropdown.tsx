@@ -12,6 +12,7 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import BulkDeleteDialog from "./bulk-delete-dialog";
 import LocationsBulkStartAuditDialog from "./bulk-start-audit-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { ChevronRight } from "../icons/library";
 import { Button } from "../shared/button";
@@ -78,9 +79,13 @@ function ConditionalDropdown() {
           action: PermissionAction.delete,
         })}
       >
-        <BulkDeleteDialog />
+        <BulkDialogSession type="trash">
+          <BulkDeleteDialog />
+        </BulkDialogSession>
       </When>
-      <LocationsBulkStartAuditDialog />
+      <BulkDialogSession type="start-audit">
+        <LocationsBulkStartAuditDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}

@@ -21,6 +21,7 @@ import BulkDeleteDialog from "./bulk-delete-dialog";
 import KitBulkLocationUpdateDialog from "./bulk-location-update-dialog";
 import BulkReleaseCustodyDialog from "./bulk-release-custody-dialog";
 import KitsBulkStartAuditDialog from "./bulk-start-audit-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { ChevronRight } from "../icons/library";
 import { Button } from "../shared/button";
@@ -122,7 +123,9 @@ function ConditionalDropdown() {
           action: PermissionAction.delete,
         })}
       >
-        <BulkDeleteDialog />
+        <BulkDialogSession type="trash">
+          <BulkDeleteDialog />
+        </BulkDialogSession>
       </When>
       <When
         truthy={userHasPermission({
@@ -131,7 +134,9 @@ function ConditionalDropdown() {
           action: PermissionAction.update,
         })}
       >
-        <KitBulkLocationUpdateDialog />
+        <BulkDialogSession type="location">
+          <KitBulkLocationUpdateDialog />
+        </BulkDialogSession>
       </When>
 
       <When
@@ -141,8 +146,12 @@ function ConditionalDropdown() {
           action: PermissionAction.custody,
         })}
       >
-        <BulkAssignCustodyDialog />
-        <BulkReleaseCustodyDialog />
+        <BulkDialogSession type="assign-custody">
+          <BulkAssignCustodyDialog />
+        </BulkDialogSession>
+        <BulkDialogSession type="release-custody">
+          <BulkReleaseCustodyDialog />
+        </BulkDialogSession>
       </When>
 
       <When
@@ -152,7 +161,9 @@ function ConditionalDropdown() {
           action: PermissionAction.create,
         })}
       >
-        <KitsBulkStartAuditDialog />
+        <BulkDialogSession type="start-audit">
+          <KitsBulkStartAuditDialog />
+        </BulkDialogSession>
       </When>
 
       <DropdownMenu

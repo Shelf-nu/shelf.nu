@@ -5,6 +5,7 @@ import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { tw } from "~/utils/tw";
 import BulkRemoveAssetsFromLocationDialog from "./bulk-remove-assets-from-location-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { Button } from "../shared/button";
 import {
@@ -61,7 +62,9 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkRemoveAssetsFromLocationDialog />
+      <BulkDialogSession type="trash">
+        <BulkRemoveAssetsFromLocationDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}

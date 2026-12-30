@@ -27,6 +27,7 @@ import BulkCancelDialog from "./bulk-cancel-dialog";
 import BulkCheckinDialog from "./bulk-checkin-dialog";
 import BulkCheckoutDialog from "./bulk-checkout-dialog";
 import BulkDeleteDialog from "./bulk-delete-dialog";
+import { BulkDialogSession } from "../bulk-update-dialog/bulk-dialog-session";
 import { BulkUpdateDialogTrigger } from "../bulk-update-dialog/bulk-update-dialog";
 import { ChevronRight } from "../icons/library";
 import { Button } from "../shared/button";
@@ -197,11 +198,21 @@ function ConditionalDropdown() {
         />
       )}
 
-      <BulkDeleteDialog />
-      <BulkArchiveDialog />
-      <BulkCancelDialog />
-      <BulkCheckoutDialog />
-      <BulkCheckinDialog />
+      <BulkDialogSession type="trash">
+        <BulkDeleteDialog />
+      </BulkDialogSession>
+      <BulkDialogSession type="archive">
+        <BulkArchiveDialog />
+      </BulkDialogSession>
+      <BulkDialogSession type="cancel">
+        <BulkCancelDialog />
+      </BulkDialogSession>
+      <BulkDialogSession type="checkout">
+        <BulkCheckoutDialog />
+      </BulkDialogSession>
+      <BulkDialogSession type="checkin">
+        <BulkCheckinDialog />
+      </BulkDialogSession>
 
       <DropdownMenu
         modal={false}
