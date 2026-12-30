@@ -276,6 +276,77 @@ describe("CompleteAuditDialog", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  /**
+   * Opens the dialog on an audit shared by several assignees and expecting 40
+   * assets, `found` of them found.
+   */
+  function openWith(
+    found: number,
+    assigneesWithoutScans: string[],
+    { isShared = true } = {}
+  ) {
+    mockActionData.mockReturnValue(undefined);
+    render(
+      <CompleteAuditDialog
+        auditName="ZZ Test Audit"
+        result={summarizeAudit({
+          isAuditCompleted: true,
+          lines: { expected: 40, found, missing: 40 - found, unexpected: 0 },
+          rows: [],
+        })}
+        isShared={isShared}
+        assigneesWithoutScans={assigneesWithoutScans}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+    return screen.getByRole("alertdialog");
+  }
+
+  it("says how many expected assets have no scan and who has none recorded", () => {
+    const dialog = openWith(28, ["ZZ Ann", "ZZ Bo"]);
+
+    expect(dialog).toHaveTextContent(
+      "12 of 40 expected assets have no recorded scan yet. Completing now marks them as missing."
+    );
+    // Only an asset's first scan is recorded, so the names prove no idleness.
+    expect(dialog).toHaveTextContent(
+      "No scans recorded for ZZ Ann, ZZ Bo. Only the first scan of each asset is recorded, so they may have scanned or counted too."
+    );
+  });
+
+  it("says so for a single asset, and names nobody when everyone has a scan", () => {
+    const dialog = openWith(39, []);
+
+    expect(dialog).toHaveTextContent(
+      "1 of 40 expected assets has no recorded scan yet. Completing now marks it as missing."
+    );
+    expect(dialog).not.toHaveTextContent("No scans recorded for");
+  });
+
+  it("adds nothing on an audit with one assignee or none", () => {
+    const dialog = openWith(28, [], { isShared: false });
+
+    // The summary already says how many are missing.
+    expect(dialog).toHaveTextContent("Missing:12");
+    expect(dialog).not.toHaveTextContent("no recorded scan");
+  });
+
+  it("shows no warning when every asset has a scan and everyone recorded one", () => {
+    const dialog = openWith(40, []);
+
+    expect(dialog).toHaveTextContent("Audit Summary");
+    expect(dialog).not.toHaveTextContent("recorded");
+  });
+
+  it("does not list the assignees when nobody scanned anything", () => {
+    const dialog = openWith(0, ["ZZ Ann", "ZZ Bo"]);
+
+    expect(dialog).toHaveTextContent(
+      "No assets were scanned. Completing now marks all 40 expected assets as missing."
+    );
+    expect(dialog).not.toHaveTextContent("ZZ Ann");
+  });
+
   it("keeps a different reason that holds completion while it reads", () => {
     mockActionData.mockReturnValue(undefined);
     openThenRender({
@@ -303,12 +374,16 @@ describe("CompleteAuditDialogWithRefresh", () => {
       <CompleteAuditDialogWithRefresh
         auditName="ZZ Test Audit"
         result={RESULT}
+        isShared
+        assigneesWithoutScans={["ZZ Ann"]}
       />
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
 
     expect(mockRevalidate).toHaveBeenCalledTimes(1);
+    // The names wait for the read too: a scan may just have been recorded.
+    expect(screen.getByRole("alertdialog")).not.toHaveTextContent("ZZ Ann");
     expect(screen.getByRole("alertdialog")).not.toHaveTextContent(
       "Audit Summary"
     );
@@ -323,6 +398,7 @@ describe("CompleteAuditDialogWithRefresh", () => {
     });
 
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Audit Summary");
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("ZZ Ann");
     expect(screen.queryByRole("status")).toBeNull();
   });
 });

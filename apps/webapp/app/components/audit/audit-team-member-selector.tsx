@@ -57,10 +57,11 @@ type KnownMember = { userId: string; name: string };
  * Team member selector for audit assignment.
  *
  * Multi-select: every selected member becomes an assignee, and any assignee
- * may scan, annotate and complete the audit. Each selection is submitted as
- * its own bracket-indexed hidden input (`assignees[0]`, `assignees[1]`, …)
- * because the server's form parser collapses repeated same-name fields but
- * turns bracket indices into an array, the convention `assetIds[i]` uses.
+ * may scan and annotate the audit (who may complete it: `completion-policy`).
+ * Each selection is submitted as its own bracket-indexed hidden input
+ * (`assignees[0]`, `assignees[1]`, …) because the server's form parser
+ * collapses repeated same-name fields but turns bracket indices into an array,
+ * the convention `assetIds[i]` uses.
  *
  * Only shows team members with user accounts (excludes NRMs).
  */

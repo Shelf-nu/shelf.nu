@@ -15,6 +15,7 @@ import When from "~/components/when/when";
 import { useDisabled } from "~/hooks/use-disabled";
 import { useFormatPrefs } from "~/hooks/use-format-prefs";
 import { toAssigneeDefaults } from "~/modules/audit/assignee-form";
+import { SHARED_AUDIT_PICKER_SENTENCE } from "~/modules/audit/completion-policy";
 import { toIsoDateTimeToUserTimezone } from "~/utils/date-fns";
 import { AUDIT_ANY_PERFORMER_SENTENCE } from "~/utils/permissions/role-audience";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
@@ -189,7 +190,8 @@ export function EditAuditDialog({
               </p>
               <p className="border-b p-3">
                 {AUDIT_ANY_PERFORMER_SENTENCE} Choosing assignees also lets
-                those people perform it, including several at different times.
+                those people perform it, including several at different times.{" "}
+                {SHARED_AUDIT_PICKER_SENTENCE}
               </p>
               <AuditTeamMemberSelector
                 error={assigneeError}

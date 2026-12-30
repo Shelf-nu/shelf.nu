@@ -131,6 +131,7 @@ describe("POST /api/mobile/audits/complete", () => {
       sessionId: "session-1",
       organizationId: "org-1",
       userId: "user-1",
+      canManageOthers: true,
       completionNote: "All assets accounted for",
       hints: { timeZone: "America/New_York", locale: "en-US" },
     });

@@ -254,10 +254,22 @@ describe("PUSH_MESSAGES", () => {
         MESSAGES.AUDIT_OVERDUE,
       ].map(({ title, body }) => [title, body])
     ).toEqual([
-      [`🔔 Audit due in 24 hours: "Q4 count"`, "Complete it before it's due."],
-      [`🔔 Audit due in 4 hours: "Q4 count"`, "Complete it before it's due."],
-      [`🔔 Audit due in 1 hour: "Q4 count"`, "Complete it before it's due."],
-      [`⚠️ Audit overdue: "Q4 count"`, "Complete it as soon as possible."],
+      [
+        `🔔 Audit due in 24 hours: "Q4 count"`,
+        "Make sure it's finished before it's due.",
+      ],
+      [
+        `🔔 Audit due in 4 hours: "Q4 count"`,
+        "Make sure it's finished before it's due.",
+      ],
+      [
+        `🔔 Audit due in 1 hour: "Q4 count"`,
+        "Make sure it's finished before it's due.",
+      ],
+      [
+        `⚠️ Audit overdue: "Q4 count"`,
+        "Make sure it's finished as soon as possible.",
+      ],
     ]);
   });
 

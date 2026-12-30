@@ -1,6 +1,9 @@
 import type { AuditSession, Organization, User } from "@prisma/client";
 import { uploadAuditImage } from "~/modules/audit/image.service.server";
-import { completeAuditSession } from "~/modules/audit/service.server";
+import {
+  assertMayCompleteAudit,
+  completeAuditSession,
+} from "~/modules/audit/service.server";
 import { getClientHint } from "~/utils/client-hints";
 
 /**
@@ -11,6 +14,7 @@ import { getClientHint } from "~/utils/client-hints";
  * @param auditSessionId - ID of the audit session to complete
  * @param organizationId - ID of the organization
  * @param userId - ID of the user completing the audit
+ * @param canManageOthers - The user's `access.policy.audits.manageOthers`
  * @returns Promise that resolves when audit is completed
  */
 export async function completeAuditWithImages({
@@ -18,12 +22,24 @@ export async function completeAuditWithImages({
   auditSessionId,
   organizationId,
   userId,
+  canManageOthers,
 }: {
   request: Request;
   auditSessionId: AuditSession["id"];
   organizationId: Organization["id"];
   userId: User["id"];
+  canManageOthers: boolean;
 }): Promise<void> {
+  // Checked before the photos are stored, so that a caller who may not complete
+  // the audit adds none to it. The completion checks again under its lock; a
+  // refusal there, for an assignee added during the upload, keeps the photos on
+  // the audit, which stays open.
+  await assertMayCompleteAudit({
+    auditSessionId,
+    organizationId,
+    canManageOthers,
+  });
+
   const hints = getClientHint(request);
   // Clone the request to read formData without consuming the original
   const formData = await request.formData();
@@ -68,6 +84,7 @@ export async function completeAuditWithImages({
     sessionId: auditSessionId,
     organizationId,
     userId,
+    canManageOthers,
     completionNote,
     hints,
   });

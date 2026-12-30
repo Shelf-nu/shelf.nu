@@ -209,7 +209,7 @@ function auditPush(
 }
 
 /** The body of every reminder before an audit's due date. */
-const AUDIT_DUE_BODY = "Complete it before it's due.";
+const AUDIT_DUE_BODY = "Make sure it's finished before it's due.";
 
 /**
  * The push each event sends, built from that event's context. A new push
@@ -261,7 +261,7 @@ export const PUSH_MESSAGES: {
   AUDIT_REMINDER_4H: (c) => auditPush(c, "REMINDER_4H", AUDIT_DUE_BODY),
   AUDIT_REMINDER_1H: (c) => auditPush(c, "REMINDER_1H", AUDIT_DUE_BODY),
   AUDIT_OVERDUE: (c) =>
-    auditPush(c, "OVERDUE", "Complete it as soon as possible."),
+    auditPush(c, "OVERDUE", "Make sure it's finished as soon as possible."),
 
   ASSET_REMINDER: (c) => ({
     organizationId: c.organizationId,

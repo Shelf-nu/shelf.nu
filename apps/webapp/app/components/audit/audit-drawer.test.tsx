@@ -19,6 +19,7 @@ import { createStore } from "jotai/vanilla";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditSessionAtom } from "~/atoms/qr-scanner";
+import { SHARED_AUDIT_COMPLETION_MESSAGE } from "~/modules/audit/completion-policy";
 import { summarizeAudit } from "~/modules/audit/quantity";
 
 import { RESULT_UPDATING_REASON } from "./audit-count-flow";
@@ -83,8 +84,13 @@ const SAVED = summarizeAudit({
   rows: [],
 });
 
-/** Mounts the drawer of an open audit expecting two assets, none on its list. */
-function renderDrawer() {
+type DrawerProps = Partial<ComponentProps<typeof AuditDrawer>>;
+
+/**
+ * Mounts the drawer of an open audit expecting two assets, none on its list.
+ * Returns a function that renders it again with other props.
+ */
+function renderDrawer(props: DrawerProps = {}) {
   const store = createStore();
   store.set(auditSessionAtom, {
     id: "audit-1",
@@ -94,7 +100,7 @@ function renderDrawer() {
     missingAssetCount: 0,
     unexpectedAssetCount: 0,
   });
-  render(
+  const drawer = (current: DrawerProps) => (
     <Provider store={store}>
       <AuditDrawer
         contextLabel="Location"
@@ -104,10 +110,15 @@ function renderDrawer() {
           { id: "a2", name: "ZZ Camera", type: "asset", auditStatus: "found" },
         ]}
         savedResult={SAVED}
+        canComplete
+        isShared={false}
         defaultExpanded
+        {...current}
       />
     </Provider>
   );
+  const { rerender } = render(drawer(props));
+  return (next: DrawerProps) => rerender(drawer(next));
 }
 
 beforeEach(() => {
@@ -143,5 +154,44 @@ describe("AuditDrawer, the Complete Audit dialog", () => {
     expect(dialog).toHaveTextContent("Audit Summary");
     expect(dialog).toHaveTextContent("Found:2");
     expect(dialog).not.toHaveTextContent("No assets were scanned");
+  });
+
+  it("names the assignees without a recorded scan", async () => {
+    mockRevalidate.mockResolvedValueOnce(undefined);
+    renderDrawer({ isShared: true, assigneesWithoutScans: ["ZZ Ann"] });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      "No scans recorded for ZZ Ann."
+    );
+  });
+
+  it("says who completes the audit in place of the button for a member who shares it", () => {
+    renderDrawer({ canComplete: false });
+
+    expect(screen.getByText(SHARED_AUDIT_COMPLETION_MESSAGE)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Complete Audit" })).toBeNull();
+    // The way out of the scanner stays.
+    expect(screen.getByRole("link", { name: "Close" })).toBeVisible();
+  });
+
+  it("stops reading the result once the caller may no longer complete", async () => {
+    mockRevalidate.mockResolvedValue();
+    const update = renderDrawer();
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+    await act(async () => {});
+    expect(mockRevalidate).toHaveBeenCalledTimes(1);
+
+    // A second assignee takes the dialog away while it is open. Scans saved
+    // after that have no dialog to refresh.
+    update({ canComplete: false, pendingScanCount: 1 });
+    update({ canComplete: false, pendingScanCount: 0 });
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(mockRevalidate).toHaveBeenCalledTimes(1);
   });
 });

@@ -187,6 +187,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         auditSessionId: auditId,
         organizationId,
         userId,
+        canManageOthers: access.policy.audits.manageOthers,
       });
 
       return redirect(`/audits/${auditId}/overview`);
@@ -294,11 +295,12 @@ export const ErrorBoundary = () => <ErrorContent />;
 export default function AuditSessionRoute() {
   const { session, expectedAssets, existingScans } =
     useLoaderData<typeof loader>();
-  // The audit's saved result, from the audit layout's loader, for the
-  // drawer's Complete Audit dialog.
-  const savedResult = useRouteLoaderData<typeof auditLayoutLoader>(
+  // The audit layout's data, for the drawer's Complete Audit dialog: the
+  // saved result, whether the caller may complete, whether the audit is
+  // shared, and who has no scan.
+  const auditLayout = useRouteLoaderData<typeof auditLayoutLoader>(
     "routes/_layout+/audits.$auditId"
-  )?.auditResult;
+  );
   const scanPersistFetcher = useFetcher({ key: "audit-scan-persist" });
 
   const addItem = useSetAtom(addScannedItemAtom);
@@ -692,7 +694,10 @@ export default function AuditSessionRoute() {
         contextName={contextName}
         expectedAssets={expectedItems}
         isAuditCompleted={isAuditCompleted(session)}
-        savedResult={savedResult}
+        savedResult={auditLayout?.auditResult}
+        canComplete={auditLayout?.canComplete ?? false}
+        isShared={auditLayout?.isShared ?? false}
+        assigneesWithoutScans={auditLayout?.assigneesWithoutScans}
         pendingScanCount={pendingScanCount}
         failingScanNames={failingScanNames(scannedItems, failingAssetIds)}
         failingRecountNames={failingScanNames(

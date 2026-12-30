@@ -34,6 +34,10 @@ import {
   auditAcceptsComments,
 } from "~/modules/audit/comment-policy";
 import {
+  canCompleteAudit,
+  SHARED_AUDIT_COMPLETION_MESSAGE,
+} from "~/modules/audit/completion-policy";
+import {
   createAssetNotesForAuditAddition,
   createAssetNotesForAuditRemoval,
 } from "~/modules/note/service.server";
@@ -3313,22 +3317,71 @@ async function fillMissingExpectedQuantities({
 }
 
 /**
+ * Refuses a caller who may not complete this audit because it is shared by
+ * several assignees (`canCompleteAudit`). `requireAuditAssignee` separately
+ * decides whether they may act on the audit at all.
+ *
+ * Pass, as `client`, a transaction that holds the audit's session lock: every
+ * addition of an assignee to an existing audit takes that lock, so nobody
+ * joins between this check and the commit. A removal may not take it
+ * (`removeDepartedMemberFromOpenAudits`), which can only make the refusal
+ * stricter than needed for a moment.
+ *
+ * @throws {ShelfError} 403 with `SHARED_AUDIT_COMPLETION_MESSAGE`
+ */
+export async function assertMayCompleteAudit({
+  auditSessionId,
+  organizationId,
+  canManageOthers,
+  client = db,
+}: {
+  auditSessionId: string;
+  organizationId: string;
+  /** The caller's `access.policy.audits.manageOthers`. */
+  canManageOthers: boolean;
+  client?: Pick<typeof db, "auditAssignment">;
+}): Promise<void> {
+  if (canManageOthers) return;
+
+  const assigneeCount = await client.auditAssignment.count({
+    where: { auditSessionId, auditSession: { organizationId } },
+  });
+  if (canCompleteAudit({ assigneeCount, canManageOthers })) return;
+
+  throw new ShelfError({
+    cause: null,
+    title: "Not allowed",
+    message: SHARED_AUDIT_COMPLETION_MESSAGE,
+    additionalData: { auditSessionId, organizationId, assigneeCount },
+    status: 403,
+    label,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
  * Completes an audit session by finalizing all asset statuses.
  * Expected assets that were not scanned are marked as MISSING.
  * Updates the session status to COMPLETED and sets completedAt timestamp.
  *
- * @param input - Session ID, organization ID, and user ID
+ * @param input - Session ID, organization ID, user ID and whether the caller
+ *   manages other people's audits
+ * @throws {ShelfError} 403 when several people share the audit and the caller
+ *   does not manage other people's audits
  */
 export async function completeAuditSession({
   sessionId,
   organizationId,
   userId,
+  canManageOthers,
   completionNote,
   hints,
 }: {
   sessionId: string;
   organizationId: string;
   userId: string;
+  /** The caller's `access.policy.audits.manageOthers`. */
+  canManageOthers: boolean;
   completionNote?: string;
   hints: ClientHint;
 }): Promise<void> {
@@ -3374,6 +3427,14 @@ export async function completeAuditSession({
           label,
         });
       }
+
+      // Under the lock, so an assignee added at the same moment is counted.
+      await assertMayCompleteAudit({
+        auditSessionId: sessionId,
+        organizationId,
+        canManageOthers,
+        client: tx,
+      });
 
       await fillMissingExpectedQuantities({
         auditSessionId: sessionId,

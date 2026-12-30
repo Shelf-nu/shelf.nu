@@ -23118,136 +23118,163 @@
     "OWNER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "ADMIN": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "MANAGER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "SELF_SERVICE": {
       "audits": "assigned",
       "audits.complete": "assigned",
+      "audits.complete:shared": "denied:shared",
       "audits.record-scan": "assigned"
     },
     "BASE": {
       "audits": "assigned",
       "audits.complete": "assigned",
+      "audits.complete:shared": "denied:shared",
       "audits.record-scan": "assigned"
     },
     "OWNER+ADMIN": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "OWNER+MANAGER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "OWNER+SELF_SERVICE": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "OWNER+BASE": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "ADMIN+OWNER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "ADMIN+MANAGER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "ADMIN+SELF_SERVICE": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "ADMIN+BASE": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "MANAGER+OWNER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "MANAGER+ADMIN": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "MANAGER+SELF_SERVICE": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "MANAGER+BASE": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "SELF_SERVICE+OWNER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "SELF_SERVICE+ADMIN": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "SELF_SERVICE+MANAGER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "SELF_SERVICE+BASE": {
       "audits": "assigned",
       "audits.complete": "assigned",
+      "audits.complete:shared": "denied:shared",
       "audits.record-scan": "assigned"
     },
     "BASE+OWNER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "BASE+ADMIN": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "BASE+MANAGER": {
       "audits": "all",
       "audits.complete": "all",
+      "audits.complete:shared": "all",
       "audits.record-scan": "all"
     },
     "BASE+SELF_SERVICE": {
       "audits": "assigned",
       "audits.complete": "assigned",
+      "audits.complete:shared": "denied:shared",
       "audits.record-scan": "assigned"
     },
     "(none)": {
       "audits": "denied:gate",
       "audits.complete": "denied:gate",
+      "audits.complete:shared": "denied:gate",
       "audits.record-scan": "denied:gate"
     },
     "UNKNOWN_ROLE": {
       "audits": "denied:gate",
       "audits.complete": "denied:gate",
+      "audits.complete:shared": "denied:gate",
       "audits.record-scan": "denied:gate"
     }
   },

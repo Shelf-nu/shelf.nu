@@ -166,7 +166,7 @@ export const auditReminderEmailContent = (
 export const auditOverdueEmailContent = (args: BasicAuditEmailContentArgs) =>
   baseAuditTextEmailContent({
     ...args,
-    emailContent: `The audit "${args.auditName}" is now overdue. Please complete it as soon as possible.`,
+    emailContent: `The audit "${args.auditName}" is now overdue. Make sure it's finished as soon as possible.`,
   });
 
 /**

@@ -7,6 +7,7 @@ import {
   requireOrganizationAccess,
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
+import { canCompleteAudit } from "~/modules/audit/completion-policy";
 import {
   getAuditResult,
   getAuditSessionDetails,
@@ -126,15 +127,21 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       flaggedAssets.map((a) => [a.id, a.outOfServiceAt?.toISOString() ?? null])
     );
 
-    // why: completing is assignee-gated server-side (requireAuditAssignee in
-    // audits.complete.ts): callers who see every audit may complete any
-    // audit, everyone else only when assigned. Encode that eligibility in
-    // `canComplete` so the client never shows a "Complete Audit" CTA that
-    // 403s after confirmation. Mirrors the endpoint's own rule exactly.
+    // why: same eligibility as record-scan's server-side gate, so the app
+    // never offers a scanner whose submissions are guaranteed to 403
     const isAssignee = session.assignments.some((a) => a.user.id === user.id);
-    const canCompleteAudit =
+    const canScan =
       (session.status === "ACTIVE" || session.status === "PENDING") &&
       (isAssignee || canSeeAllAudits);
+    // why: audits.complete.ts refuses whoever may not act on the audit, and
+    // members of an audit shared by several assignees. The app shows its
+    // "Complete Audit" button from this flag, so it carries both rules.
+    const canComplete =
+      canScan &&
+      canCompleteAudit({
+        assigneeCount: session.assignments.length,
+        canManageOthers: access.policy.audits.manageOthers,
+      });
 
     return data({
       audit: {
@@ -234,12 +241,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         foundQuantity: s.foundQuantity,
         unitOfMeasure: s.unitOfMeasure,
       })),
-      // why: same eligibility as record-scan's server-side gate, so the app
-      // never offers a scanner whose submissions are guaranteed to 403
-      canScan:
-        (session.status === "PENDING" || session.status === "ACTIVE") &&
-        (isAssignee || canSeeAllAudits),
-      canComplete: canCompleteAudit,
+      canScan,
+      canComplete,
     });
   } catch (cause) {
     const reason = makeShelfError(cause);
