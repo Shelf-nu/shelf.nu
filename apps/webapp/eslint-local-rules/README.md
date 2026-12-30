@@ -179,6 +179,43 @@ db.asset.findFirst({ where: { id, organizationId } });
 
 **Not checked**: a `where` built elsewhere (a variable or a helper such as `getAssetsWhereInput`, which applies the view itself), spreads inside the literal, and writes (the archived freeze in `updateAsset` and the bulk services guards those).
 
+### `no-unsafe-redirect`
+
+**Purpose**: A redirect may only go to a destination the code can vouch for.
+
+**Problem**: `redirect()` takes any string. A destination read from the request (a form field, a query param, a header) type-checks and passes every test, while sending a signed-in user to whatever site the request names.
+
+**Solution**: `redirect`, `redirectDocument` and `replace` from `react-router`, and any `<object>.redirect(...)` (Hono's `c.redirect`), must be given a destination that is one of:
+
+- a string literal, or a template or `+` join that starts with a fixed path segment;
+- a `safeRedirect(...)` call (`~/utils/http.server`);
+- a `const` whose value passes, a constant named in `SCREAMING_SNAKE_CASE`, or a field read off such a constant;
+- a ternary, `??` or `||` whose every branch passes.
+
+#### Examples
+
+❌ **Bad**:
+
+```typescript
+return redirect(redirectTo);
+return redirect(new URL(referer).pathname);
+return redirect(`/${next}`); // `next` may start with a slash: "//host"
+```
+
+✅ **Good**:
+
+```typescript
+return redirect(safeRedirect(redirectTo, `/locations/${locationId}/assets`));
+return redirect(`/locations/${locationId}/assets`);
+return redirect(MFA_CHALLENGE_PATH);
+
+// Deliberately another site, or built by code the rule cannot read: say why
+// eslint-disable-next-line local-rules/no-unsafe-redirect -- why: Stripe's checkout URL, returned by the Stripe API
+return redirect(stripeRedirectUrl);
+```
+
+**Not checked**: where a value came from. The rule reads the shape of the argument, so a destination returned by a helper or read off an object is reported because it cannot be vouched for at the call, not because it is known to be unsafe. A `let` is always reported: wrap it in `safeRedirect` at the call. A redirect sent another way (a hand-written `Location` or `X-Remix-Redirect` header) is not covered.
+
 ### `require-button-type`
 
 **Purpose**: Enforce explicit `type` prop on all `<Button>` components rendering as native buttons.

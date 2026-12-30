@@ -73,6 +73,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       return search ? `${path}?${search}` : path;
     };
 
+    /* eslint-disable local-rules/no-unsafe-redirect -- why: every redirect below goes through withScanId, called with a fixed path of this app; only the query string is built */
+
     /**
      * Check if user is logged in.
      *  - If not, redirect to the login page, which will automatically then redirect back to here so all checks are performed again
@@ -165,6 +167,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         label: "QR",
       });
     }
+    /* eslint-enable local-rules/no-unsafe-redirect */
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, id });
     throw data(error(reason), { status: reason.status });

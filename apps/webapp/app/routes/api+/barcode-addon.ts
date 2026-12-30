@@ -210,6 +210,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       organizationId,
     });
 
+    // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: Stripe's checkout URL, returned by the Stripe API
     return redirect(stripeRedirectUrl);
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });

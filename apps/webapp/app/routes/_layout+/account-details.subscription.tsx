@@ -323,6 +323,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         hasBarcodeAddon: !!barcodePriceId,
       });
 
+      // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: generateReturnUrl builds a fixed path on this deployment's own domain
       return redirect(returnUrl);
     }
 
@@ -338,6 +339,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       barcodePriceId,
     });
 
+    // eslint-disable-next-line local-rules/no-unsafe-redirect -- why: Stripe's checkout URL, returned by the Stripe API
     return redirect(stripeRedirectUrl);
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
